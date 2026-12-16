@@ -35,9 +35,8 @@ different private credential file. Credentials are not copied into image layers.
 Push the annotated Git tag matching the shared version, for example `v1.5.0`,
 to publish a release. The versioned GitHub Actions workflow checks tag identity,
 runs the native module checks, publishes every module and the BOM to GitHub
-Packages, and attaches all JARs, a Maven repository ZIP and the SHA-256 manifest
-to the corresponding GitHub release. Earlier tags and published versions remain
-immutable. `releaseArchive` also produces the same repository ZIP locally.
+Packages, and verifies the staged artifacts against the SHA-256 manifest.
+Use `releaseArchive` to produce a Maven repository ZIP locally.
 Runtime monolith/KVM qualification remains a separate checkpoint.
 
 Sonar analysis is configured in `config/sonarqube/`. Run
