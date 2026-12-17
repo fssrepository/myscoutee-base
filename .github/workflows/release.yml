@@ -27,11 +27,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(sed -n 's/^version=//p' server/gradle.properties)"
+          version="$(sed -n 's/^version=//p' server/java/gradle.properties)"
           echo "PACKAGE_TAG=v$version" >> "$GITHUB_ENV"
           printf 'RELEASE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
       - name: Verify and stage compatible modules
-        working-directory: server
+        working-directory: server/java
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./gradlew --no-daemon --parallel publishRelease
@@ -39,9 +39,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t jars < <(find server/build/repository -path "*/$RELEASE_VERSION/*.jar" -type f | sort)
+          mapfile -t jars < <(find server/java/build/repository -path "*/$RELEASE_VERSION/*.jar" -type f | sort)
           [[ "${#jars[@]}" -gt 0 ]]
-          manifest="server/build/releases/$RELEASE_VERSION.json"
+          manifest="server/java/build/releases/$RELEASE_VERSION.json"
           python3 - "$manifest" <<'PY'
           import hashlib,json,pathlib,sys
           manifest=json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -49,12 +49,12 @@ jobs:
           for module in manifest['artifacts']:
               assert module['version'] == manifest['version']
               for artifact in module['files']:
-                  file=pathlib.Path('server/build/repository')/artifact['path']
+                  file=pathlib.Path('server/java/build/repository')/artifact['path']
                   assert hashlib.sha256(file.read_bytes()).hexdigest() == artifact['sha256'], file
           PY
       - name: Publish Maven modules
         if: github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name == env.PACKAGE_TAG
-        working-directory: server
+        working-directory: server/java
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./gradlew --no-daemon --parallel publishAllPublicationsToGitHubPackagesRepository

@@ -1,7 +1,7 @@
 {
   "id": "base",
   "modules": {
-    "backend": "server"
+    "backend": "server/java"
   },
   "bytecode": {
     "backend": "gradle-output"

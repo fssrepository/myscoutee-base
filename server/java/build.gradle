@@ -6,8 +6,8 @@ plugins {
 group = 'com.raxim.myscoutee.base'
 repositories { mavenCentral() }
 
-ext.canonicalJava = file('projects/profile/src/main/java')
-ext.canonicalTests = file('projects/profile/src/test/java')
+ext.canonicalJava = file('src/main/java')
+ext.canonicalTests = file('src/test/java')
 
 subprojects {
     apply plugin: 'maven-publish'

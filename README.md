@@ -12,12 +12,12 @@ Shared backend modules preserve the existing Java packages and behavior.
 The applications consume published binary dependencies; their builds do not
 compile the base checkout or build microservices adapters.
 
-From `server/`, run `./gradlew publishRelease` to test and stage the complete
-compatible module set in `server/build/repository`. The current version is in
-`server/gradle.properties`; `-Pversion=...` selects another release version for
+From `server/java/`, run `./gradlew publishRelease` to test and stage the complete
+compatible module set in `server/java/build/repository`. The current version is in
+`server/java/gradle.properties`; `-Pversion=...` selects another release version for
 the whole set. This stages artifacts locally and does not publish externally.
 
-Both applications pin the base version in `server/gradle/libs.versions.toml`.
+Both applications pin the base version in `server/app/java/gradle/libs.versions.toml`.
 The default Maven repository is
 `https://maven.pkg.github.com/fssrepository/myscoutee-base`. They import the
 `platform` BOM and select individual modules from the same release.
@@ -40,10 +40,10 @@ Use `releaseArchive` to produce a Maven repository ZIP locally.
 Runtime monolith/KVM qualification remains a separate checkpoint.
 
 Sonar analysis is configured in `config/sonarqube/`. Run
-`./gradlew :jacocoTestReport prepareSonar --parallel` from `server/`, then `./run.sh ../myscoutee-base scan backend` from
+`./gradlew :jacocoTestReport prepareSonar --parallel` from `server/java/`, then `./run.sh ../myscoutee-base scan backend` from
 `../myscoutee-sonarqube`. This uses the same explicitly started SonarQube server
 as the applications. Scanning never builds code or starts another server.
 The Gradle report task runs the existing module tests, collects their native
-JUnit XML in `server/build/sonar-test-results` and aggregates JaCoCo coverage in
-`server/build/reports/jacoco.xml`. The versioned Sonar properties import both.
+JUnit XML in `server/java/build/sonar-test-results` and aggregates JaCoCo coverage in
+`server/java/build/reports/jacoco.xml`. The versioned Sonar properties import both.
 Generated reports remain ignored; no credentials or generated XML are committed.
