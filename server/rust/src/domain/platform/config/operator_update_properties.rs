@@ -29,6 +29,7 @@ pub fn update_properties(product: &str) -> Result<UpdateConfig, Error> {
     let defaults = UpdateConfig::default();
     let enabled = |k| env_or(k, "false").eq_ignore_ascii_case("true");
     Ok(UpdateConfig {
+        package_name: product.to_owned(),
         software_version: env_or("MYSCOUTEE_VERSION", &defaults.software_version),
         github_repository: env_or(
             "OPERATOR_UPDATE_GITHUB_REPOSITORY",

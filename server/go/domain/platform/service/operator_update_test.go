@@ -7,6 +7,25 @@ import (
 	"testing"
 )
 
+func TestReleaseUsesInstalledVariant(t *testing.T) {
+	cfg := DefaultUpdateConfig()
+	rows := []publishedRelease{
+		{Tag: "v1.6.2", Assets: []releaseAsset{{Name: "myscoutee_1.6.2-rust_amd64.deb"}}},
+		{Tag: "v1.6.1", Assets: []releaseAsset{{Name: "myscoutee_1.6.1-java_all.deb"}, {Name: "myscoutee_1.6.1-go_amd64.deb"}}},
+		{Tag: "v1.6.0", Assets: []releaseAsset{{Name: "myscoutee-template_1.6.0-go_amd64.deb"}}},
+		{Tag: "v1.5.2", Assets: []releaseAsset{{Name: "myscoutee_1.5.2_amd64.deb"}}},
+	}
+	selected, err := cfg.selectRelease(rows, "")
+	if err != nil || selected != &rows[1] {
+		t.Fatalf("selected %v: %v", selected, err)
+	}
+	for _, tag := range []string{"1.6.2", "1.6.0", "1.5.2"} {
+		if selected, err := cfg.selectRelease(rows, tag); err != nil || selected != nil {
+			t.Fatalf("wrong rollback %s: %v %v", tag, selected, err)
+		}
+	}
+}
+
 func TestUpdateEvents(t *testing.T) {
 	c := UpdateConfig{StateDir: filepath.Join(t.TempDir(), "state")}
 	const id = "upd_fedcba9876543210fedcba9876543210"

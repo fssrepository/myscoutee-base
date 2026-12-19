@@ -11,6 +11,7 @@ use tokio::{
 use url::Url;
 #[derive(Clone)]
 pub struct UpdateConfig {
+    pub package_name: String,
     pub software_version: String,
     pub enabled: bool,
     pub monitor_enabled: bool,
@@ -29,6 +30,7 @@ pub struct UpdateConfig {
 impl Default for UpdateConfig {
     fn default() -> Self {
         Self {
+            package_name: "myscoutee".into(),
             software_version: "unknown".into(),
             enabled: false,
             monitor_enabled: false,

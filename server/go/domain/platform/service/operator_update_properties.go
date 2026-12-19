@@ -10,6 +10,7 @@ import (
 
 func UpdateProperties(product string) (UpdateConfig, error) {
 	c := DefaultUpdateConfig()
+	c.PackageName = product
 	c.GitHubRepository = "fssrepository/" + product
 	c.StateDir = "/var/lib/" + product + "/update"
 	c.ReleasePublicKeyPath = "/etc/" + product + "/update/release-public-key.pem"

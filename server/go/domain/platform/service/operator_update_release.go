@@ -20,7 +20,14 @@ import (
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/dto"
 )
 
-const catalogAsset = "myscoutee-update.json"
+const catalogAsset = "myscoutee-update-go.json"
+
+var packageArch = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}\.deb$`)
+
+func (c UpdateConfig) matchesPackage(tag, name string) bool {
+	arch, ok := strings.CutPrefix(name, c.PackageName+"_"+tag+"-go_")
+	return ok && packageArch.MatchString(arch)
+}
 
 var (
 	repositoryName     = regexp.MustCompile("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -227,6 +234,9 @@ func (c UpdateConfig) selectRelease(rows []publishedRelease, exact string) (*pub
 			if err != nil {
 				return nil, errUnverified
 			}
+			if !c.matchesPackage(tag, asset.Name) {
+				continue
+			}
 			if best == nil || v.Compare(version) > 0 {
 				best, version = row, v
 			}
@@ -290,9 +300,8 @@ func (c UpdateConfig) Releases(ctx context.Context, exact string) (ReleasePage, 
 	if metadata == nil {
 		return page, ErrReleaseMetadata
 	}
-	prefix := downloads + "/" + c.GitHubRepository + "/releases/download/"
-	u, err := url.Parse(metadata.URL)
-	if err != nil || !strings.HasPrefix(metadata.URL, prefix) || !strings.HasSuffix(u.Path, "/"+catalogAsset) {
+	prefix := downloads + "/" + c.GitHubRepository + "/releases/download/" + row.Tag + "/"
+	if metadata.URL != prefix+catalogAsset {
 		return page, errUnverified
 	}
 	signed, err := c.readCatalog(ctx, client, metadata.URL, 256<<10)
@@ -308,7 +317,8 @@ func (c UpdateConfig) Releases(ctx context.Context, exact string) (ReleasePage, 
 		return page, errUnverified
 	}
 	for _, a := range row.Assets {
-		if a.URL == m.ArtifactURL && a.Size == m.ArtifactSizeBytes {
+		if a.URL == m.ArtifactURL && a.Size == m.ArtifactSizeBytes &&
+			a.URL == prefix+a.Name && c.matchesPackage(m.ReleaseVersion, a.Name) {
 			return ReleasePage{util.ISO(time.Now()), []dto.OperatorAnnouncementDTO{*item}}, nil
 		}
 	}

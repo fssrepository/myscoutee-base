@@ -15,6 +15,9 @@ public class OperatorUpdateProperties {
     private boolean monitorEnabled;
     public boolean isMonitorEnabled() { return monitorEnabled; }
     public void setMonitorEnabled(boolean value) { monitorEnabled = value; }
+    private String packageName = "myscoutee";
+    public String getPackageName() { return packageName; }
+    public void setPackageName(String value) { packageName = value; }
     private String githubRepository = "fssrepository/myscoutee";
     private boolean includePrereleases;
     private Path tlsCaCertificate;

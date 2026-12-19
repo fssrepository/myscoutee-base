@@ -18,11 +18,52 @@ use std::{collections::HashSet, sync::LazyLock, time::Duration};
 use time::OffsetDateTime;
 use tokio::{fs, io::AsyncReadExt};
 
-const ASSET: &str = "myscoutee-update.json";
+const ASSET: &str = "myscoutee-update-rust.json";
+static PACKAGE_ARCH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,31}\.deb$").unwrap());
 const INVALID: StatusCode = StatusCode::BAD_GATEWAY;
 static CHANNEL: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z][a-z0-9._-]{0,31}$").unwrap());
 static REPO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").unwrap());
+
+#[test]
+fn selects_installed_variant_for_discovery_and_rollback() {
+    let releases = || {
+        [
+            ("1.6.2", "myscoutee_1.6.2-go_amd64.deb"),
+            ("1.6.1", "myscoutee_1.6.1-rust_all.deb"),
+            ("1.6.0", "myscoutee-template_1.6.0-rust_amd64.deb"),
+            ("1.5.2", "myscoutee_1.5.2_amd64.deb"),
+        ]
+        .into_iter()
+        .map(|(tag, name)| Release {
+            tag_name: format!("v{tag}"),
+            assets: vec![Asset {
+                name: name.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .collect()
+    };
+    let config = UpdateConfig::default();
+    assert_eq!(
+        config
+            .select_release(releases(), None)
+            .unwrap()
+            .unwrap()
+            .version(),
+        "1.6.1"
+    );
+    for tag in ["1.6.2", "1.6.0", "1.5.2"] {
+        assert!(
+            config
+                .select_release(releases(), Some(tag))
+                .unwrap()
+                .is_none()
+        );
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,6 +271,11 @@ impl UpdateConfig {
         })
     }
 
+    fn matches_package(&self, version: &str, name: &str) -> bool {
+        name.strip_prefix(&format!("{}_{version}-rust_", self.package_name))
+            .is_some_and(|arch| PACKAGE_ARCH.is_match(arch))
+    }
+
     fn select_release(
         &self,
         rows: Vec<Release>,
@@ -246,6 +292,13 @@ impl UpdateConfig {
                 continue;
             }
             let v = parse_version(row.version()).map_err(|_| INVALID)?;
+            if !row
+                .assets
+                .iter()
+                .any(|a| self.matches_package(row.version(), &a.name))
+            {
+                continue;
+            }
             if version.as_ref().is_none_or(|old| &v > old) {
                 best = Some(row);
                 version = Some(v);
@@ -281,13 +334,9 @@ impl UpdateConfig {
         };
         let mut matches = row.assets.iter().filter(|a| a.name == ASSET);
         let metadata = matches.next().ok_or(StatusCode::PRECONDITION_FAILED)?;
-        let prefix = format!("{download}{repo}/releases/download/");
+        let prefix = format!("{download}{repo}/releases/download/{}/", row.tag_name);
         let url = Url::parse(&metadata.browser_download_url).map_err(|_| INVALID)?;
-        if matches.next().is_some()
-            || !metadata.browser_download_url.starts_with(&prefix)
-            || !url.as_str().starts_with(&prefix)
-            || !url.path().ends_with("/myscoutee-update.json")
-        {
+        if matches.next().is_some() || metadata.browser_download_url != format!("{prefix}{ASSET}") {
             return Err(INVALID);
         }
         let data = read_catalog(&client, &api, &download, url, 256 << 10).await?;
@@ -298,7 +347,10 @@ impl UpdateConfig {
         if m.release_version != row.version()
             || !m.artifact_url.starts_with(&prefix)
             || !row.assets.iter().any(|a| {
-                a.browser_download_url == m.artifact_url && a.size == m.artifact_size_bytes
+                a.browser_download_url == m.artifact_url
+                    && a.size == m.artifact_size_bytes
+                    && a.browser_download_url == format!("{prefix}{}", a.name)
+                    && self.matches_package(row.version(), &a.name)
             })
         {
             return Err(INVALID);

@@ -18,14 +18,14 @@ import (
 )
 
 type UpdateConfig struct {
-	SoftwareVersion, GitHubRepository, ReleaseAPIOrigin, ReleaseDownloadOrigin, StateDir, ReleasePublicKeyPath, TLSCA string
-	Enabled, MonitorEnabled, IncludePrereleases                                                                       bool
-	MaxArtifactBytes, StagingSafetyReserveBytes                                                                       int64
-	ConnectTimeout, DownloadTimeout                                                                                   time.Duration
+	SoftwareVersion, PackageName, GitHubRepository, ReleaseAPIOrigin, ReleaseDownloadOrigin, StateDir, ReleasePublicKeyPath, TLSCA string
+	Enabled, MonitorEnabled, IncludePrereleases                                                                                    bool
+	MaxArtifactBytes, StagingSafetyReserveBytes                                                                                    int64
+	ConnectTimeout, DownloadTimeout                                                                                                time.Duration
 }
 
 func DefaultUpdateConfig() UpdateConfig {
-	return UpdateConfig{SoftwareVersion: "unknown", GitHubRepository: "fssrepository/myscoutee", ReleaseAPIOrigin: "https://api.github.com", ReleaseDownloadOrigin: "https://github.com", StateDir: "/var/lib/myscoutee/update", ReleasePublicKeyPath: "/etc/myscoutee/update/release-public-key.pem", MaxArtifactBytes: 4294967296, StagingSafetyReserveBytes: 536870912, ConnectTimeout: 10 * time.Second, DownloadTimeout: 30 * time.Minute}
+	return UpdateConfig{SoftwareVersion: "unknown", PackageName: "myscoutee", GitHubRepository: "fssrepository/myscoutee", ReleaseAPIOrigin: "https://api.github.com", ReleaseDownloadOrigin: "https://github.com", StateDir: "/var/lib/myscoutee/update", ReleasePublicKeyPath: "/etc/myscoutee/update/release-public-key.pem", MaxArtifactBytes: 4294967296, StagingSafetyReserveBytes: 536870912, ConnectTimeout: 10 * time.Second, DownloadTimeout: 30 * time.Minute}
 }
 
 func (c UpdateConfig) Client() (*http.Client, error) {

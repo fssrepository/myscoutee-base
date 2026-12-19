@@ -36,7 +36,8 @@ import tools.jackson.databind.ObjectMapper;
 /** Public GitHub release discovery. No Registry identity, enrollment or service is used. */
 @Service
 public class OperatorUpdateReleaseService {
-    private static final String ASSET_NAME = "myscoutee-update.json";
+    private static final ReleaseProtocol.SemanticVersion VARIANT_START =
+            ReleaseProtocol.requireSemanticVersion("1.6.0-0", "variant start");
     private static final int MAX_METADATA_BYTES = 256 * 1024;
     private final OperatorUpdateProperties properties;
     private final ObjectMapper mapper;
@@ -107,6 +108,15 @@ public class OperatorUpdateReleaseService {
                 new ResponseStatusException(HttpStatus.CONFLICT, "The previous release is unavailable."));
     }
 
+    private static String suffix(JsonNode release) {
+        return ReleaseProtocol.compareSemanticVersions(releaseVersion(release), VARIANT_START) < 0 ? "" : "-java";
+    }
+
+    private boolean matchesPackage(JsonNode release, String name) {
+        String prefix = properties.getPackageName() + "_" + releaseTagVersion(release) + suffix(release) + "_";
+        return name.startsWith(prefix) && name.substring(prefix.length()).matches("[a-z0-9][a-z0-9-]{0,31}\\.deb");
+    }
+
     private ReleasePage releases(String exactVersion) {
         String repository = properties.getGithubRepository();
         if (repository == null || !repository.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")) {
@@ -128,8 +138,8 @@ public class OperatorUpdateReleaseService {
                     continue;
                 }
                 for (JsonNode asset : release.path("assets")) {
-                    if (asset.path("name").asText().endsWith(".deb")) {
-                        releaseVersion(release); // Reject malformed version tags instead of hiding them.
+                    String name = asset.path("name").asText();
+                    if (name.endsWith(".deb") && matchesPackage(release, name)) {
                         candidates.add(release);
                         break;
                     }
@@ -139,23 +149,21 @@ public class OperatorUpdateReleaseService {
                     releaseVersion(right), releaseVersion(left)));
             for (JsonNode release : candidates) {
                 JsonNode metadata = null;
-                boolean hasPackage = false;
+                String assetName = "myscoutee-update" + suffix(release) + ".json";
                 for (JsonNode asset : release.path("assets")) {
-                    hasPackage |= asset.path("name").asText().endsWith(".deb");
-                    if (ASSET_NAME.equals(asset.path("name").asText())) {
+                    if (assetName.equals(asset.path("name").asText())) {
                         if (metadata != null) throw new IllegalArgumentException("Duplicate update metadata.");
                         metadata = asset;
                     }
                 }
-                if (!hasPackage) continue;
                 if (metadata == null) {
                     throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,
                             "The published release has no signed update metadata.");
                 }
-                String prefix = configuredOrigin(properties.getReleaseDownloadOrigin()) + "/" + repository + "/releases/download/";
+                String prefix = configuredOrigin(properties.getReleaseDownloadOrigin()) + "/" + repository + "/releases/download/"
+                        + release.path("tag_name").asText() + "/";
                 URI metadataUri = URI.create(metadata.path("browser_download_url").asText());
-                if (!metadataUri.toString().startsWith(prefix)
-                        || !metadataUri.getPath().endsWith("/" + ASSET_NAME)) {
+                if (!metadataUri.toString().equals(prefix + assetName)) {
                     throw new IllegalArgumentException("Unexpected update metadata origin.");
                 }
                 OperatorAnnouncementDto candidate = verify(read(metadataUri, MAX_METADATA_BYTES));
@@ -164,10 +172,13 @@ public class OperatorUpdateReleaseService {
                 }
                 boolean artifactMatches = false;
                 for (JsonNode asset : release.path("assets")) {
+                    String name = asset.path("name").asText();
                     artifactMatches |= candidate.updateManifest().artifactUrl().equals(asset.path("browser_download_url").asText())
+                            && candidate.updateManifest().artifactUrl().equals(prefix + name)
+                            && matchesPackage(release, name)
                             && candidate.updateManifest().artifactSizeBytes() == asset.path("size").asLong();
                 }
-                if (!artifactMatches || !candidate.updateManifest().artifactUrl().startsWith(prefix)) {
+                if (!artifactMatches) {
                     throw new IllegalArgumentException("Signed package is not an asset of the selected release.");
                 }
                 return new ReleasePage(Instant.now().toString(), List.of(candidate));
