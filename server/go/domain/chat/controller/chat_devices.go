@@ -20,6 +20,10 @@ type deviceRequest struct {
 }
 
 func RegisterDevices(mux *http.ServeMux, authn *auth.Auth) {
+	RegisterDevicesWithOwner(mux, authn, func(a service.Accounts) api.AccountDevices { return service.Devices{DB: a.DB} })
+}
+
+func RegisterDevicesWithOwner(mux *http.ServeMux, authn *auth.Auth, owner func(service.Accounts) api.AccountDevices) {
 	handle := authn.Require(func(w http.ResponseWriter, r *http.Request, a service.Accounts, p *service.Principal) {
 		var input deviceRequest
 		remove := r.Method == http.MethodDelete
@@ -40,7 +44,7 @@ func RegisterDevices(mux *http.ServeMux, authn *auth.Auth) {
 		if user == "" || id == "" && dest.Token == "" {
 			return
 		}
-		devices := service.Devices{DB: a.DB}
+		devices := owner(a)
 		if remove {
 			err = devices.Remove(r.Context(), user, id, dest.Address())
 		} else {

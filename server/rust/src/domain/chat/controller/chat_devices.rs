@@ -2,6 +2,11 @@ use crate::domain::accounts::{
     AccountDevices, AccountLogin, Devices, HUAWEI_PLATFORM, IOS_PLATFORM, PushDestination,
     auth::Authenticated, query,
 };
+#[cfg(feature = "transport")]
+use crate::{
+    common::{bootstrap::Error, transport::Client},
+    domain::accounts::transport::account_devices::{ACCOUNT_DEVICES, ParentProof, RemoteDevices},
+};
 use axum::{
     Router,
     body::Bytes,
@@ -21,7 +26,41 @@ struct Request {
     notifications_enabled: Option<bool>,
 }
 async fn change(a: Authenticated, uri: Uri, method: Method, body: Bytes) -> Result<(), StatusCode> {
-    let p = a.principal;
+    update(&a, &Devices(&a.db), uri, method, body).await
+}
+
+#[cfg(feature = "transport")]
+async fn remote(
+    a: Authenticated,
+    uri: Uri,
+    method: Method,
+    axum::Extension(client): axum::Extension<Arc<Client>>,
+    proof: Option<axum::Extension<ParentProof>>,
+    body: Bytes,
+) -> Result<(), StatusCode> {
+    let axum::Extension(parent) = proof.ok_or(StatusCode::FORBIDDEN)?;
+    update(
+        &a,
+        &RemoteDevices {
+            owner: &client,
+            parent: &parent,
+            demo: a.demo,
+        },
+        uri,
+        method,
+        body,
+    )
+    .await
+}
+
+async fn update(
+    a: &Authenticated,
+    devices: &impl AccountDevices,
+    uri: Uri,
+    method: Method,
+    body: Bytes,
+) -> Result<(), StatusCode> {
+    let p = &a.principal;
     let remove = method == Method::DELETE;
     let req = if remove && body.is_empty() {
         Request {
@@ -49,7 +88,6 @@ async fn change(a: Authenticated, uri: Uri, method: Method, body: Bytes) -> Resu
     if user.is_empty() || id.is_empty() && dest.token.is_empty() {
         return Ok(());
     }
-    let devices = Devices(&a.db);
     if remove {
         devices.remove(user, id, &dest.address()).await
     } else {
@@ -69,4 +107,12 @@ pub fn routes(login: Arc<AccountLogin>) -> Router {
     Router::new()
         .route("/activities/chats/devices", post(change).delete(change))
         .with_state(login)
+}
+
+#[cfg(feature = "transport")]
+pub fn remote_routes(login: Arc<AccountLogin>) -> Result<Router, Error> {
+    Ok(Router::new()
+        .route("/activities/chats/devices", post(remote).delete(remote))
+        .layer(axum::Extension(ACCOUNT_DEVICES.client()?))
+        .with_state(login))
 }

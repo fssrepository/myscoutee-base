@@ -155,15 +155,15 @@ async fn exchange(
         .into_response())
 }
 pub fn owner(app: Router, login: Arc<AccountLogin>) -> Result<Router, Error> {
-    Ok(app.layer(middleware::from_fn_with_state(
-        (login, Arc::new(Issuer::new()?)),
-        exchange,
-    )))
+    let issuer = Arc::new(Issuer::new()?);
+    Ok(app
+        .merge(super::account_devices::broker(issuer.clone())?)
+        .layer(middleware::from_fn_with_state((login, issuer), exchange)))
 }
 
 struct Receiver {
     name: &'static str,
-    client: Client,
+    client: Arc<Client>,
     verifier: Verifier,
 }
 async fn receive(
@@ -224,6 +224,15 @@ async fn receive(
                 nonce.as_bytes(),
             )
             .map_err(|_| UNAVAILABLE)?;
+        if req.uri().path() == super::account_devices::DEVICE_PATH {
+            req.extensions_mut()
+                .insert(super::account_devices::ParentProof {
+                    token,
+                    nonce,
+                    path: c.path.clone(),
+                    client: owner.client.clone(),
+                });
+        }
         req.extensions_mut().insert(Arc::new(c));
     } else if !public_entry(&req) {
         return Err(BAD);
@@ -240,7 +249,7 @@ pub fn consumer(app: Router, name: &'static str) -> Result<Router, Error> {
     )?;
     let state = Arc::new(Receiver {
         name,
-        client,
+        client: Arc::new(client),
         verifier: Verifier::new()?,
     });
     Ok(app.layer(middleware::from_fn_with_state(state, receive)))

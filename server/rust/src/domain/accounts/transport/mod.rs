@@ -27,7 +27,9 @@ pub struct Device {
     pub user_id: String,
     pub device_id: Option<String>,
     pub firebase_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
 }
 impl Device {
@@ -122,6 +124,7 @@ impl ClientPolicy {
     }
 }
 pub mod account_consents;
+pub mod account_devices;
+pub mod account_notifications;
 pub mod actor_delegation;
 pub mod public_authorization;
-pub mod account_notifications;
