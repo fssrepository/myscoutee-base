@@ -260,6 +260,26 @@ impl Chats<'_> {
         message.refresh_message_search_fields();
         let rows = self.db.collection::<ChatMessage>(ChatMessage::COLLECTION);
         let id = &message.chat_id;
+        if let Some(reply) = message
+            .reply_to
+            .as_mut()
+            .filter(|r| !r.id.trim().is_empty())
+        {
+            reply.id = reply.id.trim().to_owned();
+            let purged = doc! {"chatId":id,"id":&reply.id,"senderAvatar.gender":"deleted","deletedAtIso":{"$gt":""}};
+            if self
+                .db
+                .collection::<Document>(ChatMessage::COLLECTION)
+                .find_one(purged)
+                .projection(doc! {"_id":1})
+                .await
+                .map_err(|_| STORAGE)?
+                .is_some()
+            {
+                reply.sender = super::chat_privacy::DELETED_SENDER.into();
+                reply.text = super::chat_privacy::UNAVAILABLE_QUOTE.into();
+            }
+        }
         if let Err(e) = rows.insert_one(&message).await {
             if stable
                 && matches!(e.kind.as_ref(),ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000)

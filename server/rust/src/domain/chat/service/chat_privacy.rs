@@ -10,8 +10,10 @@ use mongodb::{
     bson::{Document, doc},
 };
 use serde_json::Value;
-use std::collections::HashSet;
 use time::OffsetDateTime;
+
+pub(super) const DELETED_SENDER: &str = "Deleted user";
+pub(super) const UNAVAILABLE_QUOTE: &str = "Message unavailable";
 
 pub async fn purge_user_chat_activity<S: ObjectStore>(
     db: &Database,
@@ -68,24 +70,20 @@ async fn purge_messages<S: ObjectStore>(
     now: &str,
 ) -> Result<(), Error> {
     let rows = db.collection::<ChatMessage>(ChatMessage::COLLECTION);
-    let sent = rows
-        .distinct("id", doc! {"chatId":id,"senderAvatar.id":user})
-        .await?;
-    let ids: HashSet<_> = sent
-        .iter()
-        .filter_map(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let mut offset = 0;
+    let mut sent = Vec::new();
+    let mut after = String::new();
     loop {
-        let page = queries::message_page(db, id, offset, 100).await?;
+        let page = queries::privacy_batch(db, id, &after).await?;
+        if let Some(last) = page.last() {
+            after.clone_from(&last.id);
+        }
         let count = page.len();
         for mut m in page {
             if m.sender_avatar
                 .as_ref()
                 .is_some_and(|s| s.id.trim() == user)
             {
+                sent.push(m.id.clone());
                 for a in &m.attachments {
                     if matches!(
                         a.r#type.trim().to_ascii_lowercase().as_str(),
@@ -98,23 +96,30 @@ async fn purge_messages<S: ObjectStore>(
                     }
                 }
             }
-            if scrub_message(&mut m, user, now, &ids) {
+            if scrub_message(&mut m, user, now) {
                 m.refresh_message_search_fields();
                 rows.replace_one(doc! {"_id":&m.mongo_id,"chatId":id}, &m)
                     .await?;
             }
         }
         if count < 100 {
-            return Ok(());
+            break;
         }
-        offset += 100;
     }
+    for part in sent.chunks(4096) {
+        rows.update_many(
+            doc! {"chatId":id,"replyTo.id":{"$in":part.to_vec()}},
+            doc! {"$set":{"replyTo.sender":DELETED_SENDER,"replyTo.text":UNAVAILABLE_QUOTE}},
+        )
+        .await?;
+    }
+    Ok(())
 }
 
-fn scrub_message(m: &mut ChatMessage, user: &str, now: &str, sent: &HashSet<&str>) -> bool {
+fn scrub_message(m: &mut ChatMessage, user: &str, now: &str) -> bool {
     let mut changed = false;
     if let Some(avatar) = m.sender_avatar.as_mut().filter(|a| a.id.trim() == user) {
-        m.sender = "Deleted user".into();
+        m.sender = DELETED_SENDER.into();
         avatar.initials = "DU".into();
         avatar.gender = "deleted".into();
         m.text.clear();
@@ -128,7 +133,7 @@ fn scrub_message(m: &mut ChatMessage, user: &str, now: &str, sent: &HashSet<&str
             m.deleted_at_iso = now.into();
             m.deleted_by_user_id = user.into();
         }
-        m.deleted_by_name = "Deleted user".into();
+        m.deleted_by_name = DELETED_SENDER.into();
         changed = true;
     }
     let readers = m.read_by.len();
@@ -140,18 +145,13 @@ fn scrub_message(m: &mut ChatMessage, user: &str, now: &str, sent: &HashSet<&str
             changed = true
         }
     }
-    if let Some(reply) = m.reply_to.as_mut().filter(|r| sent.contains(r.id.trim())) {
-        reply.sender = "Deleted user".into();
-        reply.text = "Message unavailable".into();
-        changed = true;
-    }
     if m.pinned_by_user_id.trim() == user {
         m.pinned_at_iso.clear();
         m.pinned_by_user_id.clear();
         changed = true;
     }
     if m.deleted_by_user_id.trim() == user {
-        m.deleted_by_name = "Deleted user".into();
+        m.deleted_by_name = DELETED_SENDER.into();
         changed = true;
     }
     changed || m.read_by.len() != readers || m.reactions.len() != reactions

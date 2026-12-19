@@ -179,6 +179,17 @@ func (c Chats) WriteMessage(ctx context.Context, id, key, action, subject, clien
 // InsertMessage publishes and increments unread counts only for a newly inserted message.
 func (c Chats) InsertMessage(ctx context.Context, records []api.Chat, m *document.ChatMessage, actor string, stable bool, event, source string) (bson.M, int) {
 	m.MongoID = document.MessageID(m.ChatID, m.ID)
+	if reply := m.ReplyTo; reply != nil && strings.TrimSpace(reply.ID) != "" {
+		reply.ID = strings.TrimSpace(reply.ID)
+		q := bson.M{"chatId": m.ChatID, "id": reply.ID, "senderAvatar.gender": "deleted", "deletedAtIso": bson.M{"$gt": ""}}
+		err := c.DB.Collection(document.ChatMessageCollection).FindOne(ctx, q, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+		if err == nil {
+			reply.Sender = deletedSender
+			reply.Text = unavailableQuote
+		} else if err != mongo.ErrNoDocuments {
+			return nil, 503
+		}
+	}
 	m.RefreshMessageSearchFields()
 	if _, err := c.DB.Collection(document.ChatMessageCollection).InsertOne(ctx, m); err != nil {
 		if !stable || !mongo.IsDuplicateKeyError(err) {

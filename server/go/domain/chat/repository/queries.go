@@ -18,6 +18,11 @@ func ActiveShares(ctx context.Context, db *mongo.Database, chat string, user str
 	return mongostore.Find[document.ChatMessage](ctx, c, filter)
 }
 
+func PrivacyBatch(ctx context.Context, db *mongo.Database, chat, after string) ([]document.ChatMessage, error) {
+	c := db.Collection(document.ChatMessageCollection)
+	return mongostore.Find[document.ChatMessage](ctx, c, bson.M{"chatId": chat, "id": bson.M{"$gt": after}}, options.Find().SetSort(bson.M{"id": 1}).SetLimit(100))
+}
+
 func MessagePage(ctx context.Context, db *mongo.Database, chat string, skip, limit int64) ([]document.ChatMessage, error) {
 	c := db.Collection(document.ChatMessageCollection)
 	filter := bson.M{"chatId": chat}

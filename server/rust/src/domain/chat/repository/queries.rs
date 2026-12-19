@@ -12,6 +12,16 @@ pub async fn active_shares(
     let filter = doc! {"chatId":chat,"senderAvatar.id":user,"deletedAtIso":doc!{"$in":[null,""]},"attachments.type":kind};
     c.find(filter).await?.try_collect().await
 }
+pub async fn privacy_batch(db: &Database, chat: &str, after: &str) -> Result<Vec<ChatMessage>> {
+    db.collection::<ChatMessage>(ChatMessage::COLLECTION)
+        .find(doc! {"chatId":chat,"id":{"$gt":after}})
+        .sort(doc! {"id":1})
+        .limit(100)
+        .await?
+        .try_collect()
+        .await
+}
+
 pub async fn message_page(
     db: &Database,
     chat: &str,
