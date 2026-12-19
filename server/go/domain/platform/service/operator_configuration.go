@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/dto"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -56,7 +55,7 @@ func (t ConfigurationTest) Valid() bool {
 func (t ConfigurationTest) run(ctx context.Context, f bson.M, kind, title string) (bool, string) {
 	web, _ := f["publicClient"].(bson.M)
 	if kind == "messaging" && (strings.TrimSpace(t.Token) == "" || t.Revision == nil || *t.Revision != firebaseNumber(f["revision"]) || strings.TrimSpace(t.AppID) == "" || strings.TrimSpace(t.AppID) != web["appId"]) {
-		return false, "Firebase messaging test failed. Browser readiness proof for the current saved configuration is required."
+		return false, "operator.configuration.firebase.test.messaging.proof"
 	}
 	raw, _ := f[kind+"CredentialEnvelope"].(bson.M)
 	credential, err := openSecret("firebase-"+kind+"-credential", envelope(raw))
@@ -75,18 +74,18 @@ func (t ConfigurationTest) run(ctx context.Context, f bson.M, kind, title string
 	}
 	if kind == "messaging" {
 		if err != nil {
-			return false, "Firebase messaging test failed. Check the configured web app, VAPID public key, project, browser support, and service-account permissions."
+			return false, "operator.configuration.firebase.test.messaging.failed"
 		}
-		return true, "Firebase browser messaging readiness test succeeded."
+		return true, "operator.configuration.firebase.test.messaging.success"
 	}
 	if err != nil {
-		return false, "Firebase authentication test failed. Check the configured web app, browser API key, project, and service-account permissions."
+		return false, "operator.configuration.firebase.test.authentication.failed"
 	}
-	return true, "Firebase authentication and browser configuration tests succeeded."
+	return true, "operator.configuration.firebase.test.authentication.success"
 }
 
 func (t ConfigurationTest) Check(ctx context.Context, f bson.M, title, now string, demo bool) (bson.M, bool) {
-	result := bson.M{"kind": t.Kind, "success": false, "message": "Live Firebase capability tests are unavailable in Explore/demo mode.", "testedAt": now, "firebase": nil}
+	result := bson.M{"kind": t.Kind, "success": false, "message": "operator.configuration.firebase.test.demo", "testedAt": now, "firebase": nil}
 	if demo {
 		return result, false
 	}
@@ -95,7 +94,7 @@ func (t ConfigurationTest) Check(ctx context.Context, f bson.M, title, now strin
 		kind = "messaging"
 	}
 	if firebaseText(f, "projectId") == "" || f[kind+"CredentialEnvelope"] == nil {
-		result["message"] = fmt.Sprintf("Firebase %s test unavailable: projectId and %s credential must be configured.", kind, kind)
+		result["message"] = "operator.configuration.firebase.test." + kind + ".unavailable"
 		return result, false
 	}
 	ok, message := t.run(ctx, f, kind, title)

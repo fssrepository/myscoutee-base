@@ -236,21 +236,18 @@ func (s Sessions) Register(ctx context.Context, l Login, notify NotifyOnce) (Log
 	if state != nil {
 		result.ActiveSessionCount = len(state.ActiveSessions)
 	}
-	if !result.Accepted {
-		message := "The active-session limit has been reached."
-		result.Message = &message
-	} else if !s.Demo {
+	if result.Accepted && !s.Demo {
 		result.Session, err = s.issue(ctx, l)
 	}
 	return result, err
 }
 
 func (l Login) alert(a *document.UserLoginAudit, accepted bool) notifications.NotificationIntent {
-	key, tone, body := "new", "warning", "New login from "+a.ClientLabel+"."
+	key, tone := "new", "warning"
 	if !accepted {
-		key, tone, body = "blocked", "danger", "Blocked login attempt from "+a.ClientLabel+" because the active-session limit has been reached."
+		key, tone = "blocked", "danger"
 	}
-	return notifications.NotificationIntent{Type: "security-login", EntityType: "security", EntityID: a.AttemptID, RecipientScope: "account", RecipientUserIDs: []string{a.UserID}, Title: "Security alert", Body: body, ClickURL: l.AlertPath, Tag: "security-login-" + a.AttemptID, CreatedUser: a.UserID, Payload: map[string]string{
+	return notifications.NotificationIntent{Type: "security-login", EntityType: "security", EntityID: a.AttemptID, RecipientScope: "account", RecipientUserIDs: []string{a.UserID}, ClickURL: l.AlertPath, Tag: "security-login-" + a.AttemptID, CreatedUser: a.UserID, Payload: map[string]string{
 		"notification_title_key": "notification.security.login.title", "notification_message_key": "notification.security.login." + key + ".message", "clientLabel": a.ClientLabel, "loginOutcome": a.Outcome, "loginAttemptId": a.AttemptID, "notification_tone": tone}}
 }
 

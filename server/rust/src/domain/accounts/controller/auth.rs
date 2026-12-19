@@ -29,7 +29,10 @@ struct StateData {
 }
 pub fn routes(login: Arc<AccountLogin>, profile: Option<Profile>, labels: [Cache; 2]) -> Router {
     Router::new()
-        .route("/auth/session/login", post(register))
+        .route(
+            "/auth/session/login",
+            post(register).layer(axum::Extension(labels.clone())),
+        )
         .route(
             "/auth/me/logout",
             post(logout).layer(axum::Extension(labels)),
@@ -47,6 +50,7 @@ pub fn routes(login: Arc<AccountLogin>, profile: Option<Profile>, labels: [Cache
         )
 }
 async fn register(
+    axum::Extension(labels): axum::Extension<[Cache; 2]>,
     State(state): State<StateData>,
     uri: Uri,
     h: HeaderMap,
@@ -80,10 +84,21 @@ async fn register(
     };
     let alerts = &outbox;
     let has_account = p.user.is_some();
-    let result = accounts
+    let catalog = labels[usize::from(accounts.sessions.demo)].snapshot();
+    let accept = header(&h, "accept-language");
+    let translations = &catalog;
+    let mut result = accounts
         .sessions
-        .register(login, |op, intent| async move {
+        .register(login, |op, mut intent| async move {
             if has_account {
+                intent.title = translations
+                    .request_message(accept, &intent.payload["notification_title_key"])
+                    .unwrap_or_default()
+                    .into();
+                intent.body = translations
+                    .request_message(accept, &intent.payload["notification_message_key"])
+                    .unwrap_or_default()
+                    .replace("{clientLabel}", &intent.payload["clientLabel"]);
                 alerts.enqueue_once(&op, &intent).await?;
             }
             Ok(())
@@ -95,6 +110,11 @@ async fn register(
             LoginError::Inactive => StatusCode::UNAUTHORIZED,
             LoginError::Storage => StatusCode::SERVICE_UNAVAILABLE,
         })?;
+    if !result.accepted {
+        result.message = catalog
+            .request_message(accept, "account.login.session.limit")
+            .map(str::to_owned);
+    }
     let status = if result.accepted {
         StatusCode::OK
     } else {

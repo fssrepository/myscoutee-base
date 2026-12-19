@@ -48,10 +48,14 @@ pub fn routes(
     login: Arc<AccountLogin>,
     providers: Option<Providers>,
     exchange: Option<Exchange>,
+    labels: [crate::domain::localization::Cache; 2],
 ) -> Router {
     Router::new()
         .route("/operator/configuration", get(configuration).put(update))
-        .route("/operator/configuration/tests", post(test))
+        .route(
+            "/operator/configuration/tests",
+            post(test).layer(Extension(labels)),
+        )
         .route("/operator/configuration/firebase/activate", post(activate))
         .layer(Extension(Arc::new(Configuration {
             login: login.clone(),
@@ -78,6 +82,8 @@ async fn activate(
     c.handle(a, true, None, None).await
 }
 async fn test(
+    Extension(labels): Extension<[crate::domain::localization::Cache; 2]>,
+    h: axum::http::HeaderMap,
     Operator(a): Operator,
     Extension(c): Extension<Arc<Configuration>>,
     body: Result<Json<ConfigurationTest>, JsonRejection>,
@@ -86,8 +92,9 @@ async fn test(
     if !request.valid() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    if a.demo {
-        return Ok(Json(
+    let mode = usize::from(a.demo);
+    let Json(mut result) = if a.demo {
+        Json(
             request
                 .check(
                     &mut Document::new(),
@@ -97,9 +104,18 @@ async fn test(
                 )
                 .await
                 .0,
-        ));
+        )
+    } else {
+        c.handle(a, false, Some(request), None).await?
+    };
+    if let Some(key) = result["message"].as_str() {
+        result["message"] = serde_json::json!(
+            labels[mode]
+                .snapshot()
+                .request_message(crate::common::bootstrap::header(&h, "accept-language"), key)
+        );
     }
-    c.handle(a, false, Some(request), None).await
+    Ok(Json(result))
 }
 
 async fn update(

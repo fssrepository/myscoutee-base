@@ -54,12 +54,15 @@ public class UserLoginSessionService {
     private final UserLoginAuditsRepository userLoginAuditsRepository;
     private final NotificationDelivery notificationOutboxService;
     private final int maxActiveSessions;
+    private final org.springframework.context.MessageSource messages;
 
     public UserLoginSessionService(
             MongoTemplate mongoTemplate,
             UserLoginAuditsRepository userLoginAuditsRepository,
             NotificationDelivery notificationOutboxService,
-            @Value("${auth.max-active-sessions:-1}") int maxActiveSessions) {
+            @Value("${auth.max-active-sessions:-1}") int maxActiveSessions,
+            org.springframework.context.MessageSource messages) {
+        this.messages = messages;
         this.mongoTemplate = mongoTemplate;
         this.userLoginAuditsRepository = userLoginAuditsRepository;
         this.notificationOutboxService = notificationOutboxService;
@@ -271,15 +274,17 @@ public class UserLoginSessionService {
         enqueueSecurityWarning(audit, accepted, path);
     }
 
+    private String message(String key) {
+        return messages.getMessage(key, null, null, org.springframework.context.i18n.LocaleContextHolder.getLocale());
+    }
+
     private void enqueueSecurityWarning(UserLoginAudit audit, boolean accepted, String path) {
         String attemptId = safeText(audit.getAttemptId());
         String clientLabel = safeText(audit.getClientLabel());
         String messageKey = accepted
                 ? SECURITY_NEW_LOGIN_MESSAGE_KEY
                 : SECURITY_BLOCKED_LOGIN_MESSAGE_KEY;
-        String fallback = accepted
-                ? "New login from " + clientLabel + "."
-                : "Blocked login attempt from " + clientLabel + " because the active-session limit has been reached.";
+        String fallback = message(messageKey);
         LinkedHashMap<String, String> payload = new LinkedHashMap<>();
         payload.put("notification_title_key", SECURITY_NOTIFICATION_TITLE_KEY);
         payload.put("notification_message_key", messageKey);
@@ -293,8 +298,8 @@ public class UserLoginSessionService {
                 attemptId,
                 "account",
                 List.of(audit.getUserId()),
-                "Security alert",
-                fallback,
+                message(SECURITY_NOTIFICATION_TITLE_KEY),
+                fallback == null ? null : fallback.replace("{clientLabel}", clientLabel),
                 path,
                 null,
                 null,
@@ -314,7 +319,7 @@ public class UserLoginSessionService {
                 audit.getOutcome(),
                 activeCount,
                 maxActiveSessions,
-                accepted ? null : "The active-session limit has been reached.", null);
+                accepted ? null : message("account.login.session.limit"), null);
     }
 
     public UserSessionLoginResponseDto completeLogin(UserSessionLoginResponseDto response, String sessionId) {
