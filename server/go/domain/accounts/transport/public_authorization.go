@@ -107,7 +107,15 @@ func Owner(next http.Handler, auth *controller.Auth) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	broker, err := i.deviceBroker()
+	if err != nil {
+		return nil, err
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == Delegation {
+			broker.ServeHTTP(w, r)
+			return
+		}
 		for _, key := range []string{access.ClientHeader, access.NonceHeader, access.TokenHeader, access.PeerHeader, access.MethodHeader} {
 			if len(r.Header.Values(key)) > 0 {
 				w.Header().Set("Cache-Control", "no-store")
@@ -178,6 +186,9 @@ func Consumer(ctx context.Context, name string, next http.Handler) (http.Handler
 			actor := api.AuthenticatedActor{UserID: c.Subject, Email: *c.Email, Authorities: c.Authorities, Identity: &dto.ProfileIdentityDTO{UserID: c.Subject, AccountUserID: *c.Account, WorkspaceGroupID: *c.Workspace}}
 			principal := &service.Principal{AuthenticatedActor: actor, User: row, Admin: slices.Contains(c.Authorities, "A"), Operator: slices.Contains(c.Authorities, "O")}
 			r = service.WithDelegatedActor(r, principal)
+			if r.URL.Path == devicePath {
+				r = r.WithContext(context.WithValue(r.Context(), deviceKey{}, parentProof{client, *result.Actor, nonce, r.URL.RequestURI()}))
+			}
 		} else if !publicEntry(r) {
 			w.WriteHeader(401)
 			return

@@ -104,6 +104,12 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 		if p.User == nil {
 			return nil
 		}
+		if title := a.RequestMessage(accounts.DB, r, i.Payload["notification_title_key"]); title != nil {
+			i.Title = *title
+		}
+		if body := a.RequestMessage(accounts.DB, r, i.Payload["notification_message_key"]); body != nil {
+			i.Body = strings.ReplaceAll(*body, "{clientLabel}", i.Payload["clientLabel"])
+		}
 		_, err := (outbox.Outbox{Routing: a.Notifications, DB: accounts.DB, Demo: accounts.Demo, Firebase: a.config.FirebaseEnabled()}).EnqueueOnce(ctx, op, i)
 		return err
 	})
@@ -123,6 +129,7 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	if !result.Accepted {
+		result.Message = a.RequestMessage(accounts.DB, r, "account.login.session.limit")
 		status = 409
 	}
 	bootstrap.JSON(w, status, result)

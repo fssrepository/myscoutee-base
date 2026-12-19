@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
-	"math"
 	"net/url"
 	"os"
 	"regexp"
@@ -22,6 +21,7 @@ import (
 	store "github.com/fssrepository/myscoutee-base/server/go/common/mongo"
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
 	accounts "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/api"
+	accountrepo "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/repository"
 	integration "github.com/fssrepository/myscoutee-base/server/go/domain/integrations/api"
 	integrations "github.com/fssrepository/myscoutee-base/server/go/domain/integrations/service"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/notifications/api"
@@ -37,8 +37,9 @@ func digest(text string) string {
 
 type Workspace struct{ BaseID, Name string }
 type Routing struct {
-	Workspaces func(context.Context, *mongo.Database, []string) (map[string]Workspace, error)
-	Parameters OutboxParameters
+	InboxAccounts func(bool) accounts.DeliveryAccounts
+	Workspaces    func(context.Context, *mongo.Database, []string) (map[string]Workspace, error)
+	Parameters    OutboxParameters
 }
 
 type OutboxParameters func(context.Context, *mongo.Database, *string) (bson.M, error)
@@ -76,7 +77,7 @@ func (o Outbox) byGroup(ctx context.Context, operation *string, i api.Notificati
 	if o.Routing.Workspaces != nil {
 		var keys []string
 		for _, id := range ids {
-			if key, _ := profiles[id]["workspaceGroupId"].(string); key != "" {
+			if key := profiles[id].WorkspaceGroupID; key != "" {
 				keys = append(keys, key)
 			}
 		}
@@ -92,7 +93,7 @@ func (o Outbox) byGroup(ctx context.Context, operation *string, i api.Notificati
 	for _, id := range ids {
 		group := o.Group
 		if o.Routing.Workspaces != nil {
-			key, _ := profiles[id]["workspaceGroupId"].(string)
+			key := profiles[id].WorkspaceGroupID
 			group = spaces[key].BaseID
 		}
 		if _, ok := recipients[group]; !ok {
@@ -158,17 +159,23 @@ func pushSettings(ctx context.Context, load OutboxParameters, db *mongo.Database
 	}, nil
 }
 
-func (o Outbox) recipients(ctx context.Context, ids []string) (map[string]bson.M, error) {
-	docs, err := store.Find[bson.M](ctx, o.DB.Collection("users"), bson.M{"userId": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"userId": 1, "accountUserId": 1, "workspaceGroupId": 1, "locationCoordinates": 1, "devices": 1}))
-	users := map[string]bson.M{}
-	for _, user := range docs {
-		id, _ := user["userId"].(string)
-		users[id] = user
+func (o Outbox) recipients(ctx context.Context, ids []string) (map[string]accounts.Recipient, error) {
+	var source accounts.RecipientSource = accountrepo.NotificationProfiles{DB: o.DB}
+	if o.Routing.InboxAccounts != nil {
+		source = o.Routing.InboxAccounts(o.Demo)
 	}
-	return users, err
+	rows, err := source.Recipients(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	profiles := make(map[string]accounts.Recipient, len(rows))
+	for _, r := range rows {
+		profiles[r.UserID] = r
+	}
+	return profiles, nil
 }
 
-func deliveryDevices(u bson.M, firebase, huawei bool) bson.M {
+func deliveryDevices(u accounts.Recipient, firebase, huawei bool) bson.M {
 	devices := bson.M{}
 	eachAddress(u, func(id, address string) {
 		isHuawei := strings.HasPrefix(address, "hms:")
@@ -179,27 +186,13 @@ func deliveryDevices(u bson.M, firebase, huawei bool) bson.M {
 	return devices
 }
 
-func eachAddress(u bson.M, visit func(string, string)) {
-	location, _ := u["locationCoordinates"].(bson.M)
-	for _, key := range []string{"latitude", "longitude"} {
-		switch n := location[key].(type) {
-		case int32, int64:
-		case float64:
-			if math.IsInf(n, 0) || math.IsNaN(n) {
-				return
-			}
-		default:
-			return
-		}
+func eachAddress(u accounts.Recipient, visit func(string, string)) {
+	if !u.HasDeliveryLocation {
+		return
 	}
-	list, _ := u["devices"].(bson.A)
-	for _, raw := range list {
-		d, _ := raw.(bson.M)
-		field := func(k string) string { s, _ := d[k].(string); return strings.TrimSpace(s) }
-		id := field("deviceId")
-		target, err := accounts.Destination(field("firebaseToken"), field("huaweiToken"))
-		if err == nil && d["notificationsEnabled"] == true && target.Token != "" {
-			visit(id, target.DeliveryAddress(field("platform")))
+	for _, d := range u.Devices {
+		if d.Enabled && d.Token != "" {
+			visit(d.DeviceID, d.Token)
 		}
 	}
 }
@@ -247,7 +240,7 @@ func notificationParam(key string, defaultVal, low, high int) int {
 	return defaultVal
 }
 
-func (o Outbox) enqueue(ctx context.Context, operation string, i api.NotificationIntent, ids []string, profiles map[string]bson.M, spaces map[string]Workspace) (*api.Receipt, error) {
+func (o Outbox) enqueue(ctx context.Context, operation string, i api.NotificationIntent, ids []string, profiles map[string]accounts.Recipient, spaces map[string]Workspace) (*api.Receipt, error) {
 	if operation != "" && len(ids) == 0 {
 		return nil, nil
 	}
@@ -267,12 +260,12 @@ func (o Outbox) enqueue(ctx context.Context, operation string, i api.Notificatio
 	var missing []string
 	for idx, id := range ids {
 		user := profiles[id]
-		if group, _ := user["workspaceGroupId"].(string); group != "" {
+		if group := user.WorkspaceGroupID; group != "" {
 			groups[group] = true
 		}
-		if account, _ := user["accountUserId"].(string); account != "" {
+		if account := user.AccountUserID; account != "" {
 			ids[idx] = account
-			if profiles[account] == nil {
+			if _, ok := profiles[account]; !ok {
 				missing = append(missing, account)
 			}
 		}

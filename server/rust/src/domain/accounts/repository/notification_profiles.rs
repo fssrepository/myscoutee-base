@@ -1,9 +1,59 @@
-use crate::domain::accounts::RoleRecipient;
+use crate::domain::accounts::{Device, PushDestination, Recipient, RoleRecipient};
 use futures_util::TryStreamExt;
 use mongodb::{
     Database,
-    bson::{Document, doc},
+    bson::{Bson, Document, doc},
 };
+
+pub fn recipient(u: &Document) -> Recipient {
+    fn field<'a>(u: &'a Document, key: &str) -> &'a str {
+        u.get_str(key).unwrap_or_default().trim()
+    }
+    let located = u.get_document("locationCoordinates").is_ok_and(|location| {
+        ["latitude", "longitude"]
+            .iter()
+            .all(|key| match location.get(*key) {
+                Some(Bson::Double(n)) => n.is_finite(),
+                Some(Bson::Int32(_) | Bson::Int64(_)) => true,
+                _ => false,
+            })
+    });
+    let devices = u
+        .get_array("devices")
+        .into_iter()
+        .flatten()
+        .filter_map(Bson::as_document)
+        .filter_map(|d| {
+            let target =
+                PushDestination::new(field(d, "firebaseToken"), field(d, "huaweiToken")).ok()?;
+            Some(Device {
+                device_id: field(d, "deviceId").to_owned(),
+                token: target.delivery_address(field(d, "platform")),
+                enabled: d.get_bool("notificationsEnabled") == Ok(true),
+            })
+        })
+        .collect();
+    Recipient {
+        user_id: field(u, "userId").to_owned(),
+        account_user_id: field(u, "accountUserId").to_owned(),
+        workspace_group_id: field(u, "workspaceGroupId").to_owned(),
+        has_delivery_location: located,
+        devices,
+    }
+}
+
+pub async fn recipients(db: &Database, ids: &[String]) -> mongodb::error::Result<Vec<Recipient>> {
+    let mut rows = Vec::new();
+    if ids.is_empty() {
+        return Ok(rows);
+    }
+    let mut cursor=db.collection::<Document>("users").find(doc!{"userId":{"$in":ids}})
+ .projection(doc!{"userId":1,"accountUserId":1,"workspaceGroupId":1,"devices":1,"locationCoordinates":1}).await?;
+    while let Some(u) = cursor.try_next().await? {
+        rows.push(recipient(&u));
+    }
+    Ok(rows)
+}
 
 pub async fn role_recipients(
     db: &Database,

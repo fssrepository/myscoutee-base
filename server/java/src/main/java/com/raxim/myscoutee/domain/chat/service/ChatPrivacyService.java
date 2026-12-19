@@ -13,6 +13,8 @@ import com.raxim.myscoutee.domain.chat.repository.*;
 import com.raxim.myscoutee.domain.media.api.MediaCleanup;
 @Service
 public class ChatPrivacyService implements ChatPrivacy {
+    private static final String DELETED_SENDER = "Deleted user";
+    private static final String UNAVAILABLE = "Message unavailable";
     private final SharedChatsRepository chatsRepository;
     private final ChatMessagesRepository chatMessagesRepository;
     private final MediaCleanup mediaStorageService;
@@ -105,26 +107,14 @@ public class ChatPrivacyService implements ChatPrivacy {
     }
 
     private boolean purgeChatMessagesInBatches(String chatId, String userId, String purgeAtIso) {
-        int pageSize = 100;
-        long total = chatMessagesRepository.countByChatId(chatId);
-        Set<String> purgedMessageIds = new LinkedHashSet<>();
-        for (int offset = 0; offset < total; offset += pageSize) {
-            List<ChatMessage> page = chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(
-                    chatId,
-                    PageRequest.of(offset / pageSize, pageSize));
-            for (ChatMessage message : page) {
-                String messageId = safeText(message == null ? null : message.getId());
-                if (StringUtils.hasText(messageId) && isSentByUser(message, userId)) {
-                    purgedMessageIds.add(messageId);
-                }
-            }
-        }
-
+        var limit = PageRequest.of(0, 100);
+        String afterId = "";
+        List<String> sent = new ArrayList<>();
         boolean changedAny = false;
-        for (int offset = 0; offset < total; offset += pageSize) {
-            List<ChatMessage> page = chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(
-                    chatId,
-                    PageRequest.of(offset / pageSize, pageSize));
+        while (true) {
+            var page = chatMessagesRepository.privacyBatch(chatId, afterId, limit);
+            if (page.isEmpty()) break;
+            afterId = page.getLast().getId();
             List<ChatMessage> changedMessages = new ArrayList<>();
             for (ChatMessage message : page) {
                 if (message == null) {
@@ -132,6 +122,7 @@ public class ChatPrivacyService implements ChatPrivacy {
                 }
                 boolean changed = false;
                 if (isSentByUser(message, userId)) {
+                    sent.add(message.getId());
                     purgeMessageMedia(message);
                     scrubSentMessage(message, userId, purgeAtIso);
                     changed = true;
@@ -139,10 +130,9 @@ public class ChatPrivacyService implements ChatPrivacy {
                 changed = removeReadsByUser(message, userId) || changed;
                 changed = removeReactionsByUser(message, userId) || changed;
                 changed = removePollVotesByUser(message, userId) || changed;
-                changed = scrubReplyToPurgedMessage(message, purgedMessageIds) || changed;
                 changed = clearPinByUser(message, userId) || changed;
                 if (userId.equals(safeText(message.getDeletedByUserId()))) {
-                    message.setDeletedByName("Deleted user");
+                    message.setDeletedByName(DELETED_SENDER);
                     changed = true;
                 }
                 if (changed) {
@@ -154,6 +144,11 @@ public class ChatPrivacyService implements ChatPrivacy {
                 chatMessagesRepository.saveAll(changedMessages);
                 changedAny = true;
             }
+            if (page.size() < limit.getPageSize()) break;
+        }
+        // Change just the quote fields, including replies received while source messages were being removed.
+        for (int i = 0; i < sent.size(); i += 4096) {
+            chatMessagesRepository.redactReplies(chatId, sent.subList(i, Math.min(i + 4096, sent.size())), DELETED_SENDER, UNAVAILABLE);
         }
         return changedAny;
     }
@@ -189,7 +184,7 @@ public class ChatPrivacyService implements ChatPrivacy {
     }
 
     private void scrubSentMessage(ChatMessage message, String userId, String purgeAtIso) {
-        message.setSender("Deleted user");
+        message.setSender(DELETED_SENDER);
         ChatAvatarRecord senderAvatar = message.getSenderAvatar();
         if (senderAvatar != null) {
             senderAvatar.setInitials("DU");
@@ -206,7 +201,7 @@ public class ChatPrivacyService implements ChatPrivacy {
             message.setDeletedAtIso(purgeAtIso);
             message.setDeletedByUserId(userId);
         }
-        message.setDeletedByName("Deleted user");
+        message.setDeletedByName(DELETED_SENDER);
     }
 
     private boolean removeReadsByUser(ChatMessage message, String userId) {
@@ -283,14 +278,34 @@ public class ChatPrivacyService implements ChatPrivacy {
         }
     }
 
-    private boolean scrubReplyToPurgedMessage(ChatMessage message, Set<String> purgedMessageIds) {
-        ChatMessageReplyRecord replyTo = message.getReplyTo();
-        if (replyTo == null || !purgedMessageIds.contains(safeText(replyTo.getId()))) {
-            return false;
+    // Make the reference visible to purge before copying any quoted content.
+    public static ChatMessageReplyRecord stageReply(ChatMessage message) {
+        ChatMessageReplyRecord reply = message.getReplyTo();
+        if (reply == null) return null;
+        if (!StringUtils.hasText(reply.getId())) {
+            message.setReplyTo(null);
+            return null;
         }
-        replyTo.setSender("Deleted user");
-        replyTo.setText("Message unavailable");
-        return true;
+        reply.setId(reply.getId().trim());
+        ChatMessageReplyRecord pending = new ChatMessageReplyRecord();
+        pending.setId(reply.getId());
+        pending.setSender("");
+        pending.setText("");
+        message.setReplyTo(pending);
+        return reply;
+    }
+
+    public static void finishReply(ChatMessagesRepository messages, ChatMessage message, ChatMessageReplyRecord reply) {
+        if (reply == null) return;
+        boolean purged = messages.hasPurgedMessage(message.getChatId(), reply.getId());
+        long updated = messages.fillPendingReply(message.getChatId(), message.getId(), reply.getId(),
+                purged ? DELETED_SENDER : reply.getSender(), purged ? UNAVAILABLE : reply.getText());
+        // A concurrent redaction has priority over the original quote.
+        if (purged || updated == 0) {
+            reply.setSender(DELETED_SENDER);
+            reply.setText(UNAVAILABLE);
+        }
+        message.setReplyTo(reply);
     }
 
     private boolean clearPinByUser(ChatMessage message, String userId) {

@@ -4,6 +4,9 @@ import (
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/api"
+	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/repository"
 )
 
 func TestDeviceSnapshot(t *testing.T) {
@@ -13,13 +16,13 @@ func TestDeviceSnapshot(t *testing.T) {
 		bson.M{"deviceId": "other", "huaweiToken": "other-provider", "notificationsEnabled": true},
 	}}
 	const expected = "7b3a42c8356020f6ca71599a21d3c37987cb179e9b5415eca8aeb92cd12dfc9a"
-	if got := deliveryDevices(profile, true, false); len(got) != 1 || got["phone"] != expected {
+	if got := deliveryDevices(repository.NotificationRecipient(profile), true, false); len(got) != 1 || got["phone"] != expected {
 		t.Fatal("expected only the digest of the registered iOS delivery address")
 	}
 	requested := true
 	item := &pushItem{FirebaseDeliveryRequested: &requested, FirebaseDevices: map[string]map[string]string{"u": {"phone": expected}}}
 	targets := func(done map[string]bool) int {
-		return len(pushDestinations(item, []string{"u"}, map[string]bson.M{"u": profile}, done)[2])
+		return len(pushDestinations(item, []string{"u"}, map[string]api.Recipient{"u": repository.NotificationRecipient(profile)}, done)[2])
 	}
 	if targets(nil) != 1 || targets(map[string]bool{expected: true}) != 0 {
 		t.Fatal("delivery must skip completed devices")
@@ -29,7 +32,7 @@ func TestDeviceSnapshot(t *testing.T) {
 		t.Fatal("a replacement device cannot receive a pending message")
 	}
 	delete(profile, "locationCoordinates")
-	if len(deliveryDevices(profile, true, true)) != 0 {
+	if len(deliveryDevices(repository.NotificationRecipient(profile), true, true)) != 0 {
 		t.Fatal("devices require a delivery location")
 	}
 }

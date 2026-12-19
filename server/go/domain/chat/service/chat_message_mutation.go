@@ -179,6 +179,17 @@ func (c Chats) WriteMessage(ctx context.Context, id, key, action, subject, clien
 // InsertMessage publishes and increments unread counts only for a newly inserted message.
 func (c Chats) InsertMessage(ctx context.Context, records []api.Chat, m *document.ChatMessage, actor string, stable bool, event, source string) (bson.M, int) {
 	m.MongoID = document.MessageID(m.ChatID, m.ID)
+	// Publish only the reference until purge can see this reply.
+	reply := m.ReplyTo
+	if reply != nil {
+		reply.ID = strings.TrimSpace(reply.ID)
+		if reply.ID == "" {
+			reply = nil
+			m.ReplyTo = nil
+		} else {
+			m.ReplyTo = &document.ChatMessageReplyRecord{ID: reply.ID}
+		}
+	}
 	m.RefreshMessageSearchFields()
 	if _, err := c.DB.Collection(document.ChatMessageCollection).InsertOne(ctx, m); err != nil {
 		if !stable || !mongo.IsDuplicateKeyError(err) {
@@ -189,6 +200,26 @@ func (c Chats) InsertMessage(ctx context.Context, records []api.Chat, m *documen
 			return nil, 503
 		}
 		return c.MessageDTO(ctx, previous, actor, false)
+	}
+	if reply != nil {
+		rows := c.DB.Collection(document.ChatMessageCollection)
+		q := bson.M{"chatId": m.ChatID, "id": reply.ID, "senderAvatar.gender": "deleted", "deletedAtIso": bson.M{"$gt": ""}}
+		err := rows.FindOne(ctx, q, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+		if err == nil {
+			reply.Sender = deletedSender
+			reply.Text = unavailableQuote
+		} else if err != mongo.ErrNoDocuments {
+			return nil, 503
+		}
+		result, err := rows.UpdateOne(ctx, bson.M{"_id": m.MongoID, "replyTo.id": reply.ID, "replyTo.sender": "", "replyTo.text": ""}, bson.M{"$set": bson.M{"replyTo.sender": reply.Sender, "replyTo.text": reply.Text}})
+		if err != nil {
+			return nil, 503
+		}
+		if result.MatchedCount == 0 {
+			reply.Sender = deletedSender
+			reply.Text = unavailableQuote
+		}
+		m.ReplyTo = reply
 	}
 	if err := c.updateSummaries(ctx, records, m, actor); err != nil {
 		return nil, 503

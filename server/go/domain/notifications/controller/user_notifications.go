@@ -21,7 +21,7 @@ import (
 func Register(mux *http.ServeMux, authn *auth.Auth, community bool) {
 	RegisterWithAccounts(mux, authn, community, nil)
 }
-func RegisterWithAccounts(mux *http.ServeMux, authn *auth.Auth, community bool, accounts func(bool) api.InboxAccounts) {
+func RegisterWithAccounts(mux *http.ServeMux, authn *auth.Auth, community bool, accounts func(bool) api.DeliveryAccounts) {
 	bind := func(route string, handler func(service.Inbox, *http.Request) (bson.M, error)) {
 		mux.HandleFunc(route, authn.Require(func(w http.ResponseWriter, r *http.Request, a account.Accounts, p *account.Principal) {
 			id, _ := p.User["userId"].(string)
@@ -81,5 +81,5 @@ func RegisterWithAccounts(mux *http.ServeMux, authn *auth.Auth, community bool, 
 func StartDelivery(db bootstrap.Databases, registries []*service.NotificationRuleRegistry, authn *auth.Auth, connected func(bool, string, string) bool) {
 	service.StartOutboxWorkers(db, registries, authn.Firebase, authn.FirebaseEnabled, connected, func(ctx context.Context, db *mongo.Database, users []string, invalid map[string]bool) (int, int, error) {
 		return (account.Devices{DB: db}).RemoveInvalid(ctx, users, invalid)
-	}, authn.Notifications.Parameters)
+	}, authn.Notifications)
 }

@@ -15,12 +15,19 @@ use std::sync::Arc;
 use super::super::service::chat_web_socket_session_registry::SessionRegistry;
 #[derive(Clone)]
 pub struct ChatState {
+    #[cfg(feature = "transport")]
+    inbox: Option<Arc<crate::common::transport::Client>>,
     notifications: crate::domain::notifications::Routing,
     presentation: Presentation,
     sessions: Arc<SessionRegistry>,
     config: Arc<crate::domain::platform::Runtime>,
 }
 impl ChatState {
+    #[cfg(feature = "transport")]
+    pub fn with_inbox(mut self, client: Arc<crate::common::transport::Client>) -> Self {
+        self.inbox = Some(client);
+        self
+    }
     pub fn connected(&self, demo: bool, chat: &str, user: &str) -> bool {
         self.sessions.connected(demo, chat, user)
     }
@@ -32,6 +39,8 @@ impl ChatState {
         profile: &'a mongodb::bson::Document,
     ) -> Chats<'a> {
         Chats {
+            #[cfg(feature = "transport")]
+            inbox_client: self.inbox,
             notifications: self.notifications,
             db,
             redis,
@@ -47,6 +56,8 @@ impl ChatState {
     pub fn client(login: &AccountLogin, presentation: Presentation) -> Self {
         Self {
             presentation,
+            #[cfg(feature = "transport")]
+            inbox: None,
             notifications: login.notifications,
             sessions: Arc::default(),
             config: login.config.clone(),
@@ -56,6 +67,8 @@ impl ChatState {
     pub fn new(login: &AccountLogin, presentation: Presentation) -> Self {
         Self {
             presentation,
+            #[cfg(feature = "transport")]
+            inbox: None,
             notifications: login.notifications,
             sessions: SessionRegistry::start(login.databases.redis.clone()),
             config: login.config.clone(),

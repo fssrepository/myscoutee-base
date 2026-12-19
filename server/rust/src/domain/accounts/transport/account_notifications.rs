@@ -4,7 +4,9 @@ use crate::{
         bootstrap::{Databases, Error},
         transport::{Binding, JobScope, Principal, Receipt, Remote, endpoint},
     },
-    domain::accounts::{Sender, repository::notification_profiles as profiles},
+    domain::accounts::{
+        Devices, Recipient, Sender, TokenCleanup, repository::notification_profiles as profiles,
+    },
 };
 use axum::{
     Extension, Json, Router,
@@ -29,11 +31,15 @@ struct Command {
     id: Option<String>,
     ids: Option<Vec<String>>,
     account_id: Option<String>,
+    account_ids: Option<Vec<String>>,
+    invalid_tokens: Option<Vec<String>>,
     muted: Option<bool>,
     delta: Option<i32>,
 }
 #[derive(Clone, Copy)]
 enum Operation {
+    Recipients,
+    Cleanup,
     Senders,
     Muted,
     SetMuted,
@@ -59,10 +65,41 @@ async fn handle(
     let db = p.mode.database(&db);
     let account = q.account_id.as_deref().unwrap_or_default();
     let result = match operation {
-        Operation::Senders => {
+        Operation::Cleanup => {
+            let (Some(ids), Some(tokens)) = (q.account_ids, q.invalid_tokens) else {
+                return invalid();
+            };
+            if ids.is_empty()
+                || ids.len() > 4096
+                || !ids.iter().all(|v| id(v))
+                || tokens.is_empty()
+                || tokens.len() > 4096
+                || tokens.iter().any(|t| t.trim().is_empty() || t.len() > 8192)
+            {
+                return invalid();
+            }
+            let bad = tokens.into_iter().collect();
+            return endpoint(
+                Devices(db)
+                    .remove_invalid(&ids, &bad)
+                    .await
+                    .map(|(n, c)| json!({"removedTokens":n,"changedUsers":c})),
+                FAILURE,
+            );
+        }
+        Operation::Recipients | Operation::Senders => {
             let Some(ids) = q.ids else { return invalid() };
             if ids.len() > 4096 || !ids.iter().all(|v| id(v)) {
                 return invalid();
+            }
+            if matches!(operation, Operation::Recipients) {
+                return endpoint(
+                    profiles::recipients(db, &ids)
+                        .await
+                        .map(|values| json!({"values":values}))
+                        .map_err(Into::into),
+                    FAILURE,
+                );
             }
             profiles::senders(db, &ids)
                 .await
@@ -98,6 +135,8 @@ async fn handle(
 pub fn routes(db: &Databases) -> Result<Router, Error> {
     let mut app = Router::new();
     for (suffix, op) in [
+        ("recipients", Operation::Recipients),
+        ("remove-invalid-push-tokens", Operation::Cleanup),
         ("senders", Operation::Senders),
         ("muted", Operation::Muted),
         ("set-muted", Operation::SetMuted),
@@ -129,6 +168,33 @@ impl RemoteNotifications<'_> {
             )
             .await
     }
+    pub async fn recipients(&self, ids: &[String]) -> Result<Vec<Recipient>, Error> {
+        #[derive(Deserialize)]
+        struct Recipients {
+            values: Vec<Recipient>,
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let result: Recipients = self.call("recipients", json!({"ids":ids})).await?;
+        Ok(result.values)
+    }
+
+    pub async fn remove_invalid_push_tokens(
+        &self,
+        ids: &[String],
+        bad: &std::collections::HashSet<String>,
+    ) -> Result<TokenCleanup, Error> {
+        if ids.is_empty() || bad.is_empty() {
+            return Ok(TokenCleanup::default());
+        }
+        self.call(
+            "remove-invalid-push-tokens",
+            json!({"accountIds":ids,"invalidTokens":bad}),
+        )
+        .await
+    }
+
     pub async fn senders(&self, ids: &[String]) -> Result<Vec<Sender>, Error> {
         #[derive(Deserialize)]
         struct Senders {
@@ -168,5 +234,68 @@ impl RemoteNotifications<'_> {
             json!({"accountId":id,"delta":delta}),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::transport::{Client, MODE_HEADER};
+    use axum::http::HeaderMap;
+    use std::time::Duration;
+    #[tokio::test]
+    async fn delivery_uses_account_owner() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app=Router::new()
+ .route(&format!("{ROOT}recipients"),post(|h:HeaderMap,Json(q):Json<Command>|async move{
+ assert!(q.scope.valid());
+ assert_eq!(h[MODE_HEADER],q.ids.unwrap()[0]);
+ Json(json!({"values":[{"userId":"fixture","hasDeliveryLocation":true,"devices":[{"deviceId":"phone","token":"ios:old","enabled":true}]}]}))
+ }))
+ .route(&format!("{ROOT}increment-unread-counter"),post(|h:HeaderMap,Json(q):Json<Command>|async move{
+ assert!(q.scope.valid());
+ assert_eq!(h[MODE_HEADER],q.account_id.unwrap());
+ assert!(matches!(q.delta, Some(1 | -1)));
+ Json(json!({"completed":true}))
+ }))
+ .route(&format!("{ROOT}remove-invalid-push-tokens"),post(|h:HeaderMap,Json(q):Json<Command>|async move{
+ assert!(q.scope.valid());
+ assert_eq!(h[MODE_HEADER],q.account_ids.unwrap()[0]);
+ assert_eq!(q.invalid_tokens.unwrap(),["ios:old"]);
+ Json(json!({"removedTokens":1,"changedUsers":1}))
+ }));
+        let owner = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let timeout = Duration::from_secs(1);
+        let client = Client::new(
+            &format!("http://{address}"),
+            "x".repeat(43),
+            true,
+            timeout,
+            timeout,
+        )
+        .unwrap();
+        for mode in ["REAL", "DEMO"] {
+            let r = RemoteNotifications(client.for_mode(mode == "DEMO"));
+            let rows = r.recipients(&[mode.into()]).await.unwrap();
+            assert!(rows[0].has_delivery_location);
+            assert_eq!(rows[0].devices[0].token, "ios:old");
+            for delta in [1, -1] {
+                r.increment_unread_counter(mode, delta).await.unwrap();
+            }
+            let result = r
+                .remove_invalid_push_tokens(&[mode.into()], &["ios:old".into()].into())
+                .await
+                .unwrap();
+            assert_eq!((result.removed_tokens, result.changed_users), (1, 1));
+        }
+        owner.abort();
+        let _ = owner.await;
+        assert!(
+            RemoteNotifications(client.for_mode(true))
+                .recipients(&["DEMO".into()])
+                .await
+                .is_err()
+        );
     }
 }

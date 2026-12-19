@@ -19,6 +19,7 @@ import (
 	mongoconfig "github.com/fssrepository/myscoutee-base/server/go/common/config/mongo"
 	store "github.com/fssrepository/myscoutee-base/server/go/common/mongo"
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
+	accounts "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/api"
 	admin "github.com/fssrepository/myscoutee-base/server/go/domain/administration/api"
 	telemetry "github.com/fssrepository/myscoutee-base/server/go/domain/administration/service"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/notifications/document"
@@ -36,7 +37,7 @@ type outboxWorker struct {
 	removeInvalid func(context.Context, []string, map[string]bool) (int, int, error)
 	huawei        *HuaweiPushDelivery
 	chunk         int
-	parameters    OutboxParameters
+	routing       Routing
 }
 
 func (w outboxWorker) outbox() Outbox {
@@ -44,7 +45,7 @@ func (w outboxWorker) outbox() Outbox {
 	if w.group != nil {
 		group = *w.group
 	}
-	return Outbox{DB: w.registry.DB, Firebase: w.enabled(), Demo: w.registry.Demo, Group: group}
+	return Outbox{Routing: w.routing, DB: w.registry.DB, Firebase: w.enabled(), Demo: w.registry.Demo, Group: group}
 }
 
 func (w outboxWorker) queue() *mongo.Collection {
@@ -131,7 +132,7 @@ func (w outboxWorker) registrations(ctx context.Context, item *pushItem, ids []s
 	return pushDestinations(item, ids, profiles, completed), nil
 }
 
-func pushDestinations(item *pushItem, ids []string, profiles map[string]bson.M, completed map[string]bool) (groups [3][]string) {
+func pushDestinations(item *pushItem, ids []string, profiles map[string]accounts.Recipient, completed map[string]bool) (groups [3][]string) {
 	seen := map[string]bool{}
 	for _, id := range ids {
 		eachAddress(profiles[id], func(device, address string) {
@@ -290,7 +291,7 @@ func outboxInt(key string, fallback int) int {
 }
 
 func (w outboxWorker) policy(ctx context.Context) (pushPolicy, error) {
-	get, err := pushSettings(ctx, w.parameters, w.registry.DB, w.group)
+	get, err := pushSettings(ctx, w.routing.Parameters, w.registry.DB, w.group)
 	if err != nil {
 		return pushPolicy{}, err
 	}
@@ -501,10 +502,17 @@ func (w outboxWorker) next(ctx context.Context, p pushPolicy, now time.Time) (ti
 	return earliest, nil
 }
 
-func StartOutboxWorkers(db bootstrap.Databases, registries []*NotificationRuleRegistry, firebase *platform.DeploymentFirebaseRuntime, enabled func() bool, connected func(bool, string, string) bool, cleanup func(context.Context, *mongo.Database, []string, map[string]bool) (int, int, error), parameters OutboxParameters) {
+func StartOutboxWorkers(db bootstrap.Databases, registries []*NotificationRuleRegistry, firebase *platform.DeploymentFirebaseRuntime, enabled func() bool, connected func(bool, string, string) bool, cleanup func(context.Context, *mongo.Database, []string, map[string]bool) (int, int, error), routing Routing) {
 	for _, reg := range registries {
-		w := outboxWorker{registry: reg, firebase: firebase, enabled: enabled, connected: connected, parameters: parameters, huawei: newHuawei(reg.Demo), chunk: min(500, max(1, outboxInt("FIREBASE_CHUNK_SIZE", 500))),
+		w := outboxWorker{registry: reg, firebase: firebase, enabled: enabled, connected: connected, routing: routing, huawei: newHuawei(reg.Demo), chunk: min(500, max(1, outboxInt("FIREBASE_CHUNK_SIZE", 500))),
 			removeInvalid: func(ctx context.Context, ids []string, bad map[string]bool) (int, int, error) {
+				if routing.InboxAccounts != nil {
+					result, err := routing.InboxAccounts(reg.Demo).RemoveInvalidPushTokens(ctx, ids, bad)
+					if err != nil {
+						return 0, 0, err
+					}
+					return int(result.RemovedTokens), int(result.ChangedUsers), nil
+				}
 				return cleanup(ctx, reg.DB, ids, bad)
 			}}
 		db.Changes[reg.DB].Watch(mongoconfig.Subscription{Name: outboxRule, Collections: []string{document.NotificationOutboxItemCollection, document.NotificationRuleConfigCollection},

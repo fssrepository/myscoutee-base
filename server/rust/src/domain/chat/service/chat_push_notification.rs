@@ -3,7 +3,7 @@ use crate::{
     common::{bootstrap::Error, distinct_ids, first_non_blank, parse_instant},
     domain::{
         chat::Chat,
-        notifications::{NotificationDelivery, NotificationIntent, Outbox},
+        notifications::{NotificationIntent, Outbox},
     },
 };
 use serde_json::Value;
@@ -82,21 +82,25 @@ impl Chats<'_> {
             group: None,
         };
         outbox
-            .enqueue(&NotificationIntent {
-                r#type: "chat-message".into(),
-                entity_type: "chat".into(),
-                entity_id: id.into(),
-                recipient_scope: "chat-members".into(),
-                recipient_user_ids: recipients,
-                title: title.into(),
-                body,
-                click_url: format!("/game?{query}"),
-                icon_url: field("senderImageUrl").into(),
-                tag: format!("chat-{id}"),
-                payload,
-                created_user: sender.into(),
-                ..Default::default()
-            })
+            .by_group(
+                None,
+                &NotificationIntent {
+                    r#type: "chat-message".into(),
+                    entity_type: "chat".into(),
+                    entity_id: id.into(),
+                    recipient_scope: "chat-members".into(),
+                    recipient_user_ids: recipients,
+                    title: title.into(),
+                    body,
+                    click_url: format!("/game?{query}"),
+                    icon_url: field("senderImageUrl").into(),
+                    tag: format!("chat-{id}"),
+                    payload,
+                    created_user: sender.into(),
+                    ..Default::default()
+                },
+                &self.notification_account(),
+            )
             .await?;
         Ok(())
     }

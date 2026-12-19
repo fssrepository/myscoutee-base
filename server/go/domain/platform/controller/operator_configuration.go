@@ -36,6 +36,11 @@ func RegisterConfiguration(mux *http.ServeMux, auth *accounts.Auth, providers Pa
 			bootstrap.Reject(w, r, code)
 			return
 		}
+		if r.URL.Path == operatorPath+"/tests" {
+			if key, ok := result["message"].(string); ok {
+				result["message"] = auth.RequestMessage(a.DB, r, key)
+			}
+		}
 		bootstrap.JSON(w, 200, result)
 	})
 	mux.HandleFunc("PUT "+operatorPath, handle)

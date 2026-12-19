@@ -291,7 +291,7 @@ impl Sessions<'_> {
             outcome: audit.outcome,
             active_session_count: state.map_or(0, |s| s.active_sessions.len()),
             max_active_sessions: self.limit,
-            message: (!accepted).then(|| "The active-session limit has been reached.".into()),
+            message: None,
             session,
         })
     }
@@ -397,17 +397,10 @@ fn decode_session(token: &str) -> Option<(String, String)> {
 }
 impl Login {
     fn alert(&self, a: &UserLoginAudit, accepted: bool) -> NotificationIntent {
-        let label = &a.client_label;
-        let (key, tone, body) = if accepted {
-            ("new", "warning", format!("New login from {label}."))
+        let (key, tone) = if accepted {
+            ("new", "warning")
         } else {
-            (
-                "blocked",
-                "danger",
-                format!(
-                    "Blocked login attempt from {label} because the active-session limit has been reached."
-                ),
-            )
+            ("blocked", "danger")
         };
         NotificationIntent {
             r#type: "security-login".into(),
@@ -415,8 +408,8 @@ impl Login {
             entity_id: a.attempt_id.clone(),
             recipient_scope: "account".into(),
             recipient_user_ids: vec![a.user_id.clone()],
-            title: "Security alert".into(),
-            body,
+            title: String::new(),
+            body: String::new(),
             click_url: self.alert_path.clone(),
             tag: format!("security-login-{}", a.attempt_id),
             created_user: a.user_id.clone(),
@@ -429,7 +422,7 @@ impl Login {
                     "notification_message_key".into(),
                     format!("notification.security.login.{key}.message"),
                 ),
-                ("clientLabel".into(), label.clone()),
+                ("clientLabel".into(), a.client_label.clone()),
                 ("loginOutcome".into(), a.outcome.clone()),
                 ("loginAttemptId".into(), a.attempt_id.clone()),
                 ("notification_tone".into(), tone.into()),

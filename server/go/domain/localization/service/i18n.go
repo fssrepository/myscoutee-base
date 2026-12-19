@@ -11,6 +11,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/config/mongo"
 )
@@ -102,7 +103,7 @@ func (cache *Cache) refresh(ctx context.Context, db *mongo.Database) error {
 	if err := versions.Err(); err != nil {
 		return err
 	}
-	messages, err := db.Collection("i18n_messages").Find(ctx, bson.D{})
+	messages, err := db.Collection("i18n_messages").Find(ctx, bson.D{}, options.Find().SetBatchSize(1024))
 	if err != nil {
 		return err
 	}

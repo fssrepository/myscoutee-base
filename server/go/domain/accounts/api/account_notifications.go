@@ -40,10 +40,18 @@ type InboxAccounts interface {
 	IncrementUnreadCounter(ctx context.Context, accountId string, delta int32) error
 }
 
-type AccountNotifications interface {
-	InboxAccounts
+type RecipientSource interface {
 	Recipients(ctx context.Context, profileIds []string) ([]Recipient, error)
+}
+
+type DeliveryAccounts interface {
+	InboxAccounts
+	RecipientSource
+	RemoveInvalidPushTokens(ctx context.Context, accountIds []string, invalidTokens map[string]bool) (*TokenCleanup, error)
+}
+
+type AccountNotifications interface {
+	DeliveryAccounts
 	RoleRecipients(ctx context.Context, emails []string) ([]RoleRecipient, error)
 	NotificationAccountID(ctx context.Context, profileId string) (string, error)
-	RemoveInvalidPushTokens(ctx context.Context, accountIds []string, invalidTokens map[string]bool) (*TokenCleanup, error)
 }

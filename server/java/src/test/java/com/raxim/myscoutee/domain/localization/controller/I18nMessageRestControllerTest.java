@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -30,7 +31,7 @@ class I18nMessageRestControllerTest {
         message.setKey("greeting");
         message.setValue("Hello ".repeat(100));
         when(bundles.findAll()).thenReturn(List.of(bundle));
-        when(messages.findAll()).thenReturn(List.of(message));
+        when(messages.streamCatalog()).thenAnswer(ignored -> Stream.of(message));
         var mvc = MockMvcBuilders.standaloneSetup(new I18nMessageRestController(
                 new I18nService(messages, bundles))).build();
 

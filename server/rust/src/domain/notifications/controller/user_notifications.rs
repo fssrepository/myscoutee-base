@@ -84,14 +84,13 @@ pub fn routes(login: Arc<AccountLogin>, community: bool) -> Router {
 pub fn remote_routes(
     login: Arc<AccountLogin>,
     community: bool,
-) -> Result<Router, crate::common::bootstrap::Error> {
-    let client =
-        crate::domain::accounts::transport::account_notifications::NOTIFICATIONS.client()?;
-    Ok(build(State {
+    client: Arc<crate::common::transport::Client>,
+) -> Router {
+    build(State {
         login,
         community,
         client: Some(client),
-    }))
+    })
 }
 fn build(state: State) -> Router {
     Router::new()

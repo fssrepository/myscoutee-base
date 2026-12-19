@@ -27,6 +27,7 @@ type Changes struct {
 type DocumentChange struct {
 	Collection, Operation string
 	ID                    bson.RawValue
+	Snapshot              bson.M // Projected insert or replacement, never an update lookup.
 	Timestamp             bson.Timestamp
 }
 
@@ -54,6 +55,18 @@ func (c *Changes) publish(ctx context.Context, e event, raw bson.Raw) error {
 			change.ID = raw.Lookup("documentKey", "_id")
 			change.ID.Value = bytes.Clone(change.ID.Value)
 			change.Timestamp.T, change.Timestamp.I, _ = raw.Lookup("clusterTime").TimestampOK()
+			if e.Operation == "insert" || e.Operation == "replace" {
+				if saved, ok := raw.Lookup("fullDocument").DocumentOK(); ok {
+					if err := bson.Unmarshal(saved, &change.Snapshot); err != nil {
+						return err
+					}
+					for key := range change.Snapshot {
+						if key != "_id" && !slices.Contains(observer.filter.Fields, key) {
+							delete(change.Snapshot, key)
+						}
+					}
+				}
+			}
 		}
 		select {
 		case observer.queue <- change:
@@ -180,7 +193,18 @@ func (s Subscription) work(ctx context.Context, wake <-chan struct{}) {
 
 func (c *Changes) consume(ctx context.Context, db *mongo.Database, names []string) error {
 	filter := bson.M{"$or": bson.A{bson.M{"ns.coll": bson.M{"$in": names}}, bson.M{"operationType": bson.M{"$in": bson.A{"invalidate", "dropDatabase", "rename"}}}}}
-	cursor, err := db.Watch(ctx, mongo.Pipeline{bson.D{{Key: "$match", Value: filter}}}, options.ChangeStream().SetMaxAwaitTime(30*time.Second))
+	pipeline := mongo.Pipeline{bson.D{{Key: "$match", Value: filter}}}
+	if len(c.documents) > 0 {
+		// Avoid copying unrelated document fields into the queued notifications.
+		fields := bson.M{"_id": 1, "operationType": 1, "ns": 1, "documentKey": 1, "clusterTime": 1, "updateDescription": 1, "fullDocument._id": 1}
+		for _, observer := range c.documents {
+			for _, field := range observer.filter.Fields {
+				fields["fullDocument."+field] = 1
+			}
+		}
+		pipeline = append(pipeline, bson.D{{Key: "$project", Value: fields}})
+	}
+	cursor, err := db.Watch(ctx, pipeline, options.ChangeStream().SetMaxAwaitTime(30*time.Second))
 	if err != nil {
 		return err
 	}

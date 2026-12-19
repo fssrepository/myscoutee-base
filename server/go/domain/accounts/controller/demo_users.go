@@ -15,7 +15,6 @@ import (
 
 type user struct {
 	ID                                   string  `bson:"userId"`
-	Account                              string  `bson:"accountUserId"`
 	Workspace                            *string `bson:"workspaceGroupId"`
 	Name, City, Initials, Gender, Status string
 	Age                                  *int
@@ -78,16 +77,23 @@ func (c Config) list(ctx context.Context, db *mongo.Database, role string, limit
 	var users []user
 	var points []point
 	seen := map[point]bool{}
-	for cursor.Next(ctx) {
+	for (c.Memberships != nil || limit == 0 || len(users) < limit) && cursor.Next(ctx) {
+		// Workspace profiles can follow the last selected user in name order.
+		if workspace, ok := cursor.Current.Lookup("workspaceGroupId").StringValueOK(); ok {
+			if c.Memberships != nil {
+				account, _ := cursor.Current.Lookup("accountUserId").StringValueOK()
+				profiles[ProfileKey{workspace, account}] = true
+			}
+			continue
+		}
+		if limit > 0 && len(users) >= limit {
+			continue
+		}
 		var u user
 		if err := cursor.Decode(&u); err != nil {
 			return nil, err
 		}
-		if u.Workspace != nil {
-			profiles[ProfileKey{*u.Workspace, u.Account}] = true
-			continue
-		}
-		if (limit > 0 && len(users) >= limit) || !u.selectable(role) {
+		if !u.selectable(role) {
 			continue
 		}
 		users = append(users, u)

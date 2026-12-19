@@ -10,7 +10,7 @@ use crate::{
             },
             repository::queries,
         },
-        notifications::service::user_notification::Inbox,
+        notifications::service::user_notification::{Inbox, InboxAccount},
     },
 };
 use axum::http::StatusCode;
@@ -25,12 +25,24 @@ fn unread_message(id: &str, viewer: &str) -> Document {
 }
 
 impl Chats<'_> {
+    pub(super) fn notification_account(&self) -> InboxAccount {
+        #[cfg(feature = "transport")]
+        {
+            InboxAccount::for_mode(self.inbox_client.as_ref(), self.demo)
+        }
+        #[cfg(not(feature = "transport"))]
+        {
+            false.into()
+        }
+    }
+
     fn inbox(&self, recipient: &str) -> Inbox {
+        let account = self.notification_account();
         Inbox {
             db: self.db.clone(),
             recipient: recipient.to_owned(),
             community: false,
-            account: false.into(),
+            account,
         }
     }
 

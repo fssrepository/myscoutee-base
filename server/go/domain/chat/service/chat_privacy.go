@@ -65,19 +65,16 @@ func PurgeUserChatActivity(ctx context.Context, db *mongo.Database, storage medi
 	return nil
 }
 
+const deletedSender = "Deleted user"
+const unavailableQuote = "Message unavailable"
+
 func purgeMessages(ctx context.Context, db *mongo.Database, storage media.Storage, id, user, now string) error {
 	rows := db.Collection(document.ChatMessageCollection)
 	var sent []string
-	if err := rows.Distinct(ctx, "id", bson.M{"chatId": id, "senderAvatar.id": user}).Decode(&sent); err != nil {
-		return err
-	}
-	ids := map[string]bool{}
-	for _, key := range util.DistinctIDs(sent) {
-		ids[key] = true
-	}
+	var after string
 	const size = 100
-	for offset := int64(0); ; offset += size {
-		page, err := repository.MessagePage(ctx, db, id, offset, size)
+	for {
+		page, err := repository.PrivacyBatch(ctx, db, id, after)
 		if err != nil {
 			return err
 		}
@@ -85,6 +82,7 @@ func purgeMessages(ctx context.Context, db *mongo.Database, storage media.Storag
 		for i := range page {
 			m := &page[i]
 			if m.SenderAvatar != nil && strings.TrimSpace(m.SenderAvatar.ID) == user {
+				sent = append(sent, m.ID)
 				for _, a := range m.Attachments {
 					switch strings.ToLower(strings.TrimSpace(a.Type)) {
 					case "voice", "image":
@@ -96,7 +94,7 @@ func purgeMessages(ctx context.Context, db *mongo.Database, storage media.Storag
 					}
 				}
 			}
-			if scrubMessage(m, user, now, ids) {
+			if scrubMessage(m, user, now) {
 				m.RefreshMessageSearchFields()
 				batch = append(batch, mongo.NewReplaceOneModel().SetFilter(bson.M{"_id": m.MongoID, "chatId": id}).SetReplacement(m))
 			}
@@ -107,15 +105,22 @@ func purgeMessages(ctx context.Context, db *mongo.Database, storage media.Storag
 			}
 		}
 		if len(page) < size {
-			return nil
+			break
+		}
+		after = page[len(page)-1].ID
+	}
+	for part := range slices.Chunk(sent, 4096) {
+		if _, err := rows.UpdateMany(ctx, bson.M{"chatId": id, "replyTo.id": bson.M{"$in": part}}, bson.M{"$set": bson.M{"replyTo.sender": deletedSender, "replyTo.text": unavailableQuote}}); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
-func scrubMessage(m *document.ChatMessage, user, now string, sent map[string]bool) bool {
+func scrubMessage(m *document.ChatMessage, user, now string) bool {
 	changed := false
 	if avatar := m.SenderAvatar; avatar != nil && strings.TrimSpace(avatar.ID) == user {
-		m.Sender = "Deleted user"
+		m.Sender = deletedSender
 		avatar.Initials = "DU"
 		avatar.Gender = "deleted"
 		m.Text = ""
@@ -126,7 +131,7 @@ func scrubMessage(m *document.ChatMessage, user, now string, sent map[string]boo
 		if strings.TrimSpace(m.DeletedAtISO) == "" {
 			m.DeletedAtISO, m.DeletedByUserID = now, user
 		}
-		m.DeletedByName = "Deleted user"
+		m.DeletedByName = deletedSender
 		changed = true
 	}
 	readers, reactions := len(m.ReadBy), len(m.Reactions)
@@ -138,17 +143,12 @@ func scrubMessage(m *document.ChatMessage, user, now string, sent map[string]boo
 			changed = true
 		}
 	}
-	if reply := m.ReplyTo; reply != nil && sent[strings.TrimSpace(reply.ID)] {
-		reply.Sender = "Deleted user"
-		reply.Text = "Message unavailable"
-		changed = true
-	}
 	if strings.TrimSpace(m.PinnedByUserID) == user {
 		m.PinnedAtISO, m.PinnedByUserID = "", ""
 		changed = true
 	}
 	if strings.TrimSpace(m.DeletedByUserID) == user {
-		m.DeletedByName = "Deleted user"
+		m.DeletedByName = deletedSender
 		changed = true
 	}
 	return changed || readers != len(m.ReadBy) || reactions != len(m.Reactions)

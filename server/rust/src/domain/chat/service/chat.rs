@@ -49,6 +49,8 @@ pub struct Presentation {
     pub saved_contacts: Option<SavedContacts>,
 }
 pub struct Chats<'a> {
+    #[cfg(feature = "transport")]
+    pub inbox_client: Option<std::sync::Arc<crate::common::transport::Client>>,
     pub notifications: crate::domain::notifications::Routing,
     pub sessions: std::sync::Arc<super::chat_web_socket_session_registry::SessionRegistry>,
     pub firebase: bool,

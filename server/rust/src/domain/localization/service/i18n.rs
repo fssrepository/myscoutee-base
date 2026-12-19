@@ -58,6 +58,8 @@ impl Catalog {
         let mut messages = db
             .collection::<Message>("i18n_messages")
             .find(doc! {})
+            // Bound temporary BSON buffers while the previous catalog is still in use.
+            .batch_size(1024)
             .await?;
         while let Some(row) = messages.try_next().await? {
             let lang = language(&row.lang.unwrap_or_default());

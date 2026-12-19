@@ -260,6 +260,19 @@ impl Chats<'_> {
         message.refresh_message_search_fields();
         let rows = self.db.collection::<ChatMessage>(ChatMessage::COLLECTION);
         let id = &message.chat_id;
+        // Publish only the reference until purge can see this reply.
+        let quote = message.reply_to.take().and_then(|mut reply| {
+            reply.id = reply.id.trim().to_owned();
+            if reply.id.is_empty() {
+                return None;
+            }
+            let content = (
+                std::mem::take(&mut reply.sender),
+                std::mem::take(&mut reply.text),
+            );
+            message.reply_to = Some(reply);
+            Some(content)
+        });
         if let Err(e) = rows.insert_one(&message).await {
             if stable
                 && matches!(e.kind.as_ref(),ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000)
@@ -271,6 +284,36 @@ impl Chats<'_> {
                 return self.message_dto(&previous, actor, false).await;
             }
             return Err(STORAGE);
+        }
+        if let (Some((sender, text)), Some(reply)) = (quote, message.reply_to.as_mut()) {
+            let purged = doc! {"chatId":id,"id":&reply.id,"senderAvatar.gender":"deleted","deletedAtIso":{"$gt":""}};
+            if self
+                .db
+                .collection::<Document>(ChatMessage::COLLECTION)
+                .find_one(purged)
+                .projection(doc! {"_id":1})
+                .await
+                .map_err(|_| STORAGE)?
+                .is_some()
+            {
+                reply.sender = super::chat_privacy::DELETED_SENDER.into();
+                reply.text = super::chat_privacy::UNAVAILABLE_QUOTE.into();
+            } else {
+                reply.sender = sender;
+                reply.text = text;
+            }
+            let pending = doc! {"_id":&message.mongo_id,"replyTo.id":&reply.id,"replyTo.sender":"","replyTo.text":""};
+            let result = rows
+                .update_one(
+                    pending,
+                    doc! {"$set":{"replyTo.sender":&reply.sender,"replyTo.text":&reply.text}},
+                )
+                .await
+                .map_err(|_| STORAGE)?;
+            if result.matched_count == 0 {
+                reply.sender = super::chat_privacy::DELETED_SENDER.into();
+                reply.text = super::chat_privacy::UNAVAILABLE_QUOTE.into();
+            }
         }
         self.update_summaries(records, &message, nullable(actor))
             .await?;

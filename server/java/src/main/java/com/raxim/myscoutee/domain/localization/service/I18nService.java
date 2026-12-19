@@ -18,7 +18,6 @@ import org.springframework.stereotype.Service;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionMode;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionModeContext;
 import com.raxim.myscoutee.domain.localization.document.I18nBundle;
-import com.raxim.myscoutee.domain.localization.document.I18nMessage;
 import com.raxim.myscoutee.domain.localization.dto.I18nBundleResponseDto;
 import com.raxim.myscoutee.domain.localization.repository.I18nBundleRepository;
 import com.raxim.myscoutee.domain.localization.repository.I18nMessageRepository;
@@ -138,15 +137,16 @@ public class I18nService implements com.raxim.myscoutee.domain.localization.api.
         }
         Map<String, String> immutableVersions = Map.copyOf(versions);
         Map<String, Map<String, String>> messagesByLanguage = new HashMap<>();
-        for (I18nMessage message : i18nMessageRepository.findAll()) {
-            String lang = normalizeLang(message.getLang());
-            String key = safeText(message.getKey(), "");
-            if (lang.isBlank() || key.isBlank() || !versions.containsKey(lang)) {
-                continue;
-            }
-            messagesByLanguage
-                    .computeIfAbsent(lang, ignored -> new HashMap<>())
-                    .putIfAbsent(key, Objects.toString(message.getValue(), ""));
+        try (var messages = i18nMessageRepository.streamCatalog()) {
+            messages.forEachOrdered(message -> {
+                String lang = normalizeLang(message.getLang());
+                String key = safeText(message.getKey(), "");
+                if (!lang.isBlank() && !key.isBlank() && versions.containsKey(lang)) {
+                    messagesByLanguage
+                            .computeIfAbsent(lang, ignored -> new HashMap<>())
+                            .putIfAbsent(key, Objects.toString(message.getValue(), ""));
+                }
+            });
         }
 
         Map<String, CachedBundle> byLanguage = new HashMap<>();

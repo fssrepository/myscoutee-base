@@ -94,6 +94,8 @@ pub struct DocumentChange {
     pub operation: Option<OperationType>,
     pub id: Option<mongodb::bson::Bson>,
     pub timestamp: Option<mongodb::bson::Timestamp>,
+    /// Projected insert or replacement. Partial updates have no saved document.
+    pub snapshot: Option<mongodb::bson::Document>,
 }
 struct DocumentObserver {
     collections: Vec<&'static str>,
@@ -198,7 +200,23 @@ async fn consume(
         .flat_map(|i| i.collections.iter().copied())
         .chain(observers.iter().flat_map(|o| o.collections.iter().copied()))
         .collect();
-    let mut stream=db.watch().pipeline([doc!{"$match":{"$or":[{"ns.coll":{"$in":collections}},{"operationType":{"$in":["invalidate","dropDatabase","rename"]}}]}}]).max_await_time(Duration::from_secs(30)).await?;
+    let mut pipeline = vec![
+        doc! {"$match":{"$or":[{"ns.coll":{"$in":collections}},{"operationType":{"$in":["invalidate","dropDatabase","rename"]}}]}},
+    ];
+    if !observers.is_empty() {
+        let mut fields = doc! {"_id":1,"operationType":1,"ns":1,"documentKey":1,"clusterTime":1,"updateDescription":1,"fullDocument._id":1};
+        for observer in observers {
+            for field in &observer.fields {
+                fields.insert(format!("fullDocument.{field}"), 1);
+            }
+        }
+        pipeline.push(doc! {"$project":fields});
+    }
+    let mut stream = db
+        .watch()
+        .pipeline(pipeline)
+        .max_await_time(Duration::from_secs(30))
+        .await?;
     let mut workers = JoinSet::new();
     let mut wake = Vec::new();
     for item in items {
@@ -244,6 +262,23 @@ async fn consume(
                                     .as_ref()
                                     .and_then(|k| k.get("_id").cloned()),
                                 timestamp: event.cluster_time,
+                                snapshot: if matches!(
+                                    event.operation_type,
+                                    OperationType::Insert | OperationType::Replace
+                                ) {
+                                    event.full_document.as_ref().map(|saved| {
+                                        saved
+                                            .iter()
+                                            .filter(|(k, _)| {
+                                                k.as_str() == "_id"
+                                                    || observer.fields.contains(&k.as_str())
+                                            })
+                                            .map(|(k, v)| (k.clone(), v.clone()))
+                                            .collect()
+                                    })
+                                } else {
+                                    None
+                                },
                             })
                             .await;
                     }

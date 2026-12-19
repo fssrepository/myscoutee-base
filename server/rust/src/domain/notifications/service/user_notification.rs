@@ -21,6 +21,7 @@ use time::OffsetDateTime;
 use crate::domain::accounts::repository::notification_profiles as profiles;
 #[cfg(feature = "transport")]
 use crate::domain::accounts::transport::account_notifications::RemoteNotifications;
+#[derive(Clone)]
 pub enum InboxAccount {
     Local {
         muted: bool,
@@ -34,6 +35,80 @@ pub enum InboxAccount {
 impl From<bool> for InboxAccount {
     fn from(muted: bool) -> Self {
         Self::Local { muted }
+    }
+}
+
+impl InboxAccount {
+    #[cfg(feature = "transport")]
+    pub(crate) fn for_mode(
+        client: Option<&std::sync::Arc<crate::common::transport::Client>>,
+        demo: bool,
+    ) -> Self {
+        match client {
+            Some(client) => Self::Remote {
+                client: client.clone(),
+                demo,
+            },
+            None => false.into(),
+        }
+    }
+    async fn increment(
+        &self,
+        db: &Database,
+        recipient: &str,
+        delta: i32,
+    ) -> Result<(), crate::common::bootstrap::Error> {
+        match self {
+            Self::Local { .. } => profiles::increment_unread_counter(db, recipient, delta).await?,
+            #[cfg(feature = "transport")]
+            Self::Remote { client, demo } => {
+                RemoteNotifications(client.for_mode(*demo))
+                    .increment_unread_counter(recipient, delta)
+                    .await?
+            }
+        }
+        Ok(())
+    }
+    pub(super) async fn recipients(
+        &self,
+        db: &Database,
+        ids: &[String],
+    ) -> Result<HashMap<String, crate::domain::accounts::Recipient>, crate::common::bootstrap::Error>
+    {
+        let rows = match self {
+            Self::Local { .. } => profiles::recipients(db, ids).await?,
+            #[cfg(feature = "transport")]
+            Self::Remote { client, demo } => {
+                RemoteNotifications(client.for_mode(*demo))
+                    .recipients(ids)
+                    .await?
+            }
+        };
+        Ok(rows.into_iter().map(|r| (r.user_id.clone(), r)).collect())
+    }
+    pub(super) async fn remove_invalid(
+        &self,
+        db: &Database,
+        ids: &[String],
+        bad: &HashSet<String>,
+    ) -> Result<(i64, usize), crate::common::bootstrap::Error> {
+        match self {
+            Self::Local { .. } => {
+                crate::domain::accounts::Devices(db)
+                    .remove_invalid(ids, bad)
+                    .await
+            }
+            #[cfg(feature = "transport")]
+            Self::Remote { client, demo } => {
+                let result = RemoteNotifications(client.for_mode(*demo))
+                    .remove_invalid_push_tokens(ids, bad)
+                    .await?;
+                Ok((
+                    result.removed_tokens.into(),
+                    result.changed_users.try_into()?,
+                ))
+            }
+        }
     }
 }
 
@@ -344,18 +419,10 @@ impl Inbox {
         Ok(())
     }
     async fn increment(&self, delta: i32) -> Result<(), StatusCode> {
-        match &self.account {
-            InboxAccount::Local { .. } => {
-                profiles::increment_unread_counter(&self.db, &self.recipient, delta)
-                    .await
-                    .map_err(|_| STORAGE)
-            }
-            #[cfg(feature = "transport")]
-            InboxAccount::Remote { client, demo } => RemoteNotifications(client.for_mode(*demo))
-                .increment_unread_counter(&self.recipient, delta)
-                .await
-                .map_err(|_| STORAGE),
-        }
+        self.account
+            .increment(&self.db, &self.recipient, delta)
+            .await
+            .map_err(|_| STORAGE)
     }
     pub async fn read(&self, id: &str) -> Response {
         let id = id.trim();
@@ -501,6 +568,7 @@ impl super::notification_outbox::Outbox<'_> {
         &self,
         i: &NotificationOutboxItem,
         now: &str,
+        account: &InboxAccount,
     ) -> Result<(), crate::common::bootstrap::Error> {
         use mongodb::{
             bson,
@@ -541,13 +609,7 @@ impl super::notification_outbox::Outbox<'_> {
                 }
             };
             if increment {
-                self.db
-                    .collection::<Document>("users")
-                    .update_one(
-                        doc! {"userId":recipient},
-                        doc! {"$inc":{"activities.notifications":1}},
-                    )
-                    .await?;
+                account.increment(self.db, recipient, 1).await?;
             }
         }
         Ok(())

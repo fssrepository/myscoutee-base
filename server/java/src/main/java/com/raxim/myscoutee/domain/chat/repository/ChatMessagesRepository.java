@@ -16,6 +16,21 @@ public interface ChatMessagesRepository extends MongoRepository<ChatMessage, Str
     @Query(value = "{ 'chatId': ?0 }", sort = "{ 'sentAtIso': -1 }")
     List<ChatMessage> findByChatIdOrderBySentAtIsoDesc(String chatId, Pageable pageable);
 
+    // The unique (chatId, id) key remains stable across redactions and tied send times.
+    @Query(value = "{ 'chatId': ?0, 'id': { '$gt': ?1 } }", sort = "{ 'id': 1 }")
+    List<ChatMessage> privacyBatch(String chatId, String afterId, Pageable limit);
+
+    @Query("{ 'chatId': ?0, 'replyTo.id': { '$in': ?1 } }")
+    @org.springframework.data.mongodb.repository.Update("{ '$set': { 'replyTo.sender': ?2, 'replyTo.text': ?3 } }")
+    long redactReplies(String chatId, List<String> ids, String sender, String text);
+
+    @Query(value = "{ 'chatId': ?0, 'id': ?1, 'senderAvatar.gender': 'deleted', 'deletedAtIso': { '$gt': '' } }", exists = true)
+    boolean hasPurgedMessage(String chatId, String id);
+
+    @Query("{ 'chatId': ?0, 'id': ?1, 'replyTo.id': ?2, 'replyTo.sender': '', 'replyTo.text': '' }")
+    @org.springframework.data.mongodb.repository.Update("{ '$set': { 'replyTo.sender': ?3, 'replyTo.text': ?4 } }")
+    long fillPendingReply(String chatId, String id, String sourceId, String sender, String text);
+
     long countByChatId(String chatId);
 
     long countByChatIdAndSentAtIsoGreaterThan(String chatId, String sentAtIso);
@@ -28,12 +43,16 @@ public interface ChatMessagesRepository extends MongoRepository<ChatMessage, Str
 
     List<ChatMessage> findByMessageAttachmentKeys(String attachmentKey);
 
+    @Query(value = "{ 'messageSenderUserIds': ?0 }", fields = "{ 'chatId': 1, '_id': 0 }")
     List<ChatMessage> findByMessageSenderUserIds(String userId);
 
+    @Query(value = "{ 'messageReadByUserIds': ?0 }", fields = "{ 'chatId': 1, '_id': 0 }")
     List<ChatMessage> findByMessageReadByUserIds(String userId);
 
+    @Query(value = "{ 'messageReactionUserIds': ?0 }", fields = "{ 'chatId': 1, '_id': 0 }")
     List<ChatMessage> findByMessageReactionUserIds(String userId);
 
+    @Query(value = "{ 'pollVoterUserIds': ?0 }", fields = "{ 'chatId': 1, '_id': 0 }")
     List<ChatMessage> findByPollVoterUserIds(String userId);
 
     default List<ChatMessage> findByMessageAttachmentTypeAndEntityId(String type, String entityId) {

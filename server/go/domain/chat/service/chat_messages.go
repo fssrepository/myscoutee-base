@@ -152,6 +152,9 @@ func (c Chats) markRead(ctx context.Context, snapshot Snapshot, messages []docum
 	viewer := mapper.Text(u, "userId")
 	id := snapshot.Viewer.ChatID
 	inbox := notifications.Inbox{DB: c.DB, Recipient: cmp.Or(mapper.Text(u, "accountUserId"), viewer)}
+	if c.Notifications.InboxAccounts != nil {
+		inbox.Accounts = c.Notifications.InboxAccounts(c.Demo)
+	}
 	now := util.ISO(time.Now())
 	if whole {
 		if err := inbox.MarkChatRead(ctx, id, nil); err != nil {

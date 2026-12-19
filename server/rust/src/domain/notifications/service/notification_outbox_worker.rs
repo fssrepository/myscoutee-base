@@ -6,7 +6,7 @@ use super::{
 use crate::{
     common::{bootstrap::Error, distinct_ids, first_non_blank, iso, mongo_id},
     domain::{
-        accounts::Devices,
+        accounts::Recipient,
         administration::{AdminTelemetryEvent, service::admin_telemetry},
         notifications::NotificationOutboxItem as Item,
         platform::{
@@ -27,6 +27,7 @@ use time::OffsetDateTime;
 type Connected = Arc<dyn Fn(bool, &str, &str) -> bool + Send + Sync>;
 #[derive(Clone)]
 struct Worker {
+    accounts: super::user_notification::InboxAccount,
     registry: Arc<NotificationRuleRegistry>,
     group: Option<String>,
     firebase: Arc<DeploymentFirebaseRuntime>,
@@ -159,7 +160,7 @@ impl Worker {
         if ids.is_empty() {
             return Ok(Default::default());
         }
-        let users = self.outbox().recipients(ids).await?;
+        let users = self.accounts.recipients(&self.registry.db, ids).await?;
         let mut completed = HashSet::new();
         if progress {
             let saved = self
@@ -177,7 +178,7 @@ impl Worker {
     fn destinations(
         item: &Item,
         ids: &[String],
-        users: &std::collections::HashMap<String, Document>,
+        users: &std::collections::HashMap<String, Recipient>,
         completed: &HashSet<String>,
     ) -> [Vec<String>; 3] {
         let mut groups: [Vec<String>; 3] = Default::default();
@@ -192,7 +193,7 @@ impl Worker {
                 } else {
                     0
                 };
-                let digest = hash(&address);
+                let digest = hash(address);
                 // Recheck the exact registration, never retarget queued work to a rotated address.
                 if item.firebase_delivery_requested.is_none() {
                     if provider != 0 {
@@ -206,8 +207,8 @@ impl Worker {
                 {
                     return;
                 }
-                if !completed.contains(&digest) && seen.insert(address.clone()) {
-                    groups[provider].push(address)
+                if !completed.contains(&digest) && seen.insert(digest) {
+                    groups[provider].push(address.to_owned())
                 }
             });
         }
@@ -327,8 +328,9 @@ impl Worker {
                     self.checkpoint(item, chunk, success, failure).await?;
                 }
                 if !result.invalid.is_empty() {
-                    let (n, changed) = Devices(&self.registry.db)
-                        .remove_invalid(&ids, &result.invalid)
+                    let (n, changed) = self
+                        .accounts
+                        .remove_invalid(&self.registry.db, &ids, &result.invalid)
                         .await?;
                     if changed > 0 {
                         admin_telemetry::record(
@@ -647,6 +649,21 @@ pub fn start(
     login: &AccountLogin,
     connected: Connected,
 ) {
+    start_with_accounts(
+        registries,
+        login,
+        connected,
+        #[cfg(feature = "transport")]
+        None,
+    )
+}
+
+pub fn start_with_accounts(
+    registries: &[Arc<NotificationRuleRegistry>],
+    login: &AccountLogin,
+    connected: Connected,
+    #[cfg(feature = "transport")] accounts: Option<Arc<crate::common::transport::Client>>,
+) {
     for registry in registries {
         let changes = if registry.demo {
             &login.databases.demo_changes
@@ -654,6 +671,13 @@ pub fn start(
             &login.databases.changes
         };
         let worker = Worker {
+            #[cfg(feature = "transport")]
+            accounts: super::user_notification::InboxAccount::for_mode(
+                accounts.as_ref(),
+                registry.demo,
+            ),
+            #[cfg(not(feature = "transport"))]
+            accounts: false.into(),
             registry: registry.clone(),
             group: None,
             firebase: login.firebase.clone(),
@@ -705,7 +729,17 @@ mod tests {
         };
         let targets = |token: &str, done: HashSet<String>| {
             let user = doc! {"locationCoordinates":{"latitude":48.12,"longitude":17.10},"devices":[{"deviceId":"phone","platform":"ios-native","firebaseToken":token,"notificationsEnabled":true}]};
-            Worker::destinations(&item, &["u".into()], &[("u".into(), user)].into(), &done)[2].len()
+            Worker::destinations(
+                &item,
+                &["u".into()],
+                &[(
+                    "u".into(),
+                    crate::domain::accounts::repository::notification_profiles::recipient(&user),
+                )]
+                .into(),
+                &done,
+            )[2]
+            .len()
         };
         assert_eq!(targets("original", HashSet::new()), 1);
         assert_eq!(targets("original", [phone].into()), 0);

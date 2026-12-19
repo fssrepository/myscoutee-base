@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use futures_util::{TryStreamExt, future::BoxFuture};
+use futures_util::future::BoxFuture;
 use mongodb::{
     Database,
     bson::{Bson, Document, doc},
@@ -103,12 +103,22 @@ async fn list(
     let mut points = Vec::new();
     let mut seen = HashSet::new();
     let gate = location::gated();
-    while let Some(row) = cursor.try_next().await? {
-        if let Ok(workspace) = row.get_str("workspaceGroupId") {
-            profiles.insert((workspace.to_owned(), field(&row, "accountUserId").into()));
+    while (memberships.is_some() || users.len() < limit) && cursor.advance().await? {
+        // Workspace profiles can follow the last selected user in name order.
+        // Only their two identifiers are needed to check membership.
+        let raw = cursor.current();
+        if let Ok(workspace) = raw.get_str("workspaceGroupId") {
+            if memberships.is_some() {
+                let account = raw.get_str("accountUserId").unwrap_or_default();
+                profiles.insert((workspace.to_owned(), account.to_owned()));
+            }
             continue;
         }
-        if users.len() >= limit || !selectable(&row, role) {
+        if users.len() >= limit {
+            continue;
+        }
+        let row = cursor.deserialize_current()?;
+        if !selectable(&row, role) {
             continue;
         }
         let (coords, point) = coordinates(&row);

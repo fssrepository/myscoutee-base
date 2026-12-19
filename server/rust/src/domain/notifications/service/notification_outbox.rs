@@ -1,7 +1,7 @@
 use crate::{
     common::{bootstrap::Error, distinct_ids, first_non_blank, iso, mongo_id},
     domain::{
-        accounts::PushDestination,
+        accounts::Recipient,
         integrations::{
             RoleAttention, RoleAttentionEvents, service::integration_webhook::Webhooks,
         },
@@ -11,7 +11,7 @@ use crate::{
         },
     },
 };
-use futures_util::{TryStreamExt, future::BoxFuture};
+use futures_util::future::BoxFuture;
 use mongodb::{
     Database,
     bson::{self, Bson, Document, doc, oid::ObjectId},
@@ -83,32 +83,33 @@ pub struct Outbox<'a> {
 
 impl NotificationDelivery for Outbox<'_> {
     async fn enqueue(&self, i: &NotificationIntent) -> Result<Option<Receipt>, Error> {
-        self.by_group(None, i).await
+        self.by_group(None, i, &false.into()).await
     }
     async fn enqueue_once(
         &self,
         op: &str,
         i: &NotificationIntent,
     ) -> Result<Option<Receipt>, Error> {
-        self.by_group(Some(op), i).await
+        self.by_group(Some(op), i, &false.into()).await
     }
 }
 
 impl Outbox<'_> {
     // Route on each profile's workspace before selecting its parent account.
-    async fn by_group(
+    pub(crate) async fn by_group(
         &self,
         op: Option<&str>,
         i: &NotificationIntent,
+        account: &super::user_notification::InboxAccount,
     ) -> Result<Option<Receipt>, Error> {
         if i.r#type.trim().is_empty() {
             return Ok(None);
         }
         let ids = distinct_ids(i.recipient_user_ids.iter().map(String::as_str));
-        let mut profiles = self.recipients(&ids).await?;
+        let mut profiles = account.recipients(self.db, &ids).await?;
         let mut spaces = HashMap::new();
         if let Some(lookup) = self.routing.workspaces {
-            let keys = distinct_ids(profiles.values().map(|u| field(u, "workspaceGroupId")));
+            let keys = distinct_ids(profiles.values().map(|u| u.workspace_group_id.as_str()));
             if !keys.is_empty() {
                 spaces = lookup(self.db, &keys).await?;
             }
@@ -119,7 +120,7 @@ impl Outbox<'_> {
             let group = if self.routing.workspaces.is_some() {
                 profiles
                     .get(&id)
-                    .and_then(|u| spaces.get(field(u, "workspaceGroupId")))
+                    .and_then(|u| spaces.get(u.workspace_group_id.as_str()))
                     .and_then(|s| s.base_id.clone())
             } else {
                 self.group.map(str::to_owned)
@@ -152,6 +153,7 @@ impl Outbox<'_> {
                     recipients.remove(&group).unwrap_or_default(),
                     &mut profiles,
                     &spaces,
+                    account,
                 )
                 .await?;
             if first.is_none() {
@@ -162,44 +164,24 @@ impl Outbox<'_> {
     }
 }
 
-fn field<'a>(u: &'a Document, key: &str) -> &'a str {
-    u.get_str(key).unwrap_or_default().trim()
-}
-
-fn delivery_devices(user: Option<&Document>, firebase: bool, huawei: bool) -> Document {
+fn delivery_devices(user: Option<&Recipient>, firebase: bool, huawei: bool) -> Document {
     let mut devices = Document::new();
     if let Some(u) = user {
         each_address(u, |id, address| {
             let is_huawei = address.starts_with("hms:");
             if !id.is_empty() && if is_huawei { huawei } else { firebase } {
-                devices.insert(id, hash(&address));
+                devices.insert(id, hash(address));
             }
         });
     }
     devices
 }
 
-pub(super) fn each_address(u: &Document, mut visit: impl FnMut(&str, String)) {
-    let Ok(location) = u.get_document("locationCoordinates") else {
-        return;
-    };
-    for k in ["latitude", "longitude"] {
-        match location.get(k) {
-            Some(Bson::Double(n)) if n.is_finite() => (),
-            Some(Bson::Int32(_) | Bson::Int64(_)) => (),
-            _ => return,
-        }
-    }
-    if let Ok(items) = u.get_array("devices") {
-        for d in items.iter().filter_map(Bson::as_document) {
-            let id = field(d, "deviceId");
-            let Ok(target) =
-                PushDestination::new(field(d, "firebaseToken"), field(d, "huaweiToken"))
-            else {
-                continue;
-            };
-            if d.get_bool("notificationsEnabled") == Ok(true) && !target.token.is_empty() {
-                visit(id, target.delivery_address(field(d, "platform")));
+pub(super) fn each_address(u: &Recipient, mut visit: impl FnMut(&str, &str)) {
+    if u.has_delivery_location {
+        for d in &u.devices {
+            if d.enabled && !d.token.is_empty() {
+                visit(&d.device_id, &d.token);
             }
         }
     }
@@ -225,19 +207,6 @@ fn value<'a>(p: &'a Payload, key: &str) -> &'a str {
 }
 
 impl Outbox<'_> {
-    pub(super) async fn recipients(
-        &self,
-        ids: &[String],
-    ) -> Result<HashMap<String, Document>, Error> {
-        let mut profiles = HashMap::new();
-        let mut cursor=self.db.collection::<Document>("users").find(doc!{"userId":{"$in":ids}})
- .projection(doc!{"userId":1,"accountUserId":1,"workspaceGroupId":1,"devices":1,"locationCoordinates":1}).await?;
-        while let Some(u) = cursor.try_next().await? {
-            profiles.insert(field(&u, "userId").to_owned(), u);
-        }
-        Ok(profiles)
-    }
-
     async fn payload(&self, i: &NotificationIntent) -> Result<Payload, Error> {
         let brand = crate::domain::platform::service::branding(&self.db).await?;
         let product = brand.product_name.as_str();
@@ -305,8 +274,9 @@ impl Outbox<'_> {
         operation: Option<String>,
         i: &NotificationIntent,
         mut ids: Vec<String>,
-        profiles: &mut HashMap<String, Document>,
+        profiles: &mut HashMap<String, Recipient>,
         spaces: &HashMap<String, Workspace>,
+        account: &super::user_notification::InboxAccount,
     ) -> Result<Option<Receipt>, Error> {
         if operation.is_some() && ids.is_empty() {
             return Ok(None);
@@ -317,11 +287,11 @@ impl Outbox<'_> {
         let mut missing = Vec::new();
         for id in &mut ids {
             if let Some(user) = profiles.get(id) {
-                let group = field(user, "workspaceGroupId");
+                let group = user.workspace_group_id.as_str();
                 if !group.is_empty() {
                     groups.insert(group.to_owned());
                 }
-                let account = field(user, "accountUserId");
+                let account = user.account_user_id.as_str();
                 if !account.is_empty() {
                     *id = account.to_owned();
                     if !profiles.contains_key(account) {
@@ -353,7 +323,7 @@ impl Outbox<'_> {
         }
         ids = distinct_ids(ids.iter().map(String::as_str));
         if !missing.is_empty() {
-            profiles.extend(self.recipients(&missing).await?)
+            profiles.extend(account.recipients(self.db, &missing).await?)
         }
         let scope = first_non_blank([i.recipient_scope.as_str(), "users"]).unwrap_or("users");
         let multicast = threshold(
@@ -501,7 +471,7 @@ impl Outbox<'_> {
  }.ok_or("missing outbox receipt")?
         };
         let _ = self.refresh_pending(&now).await;
-        self.materialize(&saved, &now).await?;
+        self.materialize(&saved, &now, account).await?;
         if matches!(saved.entity_type.as_str(), "app-admin" | "operator") {
             Webhooks {
                 db: self.db,
@@ -532,13 +502,28 @@ mod tests {
         {"deviceId":"muted","firebaseToken":"must-not-be-saved","notificationsEnabled":false},
         {"deviceId":"other","huaweiToken":"other-provider","notificationsEnabled":true}
         ]};
-        let got = delivery_devices(Some(&profile), true, false);
+        let got = delivery_devices(
+            Some(&crate::domain::accounts::repository::notification_profiles::recipient(&profile)),
+            true,
+            false,
+        );
         assert_eq!(got.len(), 1);
         assert_eq!(
             got.get_str("phone").unwrap(),
             "7b3a42c8356020f6ca71599a21d3c37987cb179e9b5415eca8aeb92cd12dfc9a"
         );
         profile.remove("locationCoordinates");
-        assert!(delivery_devices(Some(&profile), true, true).is_empty());
+        assert!(
+            delivery_devices(
+                Some(
+                    &crate::domain::accounts::repository::notification_profiles::recipient(
+                        &profile
+                    )
+                ),
+                true,
+                true
+            )
+            .is_empty()
+        );
     }
 }

@@ -3,8 +3,10 @@ package transport
 import (
 	"context"
 	"github.com/fssrepository/myscoutee-base/server/go/common/bootstrap"
+	"github.com/fssrepository/myscoutee-base/server/go/common/util"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"net/http"
+	"strings"
 )
 
 // PrivacyAction binds one declared account-purge operation to its owner.
@@ -37,6 +39,43 @@ func (a PrivacyAction) Run(ctx context.Context, remote Remote, group *string, us
 		return err
 	}
 	if !receipt.Completed {
+		return ErrInvalid
+	}
+	return nil
+}
+
+type PurgeIDs struct {
+	Scope JobScope `json:"scope"`
+	IDs   []string `json:"ids"`
+}
+
+func ValidPurgeIDs(ids []string) bool {
+	if ids == nil || len(ids) > 4096 {
+		return false
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || util.Length(id) > 512 {
+			return false
+		}
+	}
+	return true
+}
+
+func (q PurgeIDs) Valid() bool { return q.Scope.Valid() && ValidPurgeIDs(q.IDs) }
+
+func RegisterPurge[Q any](mux *http.ServeMux, db bootstrap.Databases, binding Binding, path string, handle func(context.Context, *mongo.Database, Q) (any, error)) error {
+	handler, err := binding.Protect(Command(db, 2<<20, "PURGE_OUTCOME_UNKNOWN", handle))
+	if err == nil {
+		mux.Handle("POST "+path, handler)
+	}
+	return err
+}
+func (r Remote) Purge(ctx context.Context, path string, query any) error {
+	var ack Receipt
+	if err := r.Post(ctx, path, path, 2<<20, 8<<20, query, &ack); err != nil {
+		return err
+	}
+	if !ack.Completed {
 		return ErrInvalid
 	}
 	return nil

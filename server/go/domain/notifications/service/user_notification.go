@@ -406,6 +406,10 @@ func internalPath(raw string) string {
 func (o Outbox) materialize(ctx context.Context, i *document.NotificationOutboxItem, now string) error {
 	p := i.Payload
 	rows := o.DB.Collection(document.UserNotificationCollection)
+	var accounts api.InboxAccounts = profiles.NotificationProfiles{DB: o.DB}
+	if o.Routing.InboxAccounts != nil {
+		accounts = o.Routing.InboxAccounts(o.Demo)
+	}
 	for _, recipient := range i.RecipientUserIDs {
 		key := cmp.Or(i.SyncKey, string(i.ID)) + ":" + recipient
 		message := bson.M{"outboxId": string(i.ID), "kind": i.NotificationType, "category": category(i), "title": util.FirstNonBlank(i.Title, p["title"], "Notification"),
@@ -434,7 +438,7 @@ func (o Outbox) materialize(ctx context.Context, i *document.NotificationOutboxI
 			increment = result.UpsertedCount > 0
 		}
 		if increment {
-			if _, err := o.DB.Collection("users").UpdateOne(ctx, bson.M{"userId": recipient}, bson.M{"$inc": bson.M{"activities.notifications": 1}}); err != nil {
+			if err := accounts.IncrementUnreadCounter(ctx, recipient, 1); err != nil {
 				return err
 			}
 		}

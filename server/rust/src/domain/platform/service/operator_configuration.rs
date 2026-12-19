@@ -89,7 +89,7 @@ impl ConfigurationTest {
         {
             return (
                 false,
-                "Firebase messaging test failed. Browser readiness proof for the current saved configuration is required.",
+                "operator.configuration.firebase.test.messaging.proof",
             );
         }
         let result: Result<(), Error> = async {
@@ -126,14 +126,10 @@ impl ConfigurationTest {
         (
             ok,
             match (kind, ok) {
-                ("messaging", true) => "Firebase browser messaging readiness test succeeded.",
-                ("messaging", false) => {
-                    "Firebase messaging test failed. Check the configured web app, VAPID public key, project, browser support, and service-account permissions."
-                }
-                (_, true) => "Firebase authentication and browser configuration tests succeeded.",
-                (_, false) => {
-                    "Firebase authentication test failed. Check the configured web app, browser API key, project, and service-account permissions."
-                }
+                ("messaging", true) => "operator.configuration.firebase.test.messaging.success",
+                ("messaging", false) => "operator.configuration.firebase.test.messaging.failed",
+                (_, true) => "operator.configuration.firebase.test.authentication.success",
+                (_, false) => "operator.configuration.firebase.test.authentication.failed",
             },
         )
     }
@@ -144,7 +140,7 @@ impl ConfigurationTest {
         now: &str,
         demo: bool,
     ) -> (Value, bool) {
-        let mut result = json!({"kind":self.kind,"success":false,"message":"Live Firebase capability tests are unavailable in Explore/demo mode.","testedAt":now,"firebase":null});
+        let mut result = json!({"kind":self.kind,"success":false,"message":"operator.configuration.firebase.test.demo","testedAt":now,"firebase":null});
         if demo {
             return (result, false);
         }
@@ -155,7 +151,7 @@ impl ConfigurationTest {
         };
         if text(f, "projectId").is_empty() || !present(f, &format!("{kind}CredentialEnvelope")) {
             result["message"] = json!(format!(
-                "Firebase {kind} test unavailable: projectId and {kind} credential must be configured."
+                "operator.configuration.firebase.test.{kind}.unavailable"
             ));
             return (result, false);
         }

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"math"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -12,6 +13,53 @@ import (
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/api"
 )
+
+func (p NotificationProfiles) Recipients(ctx context.Context, ids []string) ([]api.Recipient, error) {
+	if len(ids) == 0 {
+		return []api.Recipient{}, nil
+	}
+	docs, err := store.Find[bson.M](ctx, p.DB.Collection("users"), bson.M{"userId": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"userId": 1, "accountUserId": 1, "workspaceGroupId": 1, "locationCoordinates": 1, "devices": 1}))
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]api.Recipient, 0, len(docs))
+	for _, doc := range docs {
+		rows = append(rows, NotificationRecipient(doc))
+	}
+	return rows, nil
+}
+
+func NotificationRecipient(u bson.M) api.Recipient {
+	var r api.Recipient
+	r.UserID, _ = u["userId"].(string)
+	r.AccountUserID, _ = u["accountUserId"].(string)
+	r.WorkspaceGroupID, _ = u["workspaceGroupId"].(string)
+	location, _ := u["locationCoordinates"].(bson.M)
+	finite := func(v any) bool {
+		switch n := v.(type) {
+		case int32, int64:
+			return true
+		case float64:
+			return !math.IsInf(n, 0) && !math.IsNaN(n)
+		}
+		return false
+	}
+	r.HasDeliveryLocation = finite(location["latitude"]) && finite(location["longitude"])
+	list, _ := u["devices"].(bson.A)
+	r.Devices = make([]api.Device, 0, len(list))
+	for _, raw := range list {
+		d, ok := raw.(bson.M)
+		if !ok {
+			continue
+		}
+		field := func(k string) string { s, _ := d[k].(string); return strings.TrimSpace(s) }
+		target, err := api.Destination(field("firebaseToken"), field("huaweiToken"))
+		if err == nil {
+			r.Devices = append(r.Devices, api.Device{DeviceID: field("deviceId"), Token: target.DeliveryAddress(field("platform")), Enabled: d["notificationsEnabled"] == true})
+		}
+	}
+	return r
+}
 
 func RoleRecipients(ctx context.Context, db *mongo.Database, emails []string) ([]api.RoleRecipient, error) {
 	if len(emails) == 0 {

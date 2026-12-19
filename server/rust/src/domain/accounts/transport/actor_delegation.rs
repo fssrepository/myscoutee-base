@@ -66,7 +66,7 @@ pub fn random_id() -> Result<String, Error> {
         .map_err(|_| "randomness unavailable")?;
     Ok(URL.encode(bytes))
 }
-fn hash(data: &[u8]) -> String {
+pub(super) fn hash(data: &[u8]) -> String {
     digest::digest(&digest::SHA256, data)
         .as_ref()
         .iter()
@@ -183,7 +183,7 @@ impl Issuer {
         };
         self.encode(c)
     }
-    fn encode(&self, c: Claims) -> Result<String, Error> {
+    pub(super) fn encode(&self, c: Claims) -> Result<String, Error> {
         if !c.valid() {
             return Err("invalid delegation claims".into());
         }
