@@ -111,6 +111,15 @@ func Anonymize(ctx context.Context, db *mongo.Database, collection, user string,
 	return nil
 }
 
+// PageTotal uses the raw row count. An empty page past the start cannot tell
+// us how many records remain after deletions.
+func PageTotal(ctx context.Context, c *mongo.Collection, filter any, offset, limit int64, rows int) (int64, error) {
+	if int64(rows) < limit && (offset == 0 || rows > 0) {
+		return offset + int64(rows), nil
+	}
+	return c.CountDocuments(ctx, filter)
+}
+
 func Find[T any](ctx context.Context, c *mongo.Collection, filter any, opt ...options.Lister[options.FindOptions]) ([]T, error) {
 	cur, err := c.Find(ctx, filter, opt...)
 	if err != nil {

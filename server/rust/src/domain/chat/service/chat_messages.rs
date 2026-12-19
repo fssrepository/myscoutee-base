@@ -67,7 +67,7 @@ impl Chats<'_> {
                 .map_err(|_| STORAGE)?
                 .ok_or(StatusCode::NOT_FOUND)?;
             if cursor.is_empty() {
-                start = queries::messages_after(self.db, id, &m.sent_at_iso)
+                start = queries::messages_after(self.db, id, &m.sent_at_iso, &m.id)
                     .await
                     .map_err(|_| STORAGE)?
                     / limit
@@ -80,10 +80,9 @@ impl Chats<'_> {
         let mut read = Value::Null;
         let mut items = Vec::new();
         if start < total {
-            let mut messages =
-                queries::message_page(self.db, id, start / limit * limit, limit as i64)
-                    .await
-                    .map_err(|_| STORAGE)?;
+            let mut messages = queries::message_page(self.db, id, start, limit as i64)
+                .await
+                .map_err(|_| STORAGE)?;
             if mark_viewed {
                 read = self
                     .mark_read(

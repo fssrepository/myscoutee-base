@@ -75,7 +75,7 @@ func publicDeployment(row bson.M, payments bool) (bson.M, bool) {
 	social, _ := row["socialLinks"].(bson.A)
 	items, ok := links(social)
 	name, home, index := str(brand, "productName"), str(brand, "homeLabel"), integer(brand["logoCharacterIndex"])
-	if !ok || row["version"] == nil || integer(row["schemaVersion"]) != 5 || contact == nil || row["integration"] == nil || f["projectId"] == nil || integer(f["revision"]) < 0 || name == "" || home == "" || brand["logoUrl"] == nil || brand["revision"] == nil || integer(brand["revision"]) < 0 || index < -1 || index >= int64(utf8.RuneCountInString(name)) {
+	if !ok || row["version"] == nil || row["schemaVersion"] != "1.6.0" || contact == nil || row["integration"] == nil || f["projectId"] == nil || integer(f["revision"]) < 0 || name == "" || home == "" || brand["logoUrl"] == nil || brand["revision"] == nil || integer(brand["revision"]) < 0 || index < -1 || index >= int64(utf8.RuneCountInString(name)) {
 		return nil, false
 	}
 	if f["active"] == true {

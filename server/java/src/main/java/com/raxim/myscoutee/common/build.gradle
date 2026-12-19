@@ -4,6 +4,7 @@ sourceSets {
         include 'com/raxim/myscoutee/common/config/JsonConfig.java'
         include 'com/raxim/myscoutee/common/controller/MobileBuildResponseAdvice.java'
         include 'com/raxim/myscoutee/common/config/caching/MessageKeyGenerator.java'
+        include 'com/raxim/myscoutee/common/mongo/OffsetPageRequest.java'
         include 'com/raxim/myscoutee/common/mongo/OwnerScopedQuery.java'
         include 'com/raxim/myscoutee/common/runtime/RuntimeStatusPublisher.java'
         include 'com/raxim/myscoutee/common/util/JsonUtil.java'

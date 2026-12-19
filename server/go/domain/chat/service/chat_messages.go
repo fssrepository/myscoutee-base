@@ -42,7 +42,7 @@ func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit in
 			return nil, 404
 		}
 		if cursor == "" {
-			newer, err := repository.MessagesAfter(ctx, c.DB, id, m.SentAtISO)
+			newer, err := repository.MessagesAfter(ctx, c.DB, id, m.SentAtISO, m.ID)
 			if err != nil {
 				return nil, 503
 			}
@@ -55,7 +55,7 @@ func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit in
 	}
 	result := bson.M{"items": bson.A{}, "total": total, "nextCursor": nil, "read": nil}
 	if start < total {
-		messages, err := repository.MessagePage(ctx, c.DB, id, start/limit*limit, limit)
+		messages, err := repository.MessagePage(ctx, c.DB, id, start, limit)
 		if err != nil {
 			return nil, 503
 		}

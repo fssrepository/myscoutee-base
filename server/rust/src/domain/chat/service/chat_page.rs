@@ -1,6 +1,6 @@
 use super::chat::{Chats, admin};
 use crate::{
-    common::{distinct_ids, iso, parse_instant, sortable_date},
+    common::{distinct_ids, iso, page_total, parse_instant, sortable_date},
     domain::chat::{
         Chat,
         mapper::chat::{self as mapper, text},
@@ -166,18 +166,17 @@ impl Chats<'_> {
                 criteria.insert("dateIso", dates);
             }
             let chats = self.db.collection::<Chat>(Chat::COLLECTION);
-            let total = chats
-                .count_documents(criteria.clone())
-                .await
-                .map_err(|_| STORAGE)?;
             let records = chats
-                .find(criteria)
+                .find(criteria.clone())
                 .sort(q.order())
                 .skip(offset)
                 .limit(limit)
                 .await
                 .map_err(|_| STORAGE)?
                 .try_collect::<Vec<_>>()
+                .await
+                .map_err(|_| STORAGE)?;
+            let total = page_total(&chats, criteria, offset, limit, records.len())
                 .await
                 .map_err(|_| STORAGE)?;
             (records, total)
@@ -241,8 +240,7 @@ impl Chats<'_> {
         if !criteria.is_empty() {
             pipeline.push(doc! {"$match":criteria})
         }
-        pipeline.push(doc! {"$sort":q.order()});
-        pipeline.push(doc!{"$facet":{"metadata":[{"$count":"total"}],"items":[{"$skip":offset as i64},{"$limit":limit}]}});
+        pipeline.push(doc!{"$facet":{"metadata":[{"$count":"total"}],"items":[{"$sort":q.order()},{"$skip":offset as i64},{"$limit":limit}]}});
         #[derive(Deserialize)]
         struct Meta {
             total: u64,
@@ -294,12 +292,8 @@ impl Chats<'_> {
         }
         let users = self.db.collection::<Document>("users");
         let criteria = doc! {"userId":{"$in":ids}};
-        let total = users
-            .count_documents(criteria.clone())
-            .await
-            .map_err(|_| STORAGE)?;
         let mut rows = users
-            .find(criteria)
+            .find(criteria.clone())
             .sort(doc! {"userId":1})
             .projection(doc! {"userId":1,"name":1,"initials":1,"gender":1,"images":1})
             .skip(offset)
@@ -310,6 +304,9 @@ impl Chats<'_> {
         while let Some(row) = rows.try_next().await.map_err(|_| STORAGE)? {
             items.push(mapper::member(&row, status))
         }
+        let total = page_total(&users, criteria, offset, limit, items.len())
+            .await
+            .map_err(|_| STORAGE)?;
         Ok(page(items, total, offset))
     }
 }

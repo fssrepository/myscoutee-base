@@ -13,7 +13,7 @@ public interface ChatMessagesRepository extends MongoRepository<ChatMessage, Str
     @Query("{ 'chatId': ?0, 'senderAvatar.id': ?1, 'deletedAtIso': { $in: [null, ''] }, 'attachments.type': ?2 }")
     List<ChatMessage> findActiveSharesBySender(String chatId, String userId, String kind);
 
-    @Query(value = "{ 'chatId': ?0 }", sort = "{ 'sentAtIso': -1 }")
+    @Query(value = "{ 'chatId': ?0 }", sort = "{ 'sentAtIso': -1, 'id': -1 }")
     List<ChatMessage> findByChatIdOrderBySentAtIsoDesc(String chatId, Pageable pageable);
 
     // The unique (chatId, id) key remains stable across redactions and tied send times.
@@ -33,7 +33,9 @@ public interface ChatMessagesRepository extends MongoRepository<ChatMessage, Str
 
     long countByChatId(String chatId);
 
-    long countByChatIdAndSentAtIsoGreaterThan(String chatId, String sentAtIso);
+    @Query(value = "{ 'chatId': ?0, '$or': [{ 'sentAtIso': { '$gt': ?1 } },"
+            + " { 'sentAtIso': ?1, 'id': { '$gt': ?2 } }] }", count = true)
+    long countNewerMessages(String chatId, String sentAtIso, String messageId);
 
     @Query("{ 'chatId': ?0, 'id': ?1 }")
     Optional<ChatMessage> findByChatIdAndMessageId(String chatId, String messageId);

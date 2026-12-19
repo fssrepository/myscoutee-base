@@ -31,7 +31,7 @@ pub async fn message_page(
     let c = db.collection::<ChatMessage>(ChatMessage::COLLECTION);
     let filter = doc! {"chatId":chat};
     c.find(filter)
-        .sort(doc! {"sentAtIso":-1})
+        .sort(doc! {"sentAtIso":-1,"id":-1})
         .skip(skip)
         .limit(limit)
         .await?
@@ -43,9 +43,17 @@ pub async fn message_count(db: &Database, chat: &str) -> Result<u64> {
     let filter = doc! {"chatId":chat};
     c.count_documents(filter).await
 }
-pub async fn messages_after(db: &Database, chat: &str, since_iso: &str) -> Result<u64> {
+pub async fn messages_after(
+    db: &Database,
+    chat: &str,
+    since_iso: &str,
+    message_id: &str,
+) -> Result<u64> {
     let c = db.collection::<ChatMessage>(ChatMessage::COLLECTION);
-    let filter = doc! {"chatId":chat,"sentAtIso":doc!{"$gt":since_iso}};
+    let filter = doc! {"chatId":chat, "$or":[
+        {"sentAtIso":{"$gt":since_iso}},
+        {"sentAtIso":since_iso,"id":{"$gt":message_id}}
+    ]};
     c.count_documents(filter).await
 }
 pub async fn message(db: &Database, chat: &str, message: &str) -> Result<Option<ChatMessage>> {

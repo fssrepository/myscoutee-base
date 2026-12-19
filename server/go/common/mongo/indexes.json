@@ -34,6 +34,8 @@
     {"name": "chat_owner_channel_owner", "key": {"ownerUserId": 1, "channelType": 1, "ownerId": 1}},
     {"name": "chat_owner_channel_relevance", "key": {"ownerUserId": 1, "channelType": 1, "unread": -1, "dateIso": -1, "id": 1}},
     {"name": "chat_owner_date", "key": {"ownerUserId": 1, "dateIso": -1}},
+    {"name": "chat_owner_date_id", "key": {"ownerUserId": 1, "dateIso": -1, "id": 1}},
+    {"name": "chat_owner_relevance", "key": {"ownerUserId": 1, "unread": -1, "dateIso": -1, "id": 1}},
     {"name": "chat_owner_public_id", "key": {"ownerUserId": 1, "id": 1}, "unique": true},
     {"name": "chat_owner_support_status_date", "key": {"ownerUserId": 1, "supportCase.status": 1, "dateIso": -1, "id": 1}},
     {"name": "chat_owner_user", "key": {"ownerUserId": 1}},

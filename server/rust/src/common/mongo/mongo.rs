@@ -6,6 +6,23 @@ use mongodb::{
 };
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashSet};
+
+/// Use the raw row count. An empty page past the start cannot tell us how
+/// many records remain after deletions.
+pub async fn page_total<T: Send + Sync>(
+    collection: &Collection<T>,
+    filter: Document,
+    offset: u64,
+    limit: i64,
+    rows: usize,
+) -> Result<u64> {
+    if (rows as i64) < limit && (offset == 0 || rows > 0) {
+        Ok(offset + rows as u64)
+    } else {
+        collection.count_documents(filter).await
+    }
+}
+
 pub fn null_default<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<T, D::Error> {

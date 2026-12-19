@@ -113,9 +113,9 @@ func (c Chats) Page(ctx context.Context, q PageQuery) (bson.M, int) {
 			match["dateIso"] = dates
 		}
 		collection := c.DB.Collection(api.ChatCollection)
-		total, err = collection.CountDocuments(ctx, match)
+		records, err = store.Find[api.Chat](ctx, collection, match, options.Find().SetSort(q.order()).SetSkip(offset).SetLimit(limit))
 		if err == nil {
-			records, err = store.Find[api.Chat](ctx, collection, match, options.Find().SetSort(q.order()).SetSkip(offset).SetLimit(limit))
+			total, err = store.PageTotal(ctx, collection, match, offset, limit, len(records))
 		}
 	}
 	if err != nil {
@@ -168,8 +168,8 @@ func (c Chats) supportPage(ctx context.Context, q PageQuery, owner string, offse
 	if len(match) > 0 {
 		pipeline = append(pipeline, bson.M{"$match": match})
 	}
-	pipeline = append(pipeline, bson.M{"$sort": q.order()}, bson.M{"$facet": bson.M{
-		"metadata": bson.A{bson.M{"$count": "total"}}, "items": bson.A{bson.M{"$skip": offset}, bson.M{"$limit": limit}},
+	pipeline = append(pipeline, bson.M{"$facet": bson.M{
+		"metadata": bson.A{bson.M{"$count": "total"}}, "items": bson.A{bson.M{"$sort": q.order()}, bson.M{"$skip": offset}, bson.M{"$limit": limit}},
 	}})
 	rows, err := c.DB.Collection(api.ChatCollection).Aggregate(ctx, pipeline)
 	if err != nil {
@@ -227,11 +227,11 @@ func (c Chats) Members(ctx context.Context, id string, q PageQuery) (bson.M, int
 	}
 	users := c.DB.Collection("users")
 	match := bson.M{"userId": bson.M{"$in": ids}}
-	total, err := users.CountDocuments(ctx, match)
+	profiles, err := store.Find[bson.M](ctx, users, match, options.Find().SetProjection(bson.M{"userId": 1, "name": 1, "initials": 1, "gender": 1, "images": 1}).SetSort(bson.D{{Key: "userId", Value: 1}}).SetSkip(offset).SetLimit(limit))
 	if err != nil {
 		return nil, 503
 	}
-	profiles, err := store.Find[bson.M](ctx, users, match, options.Find().SetProjection(bson.M{"userId": 1, "name": 1, "initials": 1, "gender": 1, "images": 1}).SetSort(bson.D{{Key: "userId", Value: 1}}).SetSkip(offset).SetLimit(limit))
+	total, err := store.PageTotal(ctx, users, match, offset, limit, len(profiles))
 	if err != nil {
 		return nil, 503
 	}

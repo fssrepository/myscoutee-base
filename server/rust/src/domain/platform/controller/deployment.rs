@@ -67,7 +67,7 @@ fn links(row: &Document) -> Option<Vec<Value>> {
 }
 pub(super) fn public(row: &Document, payments: bool) -> Option<Value> {
     if !present(row, "version")
-        || integer(row, "schemaVersion") != Some(5)
+        || row.get_str("schemaVersion").ok() != Some("1.6.0")
         || !present(row, "integration")
     {
         return None;

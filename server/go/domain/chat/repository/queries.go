@@ -26,7 +26,7 @@ func PrivacyBatch(ctx context.Context, db *mongo.Database, chat, after string) (
 func MessagePage(ctx context.Context, db *mongo.Database, chat string, skip, limit int64) ([]document.ChatMessage, error) {
 	c := db.Collection(document.ChatMessageCollection)
 	filter := bson.M{"chatId": chat}
-	return mongostore.Find[document.ChatMessage](ctx, c, filter, options.Find().SetSort(bson.M{"sentAtIso": -1}).SetSkip(skip).SetLimit(limit))
+	return mongostore.Find[document.ChatMessage](ctx, c, filter, options.Find().SetSort(bson.D{{Key: "sentAtIso", Value: -1}, {Key: "id", Value: -1}}).SetSkip(skip).SetLimit(limit))
 }
 
 func MessageCount(ctx context.Context, db *mongo.Database, chat string) (int64, error) {
@@ -35,9 +35,12 @@ func MessageCount(ctx context.Context, db *mongo.Database, chat string) (int64, 
 	return c.CountDocuments(ctx, filter)
 }
 
-func MessagesAfter(ctx context.Context, db *mongo.Database, chat string, sinceISO string) (int64, error) {
+func MessagesAfter(ctx context.Context, db *mongo.Database, chat string, sinceISO, messageID string) (int64, error) {
 	c := db.Collection(document.ChatMessageCollection)
-	filter := bson.M{"chatId": chat, "sentAtIso": bson.M{"$gt": sinceISO}}
+	filter := bson.M{"chatId": chat, "$or": bson.A{
+		bson.M{"sentAtIso": bson.M{"$gt": sinceISO}},
+		bson.M{"sentAtIso": sinceISO, "id": bson.M{"$gt": messageID}},
+	}}
 	return c.CountDocuments(ctx, filter)
 }
 
