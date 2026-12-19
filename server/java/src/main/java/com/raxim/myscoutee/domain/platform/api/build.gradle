@@ -1,6 +1,9 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/platform/api/JobTargetResolver.java'
+        include 'com/raxim/myscoutee/domain/platform/api/JobAudience.java'
+        include 'com/raxim/myscoutee/domain/platform/api/JobGroupContext.java'
         include 'com/raxim/myscoutee/domain/platform/api/AdministratorSettings.java'
         include 'com/raxim/myscoutee/domain/platform/api/AuthenticationMode.java'
         include 'com/raxim/myscoutee/domain/platform/api/DeploymentBranding.java'

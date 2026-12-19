@@ -20,7 +20,7 @@ import com.raxim.myscoutee.domain.platform.api.RuntimeConfiguration;
 
 /** Verifies the provisioned account's password; application sessions are issued by accounts. */
 @Service
-public class BootstrapAccountAuthenticationService {
+public class BootstrapAccountAuthenticationService implements com.raxim.myscoutee.domain.accounts.api.PasswordLogin {
     static final Duration FAILURE_WINDOW = Duration.ofMinutes(1);
     static final int MAX_FAILED_ATTEMPTS = 5;
     private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");

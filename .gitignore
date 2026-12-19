@@ -1,3 +1,4 @@
 **/.gradle/
 **/build/
 .trust-mode.local
+/server/rust/target/

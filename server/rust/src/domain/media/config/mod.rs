@@ -1,0 +1,2 @@
+pub mod media_deletion_index_initializer;
+pub use media_deletion_index_initializer::ensure_deletion_indexes;

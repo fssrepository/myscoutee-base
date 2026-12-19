@@ -1,6 +1,7 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/help/service/PrivacyConsentService.java'
         include 'com/raxim/myscoutee/domain/help/document/HelpCenterGuideField.java'
         include 'com/raxim/myscoutee/domain/help/document/HelpCenterRevision.java'
         include 'com/raxim/myscoutee/domain/help/repository/HelpCenterGuideFieldsRepository.java'
@@ -9,6 +10,9 @@ sourceSets {
 }
 
 dependencies {
+    api project(':access-api')
+    api project(':accounts-api')
+    api 'org.springframework:spring-web'
     api project(':help-api')
     api 'org.springframework.data:spring-data-mongodb'
     api 'org.springframework:spring-context'

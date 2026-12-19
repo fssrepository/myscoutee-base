@@ -1,6 +1,16 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/chat/websocket/ChatWebSocketHandler.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatCallSignalingService.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatStreamEvent.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatStreamPublisher.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatStreamConsumer.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatWebSocketSessionRegistry.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatBroadcastAudience.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatPrivacyService.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatDirectoryService.java'
+        include 'com/raxim/myscoutee/domain/chat/repository/SharedChatsRepository.java'
         include 'com/raxim/myscoutee/domain/chat/config/ChatMediaIndexInitializer.java'
         include 'com/raxim/myscoutee/domain/chat/document/Chat.java'
         include 'com/raxim/myscoutee/domain/chat/document/ChatMessage.java'
@@ -11,9 +21,18 @@ sourceSets {
         include 'com/raxim/myscoutee/domain/chat/service/ContactPermissionService.java'
         include 'com/raxim/myscoutee/domain/chat/websocket/ChatHandshakeInterceptor.java'
     }
+    test.java {
+        srcDirs = [rootProject.canonicalTests]
+        include 'com/raxim/myscoutee/domain/chat/service/ChatStreamIsolationTest.java'
+    }
 }
 
 dependencies {
+    api project(':accounts-api')
+    api project(':platform-api')
+    api project(':common-redis')
+    api 'tools.jackson.core:jackson-databind'
+    api project(':media-api')
     api project(':chat-api')
     api project(':common-mongo')
     api 'jakarta.annotation:jakarta.annotation-api'

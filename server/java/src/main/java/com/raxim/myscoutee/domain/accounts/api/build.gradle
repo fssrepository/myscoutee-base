@@ -1,6 +1,15 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/accounts/api/NotificationProfile.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/JobProfiles.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/AccountJobScopes.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/AccountDeletion.java'
+        include 'com/raxim/myscoutee/domain/accounts/dto/AccountLifecycleDtos.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/PushDestination.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/SessionPrincipal.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/PasswordLogin.java'
+        include 'com/raxim/myscoutee/domain/accounts/dto/SessionDtos.java'
         include 'com/raxim/myscoutee/domain/accounts/api/AccountConsents.java'
         include 'com/raxim/myscoutee/domain/accounts/api/AccountDevices.java'
         include 'com/raxim/myscoutee/domain/accounts/api/AccountIntegrationAccess.java'
@@ -11,6 +20,8 @@ sourceSets {
         include 'com/raxim/myscoutee/domain/accounts/api/BootstrapAccounts.java'
         include 'com/raxim/myscoutee/domain/accounts/api/ChatCounters.java'
         include 'com/raxim/myscoutee/domain/accounts/api/EmailProfile.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/FirebaseProfile.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/DeletableProfile.java'
         include 'com/raxim/myscoutee/domain/accounts/api/AccountCredentialMarker.java'
         include 'com/raxim/myscoutee/domain/accounts/api/FriendshipReads.java'
         include 'com/raxim/myscoutee/domain/accounts/api/ProfileStatusObserver.java'
@@ -25,7 +36,9 @@ sourceSets {
 }
 
 dependencies {
+    api 'jakarta.validation:jakarta.validation-api'
     api project(':common-mongo')
+    api project(':platform-api')
     api project(':integrations-api')
     api 'com.fasterxml.jackson.core:jackson-annotations'
     api 'org.springframework.security:spring-security-core'

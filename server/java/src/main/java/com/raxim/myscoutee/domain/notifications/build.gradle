@@ -1,6 +1,19 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/notifications/config/NotificationIndexes.java'
+        include 'com/raxim/myscoutee/domain/notifications/service/RoleNotificationPublisher.java'
+        include 'com/raxim/myscoutee/domain/notifications/service/NotificationOutboxWorkerService.java'
+        include 'com/raxim/myscoutee/domain/notifications/service/NotificationOutbox.java'
+        include 'com/raxim/myscoutee/domain/notifications/service/UserNotificationInbox.java'
+        include 'com/raxim/myscoutee/domain/notifications/repository/UserNotificationPageRepository.java'
+        include 'com/raxim/myscoutee/domain/notifications/mapper/UserNotificationMapper.java'
+        include 'com/raxim/myscoutee/domain/notifications/controller/UserNotificationsController.java'
+        include 'com/raxim/myscoutee/domain/notifications/service/NotificationRuleRegistry.java'
+        include 'com/raxim/myscoutee/domain/notifications/service/AdminNotificationSocketSessionRegistry.java'
+        include 'com/raxim/myscoutee/domain/notifications/repository/NotificationRuleConfigsRepository.java'
+        include 'com/raxim/myscoutee/domain/notifications/document/NotificationRuleConfig.java'
+        include 'com/raxim/myscoutee/domain/notifications/service/HuaweiPushDelivery.java'
         include 'com/raxim/myscoutee/domain/notifications/document/NotificationOutboxItem.java'
         include 'com/raxim/myscoutee/domain/notifications/document/UserNotification.java'
         include 'com/raxim/myscoutee/domain/notifications/repository/NotificationOutboxRepository.java'
@@ -10,6 +23,15 @@ sourceSets {
 }
 
 dependencies {
+    api project(':accounts-api')
+    api project(':chat-api')
+    api project(':common-redis')
+    api 'org.mongodb:mongodb-driver-sync'
+    api 'org.springframework:spring-web'
+    api project(':administration-api')
+    api 'org.springframework:spring-websocket'
+    api 'tools.jackson.core:jackson-databind'
+    api project(':common-mongo')
     api project(':notifications-api')
     api 'org.mongodb:bson'
     api 'org.springframework.data:spring-data-mongodb'

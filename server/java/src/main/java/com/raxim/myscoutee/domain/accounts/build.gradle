@@ -1,6 +1,25 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/accounts/security/session/AccountSessionCredential.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountNotificationDelivery.java'
+        include 'com/raxim/myscoutee/domain/accounts/repository/NotificationProfiles.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountJobQueries.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountJobScopeService.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/DeletedAccountWarning.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/DeletedAccountPurge.java'
+        include 'com/raxim/myscoutee/domain/accounts/repository/PurgeProfiles.java'
+        include 'com/raxim/myscoutee/domain/accounts/repository/FirebaseProfiles.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/FacebookDataDeletionService.java'
+        include 'com/raxim/myscoutee/domain/accounts/controller/FacebookDataDeletionController.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/ProfileStatusValues.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountLifecycle.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountMessages.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/UserLoginSessionService.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountLoginService.java'
+        include 'com/raxim/myscoutee/domain/accounts/security/firebase/FirebaseAuthenticationToken.java'
+        include 'com/raxim/myscoutee/domain/accounts/security/firebase/CredentialAccounts.java'
+        include 'com/raxim/myscoutee/domain/accounts/security/firebase/FirebaseAccounts.java'
         include 'com/raxim/myscoutee/domain/accounts/config/FirebaseConfig.java'
         include 'com/raxim/myscoutee/domain/accounts/document/AccountPurgeJob.java'
         include 'com/raxim/myscoutee/domain/accounts/document/PrivacyConsent.java'
@@ -23,8 +42,18 @@ sourceSets {
 }
 
 dependencies {
+    api project(':localization-api')
+    api project(':chat-api')
+    api project(':media-api')
+    api project(':help-api')
+    api project(':email-api')
+    api 'org.springframework:spring-web'
+    api 'tools.jackson.core:jackson-databind'
+    api project(':notifications-api')
+    compileOnlyApi 'jakarta.servlet:jakarta.servlet-api'
     api project(':accounts-api')
     api project(':platform-api')
+    implementation project(':platform-business')
     api 'com.google.firebase:firebase-admin:9.10.0'
     api 'jakarta.annotation:jakarta.annotation-api'
     api 'org.mongodb:bson'

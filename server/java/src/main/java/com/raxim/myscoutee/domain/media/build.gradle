@@ -1,6 +1,10 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/media/document/MediaDeletion.java'
+        include 'com/raxim/myscoutee/domain/media/service/MediaDeletionProcessor.java'
+        include 'com/raxim/myscoutee/domain/media/service/MediaDeletionWorker.java'
+        include 'com/raxim/myscoutee/domain/media/controller/MediaController.java'
         include 'com/raxim/myscoutee/domain/media/config/MediaSessionConfiguration.java'
         include 'com/raxim/myscoutee/domain/media/config/MediaStorageProperties.java'
         include 'com/raxim/myscoutee/domain/media/service/MediaObjectStoreClient.java'
@@ -10,9 +14,12 @@ sourceSets {
 }
 
 dependencies {
+    api project(':access-api')
     api project(':common-mongo')
     api project(':common-security')
     api project(':media-api')
+    api project(':notifications-api')
+    api 'org.springframework.data:spring-data-mongodb'
     api 'org.springframework.boot:spring-boot-autoconfigure'
     api 'org.springframework.security:spring-security-core'
     api 'org.springframework:spring-context'

@@ -1,6 +1,13 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/platform/security/bootstrap/PasswordLoginTransportSecurity.java'
+        include 'com/raxim/myscoutee/domain/platform/service/DeploymentFirebaseRuntime.java'
+        include 'com/raxim/myscoutee/domain/platform/service/DeploymentBrandingResolver.java'
+        include 'com/raxim/myscoutee/domain/platform/repository/DeploymentConfigurations.java'
+        include 'com/raxim/myscoutee/domain/platform/document/DeploymentView.java'
+        include 'com/raxim/myscoutee/domain/platform/service/JobGroupScopeService.java'
+        include 'com/raxim/myscoutee/domain/platform/service/AppleFirebasePushDelivery.java'
         include 'com/raxim/myscoutee/domain/platform/config/ConfigProperties.java'
         include 'com/raxim/myscoutee/domain/platform/config/OperatorConfigurationProperties.java'
         include 'com/raxim/myscoutee/domain/platform/config/OperatorTlsProperties.java'
@@ -10,20 +17,23 @@ sourceSets {
         include 'com/raxim/myscoutee/domain/platform/repository/AppSettingsRepository.java'
         include 'com/raxim/myscoutee/domain/platform/repository/OperatorTlsRepository.java'
         include 'com/raxim/myscoutee/domain/platform/security/bootstrap/BootstrapAccountAuthenticationService.java'
-        include 'com/raxim/myscoutee/domain/platform/security/bootstrap/PasswordLoginTransportSecurity.java'
         include 'com/raxim/myscoutee/domain/platform/service/AppSettingsService.java'
         include 'com/raxim/myscoutee/domain/platform/service/DefaultFirebasePushDelivery.java'
+        include 'com/raxim/myscoutee/domain/platform/service/DeploymentSecrets.java'
         include 'com/raxim/myscoutee/domain/platform/service/DefaultOperatorFirebaseCapabilityClient.java'
         include 'com/raxim/myscoutee/domain/platform/service/OperatorFirebaseCapabilityClient.java'
         include 'com/raxim/myscoutee/domain/platform/service/OperatorTlsService.java'
         include 'com/raxim/myscoutee/domain/platform/service/OperatorUpdateArtifactDownloader.java'
         include 'com/raxim/myscoutee/domain/platform/service/OperatorUpdateHttpClient.java'
+        include 'com/raxim/myscoutee/domain/platform/service/OperatorUpdateReleaseService.java'
+        include 'com/raxim/myscoutee/domain/platform/service/OperatorUpdateService.java'
     }
 }
 
 dependencies {
     api project(':accounts-api')
     api project(':common-mongo')
+    api project(':notifications-api')
     api project(':platform-api')
     api 'com.google.firebase:firebase-admin:9.10.0'
     api 'jakarta.annotation:jakarta.annotation-api'

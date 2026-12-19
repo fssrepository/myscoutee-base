@@ -1,0 +1,544 @@
+use crate::{
+    common::{bootstrap::Error, distinct_ids, first_non_blank, iso, mongo_id},
+    domain::{
+        accounts::PushDestination,
+        integrations::{
+            RoleAttention, RoleAttentionEvents, service::integration_webhook::Webhooks,
+        },
+        notifications::{
+            NotificationDelivery, NotificationIntent, NotificationOutboxItem, Receipt,
+            repository::queries,
+        },
+    },
+};
+use futures_util::{TryStreamExt, future::BoxFuture};
+use mongodb::{
+    Database,
+    bson::{self, Bson, Document, doc, oid::ObjectId},
+    error::{ErrorKind, WriteFailure},
+    options::ReturnDocument,
+};
+use ring::digest::{SHA256, digest};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use time::{Duration, OffsetDateTime};
+
+pub(super) fn hash(s: &str) -> String {
+    hex::encode(digest(&SHA256, s.trim().as_bytes()))
+}
+pub type Parameters =
+    for<'a> fn(&'a Database, Option<&'a str>) -> BoxFuture<'a, Result<Document, Error>>;
+
+pub(super) async fn push_settings(
+    load: Option<Parameters>,
+    db: &Database,
+    group: Option<&str>,
+) -> Result<impl Fn(&str, &str, i64, i64, i64) -> i64 + Send + Sync + use<>, Error> {
+    let settings = match load {
+        Some(f) => Some(f(db, group).await?),
+        None => None,
+    };
+    Ok(
+        move |key: &str, env: &str, fallback: i64, low: i64, high: i64| {
+            let fallback = fallback.clamp(low, high);
+            let Some(cfg) = &settings else {
+                return parameter(env, fallback, low, high);
+            };
+            let n = match cfg.get(key) {
+                Some(Bson::Int32(n)) => i64::from(*n),
+                Some(Bson::Int64(n)) => *n,
+                Some(Bson::Double(n)) => *n as i64,
+                _ => fallback,
+            };
+            if (low..=high).contains(&n) {
+                n
+            } else {
+                fallback
+            }
+        },
+    )
+}
+
+#[derive(Default)]
+pub struct Workspace {
+    pub base_id: Option<String>,
+    pub name: String,
+}
+pub type Workspaces = for<'a> fn(
+    &'a Database,
+    &'a [String],
+) -> BoxFuture<'a, Result<HashMap<String, Workspace>, Error>>;
+#[derive(Default, Clone, Copy)]
+pub struct Routing {
+    pub workspaces: Option<Workspaces>,
+    pub parameters: Option<Parameters>,
+}
+#[derive(Clone, Copy)]
+pub struct Outbox<'a> {
+    pub routing: Routing,
+    pub db: &'a Database,
+    pub firebase: bool,
+    pub demo: bool,
+    pub group: Option<&'a str>,
+}
+
+impl NotificationDelivery for Outbox<'_> {
+    async fn enqueue(&self, i: &NotificationIntent) -> Result<Option<Receipt>, Error> {
+        self.by_group(None, i).await
+    }
+    async fn enqueue_once(
+        &self,
+        op: &str,
+        i: &NotificationIntent,
+    ) -> Result<Option<Receipt>, Error> {
+        self.by_group(Some(op), i).await
+    }
+}
+
+impl Outbox<'_> {
+    // Route on each profile's workspace before selecting its parent account.
+    async fn by_group(
+        &self,
+        op: Option<&str>,
+        i: &NotificationIntent,
+    ) -> Result<Option<Receipt>, Error> {
+        if i.r#type.trim().is_empty() {
+            return Ok(None);
+        }
+        let ids = distinct_ids(i.recipient_user_ids.iter().map(String::as_str));
+        let mut profiles = self.recipients(&ids).await?;
+        let mut spaces = HashMap::new();
+        if let Some(lookup) = self.routing.workspaces {
+            let keys = distinct_ids(profiles.values().map(|u| field(u, "workspaceGroupId")));
+            if !keys.is_empty() {
+                spaces = lookup(self.db, &keys).await?;
+            }
+        }
+        let mut groups = Vec::new();
+        let mut recipients: HashMap<Option<String>, Vec<String>> = HashMap::new();
+        for id in ids {
+            let group = if self.routing.workspaces.is_some() {
+                profiles
+                    .get(&id)
+                    .and_then(|u| spaces.get(field(u, "workspaceGroupId")))
+                    .and_then(|s| s.base_id.clone())
+            } else {
+                self.group.map(str::to_owned)
+            };
+            if !recipients.contains_key(&group) {
+                groups.push(group.clone())
+            }
+            recipients.entry(group).or_default().push(id);
+        }
+        if groups.is_empty() {
+            groups.push(self.group.map(str::to_owned))
+        }
+        let mut first = None;
+        for group in groups {
+            let scoped = Outbox {
+                group: group.as_deref(),
+                ..*self
+            };
+            let key = op.map(|op| {
+                let scoped = group
+                    .as_ref()
+                    .map(|g| format!("{g}:{op}"))
+                    .unwrap_or_else(|| op.to_owned());
+                format!("operation:{}", hash(&scoped))
+            });
+            let receipt = scoped
+                .store(
+                    key,
+                    i,
+                    recipients.remove(&group).unwrap_or_default(),
+                    &mut profiles,
+                    &spaces,
+                )
+                .await?;
+            if first.is_none() {
+                first = receipt
+            }
+        }
+        Ok(first)
+    }
+}
+
+fn field<'a>(u: &'a Document, key: &str) -> &'a str {
+    u.get_str(key).unwrap_or_default().trim()
+}
+
+fn delivery_devices(user: Option<&Document>, firebase: bool, huawei: bool) -> Document {
+    let mut devices = Document::new();
+    if let Some(u) = user {
+        each_address(u, |id, address| {
+            let is_huawei = address.starts_with("hms:");
+            if !id.is_empty() && if is_huawei { huawei } else { firebase } {
+                devices.insert(id, hash(&address));
+            }
+        });
+    }
+    devices
+}
+
+pub(super) fn each_address(u: &Document, mut visit: impl FnMut(&str, String)) {
+    let Ok(location) = u.get_document("locationCoordinates") else {
+        return;
+    };
+    for k in ["latitude", "longitude"] {
+        match location.get(k) {
+            Some(Bson::Double(n)) if n.is_finite() => (),
+            Some(Bson::Int32(_) | Bson::Int64(_)) => (),
+            _ => return,
+        }
+    }
+    if let Ok(items) = u.get_array("devices") {
+        for d in items.iter().filter_map(Bson::as_document) {
+            let id = field(d, "deviceId");
+            let Ok(target) =
+                PushDestination::new(field(d, "firebaseToken"), field(d, "huaweiToken"))
+            else {
+                continue;
+            };
+            if d.get_bool("notificationsEnabled") == Ok(true) && !target.token.is_empty() {
+                visit(id, target.delivery_address(field(d, "platform")));
+            }
+        }
+    }
+}
+
+pub(super) fn parameter(key: &str, fallback: i64, low: i64, high: i64) -> i64 {
+    std::env::var(format!("MYSCOUTEE_NOTIFICATIONS_{key}"))
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|n| (low..=high).contains(n))
+        .unwrap_or(fallback)
+}
+
+type Payload = BTreeMap<String, String>;
+fn threshold(p: &Payload, key: &str, fallback: i64) -> usize {
+    p.get(key)
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(fallback)
+        .max(1) as usize
+}
+fn value<'a>(p: &'a Payload, key: &str) -> &'a str {
+    p.get(key).map(|s| s.trim()).unwrap_or_default()
+}
+
+impl Outbox<'_> {
+    pub(super) async fn recipients(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, Document>, Error> {
+        let mut profiles = HashMap::new();
+        let mut cursor=self.db.collection::<Document>("users").find(doc!{"userId":{"$in":ids}})
+ .projection(doc!{"userId":1,"accountUserId":1,"workspaceGroupId":1,"devices":1,"locationCoordinates":1}).await?;
+        while let Some(u) = cursor.try_next().await? {
+            profiles.insert(field(&u, "userId").to_owned(), u);
+        }
+        Ok(profiles)
+    }
+
+    async fn payload(&self, i: &NotificationIntent) -> Result<Payload, Error> {
+        let brand = crate::domain::platform::service::branding(&self.db).await?;
+        let product = brand.product_name.as_str();
+        let logo = brand.logo_url.as_str();
+        let revision = brand.revision;
+        let mut p: Payload = i
+            .payload
+            .iter()
+            .filter(|(k, _)| !k.trim().is_empty())
+            .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+            .collect();
+        let kind = i
+            .r#type
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        for k in ["title", "message"] {
+            p.entry(format!("notification_{k}_key"))
+                .or_insert_with(|| format!("notification.kind.{kind}.{k}"));
+        }
+        let icon = |s: &str| match s.trim_start_matches('/').to_ascii_lowercase().as_str() {
+            "" | "assets/logo/heart.webp" | "assets/logo/heart.png" => logo.to_owned(),
+            _ => s.to_owned(),
+        };
+        p.insert("productName".into(), product.to_owned());
+        p.insert("productLogoUrl".into(), logo.to_owned());
+        p.insert("productBrandingRevision".into(), revision.to_string());
+        for (k, v) in [
+            ("type", i.r#type.as_str()),
+            ("entityType", &i.entity_type),
+            ("entityId", &i.entity_id),
+            ("recipientScope", &i.recipient_scope),
+            ("title", &i.title),
+            ("body", &i.body),
+            ("url", &i.click_url),
+            ("tag", &i.tag),
+            ("icon", &i.icon_url),
+            ("badge", &i.badge_url),
+        ] {
+            let fallback = match k {
+                "title" => product,
+                "url" => "/game",
+                "tag" => i.r#type.as_str(),
+                _ => "",
+            };
+            let text = first_non_blank([v, value(&p, k), fallback]).unwrap_or_default();
+            let text = if k == "icon" || k == "badge" {
+                icon(text)
+            } else {
+                text.to_owned()
+            };
+            if text.is_empty() {
+                p.remove(k);
+            } else {
+                p.insert(k.into(), text);
+            }
+        }
+        Ok(p)
+    }
+
+    async fn store(
+        &self,
+        operation: Option<String>,
+        i: &NotificationIntent,
+        mut ids: Vec<String>,
+        profiles: &mut HashMap<String, Document>,
+        spaces: &HashMap<String, Workspace>,
+    ) -> Result<Option<Receipt>, Error> {
+        if operation.is_some() && ids.is_empty() {
+            return Ok(None);
+        }
+        let mut payload = self.payload(i).await?;
+        let get = push_settings(self.routing.parameters, self.db, self.group).await?;
+        let mut groups = HashSet::new();
+        let mut missing = Vec::new();
+        for id in &mut ids {
+            if let Some(user) = profiles.get(id) {
+                let group = field(user, "workspaceGroupId");
+                if !group.is_empty() {
+                    groups.insert(group.to_owned());
+                }
+                let account = field(user, "accountUserId");
+                if !account.is_empty() {
+                    *id = account.to_owned();
+                    if !profiles.contains_key(account) {
+                        missing.push(account.to_owned())
+                    }
+                }
+            }
+        }
+        if groups.len() == 1
+            && let Some(group) = groups.into_iter().next()
+        {
+            payload.insert("workspaceGroupId".into(), group.clone());
+            if let Some(space) = spaces.get(&group)
+                && !space.name.is_empty()
+            {
+                payload.insert("workspaceGroupName".into(), space.name.clone());
+            }
+            let raw = value(&payload, "url");
+            let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
+            let mut pairs = url::form_urlencoded::parse(query.as_bytes())
+                .filter(|(k, _)| k != "workspaceGroupId")
+                .collect::<Vec<_>>();
+            pairs.push(("workspaceGroupId".into(), group.into()));
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            let q = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(pairs)
+                .finish();
+            payload.insert("url".into(), format!("{path}?{q}"));
+        }
+        ids = distinct_ids(ids.iter().map(String::as_str));
+        if !missing.is_empty() {
+            profiles.extend(self.recipients(&missing).await?)
+        }
+        let scope = first_non_blank([i.recipient_scope.as_str(), "users"]).unwrap_or("users");
+        let multicast = threshold(
+            &payload,
+            "multicastThreshold",
+            get("multicastThreshold", "MULTICAST_THRESHOLD", 3, 1, 1000),
+        );
+        let mut strategy = if ids.len() >= multicast {
+            "multicast"
+        } else {
+            "direct"
+        };
+        let topic = scope
+            .strip_prefix("topic:")
+            .unwrap_or_else(|| value(&payload, "topicName"))
+            .trim();
+        let stable = scope.starts_with("topic:")
+            || value(&payload, "stableTopic").eq_ignore_ascii_case("true")
+            || ["platform-", "admin-", "global-"]
+                .iter()
+                .any(|k| topic.starts_with(k));
+        if !topic.is_empty()
+            && stable
+            && (ids.is_empty()
+                || ids.len()
+                    >= threshold(
+                        &payload,
+                        "topicThreshold",
+                        get("topicThreshold", "TOPIC_THRESHOLD", 1000, 1, 1000000),
+                    ))
+        {
+            strategy = "topic"
+        } else if ids.is_empty() {
+            return Ok(None);
+        }
+        let lines = payload
+            .iter()
+            .map(|(k, v)| format!("{k}={}", v.trim()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let digest = hash(&lines);
+        let instant = OffsetDateTime::now_utc();
+        let now = iso(instant);
+        let mut key = uuid::Uuid::new_v4().to_string();
+        let mut id = ObjectId::new().to_hex();
+        let mut existing = None;
+        let collapse = if let Some(op) = operation.as_ref() {
+            key = op.clone();
+            id = op.clone();
+            op.clone()
+        } else {
+            let mut collapse = [
+                i.r#type.as_str(),
+                first_non_blank([i.entity_type.as_str(), "none"]).unwrap(),
+                first_non_blank([i.entity_id.as_str(), "none"]).unwrap(),
+                scope,
+                &digest,
+            ]
+            .join(":");
+            if let Some(group) = self.group {
+                collapse = format!("{group}:{collapse}")
+            }
+            let start = iso(instant
+                - Duration::seconds(get(
+                    "collapseWindowSeconds",
+                    "COLLAPSE_WINDOW_SECONDS",
+                    300,
+                    0,
+                    86400,
+                )));
+            if let Some(old) =
+                queries::collapsed_since(self.db, &collapse, &["pending".to_owned()], &start)
+                    .await?
+            {
+                existing = Some(old);
+            }
+            collapse
+        };
+        let huawei = strategy != "topic" && super::huawei_push_delivery::configured(self.demo);
+        let mut snapshot = Document::new();
+        for recipient in &ids {
+            snapshot.insert(
+                recipient,
+                delivery_devices(
+                    profiles.get(recipient),
+                    self.firebase && strategy != "topic",
+                    huawei,
+                ),
+            );
+        }
+        let mut row = doc! {"syncKey":key,"notificationType":&i.r#type,"entityType":&i.entity_type,"entityId":&i.entity_id,"recipientScope":scope,"deliveryStrategy":strategy,"firebaseDeliveryRequested":self.firebase||huawei,
+        "title":value(&payload,"title"),"body":value(&payload,"body"),"clickUrl":value(&payload,"url"),"iconUrl":value(&payload,"icon"),"badgeUrl":value(&payload,"badge"),"tag":value(&payload,"tag"),
+        "payload":bson::to_document(&payload)?,"payloadHash":digest,"collapseKey":collapse,"status":"pending","pendingCounterTracked":true,"retryCount":0,"nextRetryAt":&now,"tokenSuccessCount":0,"tokenFailureCount":0,"createdDate":&now,"createdUser":&i.created_user};
+        if let Some(group) = self.group {
+            row.insert("baseGroupId", group);
+        }
+        if strategy == "topic" {
+            row.insert("topicName", topic);
+        }
+        let outbox = self
+            .db
+            .collection::<NotificationOutboxItem>(NotificationOutboxItem::COLLECTION);
+        let mut saved = None;
+        if let Some(existing) = existing {
+            let next = if existing.next_retry_at.is_empty() {
+                &now
+            } else {
+                &existing.next_retry_at
+            };
+            let mut set = doc! {"updatedDate":&now,"updatedUser":{"$literal":&i.created_user},"pendingCounterTracked":true,
+            "nextRetryAt":next,"recipientUserIds":{"$setUnion":[{"$ifNull":["$recipientUserIds",[]]},{"$literal":&ids}]}};
+            if existing.firebase_delivery_requested.is_some() {
+                // Preserve prior device decisions, including an explicit empty snapshot.
+                let mut additional = snapshot.clone();
+                for user in &existing.recipient_user_ids {
+                    additional.remove(user);
+                }
+                set.insert("firebaseDevices",doc!{"$mergeObjects":[{"$literal":additional},{"$ifNull":["$firebaseDevices",{}]}]});
+            }
+            let mut update = vec![doc! {"$set":set}];
+            if existing.delivery_strategy != "topic" {
+                update.push(doc!{"$set":{"deliveryStrategy":{"$cond":[{"$gte":[{"$size":"$recipientUserIds"},multicast as i64]},"multicast","direct"]}}});
+            }
+            saved = outbox
+                .find_one_and_update(
+                    doc! {"_id":mongo_id::value(&existing.id),"status":"pending"},
+                    update,
+                )
+                .return_document(ReturnDocument::After)
+                .await?;
+        }
+        let saved = if let Some(row) = saved {
+            row
+        } else {
+            // A concurrent claim closes the old delivery to new recipients.
+            row.insert("recipientUserIds", ids);
+            row.insert("firebaseDevices", snapshot);
+            row.insert("updatedDate", &now);
+            row.insert("updatedUser", &i.created_user);
+            let filter = doc! {"_id":mongo_id::value(&id)};
+            match outbox.find_one_and_update(filter.clone(),doc!{"$setOnInsert":row}).upsert(true).return_document(ReturnDocument::After).await{
+ Ok(row)=>row,
+ Err(e) if matches!(e.kind.as_ref(),ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000)=>outbox.find_one(filter).await?,
+ Err(e)=>return Err(e.into())
+ }.ok_or("missing outbox receipt")?
+        };
+        let _ = self.refresh_pending(&now).await;
+        self.materialize(&saved, &now).await?;
+        if matches!(saved.entity_type.as_str(), "app-admin" | "operator") {
+            Webhooks {
+                db: self.db,
+                product: self.routing.workspaces.is_some(),
+            }
+            .enqueue_role_attention(&RoleAttention {
+                id: saved.id.clone(),
+                entity_type: saved.entity_type,
+                notification_type: saved.notification_type,
+                recipient_user_ids: saved.recipient_user_ids,
+            })
+            .await?;
+        }
+        Ok(Some(Receipt {
+            id: saved.id,
+            sync_key: saved.sync_key,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn device_snapshot() {
+        let mut profile = doc! {"locationCoordinates":{"latitude":48.12,"longitude":17.10},"devices":[
+        {"deviceId":"phone","platform":"ios-native","firebaseToken":"sample-registration","notificationsEnabled":true},
+        {"deviceId":"muted","firebaseToken":"must-not-be-saved","notificationsEnabled":false},
+        {"deviceId":"other","huaweiToken":"other-provider","notificationsEnabled":true}
+        ]};
+        let got = delivery_devices(Some(&profile), true, false);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got.get_str("phone").unwrap(),
+            "7b3a42c8356020f6ca71599a21d3c37987cb179e9b5415eca8aeb92cd12dfc9a"
+        );
+        profile.remove("locationCoordinates");
+        assert!(delivery_devices(Some(&profile), true, true).is_empty());
+    }
+}

@@ -1,0 +1,415 @@
+use super::chat::{Chats, Snapshot, owner_key};
+use crate::{
+    common::{distinct_ids, iso, name_uuid},
+    domain::{
+        access::access_control::allows,
+        administration::{AdminTelemetryEvent, service::admin_telemetry},
+        chat::{
+            Chat, ChatAvatarRecord, ChatMessage, ChatMessageReactionRecord, MessageRequest,
+            Permissions,
+            mapper::{
+                chat::{nullable, text, unread},
+                chat_message as mapper,
+            },
+            message_id,
+            repository::queries,
+        },
+    },
+};
+use axum::http::StatusCode;
+use mongodb::{
+    bson::{self, Document, doc},
+    error::{ErrorKind, WriteFailure},
+};
+use serde_json::Value;
+use std::collections::HashSet;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+const STORAGE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+const BAD: StatusCode = StatusCode::BAD_REQUEST;
+const DENIED: StatusCode = StatusCode::FORBIDDEN;
+
+fn policy(action: &str) -> Result<&'static str, StatusCode> {
+    match action {
+        "send" => Ok("chat.message.create"),
+        "edit" => Ok("chat.message.edit"),
+        "delete" => Ok("chat.message.delete"),
+        "pin" => Ok("chat.message.pin"),
+        "reaction" => Ok("chat.reaction.manage"),
+        "attachments" => Ok("chat.attachment.add"),
+        _ => Err(StatusCode::NOT_FOUND),
+    }
+}
+
+impl Chats<'_> {
+    pub async fn write_message(
+        &self,
+        id: &str,
+        key: &str,
+        action: &str,
+        subject: &str,
+        client: &str,
+        mut req: MessageRequest,
+    ) -> Result<Value, StatusCode> {
+        let policy = policy(action)?;
+        let mut attachments = req.normalize();
+        let key = key.trim();
+        let client = client.trim();
+        if (action != "send" && key.is_empty())
+            || (req.text.is_empty()
+                && (action == "edit" || (action == "send" && attachments.is_empty())))
+        {
+            return Err(BAD);
+        }
+        let mut snap = self.require(id).await.map_err(|e| {
+            if e == StatusCode::NOT_FOUND {
+                DENIED
+            } else {
+                e
+            }
+        })?;
+        let u = &snap.actor;
+        let actor = text(u, "userId").to_owned();
+        let id = snap.chat().chat_id.clone();
+        let subject = if subject.trim().is_empty() || subject.trim() == text(self.profile, "userId")
+        {
+            actor.as_str()
+        } else {
+            subject.trim()
+        };
+        if !allows(
+            self.db,
+            policy,
+            &actor,
+            subject,
+            &id,
+            &[("actorCanAccessChat", true)],
+        )
+        .await
+        .map_err(|_| STORAGE)?
+        {
+            return Err(DENIED);
+        }
+        if matches!(action, "send" | "attachments") && !attachments.is_empty() {
+            let temp = ChatMessage {
+                attachments,
+                ..Default::default()
+            };
+            let ids = mapper::profile_ids(std::slice::from_ref(&temp));
+            attachments = temp.attachments;
+            if !ids.is_empty() {
+                let profiles = self
+                    .profiles(ids.iter().map(String::as_str).collect())
+                    .await?;
+                for a in &mut attachments {
+                    mapper::canonicalize_poll(a, &profiles)
+                }
+            }
+        }
+        let name = nullable(text(u, "name")).unwrap_or(&actor).to_owned();
+        let initials = nullable(text(u, "initials"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| mapper::message_initials(&name));
+        let gender = mapper::gender(text(u, "gender")).to_owned();
+        let sent = OffsetDateTime::now_utc();
+        let now = iso(sent);
+        let rows = self.db.collection::<ChatMessage>(ChatMessage::COLLECTION);
+        let mut message;
+        if action == "send" {
+            let members = distinct_ids(snap.chat().member_ids.iter().map(String::as_str));
+            if snap.chat().channel_type == "contact" && members.len() == 2 {
+                for peer in members {
+                    if peer != actor
+                        && !Permissions(self.db)
+                            .approved(&actor, &peer)
+                            .await
+                            .map_err(|_| STORAGE)?
+                    {
+                        return Err(DENIED);
+                    }
+                }
+            }
+            self.ensure_owners(&mut snap, &actor).await?;
+            let key = if client.is_empty() {
+                Uuid::new_v4().to_string()
+            } else {
+                name_uuid(&format!("{actor}\n{client}")).to_string()
+            };
+            message = ChatMessage {
+                mongo_id: message_id(&id, &key),
+                chat_id: id.clone(),
+                id: key,
+                client_id: client.to_owned(),
+                sender: name,
+                sender_avatar: Some(ChatAvatarRecord {
+                    id: actor.clone(),
+                    initials,
+                    gender,
+                }),
+                text: req.text,
+                time: format!(
+                    "{}:{:02} {}",
+                    (sent.hour() + 11) % 12 + 1,
+                    sent.minute(),
+                    if sent.hour() < 12 { "AM" } else { "PM" }
+                ),
+                sent_at_iso: now,
+                mine: Some(false),
+                reply_to: req.reply_to,
+                attachments,
+                ..Default::default()
+            };
+            return self
+                .insert_message(
+                    &snap.records,
+                    message,
+                    &actor,
+                    !client.is_empty(),
+                    Some(("chat.message.sent", &actor)),
+                )
+                .await;
+        } else {
+            message = queries::message(self.db, &id, key)
+                .await
+                .map_err(|_| STORAGE)?
+                .ok_or(StatusCode::NOT_FOUND)?;
+            if matches!(action, "edit" | "delete")
+                && !message
+                    .sender_avatar
+                    .as_ref()
+                    .is_some_and(|a| a.id.trim() == actor)
+            {
+                return Err(DENIED);
+            }
+            if matches!(action, "edit" | "attachments") && !message.deleted_at_iso.trim().is_empty()
+            {
+                return Err(BAD);
+            }
+            match action {
+                "edit" => {
+                    message.text = req.text;
+                    message.edited_at_iso = now;
+                }
+                "delete" => {
+                    message.text.clear();
+                    message.deleted_at_iso = now;
+                    message.deleted_by_user_id = actor.clone();
+                    message.deleted_by_name = name;
+                    message.read_by.clear();
+                    message.reactions.clear();
+                    message.attachments.clear();
+                    message.reply_to = None;
+                    message.edited_at_iso.clear();
+                    message.pinned_at_iso.clear();
+                    message.pinned_by_user_id.clear();
+                }
+                "pin" => {
+                    if req.pinned {
+                        message.pinned_at_iso = now;
+                        message.pinned_by_user_id = actor.clone();
+                    } else {
+                        message.pinned_at_iso.clear();
+                        message.pinned_by_user_id.clear();
+                    }
+                }
+                "reaction" => {
+                    message.reactions.retain(|r| r.user_id.trim() != actor);
+                    if !req.emoji.is_empty() {
+                        message.reactions.push(ChatMessageReactionRecord {
+                            user_id: actor.clone(),
+                            user_name: name,
+                            user_initials: initials,
+                            user_gender: gender,
+                            emoji: req.emoji,
+                            reacted_at_iso: now,
+                        });
+                    }
+                }
+                "attachments" => message.attachments = attachments,
+                _ => return Err(StatusCode::NOT_FOUND),
+            }
+            message.refresh_message_search_fields();
+            let result = rows
+                .replace_one(doc! {"_id":&message.mongo_id,"chatId":&id}, &message)
+                .await
+                .map_err(|_| STORAGE)?;
+            if result.matched_count == 0 {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            if let Some(latest) = queries::message_page(self.db, &id, 0, 1)
+                .await
+                .map_err(|_| STORAGE)?
+                .first()
+            {
+                self.update_summaries(&snap.records, latest, None).await?;
+            }
+        }
+        self.message_dto(&message, &actor, true).await
+    }
+    // A duplicate stable message never sends a second notification or increases unread counters.
+    pub async fn insert_message(
+        &self,
+        records: &[Chat],
+        mut message: ChatMessage,
+        actor: &str,
+        stable: bool,
+        event: Option<(&str, &str)>,
+    ) -> Result<Value, StatusCode> {
+        message.mongo_id = message_id(&message.chat_id, &message.id);
+        message.refresh_message_search_fields();
+        let rows = self.db.collection::<ChatMessage>(ChatMessage::COLLECTION);
+        let id = &message.chat_id;
+        if let Err(e) = rows.insert_one(&message).await {
+            if stable
+                && matches!(e.kind.as_ref(),ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000)
+            {
+                let previous = queries::message(self.db, id, &message.id)
+                    .await
+                    .map_err(|_| STORAGE)?
+                    .ok_or(STORAGE)?;
+                return self.message_dto(&previous, actor, false).await;
+            }
+            return Err(STORAGE);
+        }
+        self.update_summaries(records, &message, nullable(actor))
+            .await?;
+        if let Some((event, source)) = event {
+            admin_telemetry::record(
+                self.redis,
+                self.demo,
+                None,
+                AdminTelemetryEvent {
+                    event_key: event.into(),
+                    domain: "chats".into(),
+                    actor_user_id: source.into(),
+                    entity_id: id.clone(),
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        let result = self.message_dto(&message, actor, true).await?;
+        self.notify_recipients(records, id, &result)
+            .await
+            .map_err(|_| STORAGE)?;
+        Ok(result)
+    }
+
+    pub async fn message_dto(
+        &self,
+        m: &ChatMessage,
+        actor: &str,
+        publish: bool,
+    ) -> Result<Value, StatusCode> {
+        let ids = mapper::profile_ids(std::slice::from_ref(m));
+        let profiles = self
+            .profiles(ids.iter().map(String::as_str).collect())
+            .await?;
+        let dto = mapper::message(m, actor, &profiles, self.presentation.system_text);
+        if publish {
+            let mut event = dto.clone();
+            if let Some(obj) = event.as_object_mut() {
+                obj.remove("mine");
+            }
+            event["type"] = "message".into();
+            event["chatId"] = m.chat_id.clone().into();
+            self.publish(event).await;
+        }
+        Ok(dto)
+    }
+
+    pub async fn ensure_owners(&self, snap: &mut Snapshot, actor: &str) -> Result<(), StatusCode> {
+        let owned: HashSet<_> = snap
+            .records
+            .iter()
+            .map(|r| r.owner_user_id.clone())
+            .collect();
+        let members = distinct_ids(
+            std::iter::once(actor).chain(
+                snap.records
+                    .iter()
+                    .flat_map(|r| r.member_ids.iter().map(String::as_str)),
+            ),
+        );
+        for member in members.into_iter().filter(|m| !owned.contains(m)) {
+            let mut copy = snap.records[0].clone();
+            copy.mongo_id = owner_key(&member, &copy.chat_id);
+            copy.owner_user_id = member;
+            let count=self.db.collection::<ChatMessage>(ChatMessage::COLLECTION)
+ .count_documents(doc!{"chatId":&copy.chat_id,"senderAvatar.id":{"$ne":&copy.owner_user_id},"readBy.id":{"$ne":&copy.owner_user_id}})
+ .await.map_err(|_|STORAGE)?;
+            copy.unread = Some(count.min(i32::MAX as u64) as i32);
+            let fields = bson::to_document(&copy).map_err(|_| STORAGE)?;
+            self.db
+                .collection::<Chat>(Chat::COLLECTION)
+                .update_one(doc! {"_id":&copy.mongo_id}, doc! {"$setOnInsert":fields})
+                .upsert(true)
+                .await
+                .map_err(|_| STORAGE)?;
+            snap.records.push(copy);
+        }
+        Ok(())
+    }
+
+    // Edits only refresh the preview. New messages also change each participant's unread counters.
+    async fn update_summaries(
+        &self,
+        records: &[Chat],
+        m: &ChatMessage,
+        sender: Option<&str>,
+    ) -> Result<(), StatusCode> {
+        let author = m
+            .sender_avatar
+            .as_ref()
+            .map(|a| a.id.trim())
+            .unwrap_or_default();
+        let fields =
+            doc! {"lastMessage":mapper::summary(m),"lastSenderId":author,"dateIso":&m.sent_at_iso};
+        let rows = self.db.collection::<Document>(Chat::COLLECTION);
+        let Some(sender) = sender else {
+            rows.update_many(
+                doc! {"id":&m.chat_id},
+                doc! {"$set":fields,"$inc":{"revision":1i64}},
+            )
+            .await
+            .map_err(|_| STORAGE)?;
+            return Ok(());
+        };
+        let mut recipients = Vec::new();
+        for chat in records.iter().filter(|c| !c.mongo_id.is_empty()) {
+            if chat.owner_user_id == sender {
+                let mut copy = fields.clone();
+                copy.insert("unread", 0);
+                rows.update_one(
+                    doc! {"_id":&chat.mongo_id},
+                    doc! {"$set":copy,"$inc":{"revision":1i64}},
+                )
+                .await
+                .map_err(|_| STORAGE)?;
+            } else {
+                recipients.push(&chat.mongo_id);
+            }
+        }
+        if !recipients.is_empty() {
+            rows.update_many(
+                doc! {"_id":{"$in":recipients}},
+                doc! {"$set":fields,"$inc":{"revision":1i64,"unread":1}},
+            )
+            .await
+            .map_err(|_| STORAGE)?;
+        }
+        for chat in records.iter().filter(|c| !c.mongo_id.is_empty()) {
+            self.adjust_counters(
+                chat,
+                if chat.owner_user_id == sender {
+                    -unread(chat)
+                } else {
+                    1
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,337 @@
+use super::{
+    chat::{Chats, admin},
+    chat_web_socket_session_registry::{RoomKey, Session, SessionRegistry},
+};
+use regex::Regex;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{net::UdpSocket, time::timeout};
+use uuid::Uuid;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Request {
+    action: String,
+    call_id: String,
+    target_session_id: Option<String>,
+    bundle: Option<String>,
+    data: Option<String>,
+    video: Option<bool>,
+    node_id: Option<String>,
+    client_id: Option<String>,
+    epoch: Option<i64>,
+    muted: Option<bool>,
+}
+#[derive(Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Participant {
+    session_id: String,
+    user_id: String,
+    bundle: String,
+    client_id: String,
+    video: bool,
+    moderator: bool,
+    muted_by_admin: bool,
+}
+struct Room {
+    id: String,
+    node: String,
+    video: bool,
+    epoch: i64,
+    participants: Vec<Participant>,
+    muted: HashSet<String>,
+}
+#[derive(Default)]
+pub(super) struct Calls {
+    rooms: Mutex<HashMap<RoomKey, Room>>,
+    available: AtomicBool,
+}
+
+fn valid_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
+}
+
+fn nodes(host: &str) -> Option<Vec<Value>> {
+    static VALID: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^stuns?:[A-Za-z0-9.\[\]:-]+$").unwrap());
+    let mut result = Vec::new();
+    for endpoint in std::env::var("CHAT_CALL_STUN_URLS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !VALID.is_match(endpoint) {
+            return None;
+        }
+        result.push(
+            json!({"id":format!("owned-{}",result.len()),"label":endpoint,"urls":[endpoint]}),
+        );
+    }
+    if result.is_empty() {
+        let port = std::env::var("CHAT_CALL_STUN_PORT")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(3478);
+        let authority = host.parse::<axum::http::uri::Authority>().ok()?;
+        let url = format!("stun:{}:{port}", authority.host());
+        if !VALID.is_match(&url) {
+            return None;
+        }
+        result.push(json!({"id":"owned-0","label":"MyScoutee","urls":[url]}));
+    }
+    Some(result)
+}
+
+async fn probe() -> std::io::Result<bool> {
+    let host = std::env::var("CHAT_CALL_STUN_HEALTH_HOST").unwrap_or_else(|_| "stun".into());
+    let socket = UdpSocket::bind("0.0.0.0:0").await?;
+    socket.connect((host.as_str(), 3478)).await?;
+    let mut request = [0u8; 20];
+    request[..8].copy_from_slice(&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]);
+    if SystemRandom::new().fill(&mut request[8..]).is_err() {
+        return Ok(false);
+    }
+    socket.send(&request).await?;
+    let mut reply = [0u8; 2048];
+    let n = socket.recv(&mut reply).await?;
+    Ok(n >= 20
+        && reply[..2] == [1, 1]
+        && u16::from_be_bytes([reply[2], reply[3]]) as usize <= n - 20
+        && reply[4..20] == request[4..20])
+}
+impl SessionRegistry {
+    pub(super) fn check_calls(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while weak.strong_count() > 0 {
+                let available = matches!(
+                    timeout(Duration::from_millis(800), probe()).await,
+                    Ok(Ok(true))
+                );
+                if let Some(registry) = weak.upgrade()
+                    && registry.calls.available.swap(available, Ordering::Relaxed) != available
+                {
+                    for ((_, id), refs) in registry.rooms.read().unwrap().iter() {
+                        for s in refs.values() {
+                            s.send(json!({"type":"call","kind":"availability","chatId":id,"available":available}));
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+    }
+    pub(super) fn disconnect_call(&self, s: &Session) {
+        let mut calls = self.calls.rooms.lock().unwrap();
+        let sessions = self.rooms.read().unwrap();
+        if let Some(room) = calls.get_mut(&s.room) {
+            if let Some(refs) = sessions.get(&s.room) {
+                if room.leave(s, refs) {
+                    calls.remove(&s.room);
+                }
+            } else {
+                calls.remove(&s.room);
+            }
+        }
+    }
+}
+
+impl Room {
+    fn index(&self, id: &str) -> Option<usize> {
+        self.participants.iter().position(|p| p.session_id == id)
+    }
+    fn send(&self, s: &Session, kind: &str, sender: Option<&str>, data: Option<&str>) {
+        let roster = kind == "roster";
+        s.send(json!({"type":"call","kind":kind,"chatId":s.room.1,"callId":self.id,"senderSessionId":sender,
+ "selfSessionId":roster.then_some(&s.id),"participants":roster.then_some(&self.participants),
+ "data":data,"video":self.video,"nodeId":self.node,"error":null,"epoch":self.epoch}));
+    }
+    fn roster(&mut self, refs: &HashMap<String, Session>) {
+        for p in &mut self.participants {
+            p.muted_by_admin = self.muted.contains(&p.user_id);
+        }
+        for p in &self.participants {
+            if let Some(s) = refs.get(&p.session_id) {
+                self.send(s, "roster", None, None);
+            }
+        }
+    }
+    fn leave(&mut self, s: &Session, refs: &HashMap<String, Session>) -> bool {
+        let Some(idx) = self.index(&s.id) else {
+            return false;
+        };
+        self.participants.remove(idx);
+        if self.participants.is_empty() {
+            for peer in refs.values() {
+                self.send(peer, "ended", None, None);
+            }
+            return true;
+        }
+        self.roster(refs);
+        false
+    }
+}
+
+impl Chats<'_> {
+    pub(super) async fn call(&self, s: &Session, value: Value) -> Option<()> {
+        let req: Request = serde_json::from_value(value).ok()?;
+        let id = &s.room.1;
+        let snap = self.require(id).await.ok()?;
+        let mut moderator = admin(&snap.actor);
+        if !moderator
+            && matches!(req.action.as_str(), "join" | "mute")
+            && let Some(check) = self.presentation.moderate
+        {
+            moderator = check(self.db, snap.chat(), &snap.actor).await.ok()?;
+        }
+        let registry = &self.sessions;
+        let mut calls = registry.calls.rooms.lock().unwrap();
+        let sessions = registry.rooms.read().unwrap();
+        let refs = sessions.get(&s.room)?;
+        let available = registry.calls.available.load(Ordering::Relaxed);
+        if req.action == "configuration" {
+            s.send(json!({"type":"call","chatId":id,"kind":"configuration","nodes":nodes(&s.host)?,"available":available}));
+            if let Some(room) = calls.get(&s.room) {
+                room.send(s, "invite", None, None);
+            }
+            return Some(());
+        }
+        if !valid_id(&req.call_id)
+            || calls
+                .get(&s.room)
+                .is_some_and(|room| room.id != req.call_id)
+        {
+            return None;
+        }
+        if req.action == "join" {
+            static BUNDLE: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new("^[A-Za-z0-9+/]+={0,2}$").unwrap());
+            let bundle = req.bundle?;
+            let client_id = req.client_id?;
+            let node = req.node_id?;
+            if !available
+                || bundle.len() > 8192
+                || !BUNDLE.is_match(&bundle)
+                || !valid_id(&client_id)
+                || !nodes(&s.host)?.iter().any(|n| n["id"] == node)
+            {
+                return None;
+            }
+            let created = !calls.contains_key(&s.room);
+            let room = calls.entry(s.room.clone()).or_insert_with(|| Room {
+                id: req.call_id,
+                node: node.clone(),
+                video: req.video.unwrap_or(false),
+                epoch: 0,
+                participants: Vec::new(),
+                muted: HashSet::new(),
+            });
+            if room.node != node {
+                return None;
+            }
+            let participant = Participant {
+                session_id: s.id.clone(),
+                user_id: s.user.clone(),
+                bundle,
+                client_id,
+                video: req.video.unwrap_or(false),
+                moderator,
+                muted_by_admin: room.muted.contains(&s.user),
+            };
+            if room
+                .participants
+                .iter()
+                .any(|p| p.client_id == participant.client_id && p.session_id != s.id)
+            {
+                return None;
+            }
+            if let Some(idx) = room.index(&s.id) {
+                if room.participants[idx] != participant {
+                    return None;
+                }
+            } else {
+                if room.participants.len() >= 16 {
+                    return None;
+                }
+                room.participants.push(participant);
+            }
+            room.roster(refs);
+            if created {
+                for peer in refs.values().filter(|p| p.id != s.id) {
+                    room.send(peer, "invite", Some(&s.id), None);
+                }
+            }
+            return Some(());
+        }
+        let room = calls.get_mut(&s.room)?;
+        if req.action == "decline" {
+            for peer in refs.values().filter(|p| room.index(&p.id).is_some()) {
+                room.send(peer, "declined", Some(&s.id), None);
+            }
+            return Some(());
+        }
+        let idx = room.index(&s.id)?;
+        let target = req
+            .target_session_id
+            .as_deref()
+            .and_then(|id| room.index(id));
+        match req.action.as_str() {
+            "leave" => {
+                if room.leave(s, refs) {
+                    calls.remove(&s.room);
+                }
+            }
+            "mute" => {
+                let user = &room.participants[target?].user_id;
+                if !moderator || *user == s.user {
+                    return None;
+                }
+                if req.muted? {
+                    room.muted.insert(user.clone());
+                } else {
+                    room.muted.remove(user);
+                }
+                room.roster(refs);
+            }
+            "commit" | "signal" => {
+                let data = req.data?;
+                if data.encode_utf16().count() > 49152 {
+                    return None;
+                }
+                let kind = if req.action == "commit" {
+                    if idx != 0 || req.epoch? != room.epoch {
+                        return None;
+                    }
+                    room.epoch += 1;
+                    "mls"
+                } else {
+                    if target? == idx {
+                        return None;
+                    }
+                    "signal"
+                };
+                for peer in refs
+                    .values()
+                    .filter(|p| p.id != s.id && room.index(&p.id).is_some())
+                {
+                    room.send(peer, kind, Some(&s.id), Some(&data));
+                }
+                if kind == "mls" {
+                    s.send(json!({"type":"call","chatId":id,"kind":"committed","callId":room.id,"epoch":room.epoch}));
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}

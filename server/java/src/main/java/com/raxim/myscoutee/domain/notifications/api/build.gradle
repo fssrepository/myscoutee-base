@@ -1,11 +1,18 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/notifications/api/NotificationUnreadObserver.java'
+        include 'com/raxim/myscoutee/domain/notifications/dto/NotificationDtos.java'
+        include 'com/raxim/myscoutee/domain/notifications/api/NotificationReads.java'
+        include 'com/raxim/myscoutee/domain/notifications/api/ScheduledJobs.java'
         include 'com/raxim/myscoutee/domain/notifications/api/NotificationDelivery.java'
+        include 'com/raxim/myscoutee/domain/notifications/api/ReleaseNotifications.java'
         include 'com/raxim/myscoutee/domain/notifications/api/NotificationPrivacy.java'
     }
 }
 
 dependencies {
+    api 'com.fasterxml.jackson.core:jackson-annotations'
+    api project(':platform-api')
     api 'org.springframework:spring-context'
 }

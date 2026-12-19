@@ -1,0 +1,129 @@
+{
+  "accessGrants": [
+    {"name": "access_grant_resource_permission", "key": {"resourceType": 1, "resourceId": 1, "permission": 1}},
+    {"name": "access_grant_subject_permission_resource", "key": {"subjectUserId": 1, "permission": 1, "resourceType": 1, "resourceId": 1}},
+    {"name": "access_grant_sync_key", "key": {"syncKey": 1}, "unique": true, "sparse": true}
+  ],
+  "accessPolicyDefinitions": [
+    {"name": "access_policy_definition_key", "key": {"policyKey": 1}, "unique": true},
+    {"name": "access_policy_definition_sync_key", "key": {"syncKey": 1}, "unique": true, "sparse": true}
+  ],
+  "accountPurgeJobs": [
+    {"name": "account_purge_hash", "key": {"userHash": 1}},
+    {"name": "account_purge_status_retry", "key": {"status": 1, "nextRetryAtIso": 1, "lockedUntilIso": 1}},
+    {"name": "account_purge_user_id", "key": {"userId": 1}, "unique": true, "sparse": true}
+  ],
+  "appSettings": [
+    {"name": "app_settings_key", "key": {"settingsKey": 1}, "unique": true}
+  ],
+  "chatMessages": [
+    {"name": "chat_message_attachment_date", "key": {"messageAttachmentKeys": 1, "sentAtIso": -1}},
+    {"name": "chat_message_lookup", "key": {"chatId": 1, "id": 1}, "unique": true},
+    {"name": "chat_message_page_desc", "key": {"chatId": 1, "sentAtIso": -1, "id": -1}},
+    {"name": "chat_message_qmau_window", "key": {"sentAtIso": 1, "senderAvatar.id": 1, "deletedAtIso": 1}},
+    {"name": "chat_message_reaction_date", "key": {"messageReactionUserIds": 1, "sentAtIso": -1}},
+    {"name": "chat_message_reader_date", "key": {"messageReadByUserIds": 1, "sentAtIso": -1}},
+    {"name": "chat_message_sender_date", "key": {"messageSenderUserIds": 1, "sentAtIso": -1}},
+    {"name": "chat_poll_voter_date", "key": {"pollVoterUserIds": 1, "sentAtIso": -1}},
+    {"name": "media_attachments_previewUrl", "key": {"attachments.previewUrl": 1}, "sparse": true},
+    {"name": "media_attachments_url", "key": {"attachments.url": 1}, "sparse": true}
+  ],
+  "chats": [
+    {"name": "chat_event", "key": {"eventId": 1}},
+    {"name": "chat_owner_channel_date", "key": {"ownerUserId": 1, "channelType": 1, "dateIso": -1, "id": 1}},
+    {"name": "chat_owner_channel_owner", "key": {"ownerUserId": 1, "channelType": 1, "ownerId": 1}},
+    {"name": "chat_owner_channel_relevance", "key": {"ownerUserId": 1, "channelType": 1, "unread": -1, "dateIso": -1, "id": 1}},
+    {"name": "chat_owner_date", "key": {"ownerUserId": 1, "dateIso": -1}},
+    {"name": "chat_owner_public_id", "key": {"ownerUserId": 1, "id": 1}, "unique": true},
+    {"name": "chat_owner_support_status_date", "key": {"ownerUserId": 1, "supportCase.status": 1, "dateIso": -1, "id": 1}},
+    {"name": "chat_owner_user", "key": {"ownerUserId": 1}},
+    {"name": "chat_public_id_lookup", "key": {"id": 1}}
+  ],
+  "contactChatAccess": [
+    {"name": "leftUserId_1", "key": {"leftUserId": 1}},
+    {"name": "rightUserId_1", "key": {"rightUserId": 1}}
+  ],
+  "helpCenterGuideFields": [
+    {"name": "help_guide_field_screen_id", "key": {"screenKey": 1, "id": 1}, "unique": true}
+  ],
+  "helpCenterRevisions": [
+    {"name": "help_revision_active", "key": {"active": 1}},
+    {"name": "help_revision_context_key", "key": {"contextKey": 1}},
+    {"name": "help_revision_document_type", "key": {"documentType": 1}},
+    {"name": "help_revision_group_document_lang_context_active", "key": {"baseGroupId": 1, "documentType": 1, "lang": 1, "contextKey": 1, "active": 1, "version": -1}},
+    {"name": "help_revision_group_document_lang_context_version", "key": {"baseGroupId": 1, "documentType": 1, "lang": 1, "contextKey": 1, "version": -1}, "unique": true},
+    {"name": "help_revision_lang", "key": {"lang": 1}},
+    {"name": "help_revision_system_context", "key": {"documentType": 1, "contextKey": 1, "isSystem": 1}}
+  ],
+  "i18n_bundles": [
+    {"name": "lang_1", "key": {"lang": 1}, "unique": true}
+  ],
+  "i18n_messages": [
+    {"name": "i18n_messages_key_lang", "key": {"key": 1, "lang": 1}, "unique": true}
+  ],
+  "integrationTokens": [
+    {"name": "integration_token_hash", "key": {"tokenHash": 1}, "unique": true},
+    {"name": "integration_token_owner_created", "key": {"ownerUserId": 1, "createdAtIso": -1}}
+  ],
+  "integrationWebhookDeliveries": [
+    {"name": "deleteAfter_1", "key": {"deleteAfter": 1}, "expireAfterSeconds": 0},
+    {"name": "integration_delivery_protocol_status", "key": {"protocol": 1, "status": 1, "ownerUserId": 1}},
+    {"name": "integration_webhook_delivery_due", "key": {"status": 1, "nextAttemptAtIso": 1, "createdAtIso": 1}},
+    {"name": "integration_webhook_delivery_subscription", "key": {"subscriptionId": 1, "createdAtIso": -1}}
+  ],
+  "mcpAuthorizations": [
+    {"name": "accessHash_1", "key": {"accessHash": 1}},
+    {"name": "clientId_1", "key": {"clientId": 1}},
+    {"name": "expiresAt_1", "key": {"expiresAt": 1}, "expireAfterSeconds": 0},
+    {"name": "refreshHash_1", "key": {"refreshHash": 1}}
+  ],
+  "mcpEventSubscriptions": [
+    {"name": "deleteAfter_1", "key": {"deleteAfter": 1}, "expireAfterSeconds": 0},
+    {"name": "mcp_events_callback", "key": {"ownerUserId": 1, "tokenId": 1, "clientId": 1, "callbackUrl": 1}},
+    {"name": "mcp_events_owner_event", "key": {"ownerUserId": 1, "name": 1, "resourceId": 1, "enabled": 1}}
+  ],
+  "mcpOAuthClients": [
+    {"name": "createdAt_1", "key": {"createdAt": 1}},
+    {"name": "expiresAt_1", "key": {"expiresAt": 1}, "expireAfterSeconds": 0}
+  ],
+  "mediaDeletions": [
+    {"name": "media_deletion_due_v1", "key": {"baseGroupId": 1, "status": 1, "nextAttemptAt": 1, "_id": 1}},
+    {"name": "media_deletion_retry_batch", "key": {"retryTaskId": 1, "status": 1}},
+    {"name": "media_deletion_handoff_due", "key": {"status": 1, "nextAttemptAt": 1}}
+  ],
+  "notificationRuleConfigs": [
+    {"name": "notification_rule_config_sync_key", "key": {"syncKey": 1}, "unique": true, "sparse": true}
+  ],
+  "notificationOutbox": [
+    {"name": "notification_outbox_collapse_status", "key": {"collapseKey": 1, "status": 1}},
+    {"name": "notification_outbox_entity_created", "key": {"entityType": 1, "entityId": 1, "createdDate": -1}},
+    {"name": "notification_outbox_group_status_retry", "key": {"baseGroupId": 1, "status": 1, "nextRetryAt": 1, "createdDate": 1}},
+    {"name": "notification_outbox_status_retry", "key": {"status": 1, "nextRetryAt": 1, "createdDate": 1}},
+    {"name": "notification_outbox_sync_key", "key": {"syncKey": 1}, "unique": true, "sparse": true}
+  ],
+  "privacyConsents": [
+    {"name": "privacy_consent_revision", "key": {"revisionId": 1}},
+    {"name": "privacy_consent_user", "key": {"userId": 1}},
+    {"name": "privacy_consent_user_revision", "key": {"userId": 1, "revisionId": 1}, "unique": true}
+  ],
+  "userFriendships": [
+    {"name": "leftUserId_1", "key": {"leftUserId": 1}},
+    {"name": "rightUserId_1", "key": {"rightUserId": 1}}
+  ],
+  "userLoginAudits": [
+    {"name": "user_login_audit_attempt", "key": {"attemptId": 1}, "unique": true},
+    {"name": "user_login_audit_user_attempted", "key": {"userId": 1, "attemptedAtIso": -1, "_id": -1}}
+  ],
+  "userNotifications": [
+    {"name": "user_notifications_aggregation_key", "key": {"aggregationKey": 1}, "unique": true, "sparse": true},
+    {"name": "user_notifications_recipient_created", "key": {"recipientUserId": 1, "createdDate": -1, "_id": -1}},
+    {"name": "user_notifications_recipient_kind_source", "key": {"recipientUserId": 1, "kind": 1, "sourceType": 1, "sourceId": 1, "readAtIso": 1}},
+    {"name": "user_notifications_recipient_read_created", "key": {"recipientUserId": 1, "readAtIso": 1, "createdDate": -1, "_id": -1}},
+    {"name": "user_notifications_source_created", "key": {"sourceType": 1, "sourceId": 1, "createdDate": -1}},
+    {"name": "user_notifications_sync_key", "key": {"syncKey": 1}, "unique": true, "sparse": true}
+  ],
+  "userSessionActions": [
+    {"name": "user_session_action_sync_key", "key": {"syncKey": 1}, "unique": true, "sparse": true},
+    {"name": "user_session_action_user_created", "key": {"userId": 1, "createdDate": -1}}
+  ]
+}

@@ -2,6 +2,7 @@ sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
         include 'com/raxim/myscoutee/common/config/JsonConfig.java'
+        include 'com/raxim/myscoutee/common/controller/MobileBuildResponseAdvice.java'
         include 'com/raxim/myscoutee/common/config/caching/MessageKeyGenerator.java'
         include 'com/raxim/myscoutee/common/mongo/OwnerScopedQuery.java'
         include 'com/raxim/myscoutee/common/runtime/RuntimeStatusPublisher.java'
@@ -12,6 +13,7 @@ sourceSets {
 }
 
 dependencies {
+    compileOnly 'org.springframework:spring-webmvc'
     api 'org.springframework.boot:spring-boot-actuator'
     api 'com.fasterxml.jackson.core:jackson-annotations'
     api 'jakarta.annotation:jakarta.annotation-api'

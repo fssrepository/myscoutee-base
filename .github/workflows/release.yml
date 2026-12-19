@@ -28,7 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/^version=//p' server/java/gradle.properties)"
-          echo "PACKAGE_TAG=v$version" >> "$GITHUB_ENV"
+          [[ "$version" == *-java ]]
+          echo "PACKAGE_TAG=v${version%-java}" >> "$GITHUB_ENV"
           printf 'RELEASE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
       - name: Verify and stage compatible modules
         working-directory: server/java

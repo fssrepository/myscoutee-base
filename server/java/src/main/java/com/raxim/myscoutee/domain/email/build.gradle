@@ -1,6 +1,16 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/email/config/EmailProviderSettings.java'
+        include 'com/raxim/myscoutee/domain/email/controller/OperatorEmailConfigurationController.java'
+        include 'com/raxim/myscoutee/domain/email/controller/PublicEmailUnsubscribeController.java'
+        include 'com/raxim/myscoutee/domain/email/service/EmailPresentationService.java'
+        include 'com/raxim/myscoutee/domain/email/service/EmailProvider.java'
+        include 'com/raxim/myscoutee/domain/email/service/EmailProviderGateway.java'
+        include 'com/raxim/myscoutee/domain/email/service/EmailUnsubscribeService.java'
+        include 'com/raxim/myscoutee/domain/email/service/NoopEmailProvider.java'
+        include 'com/raxim/myscoutee/domain/email/service/OperatorEmailConfigurationService.java'
+        include 'com/raxim/myscoutee/domain/email/service/SendGridEmailProvider.java'
         include 'com/raxim/myscoutee/domain/email/service/EmailTemplateRenderer.java'
     }
     test.java {
@@ -10,6 +20,14 @@ sourceSets {
 }
 
 dependencies {
+    api project(':common-mongo')
+    api project(':platform-api')
+    api project(':localization-api')
+    api 'org.springframework.data:spring-data-mongodb'
+    api 'org.springframework.security:spring-security-core'
+    api 'tools.jackson.core:jackson-databind'
+    api 'org.slf4j:slf4j-api'
+    api 'jakarta.validation:jakarta.validation-api'
     api project(':email-api')
     api 'org.springframework:spring-context'
     api 'org.springframework:spring-web'

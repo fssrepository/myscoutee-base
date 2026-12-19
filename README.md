@@ -1,16 +1,40 @@
 # myscoutee-base
 
-Shared business modules for MyScoutee and its template, built with Gradle at one
-compatibility version. UI and technological components remain in
+Shared business modules for MyScoutee and its template, built at one compatibility
+version across Java, Go and Rust. UI and technological components remain in
 `myscoutee-components`.
 
 - [Numbered extraction plan](guides/development/extraction/SHARED_BUSINESS_MODULES_PLAN.md)
 - [Existing source comparison](guides/development/extraction/20261017-template-myscoutee-source-comparison.md)
 - [Implementation progress](guides/development/extraction/PROGRESS.md)
 
-Shared backend modules preserve the existing Java packages and behavior.
-The applications consume published binary dependencies; their builds do not
-compile the base checkout or build microservices adapters.
+## Server libraries
+
+The three source trees mirror the same `common` and `domain` packages under
+`server/java/src/main/java/com/raxim/myscoutee`, `server/go` and `server/rust/src`.
+The consuming server selects one implementation at build time. Base has no
+standalone runtime image.
+
+| Library | 1.6.0 dependency | Monolith |
+| --- | --- | --- |
+| Java | Maven platform `1.6.0-java` | Select individual modules |
+| Go | `github.com/fssrepository/myscoutee-base/server/go` at `v1.6.0-go` | Import only the required packages |
+| Rust | `myscoutee-base` at `=1.6.0-rust` | Default Cargo features |
+
+Native development builds resolve Go and Rust from a sibling Base checkout.
+The application Docker builds supply only the selected directory as a named
+build context. The Go module uses the subdirectory tag `server/go/v1.6.0-go`.
+Rust uses a version-checked path dependency. Distributed builds can import the
+Go transport packages or enable the Rust `transport` feature explicitly.
+
+For focused checks, run `go test ./common/security/media ./domain/email/service
+./domain/localization/service` from `server/go` and
+`cargo test --release --locked --lib --features transport` from `server/rust`.
+
+## Java Maven releases
+
+The Java applications consume versioned binary dependencies. Monolith builds
+leave the optional microservice transport modules out of the dependency graph.
 
 From `server/java/`, run `./gradlew publishRelease` to test and stage the complete
 compatible module set in `server/java/build/repository`. The current version is in
@@ -32,7 +56,7 @@ Docker development mounts it read-only into the Gradle user home; E2E image
 builds use a BuildKit secret. `MYSCOUTEE_GITHUB_PACKAGES_PROPERTIES` can select a
 different private credential file. Credentials are not copied into image layers.
 
-Push the annotated Git tag matching the shared version, for example `v1.5.0`,
+Push the annotated Git tag matching the product version, for example `v1.6.0`,
 to publish a release. The versioned GitHub Actions workflow checks tag identity,
 runs the native module checks, publishes every module and the BOM to GitHub
 Packages, and verifies the staged artifacts against the SHA-256 manifest.

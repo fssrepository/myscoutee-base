@@ -1,0 +1,87 @@
+use crate::{
+    common::initials,
+    domain::{accounts::profile_strings, chat::Chat},
+};
+use mongodb::bson::Document;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+pub fn text<'a>(u: &'a Document, k: &str) -> &'a str {
+    u.get_str(k).unwrap_or_default().trim()
+}
+pub fn nullable(s: &str) -> Option<&str> {
+    let v = s.trim();
+    (!v.is_empty()).then_some(v)
+}
+pub fn member(u: &Document, status: &str) -> Value {
+    let id = text(u, "userId");
+    let name = nullable(text(u, "name")).unwrap_or(id);
+    let abbr = nullable(text(u, "initials"))
+        .map(str::to_owned)
+        .unwrap_or_else(|| initials(name));
+    let gender = if text(u, "gender").eq_ignore_ascii_case("woman") {
+        "woman"
+    } else {
+        "man"
+    };
+    json!({"id":id,"name":name,"initials":abbr,"gender":gender,"imageUrl":profile_strings(u,"images").first(),"status":if status=="pending"{"pending"}else{"accepted"}})
+}
+pub fn support(c: &Chat) -> bool {
+    c.channel_type.trim().eq_ignore_ascii_case("supportCase")
+        || c.support_case.is_some()
+        || c.chat_id.trim().starts_with("c-support-admin-")
+}
+fn support_case(c: &Chat) -> Value {
+    if !support(c) {
+        return Value::Null;
+    }
+    let mut out = json!({"status":"pending","assignee":null,"updatedAtIso":""});
+    if let Some(record) = &c.support_case {
+        let status = record.status.trim().to_ascii_lowercase();
+        if matches!(status.as_str(), "warned" | "picked" | "solved" | "blocked") {
+            out["status"] = status.into()
+        }
+        out["updatedAtIso"] = record.updated_at_iso.trim().into();
+        if let Some(a) = &record.assignee
+            && !a.user_id.trim().is_empty()
+        {
+            out["assignee"] = json!({"userId":a.user_id.trim(),"name":a.name.trim(),"initials":a.initials.trim()});
+        }
+    }
+    out
+}
+pub fn revision(c: &Chat) -> i64 {
+    c.revision.unwrap_or(1).max(1)
+}
+pub fn unread(c: &Chat) -> i32 {
+    c.unread.unwrap_or_default().max(0)
+}
+
+pub fn chat(c: &Chat, users: &HashMap<String, Document>, extended: bool) -> Value {
+    let members = c
+        .member_ids
+        .iter()
+        .filter_map(|id| users.get(id.trim()))
+        .map(|u| member(u, "accepted"))
+        .collect::<Vec<_>>();
+    let mut out = json!({"id":c.chat_id.trim(),"avatar":c.avatar.trim(),"title":c.title.trim(),"lastMessage":c.last_message.trim(),"lastSenderId":c.last_sender_id.trim(),
+ "memberIds":c.member_ids,"members":members,"unread":unread(c),"dateIso":nullable(&c.date_iso),
+ "contextStartAtIso":nullable(&c.context_start_at_iso),"contextEndAtIso":nullable(&c.context_end_at_iso),"channelType":nullable(&c.channel_type),"ownerId":nullable(&c.owner_id),
+ "distanceKm":c.distance_km,"distanceMetersExact":c.distance_meters_exact,"supportCase":support_case(c),"ownerStatus":nullable(&c.owner_status),"revision":revision(c)});
+    if extended {
+        out["eventId"] = c.event_id.trim().into();
+        out["subEventId"] = c.sub_event_id.trim().into();
+        out["groupId"] = c.group_id.trim().into();
+        out["caseOfferId"] = json!(nullable(&c.case_offer_id));
+        out["metrics"] = Value::Null;
+        out["navigationContext"] = Value::Null;
+    }
+    out
+}
+
+pub fn header(c: &Chat, known: Option<i64>, menu: &Value) -> Value {
+    let revision = revision(c);
+    json!({"revision":revision,"changed":known!=Some(revision),"ownerStatus":nullable(&c.owner_status),"unread":unread(c),
+ "lastMessage":c.last_message.trim(),"lastSenderId":nullable(&c.last_sender_id),"dateIso":nullable(&c.date_iso),"contextStartAtIso":nullable(&c.context_start_at_iso),
+ "contextEndAtIso":nullable(&c.context_end_at_iso),"chats":menu["chats"],"chatCounters":menu["chat"]})
+}

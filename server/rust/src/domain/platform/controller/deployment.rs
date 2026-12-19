@@ -1,0 +1,187 @@
+use crate::common::bootstrap::{Databases, is_demo};
+use crate::domain::platform::firebase;
+use axum::{
+    Json, Router,
+    extract::{OriginalUri, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use futures_util::future::BoxFuture;
+use mongodb::bson::{Document, doc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use url::Url;
+
+pub type DemoProvider = fn() -> BoxFuture<'static, Result<Option<String>, StatusCode>>;
+const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+
+use crate::domain::platform::service::deployment_firebase_runtime::{
+    firebase_client, integer, present, text,
+};
+fn links(row: &Document) -> Option<Vec<Value>> {
+    let mut providers = HashSet::new();
+    let mut urls = HashSet::new();
+    let mut result = Vec::new();
+    for link in row.get_array("socialLinks").ok()? {
+        let link = link.as_document()?;
+        let mut item = json!({});
+        for (key, limit) in [
+            ("provider", 32),
+            ("label", 80),
+            ("url", 2048),
+            ("icon", 64),
+            ("handle", 80),
+        ] {
+            let value = text(link, key);
+            if value.encode_utf16().count() > limit
+                || value.chars().any(char::is_control)
+                || (value.is_empty() && !matches!(key, "icon" | "handle"))
+            {
+                return None;
+            }
+            item[key] = json!((!value.is_empty()).then_some(value));
+        }
+        let name = text(link, "provider").to_ascii_lowercase();
+        let href = text(link, "url");
+        let u = Url::parse(href).ok()?;
+        if !name
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b.is_ascii_alphanumeric() || (i > 0 && b"._-".contains(&b)))
+            || !providers.insert(name.clone())
+            || !urls.insert(href)
+            || u.scheme() != "https"
+            || !u.has_host()
+            || !u.username().is_empty()
+            || u.password().is_some()
+            || href.contains(' ')
+        {
+            return None;
+        }
+        item["provider"] = json!(name);
+        result.push(item);
+    }
+    Some(result)
+}
+pub(super) fn public(row: &Document, payments: bool) -> Option<Value> {
+    if !present(row, "version")
+        || integer(row, "schemaVersion") != Some(5)
+        || !present(row, "integration")
+    {
+        return None;
+    }
+    let brand = row.get_document("branding").ok()?;
+    let name = text(brand, "productName");
+    let home = text(brand, "homeLabel");
+    let index = integer(brand, "logoCharacterIndex").unwrap_or(0);
+    let revision = integer(brand, "revision")?;
+    if name.is_empty()
+        || home.is_empty()
+        || index < -1
+        || index >= name.chars().count() as i64
+        || revision < 0
+        || !present(brand, "logoUrl")
+    {
+        return None;
+    }
+    let f = row.get_document("firebase").ok()?;
+    if !present(f, "projectId") || integer(f, "revision").unwrap_or(0) < 0 {
+        return None;
+    }
+    if f.get_bool("active").unwrap_or(false) {
+        firebase_client(f)?;
+    }
+    let contact = row.get_document("privacyContact").ok()?;
+    let owner = contact.get_str("dataControllerName").unwrap_or_default();
+    let mail = contact.get_str("privacyContactEmail").unwrap_or_default();
+    if owner != owner.trim()
+        || mail != mail.trim()
+        || owner.is_empty() != mail.is_empty()
+        || owner.encode_utf16().count() > 160
+        || mail.len() > 254
+        || mail != mail.to_lowercase()
+        || owner.chars().chain(mail.chars()).any(char::is_control)
+    {
+        return None;
+    }
+    if !mail.is_empty() {
+        let (user, host) = mail.split_once('@')?;
+        let (domain, suffix) = host.split_once('.')?;
+        if user.is_empty()
+            || domain.is_empty()
+            || suffix.is_empty()
+            || host.contains('@')
+            || mail.chars().any(char::is_whitespace)
+        {
+            return None;
+        }
+    }
+    let mut result = json!({"productName":name,"homeLabel":home,"logoCharacterIndex":index,"revision":revision,
+        "logoUrl":text(brand,"logoUrl"),"firebaseMessagingConfigured":present(f,"messagingCredentialEnvelope"),
+        "socialLinks":links(row)?,"privacyContact":{"configured":!owner.is_empty(),"dataControllerName":owner,"privacyContactEmail":mail}});
+    if payments {
+        let p = row.get_document("payment").ok()?;
+        let id = text(p, "providerId");
+        if present(p, "credentialEnvelope")
+            && (id.is_empty()
+                || text(p, "publicBaseUrl").is_empty()
+                || text(p, "credentialMask").is_empty()
+                || (id.eq_ignore_ascii_case("barion") && text(p, "merchantAccount").is_empty()))
+        {
+            return None;
+        }
+        result["paymentProviderId"] = json!((!id.is_empty()).then_some(id));
+    }
+    Some(result)
+}
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Session {
+    session_kind: String,
+}
+
+async fn configuration(
+    State((db, provider)): State<(Databases, Option<DemoProvider>)>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    Query(query): Query<Session>,
+) -> Result<Response, StatusCode> {
+    let demo = is_demo(&headers, &query.session_kind);
+    let client = uri.path().ends_with("/firebase-config");
+    let no_cache = [("cache-control", "no-store"), ("pragma", "no-cache")];
+    if demo && client {
+        return Ok((StatusCode::NO_CONTENT, no_cache).into_response());
+    }
+    let row = db
+        .select(&headers, &query.session_kind)
+        .collection::<Document>("deploymentConfigurations")
+        .find_one(doc! {"_id":"deployment-configuration"})
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(UNAVAILABLE)?;
+    let mut result = public(&row, provider.is_some()).ok_or(UNAVAILABLE)?;
+    if client {
+        let f = row.get_document("firebase").map_err(|_| UNAVAILABLE)?;
+        if !f.get_bool("active").unwrap_or_default() {
+            return Ok((StatusCode::NO_CONTENT, no_cache).into_response());
+        }
+        firebase::verified(f).ok_or(UNAVAILABLE)?;
+        return Ok((no_cache, Json(firebase_client(f).ok_or(UNAVAILABLE)?)).into_response());
+    }
+    if let Some(load) = provider.filter(|_| demo) {
+        result["paymentProviderId"] = json!(load().await?);
+    }
+    Ok(Json(result).into_response())
+}
+
+pub fn routes(db: &Databases, provider: Option<DemoProvider>) -> Router {
+    Router::new()
+        .route("/deployment/configuration", get(configuration))
+        .route(
+            "/deployment/configuration/firebase-config",
+            get(configuration),
+        )
+        .with_state((db.clone(), provider))
+}
