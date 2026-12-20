@@ -1,0 +1,12 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/domain/administration/service/AdminTelemetryService.java'
+    include 'com/raxim/myscoutee/domain/administration/service/AdministrativeActorService.java'
+}
+
+dependencies {
+    api project(':common-redis')
+    api 'tools.jackson.core:jackson-databind'
+    api project(':administration')
+    api project(':defaults-api')
+}

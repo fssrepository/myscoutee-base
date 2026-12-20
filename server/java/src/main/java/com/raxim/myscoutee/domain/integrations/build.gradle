@@ -1,6 +1,29 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/integrations/service/IntegrationCapabilities.java'
+        include 'com/raxim/myscoutee/domain/integrations/config/IntegrationAuthenticationFilter.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/McpSubscriptions.java'
+        include 'com/raxim/myscoutee/domain/integrations/controller/AdminClientController.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/AdminOverview.java'
+        include 'com/raxim/myscoutee/domain/integrations/controller/IntegrationSettingsController.java'
+        include 'com/raxim/myscoutee/domain/integrations/controller/AdminClientSettingsController.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/IntegrationSettings.java'
+        include 'com/raxim/myscoutee/domain/integrations/controller/McpEventsController.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/McpEvents.java'
+        include 'com/raxim/myscoutee/domain/integrations/controller/IntegrationCommunicationReadController.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/IntegrationReads.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/IntegrationTokens.java'
+        include 'com/raxim/myscoutee/domain/integrations/config/AdminClientAuthenticationFilter.java'
+        include 'com/raxim/myscoutee/domain/integrations/controller/McpSettingsController.java'
+        include 'com/raxim/myscoutee/domain/integrations/controller/McpOAuthController.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/McpAuthorizationService.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/IntegrationProductCapabilities.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/IntegrationPublicEndpointResolver.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/AdminClientAccessService.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/McpWorkspaceAccess.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/IntegrationRoleAccessService.java'
+        include 'com/raxim/myscoutee/domain/integrations/service/AdminModerationAttention.java'
         include 'com/raxim/myscoutee/domain/integrations/service/ParticipantPrivacy.java'
         include 'com/raxim/myscoutee/domain/integrations/controller/IntegrationReadSupport.java'
         include 'com/raxim/myscoutee/domain/integrations/document/IntegrationToken.java'
@@ -18,6 +41,16 @@ sourceSets {
 }
 
 dependencies {
+    api 'tools.jackson.core:jackson-databind'
+    api project(':chat-api')
+    api project(':notifications-api')
+    api project(':access-api')
+    api project(':common-mongo')
+    api 'org.springframework.security:spring-security-web'
+    api 'org.springframework:spring-webmvc'
+    compileOnlyApi 'jakarta.servlet:jakarta.servlet-api'
+    api project(':administration-api')
+    api project(':accounts-api')
     api project(':integrations-api')
     api project(':platform-api')
     api 'jakarta.annotation:jakarta.annotation-api'

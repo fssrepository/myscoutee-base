@@ -1,6 +1,10 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/access/api/MediaReadPolicy.java'
+        include 'com/raxim/myscoutee/domain/access/api/AccessPolicyKeys.java'
+        include 'com/raxim/myscoutee/domain/access/api/AccessPolicyFacts.java'
+        include 'com/raxim/myscoutee/domain/access/api/AccessPermissions.java'
         include 'com/raxim/myscoutee/domain/access/api/MediaPolicyKeys.java'
         include 'com/raxim/myscoutee/domain/access/api/AccessGrantEffect.java'
         include 'com/raxim/myscoutee/domain/access/api/ConsentAuthorization.java'
@@ -11,5 +15,7 @@ sourceSets {
 }
 
 dependencies {
+    api project(':accounts-api')
+    api 'org.springframework.security:spring-security-core'
     api 'org.springframework:spring-context'
 }

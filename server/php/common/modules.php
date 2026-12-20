@@ -1,0 +1,31 @@
+<?php
+declare(strict_types=1);
+namespace MyScoutee;
+
+require __DIR__ . "/bootstrap.php";
+require __DIR__ . "/../domain/accounts/location.php";
+require __DIR__ . "/../domain/accounts/profile.php";
+require __DIR__ . "/../domain/accounts/session.php";
+require __DIR__ . "/../domain/help/documents.php";
+require __DIR__ . "/../domain/localization/bundle.php";
+require __DIR__ . "/../domain/platform/configuration.php";
+require __DIR__ . "/../domain/notifications/inbox.php";
+require __DIR__ . "/../domain/notifications/chat.php";
+require __DIR__ . "/../domain/chat/chats.php";
+require __DIR__ . "/../domain/chat/messages.php";
+require __DIR__ . "/../domain/chat/socket.php";
+require __DIR__ . "/../domain/integrations/clients.php";
+require __DIR__ . "/../domain/accounts/lifecycle.php";
+require __DIR__ . "/../domain/help/consents.php";
+require __DIR__ . "/../domain/accounts/devices.php";
+require __DIR__ . "/../domain/media/assets.php";
+require __DIR__ . "/../domain/accounts/editor.php";
+require __DIR__ . "/../domain/email/mail.php";
+require __DIR__ . "/../domain/platform/tls.php";
+require __DIR__ . "/../domain/platform/updates.php";
+require __DIR__ . "/../domain/platform/email_secrets.php";
+require __DIR__ . "/../domain/notifications/jobs.php";
+require __DIR__ . "/../domain/notifications/delivery.php";
+require __DIR__ . "/../domain/accounts/purge.php";
+require __DIR__ . "/../domain/accounts/warning.php";
+require __DIR__ . "/../domain/media/deletion.php";

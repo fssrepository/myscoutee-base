@@ -1,4 +1,5 @@
 dependencies {
+    api project(':platform-api')
     api project(':chat-api')
     api project(':transport-read')
     api 'org.springframework.boot:spring-boot-autoconfigure'

@@ -3,4 +3,7 @@ dependencies {
     api 'org.springframework.boot:spring-boot-autoconfigure'
     api 'org.springframework.security:spring-security-config'
     compileOnlyApi 'jakarta.servlet:jakarta.servlet-api'
+    api project(':access-api')
+    api project(':common-security')
+    api project(':accounts-transport')
 }

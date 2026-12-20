@@ -1,0 +1,15 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/domain/platform/controller/DeploymentConfigurationController.java'
+    include 'com/raxim/myscoutee/domain/platform/controller/OperatorConfigurationController.java'
+    include 'com/raxim/myscoutee/domain/platform/document/DeploymentConfiguration.java'
+    include 'com/raxim/myscoutee/domain/platform/mapper/OperatorConfigurationMapper.java'
+    include 'com/raxim/myscoutee/domain/platform/repository/DeploymentConfigurationRepository.java'
+    include 'com/raxim/myscoutee/domain/platform/service/DeploymentConfigurationCrypto.java'
+    include 'com/raxim/myscoutee/domain/platform/service/OperatorConfigurationService.java'
+}
+
+dependencies {
+    api project(':platform-business')
+    api project(':defaults-api')
+}

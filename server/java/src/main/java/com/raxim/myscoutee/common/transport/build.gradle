@@ -6,4 +6,6 @@ dependencies {
     api 'io.micrometer:micrometer-core'
     compileOnlyApi 'jakarta.servlet:jakarta.servlet-api'
     testImplementation 'jakarta.servlet:jakarta.servlet-api'
+    api project(':accounts-api')
+    api 'org.springframework.security:spring-security-oauth2-jose'
 }

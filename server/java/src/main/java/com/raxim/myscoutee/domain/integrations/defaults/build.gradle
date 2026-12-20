@@ -1,0 +1,21 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/domain/integrations/config/IntegrationTokenAuthenticationFilter.java'
+    include 'com/raxim/myscoutee/domain/integrations/controller/IntegrationApiController.java'
+    include 'com/raxim/myscoutee/domain/integrations/controller/IntegrationRoleReadController.java'
+    include 'com/raxim/myscoutee/domain/integrations/repository/AdminClientRepository.java'
+    include 'com/raxim/myscoutee/domain/integrations/service/AdminClientService.java'
+    include 'com/raxim/myscoutee/domain/integrations/service/IntegrationCapabilitiesService.java'
+    include 'com/raxim/myscoutee/domain/integrations/service/IntegrationPrivacyService.java'
+    include 'com/raxim/myscoutee/domain/integrations/service/IntegrationSettingsService.java'
+    include 'com/raxim/myscoutee/domain/integrations/service/IntegrationTokenService.java'
+    include 'com/raxim/myscoutee/domain/integrations/service/IntegrationWebhookService.java'
+    include 'com/raxim/myscoutee/domain/integrations/service/McpEventsService.java'
+}
+
+dependencies {
+    api 'tools.jackson.core:jackson-databind'
+    api project(':integrations')
+    api project(':defaults-api')
+    api project(':common-core')
+}

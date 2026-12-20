@@ -1,12 +1,27 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/accounts/controller/AuthEndpoints.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/ProfileEmails.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/FriendshipFacts.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountRegion.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/DeletedAccountWarningWorker.java'
+        include 'com/raxim/myscoutee/domain/accounts/security/firebase/FirebaseService.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountNotificationService.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/ProfileStatusWork.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/SelectedProfileService.java'
+        include 'com/raxim/myscoutee/domain/accounts/security/session/AccountSessionFilter.java'
+        include 'com/raxim/myscoutee/domain/accounts/security/firebase/dto/FirebasePrincipal.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/ProfileAuthenticationService.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountIntegrationAccessService.java'
+        include 'com/raxim/myscoutee/domain/accounts/service/AccountDeviceService.java'
+        include 'com/raxim/myscoutee/domain/accounts/repository/AccountProfiles.java'
+        include 'com/raxim/myscoutee/domain/accounts/document/UserProfile.java'
         include 'com/raxim/myscoutee/domain/accounts/security/session/AccountSessionCredential.java'
         include 'com/raxim/myscoutee/domain/accounts/service/AccountNotificationDelivery.java'
         include 'com/raxim/myscoutee/domain/accounts/repository/NotificationProfiles.java'
         include 'com/raxim/myscoutee/domain/accounts/service/AccountJobQueries.java'
         include 'com/raxim/myscoutee/domain/accounts/service/AccountJobScopeService.java'
-        include 'com/raxim/myscoutee/domain/accounts/service/DeletedAccountWarning.java'
         include 'com/raxim/myscoutee/domain/accounts/service/DeletedAccountPurge.java'
         include 'com/raxim/myscoutee/domain/accounts/repository/PurgeProfiles.java'
         include 'com/raxim/myscoutee/domain/accounts/repository/FirebaseProfiles.java'
@@ -42,6 +57,10 @@ sourceSets {
 }
 
 dependencies {
+    api project(':administration-api')
+    api project(':access-api')
+    api 'org.springframework.security:spring-security-web'
+    api project(':common-session-web')
     api project(':localization-api')
     api project(':chat-api')
     api project(':media-api')

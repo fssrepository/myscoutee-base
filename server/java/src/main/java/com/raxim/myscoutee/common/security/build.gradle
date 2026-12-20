@@ -1,6 +1,8 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/common/security/policy/RequiresPolicyMethodInterceptor.java'
+        include 'com/raxim/myscoutee/common/security/policy/RequiresPolicyAdvisor.java'
         include 'com/raxim/myscoutee/common/security/media/MediaSessionAccessService.java'
         include 'com/raxim/myscoutee/common/security/policy/PolicyExpressionEvaluator.java'
         include 'com/raxim/myscoutee/common/security/policy/RequiresPolicySupport.java'

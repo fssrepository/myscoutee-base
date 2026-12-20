@@ -1,11 +1,16 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/administration/service/AdministratorProfiles.java'
         include 'com/raxim/myscoutee/domain/administration/config/AdminStatsProperties.java'
     }
 }
 
 dependencies {
+    api project(':administration-api')
+    api project(':platform-api')
+    api 'org.springframework:spring-web'
+    api 'org.springframework.security:spring-security-core'
     api 'org.springframework.boot:spring-boot-autoconfigure'
     api 'org.springframework:spring-context'
 }

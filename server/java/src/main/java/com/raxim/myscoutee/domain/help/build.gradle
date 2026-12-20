@@ -1,6 +1,8 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/help/service/HelpCenterContent.java'
+        include 'com/raxim/myscoutee/domain/help/repository/HelpCenterRevisionsRepository.java'
         include 'com/raxim/myscoutee/domain/help/service/PrivacyConsentService.java'
         include 'com/raxim/myscoutee/domain/help/document/HelpCenterGuideField.java'
         include 'com/raxim/myscoutee/domain/help/document/HelpCenterRevision.java'

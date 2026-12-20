@@ -1,0 +1,5 @@
+dependencies {
+    api project(':transport-read')
+    api project(':integrations-api')
+    api 'org.springframework.security:spring-security-config'
+}

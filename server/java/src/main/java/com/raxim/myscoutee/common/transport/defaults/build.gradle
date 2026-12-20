@@ -1,0 +1,13 @@
+dependencies {
+    api project(':administration-transport')
+    api project(':common-defaults')
+    api project(':service-bootstrap')
+    api project(':access-transport')
+    api project(':accounts-transport')
+    api project(':chat-transport')
+    api project(':email-transport')
+    api project(':notifications-transport')
+    api project(':platform-transport')
+    api 'org.springframework.security:spring-security-oauth2-jose'
+    compileOnlyApi 'jakarta.servlet:jakarta.servlet-api'
+}

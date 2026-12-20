@@ -7,9 +7,9 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from base.common.bootstrap import db, is_demo, text
+from base.common.bootstrap import db, is_demo
 
-from .chats import require
+from .chats import is_chat_admin, require
 
 stream = "activities:chat:calls"
 script = (Path(__file__).resolve().parents[3] / "resources/chat/call.lua").read_text()
@@ -57,11 +57,7 @@ class Call:
     async def dispatch(self, data):
         u = self.user
         demo = str(is_demo(self.ws)).lower()
-        admin = (
-            text(u, "hostTier").lower() == "admin"
-            or text(u, "statusText").lower() == "admin workspace"
-            or u["userId"] in ("admin-demo-ava", "admin-demo-noel")
-        )
+        admin = is_chat_admin(u)
         redis = self.ws.app.state.redis
         if not hasattr(self.ws.app.state, "call_transition"):
             self.ws.app.state.call_transition = redis.register_script(script)

@@ -1,0 +1,20 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/common/config/AppConfig.java'
+}
+
+dependencies {
+    api 'org.springframework:spring-webmvc'
+    api project(':email-defaults')
+    api project(':administration-defaults')
+    api project(':access-defaults')
+    api project(':chat-defaults')
+    api project(':notifications-defaults')
+    api project(':localization')
+    api project(':help-defaults')
+    api project(':integrations-defaults')
+    api project(':media-defaults')
+    api project(':accounts-defaults')
+    api project(':platform-defaults')
+    api project(':common-defaults')
+}

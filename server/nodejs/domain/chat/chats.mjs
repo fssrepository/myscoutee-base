@@ -66,6 +66,56 @@ function chat(row, people) {
   };
 }
 
+export function isChatAdmin(user) {
+  return (
+    text(user, 'hostTier').toLowerCase() === 'admin' ||
+    text(user, 'statusText').toLowerCase() === 'admin workspace' ||
+    ['admin-demo-ava', 'admin-demo-noel'].includes(user.userId)
+  );
+}
+
+async function supportCases(rows, user, q, date, order, skip, limit) {
+  const instants = {};
+  for (const [op, value] of Object.entries(date)) {
+    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/i.test(value)) continue;
+    const time = Date.parse(value);
+    if (Number.isFinite(time)) instants[op] = time;
+  }
+  if (instants.$gte > instants.$lte) return { items: [], total: 0 };
+  if (!isChatAdmin(user)) fail(403);
+  const selected = {};
+  for (const [op, time] of Object.entries(instants)) {
+    selected.dateIso ??= {};
+    selected.dateIso[op] = new Date(time).toISOString().replace(/\.000Z$/, 'Z');
+  }
+  const status = text(q, 'supportCaseFilter').toLowerCase();
+  if (['pending', 'warned', 'picked', 'solved', 'blocked'].includes(status)) selected['supportCase.status'] = status;
+  // Other copies can be newer or have a different status. Select the viewer's copy first.
+  const pipeline = [
+    {
+      $match: {
+        channelType: { $in: ['appSupport', 'supportCase'] },
+        supportBaseGroupId: user.workspaceGroupId ?? null,
+        'supportCase.status': { $exists: true },
+        id: { $type: 'string', $ne: '' },
+      },
+    },
+    { $addFields: { _viewer: { $eq: ['$ownerUserId', { $literal: user.userId }] } } },
+    { $sort: { _viewer: -1, dateIso: -1, _id: 1 } },
+    { $group: { _id: '$id', selected: { $first: '$$ROOT' } } },
+    { $replaceRoot: { newRoot: '$selected' } },
+  ];
+  if (Object.keys(selected).length) pipeline.push({ $match: selected });
+  pipeline.push({
+    $facet: {
+      metadata: [{ $count: 'total' }],
+      items: [{ $sort: order }, { $skip: skip }, { $limit: limit }],
+    },
+  });
+  const { items, metadata } = await rows.aggregate(pipeline).next();
+  return { items, total: metadata[0]?.total ?? 0 };
+}
+
 export async function listing(db, user, q, simple = false) {
   const [skip, limit] = simple ? [0, 100] : bounds(q);
   const filter = text(q, 'contextFilter');
@@ -81,7 +131,11 @@ export async function listing(db, user, q, simple = false) {
     text(q, 'sort').toLowerCase() === 'relevance' || text(q, 'secondaryFilter').toLowerCase() === 'relevant'
       ? { unread: dir, dateIso: -1, id: 1 }
       : { dateIso: dir, id: 1 };
-  const { items, total } = await fetch(db.collection('chats'), match, order, skip, limit);
+  const rows = db.collection('chats');
+  const { items, total } =
+    !simple && filter === 'service' && text(q, 'adminServiceOnly').toLowerCase() === 'true'
+      ? await supportCases(rows, user, q, date, order, skip, limit)
+      : await fetch(rows, match, order, skip, limit);
   const people = await profiles(
       db,
       items.flatMap((r) => r.memberIds || []),

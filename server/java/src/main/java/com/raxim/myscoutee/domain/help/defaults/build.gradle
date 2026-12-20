@@ -1,0 +1,10 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/domain/help/controller/HelpCenterController.java'
+    include 'com/raxim/myscoutee/domain/help/service/HelpCenterService.java'
+}
+
+dependencies {
+    api project(':help')
+    api project(':defaults-api')
+}

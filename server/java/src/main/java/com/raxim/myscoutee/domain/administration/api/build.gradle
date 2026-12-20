@@ -1,11 +1,14 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/administration/dto/AdminUserDto.java'
+        include 'com/raxim/myscoutee/domain/administration/api/AdministratorClassification.java'
         include 'com/raxim/myscoutee/domain/administration/api/TelemetryRecords.java'
         include 'com/raxim/myscoutee/domain/administration/api/AdminTelemetryEvent.java'
     }
 }
 
 dependencies {
+    api project(':accounts-api')
     api 'org.springframework:spring-context'
 }

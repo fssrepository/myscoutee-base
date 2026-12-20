@@ -3,25 +3,68 @@
     "access-transport": {
       "artifact": "access-transport",
       "sources": [
+        "com.raxim.myscoutee.microservices.transport.security.PublicAuthorizationClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.security.PublicAuthorizationOwnerConfiguration",
         "com.raxim.myscoutee.microservices.transport.security.PublicAuthorizationProtocol",
-        "com.raxim.myscoutee.microservices.transport.security.RemotePublicAuthorization"
+        "com.raxim.myscoutee.microservices.transport.security.RemotePublicAuthorization",
+        "com.raxim.myscoutee.microservices.transport.security.SocketAuthorization"
       ]
     },
     "accounts-transport": {
       "artifact": "accounts-transport",
       "sources": [
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountConsentsClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountConsentsEndpoint",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountConsentsProtocol",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountConsentsServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountDevicesClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountDevicesEndpoint",
         "com.raxim.myscoutee.microservices.transport.accounts.AccountDevicesProtocol",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountDevicesServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountMediaSessionsClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountMediaSessionsEndpoint",
         "com.raxim.myscoutee.microservices.transport.accounts.AccountMediaSessionsProtocol",
-        "com.raxim.myscoutee.microservices.transport.security.ActorDelegationBrokerProtocol"
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountMediaSessionsServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountNotificationsClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountNotificationsEndpoint",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountNotificationsProtocol",
+        "com.raxim.myscoutee.microservices.transport.accounts.AccountNotificationsServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.ChatCountersClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.ChatCountersEndpoint",
+        "com.raxim.myscoutee.microservices.transport.accounts.ChatCountersProtocol",
+        "com.raxim.myscoutee.microservices.transport.accounts.ChatCountersServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.accounts.RemoteAccountConsents",
+        "com.raxim.myscoutee.microservices.transport.accounts.RemoteAccountDevices",
+        "com.raxim.myscoutee.microservices.transport.accounts.RemoteAccountMediaSessions",
+        "com.raxim.myscoutee.microservices.transport.accounts.RemoteAccountNotifications",
+        "com.raxim.myscoutee.microservices.transport.accounts.RemoteChatCounters",
+        "com.raxim.myscoutee.microservices.transport.security.ActorDelegationBrokerEndpoint",
+        "com.raxim.myscoutee.microservices.transport.security.ActorDelegationBrokerProtocol",
+        "com.raxim.myscoutee.microservices.transport.security.ActorDelegationBrokerServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.security.ActorDelegationIssuerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.security.ActorDelegationSignerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.security.ActorDelegationVerifierConfiguration",
+        "com.raxim.myscoutee.microservices.transport.security.RemoteActorDelegationSigner"
       ]
     },
     "chat-transport": {
       "artifact": "chat-transport",
       "sources": [
         "com.raxim.myscoutee.microservices.transport.chat.ChatDirectoryClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.chat.ChatDirectoryEndpoint",
         "com.raxim.myscoutee.microservices.transport.chat.ChatDirectoryProtocol",
+        "com.raxim.myscoutee.microservices.transport.chat.ChatDirectoryServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.chat.ChatMediaVisibilityClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.chat.ChatMediaVisibilityEndpoint",
         "com.raxim.myscoutee.microservices.transport.chat.ChatMediaVisibilityProtocol",
-        "com.raxim.myscoutee.microservices.transport.chat.RemoteChatDirectory"
+        "com.raxim.myscoutee.microservices.transport.chat.ChatMediaVisibilityServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.chat.ChatPrivacyClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.chat.ChatPrivacyEndpoint",
+        "com.raxim.myscoutee.microservices.transport.chat.ChatPrivacyProtocol",
+        "com.raxim.myscoutee.microservices.transport.chat.ChatPrivacyServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.chat.RemoteChatDirectory",
+        "com.raxim.myscoutee.microservices.transport.chat.RemoteChatMediaVisibility",
+        "com.raxim.myscoutee.microservices.transport.chat.RemoteChatPrivacy"
       ]
     },
     "email-transport": {
@@ -32,22 +75,60 @@
         "com.raxim.myscoutee.microservices.transport.email.EmailLinksProtocol",
         "com.raxim.myscoutee.microservices.transport.email.EmailLinksServerConfiguration",
         "com.raxim.myscoutee.microservices.transport.email.EmailRenderingClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.email.EmailRenderingEndpoint",
         "com.raxim.myscoutee.microservices.transport.email.EmailRenderingProtocol",
+        "com.raxim.myscoutee.microservices.transport.email.EmailRenderingServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.email.EmailSendingClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.email.EmailSendingEndpoint",
+        "com.raxim.myscoutee.microservices.transport.email.EmailSendingProtocol",
+        "com.raxim.myscoutee.microservices.transport.email.EmailSendingServerConfiguration",
         "com.raxim.myscoutee.microservices.transport.email.RemoteEmailLinks",
-        "com.raxim.myscoutee.microservices.transport.email.RemoteEmailRendering"
+        "com.raxim.myscoutee.microservices.transport.email.RemoteEmailRendering",
+        "com.raxim.myscoutee.microservices.transport.email.RemoteEmailSending"
+      ]
+    },
+    "media-transport": {
+      "artifact": "media-transport",
+      "sources": [
+        "com.raxim.myscoutee.microservices.transport.media.MediaCleanupClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.media.MediaCleanupEndpoint",
+        "com.raxim.myscoutee.microservices.transport.media.MediaCleanupProtocol",
+        "com.raxim.myscoutee.microservices.transport.media.MediaCleanupServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.media.MediaDeletionQueueClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.media.MediaDeletionQueueEndpoint",
+        "com.raxim.myscoutee.microservices.transport.media.MediaDeletionQueueProtocol",
+        "com.raxim.myscoutee.microservices.transport.media.MediaDeletionQueueServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.media.RemoteMediaCleanup",
+        "com.raxim.myscoutee.microservices.transport.media.RemoteMediaDeletionQueue"
       ]
     },
     "notifications-transport": {
       "artifact": "notifications-transport",
       "sources": [
-        "com.raxim.myscoutee.microservices.transport.notifications.NotificationDeliveryProtocol"
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationDeliveryClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationDeliveryEndpoint",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationDeliveryProtocol",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationDeliveryServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationPrivacyClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationPrivacyEndpoint",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationPrivacyProtocol",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationPrivacyServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationReadsClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationReadsEndpoint",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationReadsProtocol",
+        "com.raxim.myscoutee.microservices.transport.notifications.NotificationReadsServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.notifications.RemoteNotificationDelivery",
+        "com.raxim.myscoutee.microservices.transport.notifications.RemoteNotificationPrivacy",
+        "com.raxim.myscoutee.microservices.transport.notifications.RemoteNotificationReads"
       ]
     },
     "platform-transport": {
       "artifact": "platform-transport",
       "sources": [
         "com.raxim.myscoutee.microservices.transport.platform.AdministratorSettingsClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.platform.AdministratorSettingsEndpoint",
         "com.raxim.myscoutee.microservices.transport.platform.AdministratorSettingsProtocol",
+        "com.raxim.myscoutee.microservices.transport.platform.AdministratorSettingsServerConfiguration",
         "com.raxim.myscoutee.microservices.transport.platform.AuthenticationModeClientConfiguration",
         "com.raxim.myscoutee.microservices.transport.platform.AuthenticationModeEndpoint",
         "com.raxim.myscoutee.microservices.transport.platform.AuthenticationModeProtocol",
@@ -57,7 +138,13 @@
         "com.raxim.myscoutee.microservices.transport.platform.DeploymentBrandingProtocol",
         "com.raxim.myscoutee.microservices.transport.platform.DeploymentBrandingServerConfiguration",
         "com.raxim.myscoutee.microservices.transport.platform.EmailSecretsClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.platform.EmailSecretsEndpoint",
         "com.raxim.myscoutee.microservices.transport.platform.EmailSecretsProtocol",
+        "com.raxim.myscoutee.microservices.transport.platform.EmailSecretsServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.platform.FirebasePushDeliveryClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.platform.FirebasePushDeliveryEndpoint",
+        "com.raxim.myscoutee.microservices.transport.platform.FirebasePushDeliveryProtocol",
+        "com.raxim.myscoutee.microservices.transport.platform.FirebasePushDeliveryServerConfiguration",
         "com.raxim.myscoutee.microservices.transport.platform.JobAudienceProtocol",
         "com.raxim.myscoutee.microservices.transport.platform.OperatorNotificationSettingsClientConfiguration",
         "com.raxim.myscoutee.microservices.transport.platform.OperatorNotificationSettingsEndpoint",
@@ -67,6 +154,7 @@
         "com.raxim.myscoutee.microservices.transport.platform.RemoteAuthenticationMode",
         "com.raxim.myscoutee.microservices.transport.platform.RemoteDeploymentBranding",
         "com.raxim.myscoutee.microservices.transport.platform.RemoteEmailSecrets",
+        "com.raxim.myscoutee.microservices.transport.platform.RemoteFirebasePushDelivery",
         "com.raxim.myscoutee.microservices.transport.platform.RemoteOperatorNotificationSettings",
         "com.raxim.myscoutee.microservices.transport.platform.SecretEnvelopeBounds"
       ]
@@ -74,8 +162,35 @@
     "service-bootstrap": {
       "artifact": "service-bootstrap",
       "sources": [
+        "com.raxim.myscoutee.microservices.bootstrap.PolicyAuthorizationConfiguration",
         "com.raxim.myscoutee.microservices.bootstrap.ServiceSecurityConfiguration",
         "com.raxim.myscoutee.microservices.bootstrap.SharedMediaSessionConfiguration"
+      ]
+    },
+    "chat-websocket-transport": {
+      "artifact": "chat-websocket-transport",
+      "sources": [
+        "com.raxim.myscoutee.microservices.bootstrap.ChatWebSocketTransportConfiguration"
+      ]
+    },
+    "help-transport": {
+      "artifact": "help-transport",
+      "sources": [
+        "com.raxim.myscoutee.microservices.transport.help.HelpPrivacyClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.help.HelpPrivacyEndpoint",
+        "com.raxim.myscoutee.microservices.transport.help.HelpPrivacyProtocol",
+        "com.raxim.myscoutee.microservices.transport.help.HelpPrivacyServerConfiguration",
+        "com.raxim.myscoutee.microservices.transport.help.RemoteHelpPrivacy"
+      ]
+    },
+    "integrations-transport": {
+      "artifact": "integrations-transport",
+      "sources": [
+        "com.raxim.myscoutee.microservices.transport.integrations.RemoteRoleAttentionEvents",
+        "com.raxim.myscoutee.microservices.transport.integrations.RoleAttentionEventsClientConfiguration",
+        "com.raxim.myscoutee.microservices.transport.integrations.RoleAttentionEventsEndpoint",
+        "com.raxim.myscoutee.microservices.transport.integrations.RoleAttentionEventsProtocol",
+        "com.raxim.myscoutee.microservices.transport.integrations.RoleAttentionEventsServerConfiguration"
       ]
     }
   }

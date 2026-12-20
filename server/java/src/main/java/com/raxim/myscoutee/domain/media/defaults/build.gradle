@@ -1,0 +1,10 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/domain/media/config/MediaDeletionIndexInitializer.java'
+    include 'com/raxim/myscoutee/domain/media/service/MediaDeletionService.java'
+}
+
+dependencies {
+    api project(':media')
+    api project(':defaults-api')
+}

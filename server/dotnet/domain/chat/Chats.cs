@@ -1,3 +1,4 @@
+using System.Globalization;
 namespace MyScoutee;
 
 public static class Chats
@@ -58,6 +59,51 @@ public static class Chats
         view["revision"] = Math.Max(1, row.CountOf("revision"));
         return view;
     }
+    internal static bool IsChatAdmin(Doc user) =>
+        user.Text("hostTier").Equals("admin", StringComparison.OrdinalIgnoreCase) ||
+        user.Text("statusText").Equals("admin workspace", StringComparison.OrdinalIgnoreCase) ||
+        user.Text("userId") is "admin-demo-ava" or "admin-demo-noel";
+
+    static async Task<(List<Doc> items, long total)> SupportCases(IMongoCollection<Doc> rows, Doc user, string status, Doc dates, Doc sort, int start, int size)
+    {
+        var bounds = new Doc();
+        foreach (var date in dates)
+        {
+            var raw = date.Value.AsString;
+            if (raw.Length >= 20 && raw[10] == 'T' && (raw.EndsWith('Z') || raw[^6] is '+' or '-') &&
+                DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var instant))
+                bounds[date.Name] = instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+        }
+        if (bounds.ElementCount == 2 && string.CompareOrdinal(bounds.Text("$gte"), bounds.Text("$lte")) > 0) return ([], 0);
+        if (!IsChatAdmin(user)) throw Reject(403);
+        var match = new Doc {
+            { "channelType", new Doc("$in", new BsonArray { "appSupport", "supportCase" }) },
+            { "supportBaseGroupId", user.GetValue("workspaceGroupId", BsonNull.Value) },
+            { "supportCase.status", new Doc("$exists", true) },
+            { "id", new Doc { { "$type", "string" }, { "$ne", "" } } }
+        };
+        // Select the viewer's copy before checking the status and date.
+        var pipeline = new List<Doc> {
+            new("$match", match),
+            new("$addFields", new Doc("_viewer", new Doc("$eq", new BsonArray { "$ownerUserId", new Doc("$literal", user["userId"]) }))),
+            new("$sort", new Doc { { "_viewer", -1 }, { "dateIso", -1 }, { "_id", 1 } }),
+            new("$group", new Doc { { "_id", "$id" }, { "selected", new Doc("$first", "$$ROOT") } }),
+            new("$replaceRoot", new Doc("newRoot", "$selected"))
+        };
+        var selected = new Doc();
+        if (bounds.ElementCount > 0)
+            selected["dateIso"] = new Doc(bounds.Select(b => new BsonElement(b.Name, b.Value.AsString.Replace(".000Z", "Z"))));
+        if (status is "pending" or "warned" or "picked" or "solved" or "blocked") selected["supportCase.status"] = status;
+        if (selected.ElementCount > 0) pipeline.Add(new Doc("$match", selected));
+        pipeline.Add(new Doc("$facet", new Doc {
+            { "metadata", new BsonArray { new Doc("$count", "total") } },
+            { "items", new BsonArray { new Doc("$sort", sort), new Doc("$skip", start), new Doc("$limit", size) } }
+        }));
+        var result = await rows.Aggregate<Doc>(pipeline.ToArray()).SingleAsync();
+        var total = result.List("metadata").OfType<Doc>().FirstOrDefault().CountOf("total");
+        return (result.List("items").OfType<Doc>().ToList(), total);
+    }
+
     public static async Task<View> Listing(HttpContext ctx, Doc user, bool simple = false, string? context = null)
     {
         var (start, size) = simple ? (0, 100) : Bounds(ctx);
@@ -72,7 +118,10 @@ public static class Chats
         var dir = ctx.Param("sortDirection") == "asc" ? 1 : -1;
         var sort = ctx.Param("sort") == "relevance" || ctx.Param("secondaryFilter") == "relevant" ?
             new Doc { { "unread", dir }, { "dateIso", -1 }, { "id", 1 } } : new Doc { { "dateIso", dir }, { "id", 1 } };
-        var (items, total) = await Fetch(ctx.Db().Table("chats"), query, sort, start, size);
+        var rows = ctx.Db().Table("chats");
+        var (items, total) = !simple && context == null && filter == "service" && ctx.Param("adminServiceOnly").Equals("true", StringComparison.OrdinalIgnoreCase)
+            ? await SupportCases(rows, user, ctx.Param("supportCaseFilter").ToLowerInvariant(), date, sort, start, size)
+            : await Fetch(rows, query, sort, start, size);
         var people = await Profiles(ctx.Db(), items.SelectMany(Ids));
         var counters = Profile.Menu(user);
         var result = Page(items.Select(r => Chat(r, people)).ToList(), start, total);

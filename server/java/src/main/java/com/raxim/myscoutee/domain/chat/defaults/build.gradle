@@ -1,0 +1,14 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/common/config/ChatWebSocketConfig.java'
+    include 'com/raxim/myscoutee/domain/chat/controller/ChatsController.java'
+    include 'com/raxim/myscoutee/domain/chat/mapper/ChatMapper.java'
+    include 'com/raxim/myscoutee/domain/chat/repository/ChatsRepository.java'
+    include 'com/raxim/myscoutee/domain/chat/service/ChatService.java'
+}
+
+dependencies {
+    api project(':common-core')
+    api project(':chat')
+    api project(':defaults-api')
+}

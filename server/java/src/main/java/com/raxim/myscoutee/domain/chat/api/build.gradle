@@ -1,6 +1,8 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/chat/dto/ConversationDtos.java'
+        include 'com/raxim/myscoutee/domain/chat/api/ChatQueries.java'
         include 'com/raxim/myscoutee/domain/chat/api/ChatSocketActions.java'
         include 'com/raxim/myscoutee/domain/chat/api/ChatDirectory.java'
         include 'com/raxim/myscoutee/domain/chat/api/ChatMediaVisibility.java'

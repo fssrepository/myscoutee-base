@@ -1,6 +1,11 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/chat/mapper/ChatParticipantMapper.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatOperations.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatRecordValues.java'
+        include 'com/raxim/myscoutee/domain/chat/mapper/ChatMessageMapper.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatPushNotificationService.java'
         include 'com/raxim/myscoutee/domain/chat/websocket/ChatWebSocketHandler.java'
         include 'com/raxim/myscoutee/domain/chat/service/ChatCallSignalingService.java'
         include 'com/raxim/myscoutee/domain/chat/service/ChatStreamEvent.java'
@@ -28,6 +33,10 @@ sourceSets {
 }
 
 dependencies {
+    api project(':common-core')
+    api project(':access-api')
+    api project(':administration-api')
+    api project(':notifications-api')
     api project(':accounts-api')
     api project(':platform-api')
     api project(':common-redis')

@@ -2,6 +2,7 @@ import hashlib
 import os
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import quote
 
 from pymongo import AsyncMongoClient
@@ -19,6 +20,16 @@ headers = {
     "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
     "Cache-Control": "no-cache, no-store, max-age=0, must-revalidate",
 }
+
+
+def concurrency():
+    count = os.process_cpu_count() or 1
+    quota = Path("/sys/fs/cgroup/cpu.max")
+    if quota.exists():
+        cores, period = quota.read_text().split()
+        if cores != "max":
+            count = min(count, -(-int(cores) // int(period)))
+    return int(os.getenv("WEB_CONCURRENCY", count))
 
 
 def database(name, uri):

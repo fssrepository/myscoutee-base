@@ -12,4 +12,14 @@ public final class AccountLifecycleDtos {
             boolean submitted,
             String message) {
     }
+
+    public record InterfaceModeRequest(String id, String interfaceMode) {}
+
+    public record UserLogoutRequestDto(
+            String userId) {
+    }
+
+    public record UserDeleteRequestDto(
+            String userId) {
+    }
 }

@@ -1,6 +1,7 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/localization/service/TranslationService.java'
         include 'com/raxim/myscoutee/domain/localization/controller/I18nMessageRestController.java'
         include 'com/raxim/myscoutee/domain/localization/document/I18nBundle.java'
         include 'com/raxim/myscoutee/domain/localization/document/I18nMessage.java'

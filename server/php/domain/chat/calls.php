@@ -67,10 +67,7 @@ final class ChatCall
         $lua ??= file_get_contents(dirname(__DIR__, 3) . "/resources/chat/call.lua");
         $sha ??= sha1($lua);
         $u = $this->user;
-        $admin =
-            strtolower(text($u, "hostTier")) === "admin" ||
-            strtolower(text($u, "statusText")) === "admin workspace" ||
-            in_array($u["userId"], ["admin-demo-ava", "admin-demo-noel"], true);
+        $admin = isChatAdmin($u);
         $demo = $this->ctx->demo ? "true" : "false";
         $params = [
             "call:" . $demo . ":" . $this->cid,

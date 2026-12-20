@@ -1,6 +1,8 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/notifications/api/ChatNotifications.java'
+        include 'com/raxim/myscoutee/domain/notifications/dto/JobRuleDto.java'
         include 'com/raxim/myscoutee/domain/notifications/api/NotificationUnreadObserver.java'
         include 'com/raxim/myscoutee/domain/notifications/dto/NotificationDtos.java'
         include 'com/raxim/myscoutee/domain/notifications/api/NotificationReads.java'

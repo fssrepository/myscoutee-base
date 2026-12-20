@@ -1,6 +1,7 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/common/dto/LocationCoordinatesDto.java'
         include 'com/raxim/myscoutee/common/dto/MediaUrlsQueryDto.java'
         include 'com/raxim/myscoutee/common/security/crypto/CanonicalValues.java'
         include 'com/raxim/myscoutee/common/security/crypto/Ed25519Signatures.java'

@@ -1,0 +1,6 @@
+dependencies {
+    api project(':media-api')
+    api project(':platform-api')
+    api project(':transport-read')
+    api 'org.springframework.security:spring-security-config'
+}

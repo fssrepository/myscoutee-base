@@ -1,0 +1,13 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/domain/notifications/config/NotificationIndexInitializer.java'
+    include 'com/raxim/myscoutee/domain/notifications/service/NotificationOutboxService.java'
+    include 'com/raxim/myscoutee/domain/notifications/service/NotificationRuleRegistryService.java'
+    include 'com/raxim/myscoutee/domain/notifications/service/RoleNotificationService.java'
+    include 'com/raxim/myscoutee/domain/notifications/service/UserNotificationService.java'
+}
+
+dependencies {
+    api project(':notifications')
+    api project(':defaults-api')
+}

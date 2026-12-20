@@ -1,6 +1,15 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/platform/controller/DeploymentEndpoints.java'
+        include 'com/raxim/myscoutee/domain/platform/service/DeploymentOperations.java'
+        include 'com/raxim/myscoutee/domain/platform/mapper/DeploymentMapper.java'
+        include 'com/raxim/myscoutee/domain/platform/document/DeploymentDocument.java'
+        include 'com/raxim/myscoutee/domain/platform/service/CountryPartitionService.java'
+        include 'com/raxim/myscoutee/domain/platform/repository/CountryPartitionsRepository.java'
+        include 'com/raxim/myscoutee/domain/platform/document/CountryPartition.java'
+        include 'com/raxim/myscoutee/domain/platform/controller/OperatorUpdateController.java'
+        include 'com/raxim/myscoutee/domain/platform/controller/OperatorTlsController.java'
         include 'com/raxim/myscoutee/domain/platform/security/bootstrap/PasswordLoginTransportSecurity.java'
         include 'com/raxim/myscoutee/domain/platform/service/DeploymentFirebaseRuntime.java'
         include 'com/raxim/myscoutee/domain/platform/service/DeploymentBrandingResolver.java'
@@ -31,6 +40,7 @@ sourceSets {
 }
 
 dependencies {
+    api 'jakarta.validation:jakarta.validation-api'
     api project(':accounts-api')
     api project(':common-mongo')
     api project(':notifications-api')

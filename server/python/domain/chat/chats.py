@@ -1,4 +1,5 @@
 import base64
+from datetime import datetime, timezone
 
 from base.common.bootstrap import db, integer, name_uuid, strings, text
 from base.domain.accounts.profile import menu
@@ -100,6 +101,60 @@ def chat(row, people):
     }
 
 
+def is_chat_admin(user):
+    return (
+        text(user, "hostTier").lower() == "admin"
+        or text(user, "statusText").lower() == "admin workspace"
+        or user["userId"] in ("admin-demo-ava", "admin-demo-noel")
+    )
+
+
+async def support_cases(rows, user, q, dates, order, start, size):
+    instants = {}
+    for op, value in dates.items():
+        try:
+            dt = datetime.fromisoformat(value)
+            if dt.tzinfo is not None:
+                instants[op] = dt.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+        except (ValueError, OverflowError):
+            continue
+    if "$gte" in instants and "$lte" in instants and instants["$gte"] > instants["$lte"]:
+        return [], 0
+    if not is_chat_admin(user):
+        raise HTTPException(403)
+    match = {
+        "channelType": {"$in": ["appSupport", "supportCase"]},
+        "supportBaseGroupId": user.get("workspaceGroupId"),
+        "supportCase.status": {"$exists": True},
+        "id": {"$type": "string", "$ne": ""},
+    }
+    # Select the viewer's copy before filtering. Another copy can have a different status.
+    pipeline = [
+        {"$match": match},
+        {"$addFields": {"_viewer": {"$eq": ["$ownerUserId", {"$literal": user["userId"]}]}}},
+        {"$sort": {"_viewer": -1, "dateIso": -1, "_id": 1}},
+        {"$group": {"_id": "$id", "selected": {"$first": "$$ROOT"}}},
+        {"$replaceRoot": {"newRoot": "$selected"}},
+    ]
+    bounds = {op: iso.removesuffix("+00:00").removesuffix(".000") + "Z" for op, iso in instants.items()}
+    selected = {"dateIso": bounds} if bounds else {}
+    status = text(q, "supportCaseFilter").lower()
+    if status in ("pending", "warned", "picked", "solved", "blocked"):
+        selected["supportCase.status"] = status
+    if selected:
+        pipeline.append({"$match": selected})
+    pipeline.append(
+        {
+            "$facet": {
+                "metadata": [{"$count": "total"}],
+                "items": [{"$sort": dict(order)}, {"$skip": start}, {"$limit": size}],
+            }
+        }
+    )
+    result = await (await rows.aggregate(pipeline)).next()
+    return result["items"], result["metadata"][0]["total"] if result["metadata"] else 0
+
+
 async def listing(database, user, q, simple=False):
     start, size = (0, 100) if simple else bounds(q)
     context = text(q, "contextFilter")
@@ -114,7 +169,11 @@ async def listing(database, user, q, simple=False):
     direction = 1 if text(q, "sortDirection").lower() == "asc" else -1
     relevance = text(q, "sort").lower() == "relevance" or text(q, "secondaryFilter").lower() == "relevant"
     order = [("unread", direction), ("dateIso", -1)] if relevance else [("dateIso", direction)]
-    rows, total = await fetch(database.chats, query, order + [("id", 1)], start, size)
+    order.append(("id", 1))
+    if not simple and context == "service" and text(q, "adminServiceOnly").lower() == "true":
+        rows, total = await support_cases(database.chats, user, q, date, order, start, size)
+    else:
+        rows, total = await fetch(database.chats, query, order, start, size)
     people = await profiles(database, {k for r in rows for k in r.get("memberIds") or []})
     result = page([chat(r, people) for r in rows], start, total)
     counters = menu(user)

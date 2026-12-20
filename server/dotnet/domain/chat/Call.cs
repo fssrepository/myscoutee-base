@@ -49,7 +49,7 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
     {
         var uid = user.Text("userId");
         var demo = ctx.IsDemo() ? "true" : "false";
-        var moderator = user.Text("hostTier").Equals("admin", StringComparison.OrdinalIgnoreCase) || user.Text("statusText").Equals("admin workspace", StringComparison.OrdinalIgnoreCase) || uid is "admin-demo-ava" or "admin-demo-noel";
+        var moderator = Chats.IsChatAdmin(user);
         var result = await ctx.Databases().Redis.GetDatabase().ScriptEvaluateAsync(Lua.Value, new RedisKey[] { "call:" + demo + ":" + chatId, Stream }, new RedisValue[] { demo, chatId, session, uid, moderator ? "true" : "false", request.ToJson() });
         return (int)result == 1;
     }

@@ -1,0 +1,11 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/domain/access/security/AccessControlService.java'
+    include 'com/raxim/myscoutee/domain/access/security/MediaPolicyFacts.java'
+}
+
+dependencies {
+    api project(':common-security')
+    api project(':access')
+    api project(':defaults-api')
+}

@@ -20,6 +20,7 @@ import java.util.concurrent.TimeoutException;
 
 import com.raxim.myscoutee.common.config.mongo.MongoSessionModeContext;
 import io.micrometer.core.instrument.MeterRegistry;
+import com.raxim.myscoutee.microservices.transport.security.ActorDelegation;
 import io.micrometer.core.instrument.Timer;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.core.type.TypeReference;
@@ -60,6 +61,16 @@ public class RemoteReadTransport implements AutoCloseable {
         this.timeout = requestTimeout;
         this.client = HttpClient.newBuilder().connectTimeout(connectTimeout)
                 .followRedirects(HttpClient.Redirect.NEVER).build();
+    }
+
+    /** Sign and send the same serialized query for the current authenticated actor. */
+    protected final <T> T exchangeDelegated(ActorDelegation.Signer signer, String audience, String path,
+            Object query, TypeReference<T> type, String operation, int maxResponseBytes,
+            java.util.function.Predicate<T> valid) {
+        byte[] bytes = mapper.writeValueAsBytes(query);
+        String proof = signer.issueForCurrent(audience, "POST", path, bytes);
+        return exchangeAuthorized(path, bytes, type, operation, maxResponseBytes, valid,
+                java.util.Map.of(ActorDelegation.HEADER, proof));
     }
 
     protected <T> T exchange(String path, TypeReference<T> type, String operation, int maxResponseBytes, java.util.function.Predicate<T> valid) {

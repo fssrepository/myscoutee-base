@@ -1,0 +1,34 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/domain/accounts/api/AccountMediaVisibility.java'
+    include 'com/raxim/myscoutee/domain/accounts/api/ProfileDirectory.java'
+    include 'com/raxim/myscoutee/domain/accounts/api/ProfileReadState.java'
+    include 'com/raxim/myscoutee/domain/accounts/api/ProfileSummaries.java'
+    include 'com/raxim/myscoutee/domain/accounts/dto/AuthDtos.java'
+    include 'com/raxim/myscoutee/domain/accounts/dto/ProfileSummaryDto.java'
+    include 'com/raxim/myscoutee/domain/administration/api/AdministrativeActors.java'
+    include 'com/raxim/myscoutee/domain/administration/api/OperationalTelemetry.java'
+    include 'com/raxim/myscoutee/domain/chat/dto/ChatDtos.java'
+    include 'com/raxim/myscoutee/domain/help/api/HelpCenter.java'
+    include 'com/raxim/myscoutee/domain/help/api/PublicHelpContent.java'
+    include 'com/raxim/myscoutee/domain/integrations/dto/IntegrationDtos.java'
+    include 'com/raxim/myscoutee/domain/notifications/api/NotificationInbox.java'
+    include 'com/raxim/myscoutee/domain/notifications/api/NotificationJobs.java'
+    include 'com/raxim/myscoutee/domain/notifications/api/RoleNotifications.java'
+    include 'com/raxim/myscoutee/domain/platform/dto/OperatorConfigurationDtos.java'
+}
+
+dependencies {
+    api project(':access-api')
+    api project(':accounts-api')
+    api project(':administration-api')
+    api project(':chat-api')
+    api project(':common-api')
+    api project(':email-api')
+    api project(':help-api')
+    api project(':integrations-api')
+    api project(':localization-api')
+    api project(':media-api')
+    api project(':notifications-api')
+    api project(':platform-api')
+}

@@ -1,0 +1,9 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/domain/email/config/EmailProperties.java'
+}
+
+dependencies {
+    api project(':email')
+    api project(':defaults-api')
+}

@@ -1,0 +1,13 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/common/config/CachingConfig.java'
+    include 'com/raxim/myscoutee/common/config/NotificationParameters.java'
+    include 'com/raxim/myscoutee/common/config/PlatformParametersService.java'
+}
+
+dependencies {
+    api 'org.springframework.boot:spring-boot-autoconfigure'
+    api project(':defaults-api')
+    api project(':common-security')
+    api project(':common-core')
+}

@@ -1,0 +1,27 @@
+sourceSets.main.java {
+    srcDirs = [rootProject.canonicalJava]
+    include 'com/raxim/myscoutee/common/config/WebSecurityConfig.java'
+    include 'com/raxim/myscoutee/domain/accounts/document/Users.java'
+    include 'com/raxim/myscoutee/domain/accounts/repository/UsersRepository.java'
+    include 'com/raxim/myscoutee/domain/accounts/service/AccountChatCounterService.java'
+    include 'com/raxim/myscoutee/domain/accounts/service/AccountLifecycleService.java'
+    include 'com/raxim/myscoutee/domain/accounts/service/AccountMediaSessionService.java'
+    include 'com/raxim/myscoutee/domain/accounts/service/AccountMediaVisibilityService.java'
+    include 'com/raxim/myscoutee/domain/accounts/service/DeletedAccountPurgeService.java'
+    include 'com/raxim/myscoutee/domain/accounts/service/HomeUserProfileService.java'
+    include 'com/raxim/myscoutee/domain/accounts/service/ProfileDirectoryService.java'
+}
+
+dependencies {
+    api project(':access-api')
+    api 'org.springframework.security:spring-security-data'
+    api 'org.springframework.security:spring-security-web'
+    api 'org.springframework.security:spring-security-config'
+    api project(':platform-business')
+    api project(':integrations-defaults')
+    api project(':common-session-web')
+    api project(':common-security')
+    api project(':access')
+    api project(':accounts')
+    api project(':defaults-api')
+}

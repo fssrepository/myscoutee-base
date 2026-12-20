@@ -1,8 +1,7 @@
 import { createSocket } from 'node:dgram';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { text } from '../../common/bootstrap.mjs';
-import { requireChat } from './chats.mjs';
+import { isChatAdmin, requireChat } from './chats.mjs';
 
 export const calls = 'activities:chat:calls';
 const lua = readFileSync(new URL('../../../resources/chat/call.lua', import.meta.url), 'utf8');
@@ -62,10 +61,7 @@ export class Call {
       chat = req.query.chatId,
       demo = String(req.demo),
       user = req.chatUser;
-    const admin =
-      text(user, 'hostTier').toLowerCase() === 'admin' ||
-      text(user, 'statusText').toLowerCase() === 'admin workspace' ||
-      ['admin-demo-ava', 'admin-demo-noel'].includes(user.userId);
+    const admin = isChatAdmin(user);
     const opts = {
       keys: ['call:' + demo + ':' + chat, calls],
       arguments: [demo, chat, this.id, user.userId, String(admin), JSON.stringify(data)],

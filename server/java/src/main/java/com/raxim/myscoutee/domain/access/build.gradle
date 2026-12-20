@@ -1,6 +1,20 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/access/security/MediaVisibility.java'
+        include 'com/raxim/myscoutee/domain/access/security/AccessRules.java'
+        include 'com/raxim/myscoutee/domain/access/security/ChatPolicyRestriction.java'
+        include 'com/raxim/myscoutee/domain/access/security/ChatPolicyFacts.java'
+        include 'com/raxim/myscoutee/domain/access/security/condition/ActorCanReadMediaCondition.java'
+        include 'com/raxim/myscoutee/domain/access/security/condition/NoExplicitDenyCondition.java'
+        include 'com/raxim/myscoutee/domain/access/security/condition/ExplicitAllowCondition.java'
+        include 'com/raxim/myscoutee/domain/access/security/condition/ActorMatchesSubjectCondition.java'
+        include 'com/raxim/myscoutee/domain/access/security/condition/ActorDiffersFromSubjectCondition.java'
+        include 'com/raxim/myscoutee/domain/access/security/condition/ActorCanManageSupportChatCondition.java'
+        include 'com/raxim/myscoutee/domain/access/security/condition/ActorCanAccessChatCondition.java'
+        include 'com/raxim/myscoutee/domain/access/security/AccessPolicyConditionRegistry.java'
+        include 'com/raxim/myscoutee/domain/access/security/AccessPolicyCondition.java'
+        include 'com/raxim/myscoutee/domain/access/security/AccessPolicy.java'
         include 'com/raxim/myscoutee/domain/access/config/RegionSecurityProperties.java'
         include 'com/raxim/myscoutee/domain/access/document/AccessGrant.java'
         include 'com/raxim/myscoutee/domain/access/document/AccessPolicyDefinition.java'
@@ -11,6 +25,13 @@ sourceSets {
 }
 
 dependencies {
+    api project(':common-mongo')
+    api project(':platform-api')
+    api 'org.springframework:spring-web'
+    api 'jakarta.annotation:jakarta.annotation-api'
+    compileOnlyApi 'jakarta.servlet:jakarta.servlet-api'
+    api project(':chat-api')
+    api project(':administration-api')
     api project(':access-api')
     api 'org.springframework.boot:spring-boot-autoconfigure'
     api 'org.springframework.data:spring-data-mongodb'

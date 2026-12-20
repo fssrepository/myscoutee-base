@@ -1,5 +1,6 @@
 dependencies {
     api project(':notifications-api')
+    api project(':accounts-transport')
     api project(':platform-transport')
     api project(':transport-read')
     api 'org.springframework.boot:spring-boot-autoconfigure'

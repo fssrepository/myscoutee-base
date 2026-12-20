@@ -1,0 +1,5 @@
+dependencies {
+    api project(':transport-read')
+    api project(':access-transport')
+    api 'org.springframework:spring-websocket'
+}

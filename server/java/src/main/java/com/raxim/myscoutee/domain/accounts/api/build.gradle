@@ -1,6 +1,15 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/accounts/api/AccountActions.java'
+        include 'com/raxim/myscoutee/domain/accounts/dto/UserLocationEligibilityResponseDto.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/WorkspaceProfile.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/ProfileSummary.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/ProfileAuthentication.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/DiscoveryProfile.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/CurrentProfile.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/AssetProfile.java'
+        include 'com/raxim/myscoutee/domain/accounts/api/AccountIdentity.java'
         include 'com/raxim/myscoutee/domain/accounts/api/NotificationProfile.java'
         include 'com/raxim/myscoutee/domain/accounts/api/JobProfiles.java'
         include 'com/raxim/myscoutee/domain/accounts/api/AccountJobScopes.java'

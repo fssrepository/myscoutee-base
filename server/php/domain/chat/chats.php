@@ -117,6 +117,68 @@ function chatView(array $r, array $people): array
         "revision" => max(1, $r["revision"] ?? 0),
     ];
 }
+function isChatAdmin(array $u): bool
+{
+    return strtolower(text($u, "hostTier")) === "admin" ||
+        strtolower(text($u, "statusText")) === "admin workspace" ||
+        in_array($u["userId"], ["admin-demo-ava", "admin-demo-noel"], true);
+}
+function supportCases(Collection $rows, array $u, array $q, array $dates, array $sort, int $offset, int $size): array
+{
+    $instants = [];
+    foreach ($dates as $op => $value) {
+        if (!preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/iD', $value)) {
+            continue;
+        }
+        try {
+            $date = new \DateTimeImmutable($value);
+            if (!\DateTimeImmutable::getLastErrors()) {
+                $instants[$op] = $date->setTimezone(new \DateTimeZone("UTC"))->format("Y-m-d\TH:i:s.v\Z");
+            }
+        } catch (\DateMalformedStringException) {
+            continue;
+        }
+    }
+    if (isset($instants['$gte'], $instants['$lte']) && $instants['$gte'] > $instants['$lte']) {
+        return [[], 0];
+    }
+    if (!isChatAdmin($u)) {
+        reject(403);
+    }
+    $match = [
+        "channelType" => ['$in' => ["appSupport", "supportCase"]],
+        "supportBaseGroupId" => $u["workspaceGroupId"] ?? null,
+        "supportCase.status" => ['$exists' => true],
+        "id" => ['$type' => "string", '$ne' => ""],
+    ];
+    // Choose the viewer's copy before filtering on its status and date.
+    $pipeline = [
+        ['$match' => $match],
+        ['$addFields' => ["_viewer" => ['$eq' => ['$ownerUserId', ['$literal' => $u["userId"]]]]]],
+        ['$sort' => ["_viewer" => -1, "dateIso" => -1, "_id" => 1]],
+        ['$group' => ["_id" => '$id', "selected" => ['$first' => '$$ROOT']]],
+        ['$replaceRoot' => ["newRoot" => '$selected']],
+    ];
+    $selected = [];
+    foreach ($instants as $op => $iso) {
+        $selected["dateIso"][$op] = str_replace(".000Z", "Z", $iso);
+    }
+    $status = strtolower(text($q, "supportCaseFilter"));
+    if (in_array($status, ["pending", "warned", "picked", "solved", "blocked"], true)) {
+        $selected["supportCase.status"] = $status;
+    }
+    if ($selected) {
+        $pipeline[] = ['$match' => $selected];
+    }
+    $pipeline[] = [
+        '$facet' => [
+            "metadata" => [['$count' => "total"]],
+            "items" => [['$sort' => $sort], ['$skip' => $offset], ['$limit' => $size]],
+        ],
+    ];
+    $result = $rows->aggregate($pipeline)->toArray()[0];
+    return [$result["items"], $result["metadata"][0]["total"] ?? 0];
+}
 function chatList(Database $db, array $u, array $q, bool $simple = false): array
 {
     [$offset, $size] = $simple ? [0, 100] : bounds($q);
@@ -139,7 +201,10 @@ function chatList(Database $db, array $u, array $q, bool $simple = false): array
         strtolower(text($q, "sort")) === "relevance" || strtolower(text($q, "secondaryFilter")) === "relevant"
             ? ["unread" => $dir, "dateIso" => -1, "id" => 1]
             : ["dateIso" => $dir, "id" => 1];
-    [$items, $total] = fetchPage($db->chats, $match, $sort, $offset, $size);
+    [$items, $total] =
+        !$simple && $context === "service" && strtolower(text($q, "adminServiceOnly")) === "true"
+            ? supportCases($db->chats, $u, $q, $match["dateIso"] ?? [], $sort, $offset, $size)
+            : fetchPage($db->chats, $match, $sort, $offset, $size);
     $people = profiles($db, array_merge(...array_column($items, "memberIds")));
     $counts = menu($u);
     return page(array_map(fn($r) => chatView($r, $people), $items), $offset, $total) + [

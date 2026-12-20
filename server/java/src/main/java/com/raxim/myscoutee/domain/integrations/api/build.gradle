@@ -1,6 +1,8 @@
 sourceSets {
     main.java {
         srcDirs = [rootProject.canonicalJava]
+        include 'com/raxim/myscoutee/domain/integrations/dto/IntegrationClientDtos.java'
+        include 'com/raxim/myscoutee/domain/integrations/dto/McpDtos.java'
         include 'com/raxim/myscoutee/domain/integrations/api/IntegrationClientIdentity.java'
         include 'com/raxim/myscoutee/domain/integrations/api/IntegrationPrivacy.java'
         include 'com/raxim/myscoutee/domain/integrations/api/RoleAttentionEvents.java'

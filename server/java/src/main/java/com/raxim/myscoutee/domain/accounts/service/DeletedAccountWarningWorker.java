@@ -21,16 +21,19 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.scheduling.annotation.Scheduled;
 import com.raxim.myscoutee.common.config.mongo.ScheduledMongoSessionRunner;
-import com.raxim.myscoutee.domain.accounts.api.DeletableProfile;
+import com.raxim.myscoutee.domain.accounts.document.UserProfile;
+import com.raxim.myscoutee.domain.accounts.repository.AccountProfiles;
+import com.raxim.myscoutee.domain.platform.api.SchedulingPolicy;
+import org.springframework.stereotype.Service;
 import com.raxim.myscoutee.domain.localization.api.TranslationBundles;
-import java.util.function.IntUnaryOperator;
 import com.raxim.myscoutee.domain.notifications.api.ScheduledJobs;
 import com.raxim.myscoutee.domain.email.api.EmailSending;
 
 /** A deletion episode has one durable delivery claim, independent of subsequent Job runs. */
-public abstract class DeletedAccountWarning<P extends DeletableProfile> {
+@Service
+public class DeletedAccountWarningWorker<P extends UserProfile> {
     private final Class<P> profileType;
-    private final com.raxim.myscoutee.domain.accounts.service.AccountJobQueries jobGroupScope;
+    private final AccountJobQueries jobGroupScope;
 
     public static final String RULE = "account-deletion-warning";
     public static final int WARNING_DAYS = 5;
@@ -39,20 +42,20 @@ public abstract class DeletedAccountWarning<P extends DeletableProfile> {
     @Value("${email.account-warning-initial-retry-delay-seconds:60}")
     private long initialRetryDelaySeconds = 60;
     private final MongoTemplate mongo;
-    private final IntUnaryOperator purgeWindowDays;
+    private final SchedulingPolicy parameters;
     private final EmailSending email;
     private final ScheduledJobs jobs;
     private final ScheduledMongoSessionRunner databases;
     private final TranslationBundles i18n;
     private final EmailRendering templates;
-    protected DeletedAccountWarning(Class<P> profileType, MongoTemplate mongo, IntUnaryOperator purgeWindowDays,
+    public DeletedAccountWarningWorker(AccountProfiles<P> profiles, MongoTemplate mongo, SchedulingPolicy parameters,
             EmailSending email, ScheduledJobs jobs, ScheduledMongoSessionRunner databases,
             TranslationBundles i18n, EmailRendering templates,
-            com.raxim.myscoutee.domain.accounts.service.AccountJobQueries jobGroupScope) {
-        this.profileType = profileType;
+            AccountJobQueries jobGroupScope) {
+        this.profileType = AccountProfiles.profileType(profiles);
         this.jobGroupScope = jobGroupScope;
 
-        this.mongo = mongo; this.purgeWindowDays = purgeWindowDays; this.email = email; this.jobs = jobs; this.databases = databases;
+        this.mongo = mongo; this.parameters = parameters; this.email = email; this.jobs = jobs; this.databases = databases;
         this.i18n = i18n; this.templates = templates;
     }
     @Scheduled(fixedDelayString="${email.account-warning-check-delay-ms:60000}")
@@ -84,7 +87,7 @@ public abstract class DeletedAccountWarning<P extends DeletableProfile> {
     }
     public int deliver(Instant now) {
         if (!email.enabled()) return 0;
-        int graceDays = purgeWindowDays.applyAsInt(30);
+        int graceDays = parameters.accountPurgeWindowDays(30);
         if (graceDays < WARNING_DAYS) return 0;
         // A timed-out/crashed request may already have been accepted by the provider. Never resend it blindly.
         mongo.updateMulti(Query.query(Criteria.where("baseGroupId").is(JobGroupContext.groupId()).and("status").is("sending").and("startedAtIso").lt(now.minusSeconds(120).toString())),
