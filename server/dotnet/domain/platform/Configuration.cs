@@ -1,0 +1,81 @@
+using Microsoft.Extensions.DependencyInjection;
+namespace MyScoutee;
+
+public static class Deployment
+{
+    public static readonly string[] Kinds = ["authentication", "messaging"];
+    public static View FirebaseView(Doc f)
+    {
+        var client = f.Object("publicClient").Strings("apiKey authDomain storageBucket messagingSenderId appId measurementId vapidKey");
+        client["projectId"] = f.Text("projectId");
+        var revision = f.CountOf("revision");
+        client["revision"] = revision;
+        var ready = "projectId apiKey authDomain messagingSenderId appId vapidKey".Split(' ').All(k => client[k] is string { Length: > 0 });
+        View state = new() { { "projectId", client["projectId"] }, { "publicConfiguration", client }, { "active", f.Flag("active") }, { "activatedAt", f.Value("activatedAt") } };
+        foreach (var k in Kinds)
+        {
+            var configured = f.Value(k + "CredentialEnvelope") != null;
+            state[k + "CredentialConfigured"] = configured;
+            state[k + "TestedAt"] = f.Value(k + "TestedAt");
+            ready &= configured && f.Value(k + "TestedRevision") != null && f.CountOf(k + "TestedRevision") == revision;
+        }
+        state["readyToActivate"] = ready;
+        return state;
+    }
+    static async Task<IResult> Read(HttpContext ctx)
+    {
+        var op = ctx.Request.Path.StartsWithSegments("/operator");
+        var client = ctx.Request.Path.Value!.EndsWith("/firebase-config");
+        if (op && !(await Session.Identify(ctx)).Flag("operator")) throw Reject(403);
+        if (client && ctx.IsDemo()) return Results.NoContent();
+        var db = ctx.Db();
+        var doc = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).FirstOrDefaultAsync(ctx.RequestAborted);
+        if (doc == null || doc.Text("schemaVersion") != "1.6.0" || doc.Value("version") == null) throw Reject(503);
+        if (HttpMethods.IsPost(ctx.Request.Method) && await Firebase.Change(ctx, doc) is IResult response) return response;
+        if (HttpMethods.IsPut(ctx.Request.Method)) await ConfigurationUpdate.Save(ctx, doc);
+        var b = doc.Object("branding");
+        var contact = doc.Object("privacyContact").Strings("dataControllerName privacyContactEmail");
+        contact["configured"] = contact.Values.All(v => v is string { Length: > 0 });
+        var brand = b.Strings("productName homeLabel logoUrl");
+        brand["logoCharacterIndex"] = b.Value("logoCharacterIndex") ?? 0;
+        brand["revision"] = b.CountOf("revision");
+        brand["socialLinks"] = doc.Value("socialLinks") ?? Array.Empty<object>();
+        var f = doc.Object("firebase");
+        var firebase = FirebaseView(f);
+        if (b.Text("productName") == "" || b.Text("homeLabel") == "" || f.Flag("active") && firebase["readyToActivate"] is not true) throw Reject(503);
+        if (client)
+        {
+            if (!f.Flag("active")) return Results.NoContent();
+            foreach (var kind in Kinds) Credentials.Unseal("firebase-" + kind + "-credential", f.Object(kind + "CredentialEnvelope"));
+            ctx.Response.Headers.Pragma = "no-cache";
+            return Results.Json(firebase["publicConfiguration"]);
+        }
+        if (op)
+        {
+            var settings = await ctx.RequestServices.GetRequiredService<Catalog>().Settings(db);
+            return Results.Json(new
+            {
+                capability = "AVAILABLE",
+                unavailableReason = (string?)null,
+                adminEmails = settings.Value("adminEmails") ?? Array.Empty<string>(),
+                branding = brand,
+                privacyContact = contact,
+                socialLinks = brand["socialLinks"],
+                integration = new { publicBaseUrl = doc.Object("integration").Value("publicBaseUrl") },
+                firebase,
+                updatedAt = doc.Value("updatedAt")
+            });
+        }
+        brand["privacyContact"] = contact;
+        brand["firebaseMessagingConfigured"] = firebase["messagingCredentialConfigured"];
+        return Results.Json(brand);
+    }
+    public static void MapConfiguration(this WebApplication app)
+    {
+        app.MapPost("/operator/configuration/tests", (Func<HttpContext, Task<IResult>>)Read);
+        app.MapPost("/operator/configuration/firebase/activate", (Func<HttpContext, Task<IResult>>)Read);
+        app.MapPut("/operator/configuration", (Func<HttpContext, Task<IResult>>)Read);
+        foreach (var path in new[] { "/deployment/configuration", "/deployment/configuration/firebase-config", "/operator/configuration" })
+            app.MapGet(path, (Func<HttpContext, Task<IResult>>)Read);
+    }
+}

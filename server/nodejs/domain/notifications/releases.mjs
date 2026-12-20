@@ -1,0 +1,93 @@
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { devices } from './chat.mjs';
+import { load } from '../localization/bundle.mjs';
+import { enqueue } from '../integrations/events.mjs';
+import { demoRealm } from '../integrations/settings.mjs';
+const fields = JSON.parse(
+  readFileSync(new URL('../../../resources/platform/release-notification.json', import.meta.url)),
+);
+const emails = [process.env.OPERATOR_USER, process.env.OPERATOR_BOOTSTRAP_EMAIL]
+  .join(' ')
+  .toLowerCase()
+  .split(/[,;\s]+/)
+  .filter(Boolean);
+export async function notify(app, db, tag) {
+  if (!emails.length) return;
+  const where = { email: { $in: emails }, operator: true, status: { $ne: 'D' } };
+  for await (const user of db
+    .collection('users')
+    .find(where, { projection: { userId: 1, devices: 1, locationCoordinates: 1, integrationAccess: 1 } })) {
+    const uid = user.userId,
+      key = 'role:release-available:' + tag + ':' + uid,
+      rows = db.collection('notificationOutbox');
+    if (await rows.findOne({ _id: key }, { projection: { _id: 1 } })) continue;
+    const { data: labels } = await load(db, 'en');
+    const title = labels[fields.notification_title_key],
+      body = labels[fields.notification_message_key].replaceAll('{releaseVersion}', tag);
+    const ts = new Date().toISOString(),
+      payload = { ...fields, releaseVersion: tag, title, body, tag: 'release-available-' + tag };
+    const cfg = await db
+      .collection('deploymentConfigurations')
+      .findOne({ _id: 'deployment-configuration' }, { projection: { 'firebase.active': 1 } });
+    const firebase = db === app.realDB && (cfg?.firebase?.active || process.env.FIREBASE_ENABLED === 'true');
+    const huawei =
+      db === app.realDB && /^\d+$/.test(process.env.HUAWEI_PUSH_CLIENT_ID) && !!process.env.HUAWEI_PUSH_CLIENT_SECRET;
+    const snapshot = {};
+    for (const [k, v] of devices(user))
+      if (v.startsWith('hms:') ? huawei : firebase) snapshot[k] = createHash('sha256').update(v).digest('hex');
+    const common = {
+      title,
+      payload,
+      createdDate: ts,
+      updatedDate: ts,
+      createdUser: 'operator',
+      updatedUser: 'operator',
+    };
+    const item = {
+      ...common,
+      syncKey: key,
+      notificationType: fields.type,
+      entityType: 'operator',
+      entityId: tag,
+      recipientScope: 'app-admin:operator',
+      recipientUserIds: [uid],
+      deliveryStrategy: 'direct',
+      firebaseDevices: { [uid]: snapshot },
+      firebaseDeliveryRequested: Boolean(firebase || huawei),
+      body,
+      clickUrl: fields.url,
+      tag: payload.tag,
+      collapseKey: key,
+      status: 'pending',
+      pendingCounterTracked: true,
+      retryCount: 0,
+      nextRetryAt: ts,
+      tokenSuccessCount: 0,
+      tokenFailureCount: 0,
+    };
+    if (!(await rows.updateOne({ _id: key }, { $setOnInsert: item }, { upsert: true })).upsertedCount) continue;
+    const inbox = {
+      ...common,
+      outboxId: key,
+      recipientUserId: uid,
+      kind: fields.type,
+      category: 'app-admin',
+      message: body,
+      sourceType: 'operator',
+      sourceId: tag,
+      actionPath: fields.url,
+      revision: 1,
+      occurrenceCount: 1,
+    };
+    if (
+      (
+        await db
+          .collection('userNotifications')
+          .updateOne({ syncKey: key + ':' + uid }, { $setOnInsert: inbox }, { upsert: true })
+      ).upsertedCount
+    )
+      await db.collection('users').updateOne({ userId: uid }, { $inc: { 'activities.notifications': 1 } });
+    if (db === (demoRealm ? app.demoDB : app.realDB)) await enqueue(db, user, key);
+  }
+}

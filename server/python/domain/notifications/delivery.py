@@ -1,0 +1,202 @@
+import json
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+from base.common.bootstrap import prod, text
+from base.domain.platform.credentials import unseal
+from base.domain.platform.firebase import Firebase
+from pymongo import ReturnDocument
+
+from .chat import devices, digest
+from .jobs import stamp
+
+
+def option(key, value):
+    try:
+        return int(os.getenv("NOTIFICATIONS_OUTBOX_" + key, value))
+    except ValueError:
+        return value
+
+
+async def messaging(db):
+    cfg = (await db.deploymentConfigurations.find_one({"_id": "deployment-configuration"}, {"firebase": 1}) or {}).get(
+        "firebase"
+    ) or {}
+    if cfg.get("active"):
+        return Firebase(cfg["projectId"], unseal("firebase-messaging-credential", cfg["messagingCredentialEnvelope"]))
+    if os.getenv("FIREBASE_ENABLED", "true" if prod else "false").lower() != "true":
+        raise RuntimeError("messaging is disabled")
+    raw = Path(
+        os.getenv(
+            "FIREBASE_SERVICE_ACCOUNT_PATH",
+            "/run/secrets/firebase-service-account.json" if prod else "../../secrets/firebase-service-account.json",
+        )
+    ).read_text()
+    return Firebase(json.loads(raw)["project_id"], raw)
+
+
+async def huawei(client, token, item):
+    app = os.environ["HUAWEI_PUSH_CLIENT_ID"]
+    if not app.isdigit():
+        raise ValueError()
+    response = await client.post(
+        "https://oauth-login.cloud.huawei.com/oauth2/v3/token",
+        data={
+            "grant_type": "client_credentials",
+            "client_id": app,
+            "client_secret": os.environ["HUAWEI_PUSH_CLIENT_SECRET"],
+        },
+    )
+    response.raise_for_status()
+    payload = {
+        "validate_only": False,
+        "message": {
+            "token": [token],
+            "android": {
+                "notification": {
+                    "title": item["title"],
+                    "body": item["body"],
+                    "click_action": {"type": 3},
+                    "foreground_show": False,
+                }
+            },
+        },
+    }
+    sent = await client.post(
+        "https://push-api.cloud.huawei.com/v1/" + app + "/messages:send",
+        headers={"Authorization": "Bearer " + response.json()["access_token"]},
+        json=payload,
+    )
+    sent.raise_for_status()
+    code = sent.json().get("code")
+    if code not in ("80000000", "80300007"):
+        raise ValueError()
+    return code == "80000000"
+
+
+async def dispatch(db, item, claim):
+    data = {str(k): str(v) for k, v in (item.get("payload") or {}).items() if v}
+    data.update(type=text(item, "notificationType"), title=text(item, "title"), body=text(item, "body"))
+    topic = text(item, "topicName") if item.get("deliveryStrategy") == "topic" else ""
+    if topic:
+        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+            await (await messaging(db)).send(client, {"topic": topic, "data": data})
+        return 1, 0
+    snapshot = item.get("firebaseDevices")
+    ids = list(snapshot) if snapshot is not None else item.get("recipientUserIds", [])
+    done = set(item.get("completedPushHashes") or [])
+    success = item.get("tokenSuccessCount") or 0
+    failure = item.get("tokenFailureCount") or 0
+    if (success or failure) and not done:
+        raise RuntimeError("missing delivery checkpoint")
+    fcm = None
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+        async for u in db.users.find({"userId": {"$in": ids}}, {"userId": 1, "locationCoordinates": 1, "devices": 1}):
+            for device, addr in devices(u):
+                key = digest(addr)
+                if (
+                    key in done
+                    or (snapshot is None and addr.startswith(("ios:", "hms:")))
+                    or (snapshot is not None and snapshot.get(u["userId"], {}).get(device) != key)
+                ):
+                    continue
+                token = addr[4:] if addr.startswith(("ios:", "hms:")) else addr
+                valid = True
+                if addr.startswith("hms:"):
+                    valid = await huawei(client, token, item)
+                else:
+                    if fcm is None:
+                        fcm = await messaging(db)
+                    payload = {"token": token, "data": data}
+                    if addr.startswith("ios:"):
+                        payload["notification"] = {"title": data["title"], "body": data["body"]}
+                    try:
+                        await fcm.send(client, payload)
+                    except httpx.HTTPStatusError as failure_response:
+                        if not any(
+                            d.get("errorCode") == "UNREGISTERED"
+                            for d in failure_response.response.json().get("error", {}).get("details", [])
+                        ):
+                            raise
+                        valid = False
+                if not valid:
+                    field = "huaweiToken" if addr.startswith("hms:") else "firebaseToken"
+                    await db.users.update_one(
+                        {"userId": u["userId"]}, {"$pull": {"devices": {"deviceId": device, field: token}}}
+                    )
+                success += int(valid)
+                failure += int(not valid)
+                done.add(key)
+                res = await db.notificationOutbox.update_one(
+                    claim,
+                    {
+                        "$addToSet": {"completedPushHashes": key},
+                        "$set": {"tokenSuccessCount": success, "tokenFailureCount": failure},
+                    },
+                )
+                if not res.matched_count:
+                    raise RuntimeError("delivery lease changed")
+    return success, failure
+
+
+async def deliver(db, demo, at):
+    rows = db.notificationOutbox
+    ts = stamp(at)
+    await rows.update_many(
+        {"baseGroupId": None, "status": "running", "lockedUntil": {"$lte": ts}},
+        {"$set": {"status": "pending"}, "$unset": {"lockedUntil": ""}},
+    )
+    due = {
+        "baseGroupId": None,
+        "status": "pending",
+        "$and": [{"$or": [{k: None}, {k: {"$lte": ts}}]} for k in ("nextRetryAt", "lockedUntil")],
+    }
+    hour = at.astimezone().hour
+    start = option("DELIVERY_WINDOW_START_HOUR", 0)
+    end = option("DELIVERY_WINDOW_END_HOUR", 24)
+    if not (start <= hour < end if start < end else hour >= start or hour < end):
+        due["firebaseDeliveryRequested"] = False
+    count = 0
+    async for row in (
+        rows.find(due, {"_id": 1}).sort("createdDate", 1).limit(max(1, min(500, option("BATCH_SIZE", 50))))
+    ):
+        lock = {
+            "status": "running",
+            "startedDate": ts,
+            "updatedDate": ts,
+            "lockedUntil": stamp(datetime.now(UTC) + timedelta(milliseconds=max(1000, option("LEASE_MS", 300000)))),
+        }
+        item = await rows.find_one_and_update(
+            {**due, "_id": row["_id"]}, {"$set": lock}, return_document=ReturnDocument.AFTER
+        )
+        if not item:
+            continue
+        claim = {"_id": row["_id"], "status": "running", "lockedUntil": lock["lockedUntil"]}
+        fields = {"pendingCounterTracked": False}
+        unset = {"lockedUntil": ""}
+        try:
+            ok, bad = (
+                await dispatch(db, item, claim)
+                if not demo and item.get("firebaseDeliveryRequested") is not False
+                else (0, 0)
+            )
+            fields.update(status="sent", sentDate=stamp(datetime.now(UTC)), tokenSuccessCount=ok, tokenFailureCount=bad)
+            unset.update(lastError="", completedPushHashes="")
+        except Exception:
+            n = (item.get("retryCount") or 0) + 1
+            fields.update(status="failed", retryCount=n, nextRetryAt=None, lastError="Push delivery failed.")
+            if n < option("MAX_RETRIES", 5):
+                deadline = datetime.now(UTC) + timedelta(
+                    milliseconds=max(1000, option("RETRY_BASE_MS", 60000)) << min(n - 1, 8)
+                )
+                fields.update(
+                    status="pending",
+                    nextRetryAt=stamp(deadline),
+                    pendingCounterTracked=bool(item.get("pendingCounterTracked")),
+                )
+        fields["updatedDate"] = stamp(datetime.now(UTC))
+        await rows.update_one(claim, {"$set": fields, "$unset": unset})
+        count += 1
+    return count

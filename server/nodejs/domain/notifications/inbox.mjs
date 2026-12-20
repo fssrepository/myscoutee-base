@@ -1,0 +1,115 @@
+import { ObjectId } from 'mongodb';
+import { fail, integer, strings, text } from '../../common/bootstrap.mjs';
+import { identify } from '../accounts/session.mjs';
+const key = (value) => (ObjectId.isValid(value) ? new ObjectId(value) : value);
+export const unread = (db, recipientUserId) =>
+  db.collection('userNotifications').countDocuments({ recipientUserId, readAtIso: null });
+async function records(db, rows) {
+  const ids = [...new Set(rows.map((r) => r.senderUserId).filter(Boolean))];
+  const senders = new Map();
+  if (ids.length)
+    for await (const u of db
+      .collection('users')
+      .find({ userId: { $in: ids } }, { projection: { userId: 1, name: 1, images: 1 } }))
+      senders.set(u.userId, u);
+  return rows.map((r) => {
+    const sender = senders.get(r.senderUserId),
+      payload = r.payload || {};
+    return {
+      ...strings(r, 'recipientUserId kind category title message actionPath sourceType sourceId'),
+      id: String(r._id),
+      createdAtIso: text(r, 'createdDate'),
+      readAtIso: r.readAtIso || null,
+      senderUserId: r.senderUserId || null,
+      senderName: sender?.name || payload.senderName || null,
+      senderAvatarUrl: sender?.images?.[0] || payload.senderAvatarUrl || null,
+      payload,
+      occurrenceCount: Math.max(1, r.occurrenceCount || 0),
+      revision: Math.max(1, r.revision || 0),
+    };
+  });
+}
+export async function page(db, user, q, sync = false) {
+  const recipientUserId = user.userId,
+    bucket = text(q, 'bucket').toLowerCase() || 'new',
+    workspace = text(q, 'workspace');
+  if (!['new', 'all'].includes(bucket)) fail(400);
+  const rows = db.collection('userNotifications');
+  const limit = Math.min(50, Math.max(1, integer(String(q?.limit ?? ''), 20)));
+  const query = { recipientUserId };
+  if (bucket === 'new') query.readAtIso = null;
+  if (workspace && workspace !== 'all') query['payload.workspaceGroupId'] = workspace === 'main' ? null : workspace;
+  const known = sync ? q?.knownItems || [] : [];
+  if (!Array.isArray(known) || known.length > 500) fail(400);
+  let tail = sync ? q?.loadedTail : null;
+  if (!sync && text(q, 'cursor')) {
+    const parts = Buffer.from(q.cursor, 'base64url').toString().split('\n');
+    if (parts.length !== 3 || parts[0] !== bucket || isNaN(Date.parse(parts[1])) || !parts[2]) fail(400);
+    tail = { id: parts[2], createdAtIso: parts[1] };
+  }
+  const total = await rows.countDocuments(query);
+  const unreadCount =
+    bucket === 'new' && !('payload.workspaceGroupId' in query) ? total : await unread(db, recipientUserId);
+  const summary = { total, unreadCount, muted: user.notificationPreferences?.muted === true };
+  const match = { ...query };
+  const date = text(tail, 'createdAtIso'),
+    last = text(tail, 'id');
+  if (date && last)
+    match.$or = [
+      { createdDate: { [sync ? '$gt' : '$lt']: date } },
+      { createdDate: date, _id: { [sync ? '$gte' : '$lt']: key(last) } },
+    ];
+  const loaded = await rows
+    .find(match, { sort: { createdDate: -1, _id: -1 }, limit: sync ? Math.min(500, known.length + limit) : limit + 1 })
+    .toArray();
+  if (sync) {
+    const revisions = new Map(known.filter((k) => text(k, 'id')).map((k) => [k.id, Math.max(1, k.revision || 0)]));
+    const cached = new Map();
+    if (revisions.size)
+      for await (const row of rows.find({ ...query, _id: { $in: [...revisions.keys()].map(key) } }))
+        cached.set(String(row._id), row);
+    const removedIds = [...revisions.keys()].filter((id) => !cached.has(id));
+    for (const row of loaded) cached.set(String(row._id), row);
+    const changed = [...cached.values()].filter((r) => revisions.get(String(r._id)) !== Math.max(1, r.revision || 0));
+    return { ...summary, removedIds, upserts: await records(db, changed) };
+  }
+  let nextCursor = null;
+  if (loaded.length > limit) {
+    loaded.pop();
+    const edge = loaded.at(-1);
+    nextCursor = Buffer.from([bucket, edge.createdDate, edge._id].join('\n')).toString('base64url');
+  }
+  return { ...summary, nextCursor, records: await records(db, loaded) };
+}
+export function inbox(app) {
+  app.get('/notifications', async (req) => page(req.db, await identify(req), req.query));
+  app.post('/notifications/sync', async (req) => page(req.db, await identify(req), req.body, true));
+  app.post('/notifications/:id/read', async (req) => {
+    const { userId } = await identify(req),
+      rows = req.db.collection('userNotifications');
+    const query = { recipientUserId: userId, _id: key(req.params.id) },
+      ts = new Date().toISOString();
+    const update = [
+      {
+        $set: {
+          updatedUser: { $literal: userId },
+          readAtIso: ts,
+          updatedDate: ts,
+          revision: { $add: [{ $ifNull: ['$revision', 1] }, 1] },
+        },
+      },
+    ];
+    let row = await rows.findOneAndUpdate({ ...query, readAtIso: null }, update, { returnDocument: 'after' });
+    if (row) await req.db.collection('users').updateOne({ userId }, { $inc: { 'activities.notifications': -1 } });
+    else row = await rows.findOne(query);
+    if (!row) fail(404);
+    return { notification: (await records(req.db, [row]))[0], unreadCount: await unread(req.db, userId) };
+  });
+  app.put('/notifications/preferences', async (req) => {
+    const { userId } = await identify(req),
+      muted = req.body?.muted;
+    if (typeof muted !== 'boolean') fail(400);
+    await req.db.collection('users').updateOne({ userId }, { $set: { 'notificationPreferences.muted': muted } });
+    return { muted };
+  });
+}

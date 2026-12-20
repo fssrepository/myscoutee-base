@@ -1,0 +1,162 @@
+import base64
+from datetime import datetime
+
+from base.common.bootstrap import db, integer, strings, text
+from base.domain.accounts.session import body, decode, identify, now
+from bson import ObjectId
+from pymongo import ReturnDocument
+from starlette.exceptions import HTTPException
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+
+def key(value):
+    return ObjectId(value) if ObjectId.is_valid(value) else value
+
+
+async def unread(database, uid):
+    return await database.userNotifications.count_documents({"recipientUserId": uid, "readAtIso": None})
+
+
+async def records(database, rows):
+    ids = {r["senderUserId"] for r in rows if r.get("senderUserId")}
+    profiles = {}
+    if ids:
+        profiles = {
+            u["userId"]: u
+            async for u in database.users.find({"userId": {"$in": list(ids)}}, {"userId": 1, "name": 1, "images": 1})
+        }
+    result = []
+    for r in rows:
+        sender = profiles.get(r.get("senderUserId"), {})
+        payload = r.get("payload") or {}
+        result.append(
+            {
+                **strings(r, "recipientUserId kind category title message actionPath sourceType sourceId"),
+                "id": str(r["_id"]),
+                "createdAtIso": text(r, "createdDate"),
+                "readAtIso": r.get("readAtIso") or None,
+                "senderUserId": r.get("senderUserId") or None,
+                "senderName": text(sender, "name") or payload.get("senderName"),
+                "senderAvatarUrl": next(iter(sender.get("images") or []), None) or payload.get("senderAvatarUrl"),
+                "payload": payload,
+                "occurrenceCount": max(1, r.get("occurrenceCount") or 0),
+                "revision": max(1, r.get("revision") or 0),
+            }
+        )
+    return result
+
+
+async def inbox(req):
+    u = await identify(req)
+    return await page(db(req), u, await body(req) if req.method == "POST" else req.query_params, req.method == "POST")
+
+
+async def page(database, user, q, sync=False):
+    uid = user["userId"]
+    bucket, workspace = text(q, "bucket").lower() or "new", text(q, "workspace")
+    if bucket not in ("new", "all"):
+        raise HTTPException(400)
+    limit = min(50, max(1, integer(str(q["limit"]) if q.get("limit") is not None else "", 20)))
+    rows = database.userNotifications
+    query = {"recipientUserId": uid}
+    if bucket == "new":
+        query["readAtIso"] = None
+    if workspace and workspace != "all":
+        query["payload.workspaceGroupId"] = None if workspace == "main" else workspace
+    tail = q.get("loadedTail") or {} if sync else {}
+    known = q.get("knownItems") or [] if sync else []
+    if not isinstance(known, list) or len(known) > 500 or not isinstance(tail, dict):
+        raise HTTPException(400)
+    if not sync and text(q, "cursor"):
+        try:
+            kind, date, last = decode(text(q, "cursor")).split("\n")
+            datetime.fromisoformat(date)
+            if bucket != kind or not last.strip():
+                raise ValueError()
+            tail = {"createdAtIso": date, "id": last}
+        except ValueError:
+            raise HTTPException(400)
+    total = await rows.count_documents(query)
+    count = total if bucket == "new" and "payload.workspaceGroupId" not in query else await unread(database, uid)
+    result = {
+        "total": total,
+        "unreadCount": count,
+        "muted": (user.get("notificationPreferences") or {}).get("muted") is True,
+    }
+    match = query.copy()
+    date, last = text(tail, "createdAtIso"), text(tail, "id")
+    if date and last:
+        match["$or"] = [
+            {"createdDate": {"$gt" if sync else "$lt": date}},
+            {"createdDate": date, "_id": {"$gte" if sync else "$lt": key(last)}},
+        ]
+    size = min(500, len(known) + limit) if sync else limit + 1
+    loaded = await rows.find(match).sort([("createdDate", -1), ("_id", -1)]).limit(size).to_list()
+    if sync:
+        revisions = {
+            text(k, "id"): max(1, k.get("revision") or 1) for k in known if isinstance(k, dict) and text(k, "id")
+        }
+        cached = {}
+        if revisions:
+            cached = {str(r["_id"]): r async for r in rows.find({**query, "_id": {"$in": [key(i) for i in revisions]}})}
+        result["removedIds"] = [i for i in revisions if i not in cached]
+        cached.update((str(r["_id"]), r) for r in loaded)
+        result["upserts"] = await records(
+            database, [r for i, r in cached.items() if revisions.get(i) != max(1, r.get("revision") or 1)]
+        )
+    else:
+        cursor = None
+        if len(loaded) > limit:
+            loaded.pop()
+            edge = loaded[-1]
+            raw = f"{bucket}\n{edge['createdDate']}\n{edge['_id']}"
+            cursor = base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+        result.update(nextCursor=cursor, records=await records(database, loaded))
+    return JSONResponse(result)
+
+
+async def read(req):
+    uid = (await identify(req))["userId"]
+    database = db(req)
+    query = {"recipientUserId": uid, "_id": key(req.path_params["id"])}
+    ts = now()
+    update = [
+        {
+            "$set": {
+                "updatedUser": {"$literal": uid},
+                "readAtIso": ts,
+                "updatedDate": ts,
+                "revision": {"$add": [{"$ifNull": ["$revision", 1]}, 1]},
+            }
+        }
+    ]
+    row = await database.userNotifications.find_one_and_update(
+        {**query, "readAtIso": None}, update, return_document=ReturnDocument.AFTER
+    )
+    if row:
+        await database.users.update_one({"userId": uid}, {"$inc": {"activities.notifications": -1}})
+    else:
+        row = await database.userNotifications.find_one(query)
+        if not row:
+            raise HTTPException(404)
+    return JSONResponse(
+        {"notification": (await records(database, [row]))[0], "unreadCount": await unread(database, uid)}
+    )
+
+
+async def preferences(req):
+    uid = (await identify(req))["userId"]
+    muted = (await body(req)).get("muted")
+    if not isinstance(muted, bool):
+        raise HTTPException(400)
+    await db(req).users.update_one({"userId": uid}, {"$set": {"notificationPreferences.muted": muted}})
+    return JSONResponse({"muted": muted})
+
+
+routes = [
+    Route("/notifications", inbox),
+    Route("/notifications/sync", inbox, methods=["POST"]),
+    Route("/notifications/{id}/read", read, methods=["POST"]),
+    Route("/notifications/preferences", preferences, methods=["PUT"]),
+]

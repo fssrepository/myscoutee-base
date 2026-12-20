@@ -1,0 +1,16 @@
+{
+  "name": "@fssrepository/myscoutee-base-server",
+  "version": "1.6.0-nodejs",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1194.0",
+    "@fastify/multipart": "10.1.10",
+    "@fastify/websocket": "11.3.8",
+    "fastify": "5.12.10",
+    "jose": "6.3.1",
+    "mongodb": "7.10.1",
+    "redis": "6.4.0"
+  }
+}

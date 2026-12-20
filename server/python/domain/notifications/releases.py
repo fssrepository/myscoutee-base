@@ -1,0 +1,95 @@
+import json
+import os
+import re
+from pathlib import Path
+
+from base.domain.integrations import events, settings
+
+from .chat import devices, digest
+
+fields = json.loads((Path(__file__).resolve().parents[3] / "resources/platform/release-notification.json").read_text())
+emails = list(
+    filter(
+        None,
+        re.split(
+            r"[,;\s]+", (os.getenv("OPERATOR_USER", "") + " " + os.getenv("OPERATOR_BOOTSTRAP_EMAIL", "")).lower()
+        ),
+    )
+)
+
+
+async def notify(state, db, tag):
+    if not emails:
+        return
+    where = {"email": {"$in": emails}, "operator": True, "status": {"$ne": "D"}}
+    async for user in db.users.find(
+        where, {"userId": 1, "devices": 1, "locationCoordinates": 1, "integrationAccess": 1}
+    ):
+        uid = user["userId"]
+        key = "role:release-available:" + tag + ":" + uid
+        if await db.notificationOutbox.find_one({"_id": key}, {"_id": 1}):
+            continue
+        labels = (await state.catalogs[db].load("en"))["data"]
+        title = labels[fields["notification_title_key"]]
+        body = labels[fields["notification_message_key"]].replace("{releaseVersion}", tag)
+        ts = settings.iso(settings.utc())
+        payload = dict(fields, releaseVersion=tag, title=title, body=body, tag="release-available-" + tag)
+        cfg = (
+            await db.deploymentConfigurations.find_one({"_id": "deployment-configuration"}, {"firebase.active": 1})
+            or {}
+        )
+        firebase = db is state.real and (
+            (cfg.get("firebase") or {}).get("active") or os.getenv("FIREBASE_ENABLED") == "true"
+        )
+        huawei = (
+            db is state.real
+            and os.getenv("HUAWEI_PUSH_CLIENT_ID", "").isdigit()
+            and bool(os.getenv("HUAWEI_PUSH_CLIENT_SECRET"))
+        )
+        snapshot = {k: digest(v) for k, v in devices(user) if (huawei if v.startswith("hms:") else firebase)}
+        common = dict(
+            title=title, payload=payload, createdDate=ts, updatedDate=ts, createdUser="operator", updatedUser="operator"
+        )
+        item = dict(
+            common,
+            syncKey=key,
+            notificationType=fields["type"],
+            entityType="operator",
+            entityId=tag,
+            recipientScope="app-admin:operator",
+            recipientUserIds=[uid],
+            deliveryStrategy="direct",
+            firebaseDevices={uid: snapshot},
+            firebaseDeliveryRequested=bool(firebase or huawei),
+            body=body,
+            clickUrl=fields["url"],
+            tag=payload["tag"],
+            collapseKey=key,
+            status="pending",
+            pendingCounterTracked=True,
+            retryCount=0,
+            nextRetryAt=ts,
+            tokenSuccessCount=0,
+            tokenFailureCount=0,
+        )
+        if not (await db.notificationOutbox.update_one({"_id": key}, {"$setOnInsert": item}, upsert=True)).upserted_id:
+            continue
+        inbox = dict(
+            common,
+            outboxId=key,
+            recipientUserId=uid,
+            kind=fields["type"],
+            category="app-admin",
+            message=body,
+            sourceType="operator",
+            sourceId=tag,
+            actionPath=fields["url"],
+            revision=1,
+            occurrenceCount=1,
+        )
+        if (
+            await db.userNotifications.update_one({"syncKey": key + ":" + uid}, {"$setOnInsert": inbox}, upsert=True)
+        ).upserted_id:
+            await db.users.update_one({"userId": uid}, {"$inc": {"activities.notifications": 1}})
+        if db is (state.demo if settings.demo_realm else state.real):
+            await events.enqueue(db, user, key)

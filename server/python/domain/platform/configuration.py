@@ -1,0 +1,108 @@
+from base.common.bootstrap import db, is_demo, strings, text
+from base.domain.accounts.session import body, identify
+from starlette.exceptions import HTTPException
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
+
+from .credentials import unseal
+from .firebase import change
+from .update import save
+
+kinds = ("authentication", "messaging")
+
+
+def firebase_view(f):
+    client = {
+        **strings(
+            f.get("publicClient") or {},
+            "apiKey authDomain storageBucket messagingSenderId appId measurementId vapidKey",
+        ),
+        "projectId": text(f, "projectId"),
+        "revision": f.get("revision") or 0,
+    }
+    ready = all(client[k] for k in ("projectId", "apiKey", "authDomain", "messagingSenderId", "appId", "vapidKey"))
+    state = {
+        "projectId": client["projectId"],
+        "publicConfiguration": client,
+        "active": f.get("active") is True,
+        "activatedAt": f.get("activatedAt") or None,
+    }
+    for kind in kinds:
+        configured = f.get(kind + "CredentialEnvelope") is not None
+        state[kind + "CredentialConfigured"] = configured
+        state[kind + "TestedAt"] = f.get(kind + "TestedAt") or None
+        ready = ready and configured and f.get(kind + "TestedRevision") == client["revision"]
+    return {**state, "readyToActivate": ready}
+
+
+def views(doc):
+    if not doc or doc.get("schemaVersion") != "1.6.0" or not doc.get("branding") or doc.get("version") is None:
+        raise HTTPException(503)
+    brand = doc["branding"]
+    contact = strings(doc.get("privacyContact") or {}, "dataControllerName privacyContactEmail")
+    contact["configured"] = all(contact.values())
+    branding = {
+        **strings(brand, "productName homeLabel logoUrl"),
+        "logoCharacterIndex": brand.get("logoCharacterIndex", 0),
+        "revision": brand.get("revision", 0),
+        "socialLinks": doc.get("socialLinks") or [],
+    }
+    fb = firebase_view(doc.get("firebase") or {})
+    if not branding["productName"] or not branding["homeLabel"] or fb["active"] and not fb["readyToActivate"]:
+        raise HTTPException(503)
+    return branding, contact, fb
+
+
+async def configuration(req):
+    operator = req.url.path.startswith("/operator/")
+    if operator and not (await identify(req))["operator"]:
+        raise HTTPException(403)
+    client = req.url.path.endswith("/firebase-config")
+    if client and is_demo(req):
+        return Response(status_code=204)
+    database = db(req)
+    doc = await database.deploymentConfigurations.find_one({"_id": "deployment-configuration"})
+    if req.method == "POST":
+        if not doc or doc.get("schemaVersion") != "1.6.0":
+            raise HTTPException(503)
+        result = await change(req, doc, firebase_view)
+        if result is not None:
+            return JSONResponse(result)
+    if req.method == "PUT":
+        if not doc or doc.get("schemaVersion") != "1.6.0":
+            raise HTTPException(503)
+        await save(database, req.app.state.catalogs[database], doc, await body(req))
+    brand, contact, fb = views(doc)
+    if client:
+        if not fb["active"]:
+            return Response(status_code=204)
+        for k in kinds:
+            unseal("firebase-" + k + "-credential", doc["firebase"][k + "CredentialEnvelope"])
+        return JSONResponse(fb["publicConfiguration"], headers={"Pragma": "no-cache"})
+    if operator:
+        settings = await req.app.state.catalogs[database].settings()
+        return JSONResponse(
+            {
+                "capability": "AVAILABLE",
+                "unavailableReason": None,
+                "adminEmails": settings.get("adminEmails") or [],
+                "branding": brand,
+                "privacyContact": contact,
+                "socialLinks": brand["socialLinks"],
+                "integration": {"publicBaseUrl": (doc.get("integration") or {}).get("publicBaseUrl") or None},
+                "firebase": fb,
+                "updatedAt": doc.get("updatedAt") or None,
+            }
+        )
+    return JSONResponse(
+        {**brand, "privacyContact": contact, "firebaseMessagingConfigured": fb["messagingCredentialConfigured"]}
+    )
+
+
+routes = [
+    Route("/operator/configuration/tests", configuration, methods=["POST"]),
+    Route("/operator/configuration/firebase/activate", configuration, methods=["POST"]),
+] + [
+    Route(path, configuration, methods=["GET", "PUT"] if path.startswith("/operator/") else ["GET"])
+    for path in ("/deployment/configuration", "/deployment/configuration/firebase-config", "/operator/configuration")
+]

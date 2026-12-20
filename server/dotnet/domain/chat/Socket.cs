@@ -1,0 +1,176 @@
+using System.Collections.Concurrent;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Hosting;
+using StackExchange.Redis;
+namespace MyScoutee;
+
+public sealed class ChatRooms(Store store) : BackgroundService
+{
+    sealed record Client(WebSocket Socket, string User, bool Demo, string Chat, Call Call)
+    {
+        public long Since { get; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        readonly SemaphoreSlim sender = new(1, 1);
+        public async Task Send(byte[] data)
+        {
+            await sender.WaitAsync();
+            try { if (Socket.State == WebSocketState.Open) await Socket.SendAsync(data.AsMemory(), WebSocketMessageType.Text, true, CancellationToken.None); }
+            finally { sender.Release(); }
+        }
+    }
+    readonly ConcurrentDictionary<WebSocket, Client> clients = new();
+    readonly SemaphoreSlim wake = new(0, 1);
+    static readonly HashSet<string> Origins = new(Env("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS", Production ?
+        "https://localhost,https://127.0.0.1,http://localhost:8080,http://127.0.0.1:8080" :
+        "http://localhost,http://localhost:4200,https://localhost,https://localhost:4200").Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries));
+    static View Frame(Doc e, string uid)
+    {
+        var kind = e.Text("type");
+        var frame = new View { { "type", kind }, { "chatId", e.Text("chatId") }, { "message", null }, { "read", null }, { "typing", null }, { "error", null }, { "messageId", null }, { "clientId", null } };
+        if (kind is "read" or "typing")
+        {
+            var details = new View { { "userId", e.Text("senderId") }, { "userInitials", e.Text("senderInitials") }, { "userGender", e.Text("senderGender") } };
+            if (kind == "read")
+            {
+                details["userImageUrl"] = e.Text("senderImageUrl");
+                foreach (var k in new[] { "messageIds", "readAtIso", "unread" }) details[k] = e.Value(k);
+            }
+            else
+            {
+                details["userName"] = e.Text("senderName");
+                details["typing"] = e.Flag("typing");
+            }
+            frame[kind] = details;
+        }
+        else
+        {
+            var payload = e.Names.Where(k => k is not ("type" or "chatId")).ToDictionary(k => k, k => e.Value(k));
+            payload["mine"] = e.Text("senderId") == uid;
+            frame["message"] = payload;
+        }
+        return frame;
+    }
+    protected override async Task ExecuteAsync(CancellationToken cancel)
+    {
+        var redis = store.Redis.GetDatabase();
+        while (!cancel.IsCancellationRequested)
+        {
+            await wake.WaitAsync(cancel);
+            RedisValue cursor = clients.Values.Select(c => c.Since).DefaultIfEmpty().Min() + "-0";
+            var positions = new[] { new StreamPosition(Messages.Stream, cursor), new StreamPosition(Call.Stream, cursor) };
+            while (!clients.IsEmpty && !cancel.IsCancellationRequested)
+            {
+                try
+                {
+                    var batch = await redis.StreamReadAsync(positions, 100);
+                    foreach (var stream in batch) foreach (var item in stream.Entries)
+                    {
+                        bool call = stream.Key == Call.Stream;
+                        positions[call ? 1 : 0] = new StreamPosition(stream.Key, item.Id);
+                        var e = Doc.Parse(item["payload"].ToString());
+                        bool demo = item["demo"] == "true";
+                        foreach (var client in clients.Values)
+                        {
+                            if (client.Demo != demo || client.Chat != e.Text("chatId") || client.Socket.State != WebSocketState.Open) continue;
+                            try
+                            {
+                                var bytes = call ? client.Call.Frame(e) : JsonSerializer.SerializeToUtf8Bytes(Frame(e, client.User));
+                                if (bytes != null) await client.Send(bytes);
+                            }
+                            catch (WebSocketException) { clients.TryRemove(client.Socket, out _); }
+                        }
+                    }
+                    if (batch.All(b => b.Entries.Length == 0)) await Task.Delay(50, cancel);
+                }
+                catch (RedisException) { await Task.Delay(1000, cancel); }
+            }
+        }
+    }
+
+    static async Task Receive(HttpContext ctx, Doc user, string id, Doc data)
+    {
+        var action = data.Text("type").ToLowerInvariant();
+        if (action is "typing" or "read")
+        {
+            var (chat, _) = await Chats.Require(ctx.Db(), user, id);
+            if (action == "typing")
+            {
+                await Messages.Publish(ctx, new View{{"type","typing"},{"chatId",id},{"senderId",user.Text("userId")},{"senderName",user.Text("name")},
+                    {"senderInitials",user.Text("initials")},{"senderGender",user.Text("gender")},{"typing",data.Flag("typing")}});
+            }
+            else
+            {
+                var ids = new BsonArray(data.List("messageIds").OfType<BsonString>());
+                if (ids.Count == 0) return;
+                var rows = await ctx.Db().Table("chatMessages").Find(new Doc { { "chatId", id }, { "id", new Doc("$in", ids) } }).ToListAsync();
+                await Messages.Mark(ctx, user, chat, rows, false);
+            }
+        }
+        else if (action is "" or "message" or "edit" or "delete" or "reaction" or "attachments" or "pin")
+        {
+            if (action is "" or "message") action = "send";
+            await Messages.Write(ctx, user, id, data, action, data.Text("messageId"), data.Text("clientId"));
+        }
+    }
+    public async Task Connect(HttpContext ctx)
+    {
+        if (ctx.Header("Origin") is { Length: > 0 } origin && !Origins.Contains(origin)) throw Reject(403);
+        var id = ctx.Param("chatId");
+        if (id == "" || !ctx.WebSockets.IsWebSocketRequest) throw Reject(400);
+        var user = await Session.Identify(ctx);
+        await Chats.Require(ctx.Db(), user, id);
+        using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+        var call = new Call(ctx, user, id);
+        var client = new Client(ws, user.Text("userId"), ctx.IsDemo(), id, call);
+        clients[ws] = client;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+        var presence = ChatAlerts.Track(ctx, id, user.Text("userId"), lifetime.Token);
+        if (wake.CurrentCount == 0) { try { wake.Release(); } catch (SemaphoreFullException) { } }
+        try
+        {
+            var buffer = new byte[65536];
+            while (ws.State == WebSocketState.Open)
+            {
+                int length = 0;
+                ValueWebSocketReceiveResult result;
+                do
+                {
+                    if (length == buffer.Length)
+                    {
+                        await ws.CloseOutputAsync(WebSocketCloseStatus.MessageTooBig, null, ctx.RequestAborted);
+                        return;
+                    }
+                    result = await ws.ReceiveAsync(buffer.AsMemory(length), ctx.RequestAborted);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, ctx.RequestAborted);
+                        return;
+                    }
+                    length += result.Count;
+                } while (!result.EndOfMessage);
+                try
+                {
+                    using var doc = JsonDocument.Parse(buffer.AsMemory(0, length));
+                    var data = ReadValue(doc.RootElement) as Doc ?? throw Reject(400);
+                    if (data.Text("type") == "call")
+                    {
+                        if (!await call.Receive(data.Object("call"))) await client.Send(JsonSerializer.SerializeToUtf8Bytes(new { type = "call", kind = "error", chatId = id, error = await Catalog.Message(ctx, "chat.call.error.signaling") }));
+                    }
+                    else await Receive(ctx, user, id, data);
+                }
+                catch (Exception e) when (e is JsonException or FormatException or BadHttpRequestException)
+                {
+                    var error = JsonSerializer.SerializeToUtf8Bytes(new { type = "error", chatId = id, error = await Catalog.Message(ctx, "chat.send.failed") });
+                    await client.Send(error);
+                }
+            }
+        }
+        catch (WebSocketException) { }
+        finally { lifetime.Cancel(); await presence; clients.TryRemove(ws, out _); try { await call.Close(); } catch (RedisException) { } }
+    }
+}
+public static class Sockets
+{
+    public static void MapSocket(this WebApplication app) => app.MapGet(Chats.Root + "/ws", (HttpContext ctx, ChatRooms rooms) => rooms.Connect(ctx));
+}

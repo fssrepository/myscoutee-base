@@ -1,0 +1,179 @@
+<?php
+declare(strict_types=1);
+namespace MyScoutee;
+
+use MongoDB\Database;
+use MongoDB\BSON\ObjectId;
+use MongoDB\Operation\FindOneAndUpdate;
+
+function mongoId(string $id): string|ObjectId
+{
+    return preg_match('/^[0-9a-f]{24}$/iD', $id) ? new ObjectId($id) : $id;
+}
+function unread(Database $db, string $id): int
+{
+    return $db->userNotifications->countDocuments(["recipientUserId" => $id, "readAtIso" => null]);
+}
+function notificationViews(Database $db, array $rows): array
+{
+    $ids = array_values(array_unique(array_filter(array_column($rows, "senderUserId"))));
+    $senders = $results = [];
+    if ($ids) {
+        foreach (
+            $db->users->find(
+                ["userId" => ['$in' => $ids]],
+                ["projection" => ["userId" => 1, "name" => 1, "images" => 1]],
+            )
+            as $u
+        ) {
+            $senders[$u["userId"]] = $u;
+        }
+    }
+    foreach ($rows as $r) {
+        $sender = $senders[$r["senderUserId"] ?? ""] ?? [];
+        $payload = $r["payload"] ?? [];
+        $results[] = strings($r, "recipientUserId kind category title message actionPath sourceType sourceId") + [
+            "id" => (string) $r["_id"],
+            "createdAtIso" => text($r, "createdDate"),
+            "readAtIso" => text($r, "readAtIso") ?: null,
+            "senderUserId" => text($r, "senderUserId") ?: null,
+            "senderName" => $sender["name"] ?? ($payload["senderName"] ?? null),
+            "senderAvatarUrl" => $sender["images"][0] ?? ($payload["senderAvatarUrl"] ?? null),
+            "payload" => (object) $payload,
+            "occurrenceCount" => max(1, $r["occurrenceCount"] ?? 0),
+            "revision" => max(1, $r["revision"] ?? 0),
+        ];
+    }
+    return $results;
+}
+function notificationPage(Database $db, array $user, array $q, bool $sync = false): array
+{
+    $uid = $user["userId"];
+    $bucket = strtolower(text($q, "bucket")) ?: "new";
+    $workspace = text($q, "workspace");
+    if (!in_array($bucket, ["new", "all"], true)) {
+        reject(400);
+    }
+    $limit = min(50, max(1, integer((string) ($q["limit"] ?? ""), 20)));
+    $rows = $db->userNotifications;
+    $query = ["recipientUserId" => $uid];
+    if ($bucket === "new") {
+        $query["readAtIso"] = null;
+    }
+    if ($workspace !== "" && $workspace !== "all") {
+        $query["payload.workspaceGroupId"] = $workspace === "main" ? null : $workspace;
+    }
+    $tail = $sync ? $q["loadedTail"] ?? [] : [];
+    $known = $sync ? $q["knownItems"] ?? [] : [];
+    if (!is_array($tail) || !is_array($known) || count($known) > 500) {
+        reject(400);
+    }
+    if (!$sync && text($q, "cursor") !== "") {
+        $parts = explode("\n", base64_decode(strtr($q["cursor"], "-_", "+/"), true) ?: "");
+        if (count($parts) !== 3 || $parts[0] !== $bucket || strtotime($parts[1]) === false || !$parts[2]) {
+            reject(400);
+        }
+        $tail = ["createdAtIso" => $parts[1], "id" => $parts[2]];
+    }
+    $total = $rows->countDocuments($query);
+    $unread = $bucket === "new" && !array_key_exists("payload.workspaceGroupId", $query) ? $total : unread($db, $uid);
+    $result = [
+        "total" => $total,
+        "unreadCount" => $unread,
+        "muted" => $user["notificationPreferences"]["muted"] ?? false,
+    ];
+    $match = $query;
+    $date = text($tail, "createdAtIso");
+    $last = text($tail, "id");
+    if ($date && $last) {
+        $match['$or'] = [
+            ["createdDate" => [$sync ? '$gt' : '$lt' => $date]],
+            ["createdDate" => $date, "_id" => [$sync ? '$gte' : '$lt' => mongoId($last)]],
+        ];
+    }
+    $loaded = $rows
+        ->find($match, [
+            "sort" => ["createdDate" => -1, "_id" => -1],
+            "limit" => $sync ? min(500, count($known) + $limit) : $limit + 1,
+        ])
+        ->toArray();
+    if ($sync) {
+        $revisions = $cache = [];
+        foreach ($known as $k) {
+            if ($id = text($k, "id")) {
+                $revisions[$id] = max(1, $k["revision"] ?? 1);
+            }
+        }
+        if ($revisions) {
+            $ids = array_map(mongoId(...), array_keys($revisions));
+            foreach ($rows->find($query + ["_id" => ['$in' => $ids]]) as $r) {
+                $cache[(string) $r["_id"]] = $r;
+            }
+        }
+        $removed = array_keys(array_diff_key($revisions, $cache));
+        foreach ($loaded as $r) {
+            $cache[(string) $r["_id"]] = $r;
+        }
+        $changed = array_filter(
+            $cache,
+            fn($r) => ($revisions[(string) $r["_id"]] ?? 0) !== max(1, $r["revision"] ?? 1),
+        );
+        return $result + ["removedIds" => $removed, "upserts" => notificationViews($db, $changed)];
+    }
+    $cursor = null;
+    if (count($loaded) > $limit) {
+        array_pop($loaded);
+        $edge = end($loaded);
+        $cursor = rtrim(
+            strtr(base64_encode(implode("\n", [$bucket, $edge["createdDate"], $edge["_id"]])), "+/", "-_"),
+            "=",
+        );
+    }
+    return $result + ["nextCursor" => $cursor, "records" => notificationViews($db, $loaded)];
+}
+function inbox(Server $app): void
+{
+    $app->route("GET", "/notifications", fn(Context $ctx) => notificationPage($ctx->db, identify($ctx), $ctx->query));
+    $app->route(
+        "POST",
+        "/notifications/sync",
+        fn(Context $ctx) => notificationPage($ctx->db, identify($ctx), $ctx->body(), true),
+    );
+    $app->route("POST", "/notifications/{id}/read", function (Context $ctx, string $id) {
+        $uid = identify($ctx)["userId"];
+        $query = ["recipientUserId" => $uid, "_id" => mongoId($id)];
+        $ts = now();
+        $update = [
+            [
+                '$set' => [
+                    "updatedUser" => ['$literal' => $uid],
+                    "readAtIso" => $ts,
+                    "updatedDate" => $ts,
+                    "revision" => ['$add' => [['$ifNull' => ['$revision', 1]], 1]],
+                ],
+            ],
+        ];
+        $rows = $ctx->db->userNotifications;
+        $r = $rows->findOneAndUpdate($query + ["readAtIso" => null], $update, [
+            "returnDocument" => FindOneAndUpdate::RETURN_DOCUMENT_AFTER,
+        ]);
+        if ($r) {
+            $ctx->db->users->updateOne(["userId" => $uid], ['$inc' => ["activities.notifications" => -1]]);
+        } else {
+            $r = $rows->findOne($query);
+        }
+        if (!$r) {
+            reject(404);
+        }
+        return ["notification" => notificationViews($ctx->db, [$r])[0], "unreadCount" => unread($ctx->db, $uid)];
+    });
+    $app->route("PUT", "/notifications/preferences", function (Context $ctx) {
+        $uid = identify($ctx)["userId"];
+        $muted = $ctx->body()["muted"] ?? null;
+        if (!is_bool($muted)) {
+            reject(400);
+        }
+        $ctx->db->users->updateOne(["userId" => $uid], ['$set' => ["notificationPreferences.muted" => $muted]]);
+        return ["muted" => $muted];
+    });
+}

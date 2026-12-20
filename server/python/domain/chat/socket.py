@@ -1,0 +1,192 @@
+import asyncio
+import json
+import os
+import re
+import time
+from contextlib import suppress
+from uuid import uuid4
+
+from base.common.bootstrap import db, is_demo, prod, text
+from base.domain.accounts.session import identify
+from base.domain.localization.bundle import message
+from base.domain.notifications.chat import presence, refresh
+from starlette.exceptions import HTTPException
+from starlette.routing import WebSocketRoute
+from starlette.websockets import WebSocketDisconnect
+
+from .calls import Call
+from .calls import stream as calls
+from .chats import require
+from .messages import mark, publish, stream, write
+
+origins = set(
+    re.split(
+        "[,; ]+",
+        os.getenv("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS")
+        or (
+            "https://localhost,https://127.0.0.1,http://localhost:8080,http://127.0.0.1:8080"
+            if prod
+            else "http://localhost,http://localhost:4200,https://localhost,https://localhost:4200"
+        ),
+    )
+)
+
+
+def frame(event, uid):
+    kind = event["type"]
+    result = dict(
+        type=kind,
+        chatId=event["chatId"],
+        read=None,
+        typing=None,
+        message=None,
+        messageId=None,
+        clientId=None,
+        error=None,
+    )
+    if kind in ("read", "typing"):
+        data = {
+            "userId": event["senderId"],
+            "userInitials": event["senderInitials"],
+            "userGender": event["senderGender"],
+        }
+        if kind == "read":
+            data.update(
+                userImageUrl=event["senderImageUrl"],
+                messageIds=event["messageIds"],
+                readAtIso=event["readAtIso"],
+                unread=event["unread"],
+            )
+        else:
+            data.update(userName=event["senderName"], typing=event["typing"])
+        result[kind] = data
+    else:
+        result["message"] = {
+            k: v for k, v in event.items() if k not in ("type", "chatId", "typing", "messageIds", "readAtIso", "unread")
+        }
+        result["message"]["mine"] = uid == event.get("senderId")
+    return result
+
+
+class Rooms:
+    def __init__(self):
+        self.rooms = {}
+        self.reader = None
+
+    async def consume(self, redis):
+        cursors = {stream: str(int(time.time() * 1000)) + "-0", calls: str(int(time.time() * 1000)) + "-0"}
+        while self.rooms:
+            try:
+                for name, entries in await redis.xread(cursors, block=10000, count=100):
+                    for cursor, fields in entries:
+                        cursors[name.decode()] = cursor
+                        event = json.loads(fields[b"payload"])
+                        clients = self.rooms.get((fields.get(b"demo") == b"true", event["chatId"]), {})
+                        for ws, (uid, call) in list(clients.items()):
+                            try:
+                                out = call.frame(event) if name == calls.encode() else frame(event, uid)
+                                if out:
+                                    await asyncio.wait_for(ws.send_json(out), timeout=2)
+                            except (OSError, RuntimeError, TimeoutError, WebSocketDisconnect):
+                                clients.pop(ws, None)
+            except (ValueError, KeyError):
+                continue
+            except Exception:
+                await asyncio.sleep(1)
+
+    async def listen(self, ws):
+        origin = ws.headers.get("origin")
+        cid = text(ws.query_params, "chatId")
+        if not cid or origin and origin not in origins:
+            return await ws.close(code=1008)
+        try:
+            user = await identify(ws)
+            await require(db(ws), user, cid)
+        except HTTPException:
+            return await ws.close(code=1008)
+        key = is_demo(ws), cid
+        call = Call(ws, user, cid)
+        self.rooms.setdefault(key, {})[ws] = (user["userId"], call)
+        if self.reader is None or self.reader.done():
+            self.reader = asyncio.create_task(self.consume(ws.app.state.redis))
+        socket_id = str(uuid4())
+        task = asyncio.create_task(refresh(ws, cid, user["userId"], socket_id))
+        try:
+            await presence(ws, cid, user["userId"], socket_id, "join")
+            await ws.accept()
+            async for raw in ws.iter_text():
+                if len(raw.encode()) > 65536:
+                    await ws.close(code=1009)
+                    return
+                try:
+                    data = json.loads(raw)
+                    if not isinstance(data, dict):
+                        raise ValueError()
+                    if data.get("type") == "call":
+                        if not await call.receive(data.get("call")):
+                            await ws.send_json(
+                                {
+                                    "type": "call",
+                                    "kind": "error",
+                                    "chatId": cid,
+                                    "error": await message(ws, "chat.call.error.signaling"),
+                                }
+                            )
+                    else:
+                        await receive(ws, user, cid, data)
+                except (ValueError, HTTPException):
+                    await ws.send_json({"type": "error", "chatId": cid, "error": await message(ws, "chat.send.failed")})
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            with suppress(Exception):
+                await presence(ws, cid, user["userId"], socket_id, "leave")
+            with suppress(Exception):
+                await call.close()
+            clients = self.rooms[key]
+            clients.pop(ws, None)
+            if not clients:
+                del self.rooms[key]
+            if not self.rooms:
+                task, self.reader = self.reader, None
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+
+async def receive(ws, user, cid, data):
+    action = text(data, "type").lower()
+    if action in ("typing", "read"):
+        chat, _ = await require(db(ws), user, cid)
+        if action == "typing":
+            await publish(
+                ws,
+                {
+                    "type": "typing",
+                    "chatId": cid,
+                    "senderId": user["userId"],
+                    "senderName": user["name"],
+                    "senderInitials": text(user, "initials"),
+                    "senderGender": text(user, "gender"),
+                    "typing": data.get("typing") is True,
+                },
+            )
+        else:
+            ids = [v for v in data.get("messageIds") or [] if isinstance(v, str) and v]
+            if ids:
+                rows = await db(ws).chatMessages.find({"chatId": cid, "id": {"$in": ids}}).to_list()
+                await mark(ws, user, chat, rows, False)
+    elif action in ("", "message", "edit", "delete", "pin", "reaction", "attachments"):
+        if action in ("", "message"):
+            action = "send"
+        await write(ws, user, cid, data, action, text(data, "messageId"), text(data, "clientId"))
+
+
+rooms = Rooms()
+
+
+async def connect(ws):
+    await rooms.listen(ws)
+
+
+routes = [WebSocketRoute("/activities/chats/ws", connect)]

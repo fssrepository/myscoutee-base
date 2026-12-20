@@ -1,0 +1,175 @@
+import { randomUUID } from 'node:crypto';
+import { presence } from '../notifications/chat.mjs';
+import { Call, calls } from './calls.mjs';
+import { message } from '../localization/bundle.mjs';
+import { prod, text, fail } from '../../common/bootstrap.mjs';
+import { identify } from '../accounts/session.mjs';
+import { requireChat } from './chats.mjs';
+import { mark, publish, stream, write } from './messages.mjs';
+
+const origins = new Set(
+  (
+    process.env.WEBSOCKET_ALLOWED_ORIGIN_PATTERNS ||
+    (prod
+      ? 'https://localhost,https://127.0.0.1,http://localhost:8080,http://127.0.0.1:8080'
+      : 'http://localhost,http://localhost:4200,https://localhost,https://localhost:4200')
+  ).split(/[,; ]+/),
+);
+const room = (demo, chatId) => String(demo) + ':' + chatId;
+function frame(event, uid) {
+  const { type, chatId, ...message } = event;
+  const result = {
+    type,
+    chatId,
+    read: null,
+    typing: null,
+    message: null,
+    messageId: null,
+    clientId: null,
+    error: null,
+  };
+  if (['read', 'typing'].includes(type)) {
+    const data = { userId: event.senderId, userInitials: event.senderInitials, userGender: event.senderGender };
+    result[type] =
+      type === 'read'
+        ? {
+            ...data,
+            userImageUrl: event.senderImageUrl,
+            messageIds: event.messageIds,
+            readAtIso: event.readAtIso,
+            unread: event.unread,
+          }
+        : { ...data, userName: event.senderName, typing: event.typing };
+  } else result.message = { ...message, mine: uid === event.senderId };
+  return JSON.stringify(result);
+}
+async function receive(req, user, chatId, data) {
+  let action = text(data, 'type').toLowerCase();
+  if (['typing', 'read'].includes(action)) {
+    const { viewer } = await requireChat(req.db, user, chatId);
+    if (action === 'typing')
+      await publish(req, {
+        type: 'typing',
+        chatId,
+        senderId: user.userId,
+        senderName: user.name,
+        senderInitials: user.initials,
+        senderGender: user.gender,
+        typing: data.typing === true,
+      });
+    else {
+      const ids = Array.isArray(data.messageIds) ? data.messageIds.filter((v) => typeof v === 'string' && v) : [];
+      if (ids.length) {
+        const rows = await req.db
+          .collection('chatMessages')
+          .find({ chatId, id: { $in: ids } })
+          .toArray();
+        await mark(req, user, viewer, rows, false);
+      }
+    }
+  } else if (['', 'message', 'edit', 'delete', 'pin', 'reaction', 'attachments'].includes(action)) {
+    if (action === '' || action === 'message') action = 'send';
+    await write(req, user, chatId, data, action, text(data, 'messageId'), text(data, 'clientId'));
+  }
+}
+export function socket(app) {
+  const rooms = new Map();
+  let reader;
+  async function consume() {
+    const connection = app.redis.duplicate();
+    reader = connection;
+    connection.on('error', (err) => console.error('Chat stream', err.code));
+    try {
+      const cursors = [stream, calls].map((key) => ({ key, id: String(Date.now()) + '-0' }));
+      await connection.connect();
+      while (rooms.size && reader === connection) {
+        const result = await connection.xRead(cursors, { BLOCK: 10000, COUNT: 100 });
+        for (const batch of result || [])
+          for (const entry of batch.messages) {
+            cursors[batch.name === stream ? 0 : 1].id = entry.id;
+            const event = JSON.parse(entry.message.payload);
+            const clients = rooms.get(room(entry.message.demo, event.chatId));
+            if (!clients) continue;
+            const variants = new Map();
+            for (const [ws, { uid, call }] of clients) {
+              if (batch.name === calls) {
+                const frame = call.frame(event);
+                if (frame && ws.readyState === 1) ws.send(JSON.stringify(frame));
+                continue;
+              }
+              const mine = event.senderId === uid;
+              if (!variants.has(mine)) variants.set(mine, frame(event, uid));
+              if (ws.readyState === 1) ws.send(variants.get(mine));
+            }
+          }
+      }
+    } catch (err) {
+      if (reader === connection && rooms.size) console.error('Chat reader', err.name);
+    } finally {
+      if (connection.isOpen) connection.destroy();
+      if (reader === connection) {
+        reader = undefined;
+        if (rooms.size)
+          setTimeout(() => {
+            if (rooms.size && !reader) void consume();
+          }, 1000);
+      }
+    }
+  }
+  app.get(
+    '/activities/chats/ws',
+    {
+      websocket: true,
+      preValidation: async (req) => {
+        if (req.headers.origin && !origins.has(req.headers.origin)) fail(403);
+        req.chatUser = await identify(req);
+        if (!text(req.query, 'chatId')) fail(400);
+        await requireChat(req.db, req.chatUser, req.query.chatId);
+      },
+    },
+    (ws, req) => {
+      const user = req.chatUser,
+        chatId = req.query.chatId;
+      const key = room(req.demo, chatId);
+      if (!rooms.has(key)) rooms.set(key, new Map());
+      const call = new Call(req);
+      rooms.get(key).set(ws, { uid: user.userId, call });
+      if (!reader) void consume();
+      const socketId = randomUUID();
+      const join = () => presence(req, chatId, 'join', user.userId, socketId).catch(() => ws.close(1011));
+      const heartbeat = setInterval(join, 30000);
+      let next = join();
+      ws.on('message', (raw) => {
+        if (raw.length > 65536) return ws.close(1009);
+        next = next
+          .then(async () => {
+            const data = JSON.parse(raw.toString());
+            if (data?.type === 'call') {
+              if (!(await call.receive(data.call)) && ws.readyState === 1)
+                ws.send(
+                  JSON.stringify({
+                    type: 'call',
+                    kind: 'error',
+                    chatId,
+                    error: await message(req, 'chat.call.error.signaling'),
+                  }),
+                );
+            } else await receive(req, user, chatId, data);
+          })
+          .catch(async () => {
+            if (ws.readyState === 1)
+              ws.send(JSON.stringify({ type: 'error', chatId, error: await message(req, 'chat.send.failed') }));
+          });
+      });
+      ws.on('close', () => {
+        clearInterval(heartbeat);
+        void presence(req, chatId, 'leave', user.userId, socketId).catch(() => {});
+        void next.then(() => call.close()).catch(() => {});
+        const clients = rooms.get(key);
+        clients.delete(ws);
+        if (!clients.size) rooms.delete(key);
+        if (!rooms.size && reader?.isOpen) reader.destroy();
+      });
+    },
+  );
+}

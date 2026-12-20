@@ -1,0 +1,217 @@
+<?php
+declare(strict_types=1);
+namespace MyScoutee;
+
+use Workerman\Connection\TcpConnection;
+use Workerman\Protocols\Websocket;
+use Workerman\Timer;
+
+require_once __DIR__ . "/calls.php";
+final class Rooms
+{
+    private array $clients = [];
+    private ?int $timer = null;
+    private array $cursors = [];
+    private function poll(\Redis $redis): void
+    {
+        $batches = $redis->xRead($this->cursors, 100);
+        foreach ($batches ?: [] as $name => $rows) {
+            foreach ($rows as $id => $row) {
+                $this->cursors[$name] = (string) $id;
+                $e = json_decode($row["payload"] ?? "", true);
+                if (!isset($e["chatId"])) {
+                    continue;
+                }
+                $room = ($row["demo"] ?? "false") . ":" . $e["chatId"];
+                $variants = [];
+                foreach ($this->clients[$room] ?? [] as [$connection, $uid, $call]) {
+                    if ($name === CALL_STREAM) {
+                        $frame = $call->frame($e);
+                        if ($frame) {
+                            $connection->send(json_encode($frame));
+                        }
+                        continue;
+                    }
+                    $mine = $uid === ($e["senderId"] ?? null);
+                    $variants[(int) $mine] ??= json_encode(
+                        $this->frame($e, $mine),
+                        JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES,
+                    );
+                    $connection->send($variants[(int) $mine]);
+                }
+            }
+        }
+    }
+    private function frame(array $e, bool $mine): array
+    {
+        $kind = $e["type"];
+        $frame = [
+            "type" => $kind,
+            "chatId" => $e["chatId"],
+            "read" => null,
+            "typing" => null,
+            "message" => null,
+            "messageId" => null,
+            "clientId" => null,
+            "error" => null,
+        ];
+        if ($kind === "read" || $kind === "typing") {
+            $data = [
+                "userId" => $e["senderId"],
+                "userInitials" => $e["senderInitials"],
+                "userGender" => $e["senderGender"],
+            ];
+            $frame[$kind] =
+                $data +
+                ($kind === "read"
+                    ? [
+                        "userImageUrl" => $e["senderImageUrl"],
+                        "messageIds" => $e["messageIds"],
+                        "readAtIso" => $e["readAtIso"],
+                        "unread" => $e["unread"],
+                    ]
+                    : ["userName" => $e["senderName"], "typing" => $e["typing"]]);
+        } else {
+            unset($e["type"], $e["chatId"]);
+            $e["mine"] = $mine;
+            $frame["message"] = $e;
+        }
+        return $frame;
+    }
+
+    private function receive(Context $ctx, array $u, string $cid, array $data): void
+    {
+        $action = strtolower(text($data, "type"));
+        if ($action === "typing" || $action === "read") {
+            [$chat] = requireChat($ctx->db, $u, $cid);
+            if ($action === "typing") {
+                publish($ctx, [
+                    "type" => "typing",
+                    "chatId" => $cid,
+                    "senderId" => $u["userId"],
+                    "senderName" => $u["name"],
+                    "senderInitials" => text($u, "initials"),
+                    "senderGender" => text($u, "gender"),
+                    "typing" => ($data["typing"] ?? false) === true,
+                ]);
+            } else {
+                $ids = array_values(array_filter($data["messageIds"] ?? [], "is_string"));
+                if ($ids) {
+                    $rows = $ctx->db->chatMessages->find(["chatId" => $cid, "id" => ['$in' => $ids]])->toArray();
+                    mark($ctx, $u, $chat, $rows, false);
+                }
+            }
+        } elseif (in_array($action, ["", "message", "edit", "delete", "reaction", "pin", "attachments"], true)) {
+            if (!$action || $action === "message") {
+                $action = "send";
+            }
+            writeMessage($ctx, $u, $cid, $data, $action, text($data, "messageId"), text($data, "clientId"));
+        }
+    }
+    public function connect(Context $ctx): void
+    {
+        $req = $ctx->request;
+        $origin = $req->header("origin", "");
+        $defaults =
+            getenv("SPRING_PROFILES_ACTIVE") === "prod"
+                ? "https://localhost,https://127.0.0.1,http://localhost:8080,http://127.0.0.1:8080"
+                : "http://localhost,http://localhost:4200,https://localhost,https://localhost:4200";
+        if (
+            $origin &&
+            !in_array($origin, preg_split("/[,; ]+/", getenv("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS") ?: $defaults), true)
+        ) {
+            reject(403);
+        }
+        if (strtolower($req->header("upgrade", "")) !== "websocket") {
+            reject(400);
+        }
+        $cid = text($ctx->query, "chatId");
+        if (!$cid) {
+            reject(400);
+        }
+        $u = identify($ctx);
+        requireChat($ctx->db, $u, $cid);
+        $connection = $ctx->connection;
+        $room = ($ctx->demo ? "true:" : "false:") . $cid;
+        if (!$this->timer) {
+            $redis = $ctx->server->redis;
+            foreach ([STREAM, CALL_STREAM] as $stream) {
+                $this->cursors[$stream] = array_key_first($redis->xRevRange($stream, "+", "-", 1) ?: []) ?? "0-0";
+            }
+            $this->timer = Timer::add(0.05, fn() => $this->poll($redis));
+        }
+        $call = new ChatCall($ctx, $u, $cid);
+        $this->clients[$room][$connection->id] = [$connection, $u["userId"], $call];
+        $socketId = uuid();
+        $uid = $u["userId"];
+        $join = function () use ($ctx, $uid, $cid, $socketId) {
+            try {
+                presence($ctx, $cid, "join", $uid, $socketId);
+            } catch (\RedisException) {
+            }
+        };
+        $join();
+        $heartbeat = Timer::add(30, $join);
+        $connection->onClose = function (TcpConnection $conn) use (
+            $room,
+            $call,
+            $heartbeat,
+            $ctx,
+            $cid,
+            $uid,
+            $socketId,
+        ) {
+            Timer::del($heartbeat);
+            try {
+                presence($ctx, $cid, "leave", $uid, $socketId);
+            } catch (\RedisException) {
+            }
+            try {
+                $call->close();
+            } catch (\RedisException) {
+            }
+            unset($this->clients[$room][$conn->id]);
+            if (empty($this->clients[$room])) {
+                unset($this->clients[$room]);
+            }
+            if (!$this->clients && $this->timer) {
+                Timer::del($this->timer);
+                $this->timer = null;
+            }
+        };
+        $connection->onMessage = function (TcpConnection $conn, string $raw) use ($ctx, $u, $cid, $call) {
+            try {
+                $data = json_decode($raw, true);
+                if (!is_array($data)) {
+                    reject(400);
+                }
+                if (($data["type"] ?? null) === "call") {
+                    if (!$call->receive($data["call"] ?? null)) {
+                        $conn->send(
+                            json_encode([
+                                "type" => "call",
+                                "kind" => "error",
+                                "chatId" => $cid,
+                                "error" => message($ctx, "chat.call.error.signaling"),
+                            ]),
+                        );
+                    }
+                } else {
+                    $this->receive($ctx, $u, $cid, $data);
+                }
+            } catch (\Throwable) {
+                $conn->send(
+                    json_encode(["type" => "error", "chatId" => $cid, "error" => message($ctx, "chat.send.failed")]),
+                );
+            }
+        };
+        $connection->maxPackageSize = 65536;
+        $connection->protocol = Websocket::class;
+        Websocket::dealHandshake($req->rawBuffer(), $connection);
+    }
+}
+function socket(Server $app): void
+{
+    $rooms = new Rooms();
+    $app->route("GET", "/activities/chats/ws", $rooms->connect(...));
+}

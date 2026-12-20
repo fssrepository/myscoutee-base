@@ -1,0 +1,179 @@
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { Firebase } from '../platform/firebase.mjs';
+import { unseal } from '../platform/credentials.mjs';
+import { prod } from '../../common/bootstrap.mjs';
+import { devices } from './chat.mjs';
+const option = (key, n) => Number(process.env['NOTIFICATIONS_OUTBOX_' + key] ?? n);
+const stamp = (ms) => new Date(ms).toISOString();
+async function messaging(db) {
+  const { firebase: f } = await db
+    .collection('deploymentConfigurations')
+    .findOne({ _id: 'deployment-configuration' }, { projection: { firebase: 1 } });
+  if (f?.active)
+    return new Firebase(f.projectId, await unseal('firebase-messaging-credential', f.messagingCredentialEnvelope));
+  if ((process.env.FIREBASE_ENABLED ?? String(prod)) !== 'true') throw Error('Messaging is disabled');
+  const raw = await readFile(
+    process.env.FIREBASE_SERVICE_ACCOUNT_PATH ||
+      (prod ? '/run/secrets/firebase-service-account.json' : '../../secrets/firebase-service-account.json'),
+    'utf8',
+  );
+  return new Firebase(JSON.parse(raw).project_id, raw);
+}
+async function huawei(token, item) {
+  const app = process.env.HUAWEI_PUSH_CLIENT_ID;
+  if (!/^\d+$/.test(app)) throw Error('Huawei unavailable');
+  const post = async (url, body, headers = {}) => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw Error('Huawei rejected delivery');
+    return response.json();
+  };
+  const auth = await post(
+    'https://oauth-login.cloud.huawei.com/oauth2/v3/token',
+    new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: app,
+      client_secret: process.env.HUAWEI_PUSH_CLIENT_SECRET,
+    }),
+  );
+  const payload = {
+    validate_only: false,
+    message: {
+      token: [token],
+      android: {
+        notification: { title: item.title, body: item.body, click_action: { type: 3 }, foreground_show: false },
+      },
+    },
+  };
+  const { code } = await post(
+    'https://push-api.cloud.huawei.com/v1/' + app + '/messages:send',
+    JSON.stringify(payload),
+    { Authorization: 'Bearer ' + auth.access_token, 'Content-Type': 'application/json' },
+  );
+  if (!['80000000', '80300007'].includes(code)) throw Error('Huawei rejected delivery');
+  return code === '80000000';
+}
+async function dispatch(db, item, claim) {
+  const data = Object.fromEntries(
+    Object.entries({ ...item.payload, type: item.notificationType, title: item.title, body: item.body })
+      .filter(([, v]) => v)
+      .map(([k, v]) => [k, String(v)]),
+  );
+  if (item.deliveryStrategy === 'topic' && item.topicName) {
+    await (await messaging(db)).send({ topic: item.topicName, data });
+    return [1, 0];
+  }
+  const snapshot = item.firebaseDevices,
+    ids = snapshot ? Object.keys(snapshot) : item.recipientUserIds || [],
+    done = new Set(item.completedPushHashes || []);
+  let success = item.tokenSuccessCount || 0,
+    failure = item.tokenFailureCount || 0,
+    fcm;
+  if ((success || failure) && !done.size) throw Error('Missing delivery checkpoint');
+  const users = db.collection('users');
+  for await (const u of users.find(
+    { userId: { $in: ids } },
+    { projection: { userId: 1, locationCoordinates: 1, devices: 1 } },
+  )) {
+    for (const [device, addr] of devices(u)) {
+      const key = createHash('sha256').update(addr).digest('hex');
+      if (done.has(key) || (snapshot ? snapshot[u.userId]?.[device] !== key : /^(hms|ios):/.test(addr))) continue;
+      const token = addr.replace(/^(hms|ios):/, '');
+      let valid = true;
+      if (addr.startsWith('hms:')) valid = await huawei(token, item);
+      else {
+        fcm ??= await messaging(db);
+        const payload = { token, data };
+        if (addr.startsWith('ios:')) payload.notification = { title: data.title, body: data.body };
+        try {
+          await fcm.send(payload);
+        } catch (e) {
+          if (!e.unregistered) throw e;
+          valid = false;
+        }
+      }
+      if (valid) success++;
+      else {
+        failure++;
+        await users.updateOne(
+          { userId: u.userId },
+          {
+            $pull: {
+              devices: { deviceId: device, [addr.startsWith('hms:') ? 'huaweiToken' : 'firebaseToken']: token },
+            },
+          },
+        );
+      }
+      done.add(key);
+      const result = await db.collection('notificationOutbox').updateOne(claim, {
+        $addToSet: { completedPushHashes: key },
+        $set: { tokenSuccessCount: success, tokenFailureCount: failure },
+      });
+      if (!result.matchedCount) throw Error('Delivery lease changed');
+    }
+  }
+  return [success, failure];
+}
+export async function deliver(db, demo, at) {
+  const rows = db.collection('notificationOutbox'),
+    ts = stamp(at);
+  await rows.updateMany(
+    { baseGroupId: null, status: 'running', lockedUntil: { $lte: ts } },
+    { $set: { status: 'pending' }, $unset: { lockedUntil: '' } },
+  );
+  const due = {
+    baseGroupId: null,
+    status: 'pending',
+    $and: ['nextRetryAt', 'lockedUntil'].map((k) => ({ $or: [{ [k]: null }, { [k]: { $lte: ts } }] })),
+  };
+  const hour = at.getHours(),
+    start = option('DELIVERY_WINDOW_START_HOUR', 0),
+    end = option('DELIVERY_WINDOW_END_HOUR', 24);
+  if (!(start < end ? hour >= start && hour < end : hour >= start || hour < end)) due.firebaseDeliveryRequested = false;
+  let count = 0;
+  for await (const row of rows
+    .find(due, { projection: { _id: 1 } })
+    .sort({ createdDate: 1 })
+    .limit(Math.min(500, Math.max(1, option('BATCH_SIZE', 50))))) {
+    const lock = {
+      status: 'running',
+      startedDate: ts,
+      updatedDate: ts,
+      lockedUntil: stamp(Date.now() + Math.max(1000, option('LEASE_MS', 300000))),
+    };
+    const item = await rows.findOneAndUpdate({ ...due, _id: row._id }, { $set: lock }, { returnDocument: 'after' });
+    if (!item) continue;
+    const claim = { _id: row._id, status: 'running', lockedUntil: lock.lockedUntil };
+    const fields = { pendingCounterTracked: false },
+      unset = { lockedUntil: '' };
+    try {
+      const [ok, bad] = demo || item.firebaseDeliveryRequested === false ? [0, 0] : await dispatch(db, item, claim);
+      Object.assign(fields, {
+        status: 'sent',
+        sentDate: stamp(Date.now()),
+        tokenSuccessCount: ok,
+        tokenFailureCount: bad,
+      });
+      Object.assign(unset, { lastError: '', completedPushHashes: '' });
+    } catch {
+      const n = (item.retryCount || 0) + 1;
+      Object.assign(fields, { status: 'failed', retryCount: n, nextRetryAt: null, lastError: 'Push delivery failed.' });
+      if (n < option('MAX_RETRIES', 5)) {
+        const nextRetryAt = stamp(
+          Date.now() + Math.max(1000, option('RETRY_BASE_MS', 60000)) * 2 ** Math.min(n - 1, 8),
+        );
+        Object.assign(fields, { status: 'pending', nextRetryAt, pendingCounterTracked: !!item.pendingCounterTracked });
+      }
+    }
+    fields.updatedDate = stamp(Date.now());
+    await rows.updateOne(claim, { $set: fields, $unset: unset });
+    count++;
+  }
+  return count;
+}

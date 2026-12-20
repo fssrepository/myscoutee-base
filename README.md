@@ -10,7 +10,7 @@ version across Java, Go and Rust. UI and technological components remain in
 
 ## Server libraries
 
-The three source trees mirror the same `common` and `domain` packages under
+The original three source trees mirror the same `common` and `domain` packages under
 `server/java/src/main/java/com/raxim/myscoutee`, `server/go` and `server/rust/src`.
 The consuming server selects one implementation at build time. Base has no
 standalone runtime image.
@@ -20,6 +20,12 @@ standalone runtime image.
 | Java | Maven platform `1.6.0-java` | Select individual modules |
 | Go | `github.com/fssrepository/myscoutee-base/server/go` at `v1.6.0-go` | Import only the required packages |
 | Rust | `myscoutee-base` at `=1.6.0-rust` | Default Cargo features |
+
+The template also consumes `server/python`, `server/nodejs`, `server/dotnet`
+and `server/php` as Docker build contexts from the sibling Base checkout.
+They keep shared code in `common/` and `domain/`. The template server owns
+the entry points, sample application and product resources. The full
+MyScoutee backend continues to select Java, Go or Rust.
 
 Native development builds resolve Go and Rust from a sibling Base checkout.
 The application Docker builds supply only the selected directory as a named

@@ -1,0 +1,135 @@
+using System.Text;
+using Microsoft.AspNetCore.WebUtilities;
+namespace MyScoutee;
+
+public static class Inbox
+{
+    static BsonValue Key(string id) => ObjectId.TryParse(id, out var oid) ? new BsonObjectId(oid) : new BsonString(id);
+    public static Task<long> Unread(IMongoDatabase db, string uid) => db.Table("userNotifications").CountDocumentsAsync(new Doc { { "recipientUserId", uid }, { "readAtIso", BsonNull.Value } });
+
+    static async Task<List<View>> Records(IMongoDatabase db, ICollection<Doc> rows)
+    {
+        var ids = rows.Select(r => r.Text("senderUserId")).Where(v => v != "").Distinct().ToArray();
+        Dictionary<string, Doc> senders = [];
+        if (ids.Length > 0)
+        {
+            var people = await db.Table("users").Find(new Doc("userId", new Doc("$in", new BsonArray(ids))))
+                .Project<Doc>(new Doc { { "userId", 1 }, { "name", 1 }, { "images", 1 } }).ToListAsync();
+            foreach (var u in people) senders[u.Text("userId")] = u;
+        }
+        List<View> list = [];
+        foreach (var r in rows)
+        {
+            var sender = senders.GetValueOrDefault(r.Text("senderUserId"));
+            var payload = r.Object("payload");
+            var item = r.Strings("recipientUserId kind category title message actionPath sourceType sourceId");
+            item["id"] = r.Id();
+            item["createdAtIso"] = r.Text("createdDate");
+            item["readAtIso"] = r.Text("readAtIso") is { Length: > 0 } date ? date : null;
+            item["senderUserId"] = r.Value("senderUserId");
+            item["senderName"] = sender.Value("name") ?? payload.Value("senderName");
+            item["senderAvatarUrl"] = sender.List("images").FirstOrDefault()?.AsString ?? payload.Value("senderAvatarUrl");
+            item["payload"] = BsonTypeMapper.MapToDotNetValue(payload);
+            item["occurrenceCount"] = Math.Max(1, r.CountOf("occurrenceCount"));
+            item["revision"] = Math.Max(1, r.CountOf("revision"));
+            list.Add(item);
+        }
+        return list;
+    }
+    public static async Task<View> Page(IMongoDatabase db, Doc user, Doc q, bool sync = false)
+    {
+        var uid = user.Text("userId");
+        var bucket = q.Text("bucket").ToLowerInvariant();
+        if (bucket == "") bucket = "new";
+        if (bucket is not ("new" or "all")) throw Reject(400);
+        var workspace = q.Text("workspace");
+        var limit = Math.Clamp(q.Contains("limit") ? q.CountOf("limit") : 20, 1, 50);
+        var rows = db.Table("userNotifications");
+        var query = new Doc("recipientUserId", uid);
+        if (bucket == "new") query.Add("readAtIso", BsonNull.Value);
+        if (workspace is not ("" or "all")) query.Add("payload.workspaceGroupId", workspace == "main" ? BsonNull.Value : new BsonString(workspace));
+        var tail = sync ? q.Object("loadedTail") : new Doc();
+        var known = sync ? q.List("knownItems") : new BsonArray();
+        if (known.Count > 500) throw Reject(400);
+        if (!sync && q.Text("cursor") is { Length: > 0 } cursor)
+        {
+            try
+            {
+                var parts = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(cursor.TrimEnd('='))).Split('\n');
+                if (parts.Length != 3 || parts[0] != bucket || !DateTime.TryParse(parts[1], out _) || parts[2] == "") throw Reject(400);
+                tail = new Doc { { "createdAtIso", parts[1] }, { "id", parts[2] } };
+            }
+            catch (FormatException) { throw Reject(400); }
+        }
+        var total = await rows.CountDocumentsAsync(query);
+        var count = bucket == "new" && !query.Contains("payload.workspaceGroupId") ? total : await Unread(db, uid);
+        var result = new View { { "total", total }, { "unreadCount", count }, { "muted", user.Object("notificationPreferences").Flag("muted") } };
+        var match = new Doc(query.Elements);
+        if (tail.Text("createdAtIso") is { Length: > 0 } date && tail.Text("id") is { Length: > 0 } last)
+        {
+            match.Add("$or", new BsonArray{new Doc("createdDate",new Doc(sync?"$gt":"$lt",date)),
+                new Doc{{"createdDate",date},{"_id",new Doc(sync?"$gte":"$lt",Key(last))}}});
+        }
+        var loaded = await rows.Find(match).Sort(new Doc { { "createdDate", -1 }, { "_id", -1 } }).Limit(sync ? Math.Min(500, known.Count + limit) : limit + 1).ToListAsync();
+        if (sync)
+        {
+            Dictionary<string, int> revisions = [];
+            foreach (var k in known.OfType<Doc>()) if (k.Text("id") is { Length: > 0 } id) revisions[id] = Math.Max(1, k.CountOf("revision"));
+            Dictionary<string, Doc> cache = [];
+            if (revisions.Count > 0)
+            {
+                var ids = new BsonArray(revisions.Keys.Select(Key));
+                var cached = await rows.Find(query.Add("_id", new Doc("$in", ids))).ToListAsync();
+                foreach (var row in cached) cache[row.Id()] = row;
+            }
+            result["removedIds"] = revisions.Keys.Except(cache.Keys).ToArray();
+            foreach (var row in loaded) cache[row.Id()] = row;
+            result["upserts"] = await Records(db, cache.Values.Where(r => revisions.GetValueOrDefault(r.Id()) != Math.Max(1, r.CountOf("revision"))).ToArray());
+        }
+        else
+        {
+            result["nextCursor"] = null;
+            if (loaded.Count > limit)
+            {
+                loaded.RemoveAt(limit);
+                var edge = loaded[^1];
+                var raw = string.Join('\n', bucket, edge.Text("createdDate"), edge.Id());
+                result["nextCursor"] = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(raw));
+            }
+            result["records"] = await Records(db, loaded);
+        }
+        return result;
+    }
+    public static void MapInbox(this WebApplication app)
+    {
+        app.MapGet("/notifications", async (HttpContext ctx) =>
+        {
+            var query = new Doc { { "bucket", ctx.Param("bucket") }, { "workspace", ctx.Param("workspace") }, { "limit", ctx.Number("limit", 20) }, { "cursor", ctx.Param("cursor") } };
+            return Results.Json(await Page(ctx.Db(), await Session.Identify(ctx), query));
+        });
+        app.MapPost("/notifications/sync", async (HttpContext ctx) => { return Results.Json(await Page(ctx.Db(), await Session.Identify(ctx), await ctx.Body(), true)); });
+        app.MapPost("/notifications/{id}/read", async (HttpContext ctx, string id) =>
+        {
+            var uid = (await Session.Identify(ctx)).Text("userId");
+            var rows = ctx.Db().Table("userNotifications");
+            var query = new Doc { { "recipientUserId", uid }, { "_id", Key(id) } };
+            var ts = Iso();
+            var update = new Doc{{"updatedUser",new Doc("$literal",uid)},{"readAtIso",ts},{"updatedDate",ts},
+                {"revision",new Doc("$add",new BsonArray{new Doc("$ifNull",new BsonArray{"$revision",1}),1})}};
+            PipelineDefinition<Doc, Doc> pipeline = new Doc[] { new("$set", update) };
+            var row = await rows.FindOneAndUpdateAsync(new Doc(query.Elements).Add("readAtIso", BsonNull.Value), Builders<Doc>.Update.Pipeline(pipeline),
+                new FindOneAndUpdateOptions<Doc> { ReturnDocument = ReturnDocument.After });
+            if (row != null) await ctx.Db().Table("users").UpdateOneAsync(new Doc("userId", uid), new Doc("$inc", new Doc("activities.notifications", -1)));
+            else row = await rows.Find(query).FirstOrDefaultAsync() ?? throw Reject(404);
+            return Results.Json(new { notification = (await Records(ctx.Db(), [row]))[0], unreadCount = await Unread(ctx.Db(), uid) });
+        });
+        app.MapPut("/notifications/preferences", async (HttpContext ctx) =>
+        {
+            var user = await Session.Identify(ctx);
+            var input = await ctx.Body();
+            if (input.GetValue("muted", BsonNull.Value) is not BsonBoolean muted) throw Reject(400);
+            await ctx.Db().Table("users").UpdateOneAsync(new Doc("userId", user["userId"]), new Doc("$set", new Doc("notificationPreferences.muted", muted)));
+            return Results.Json(new { muted = muted.Value });
+        });
+    }
+}

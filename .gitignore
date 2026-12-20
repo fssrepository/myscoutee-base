@@ -2,3 +2,8 @@
 **/build/
 .trust-mode.local
 /server/rust/target/
+/server/dotnet/bin/
+/server/dotnet/obj/
+/server/nodejs/node_modules/
+/server/php/vendor/
+/server/python/**/__pycache__/

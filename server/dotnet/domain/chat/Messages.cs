@@ -1,0 +1,203 @@
+using System.Text.Json;
+using static MyScoutee.Chats;
+namespace MyScoutee;
+
+public static class Messages
+{
+    public const string Stream = "activities:chat:messages";
+    static readonly Doc Order = new() { { "sentAtIso", -1 }, { "id", -1 } };
+    public static async Task Publish(HttpContext ctx, View chatEvent)
+    {
+        var floor = DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeMilliseconds() + "-0";
+        await ctx.Databases().Redis.GetDatabase().ExecuteAsync("XADD", Stream, "MINID", "~", floor, "*", "payload", JsonSerializer.Serialize(chatEvent), "demo", ctx.IsDemo() ? "true" : "false");
+    }
+    static View Icon(Doc avatar, Dictionary<string, Doc> people)
+    {
+        var id = avatar.Text("id");
+        var u = people.GetValueOrDefault(id);
+        var missing = id != "" && (u == null || u.Text("status") == "D" || u.Text("profileStatus") == "deleted");
+        return new View{{"id",id},{"initials",missing?"DU":avatar.Text("initials")},{"gender",missing?"deleted":avatar.Text("gender") is {Length:>0} gender?gender:"man"},
+            {"imageUrl",missing?"":u.List("images").FirstOrDefault()?.AsString??""}};
+    }
+    static async Task<List<View>> Project(IMongoDatabase db, List<Doc> rows, string uid)
+    {
+        var people = await Profiles(db, rows.SelectMany(r => r.List("readBy").OfType<Doc>().Prepend(r.Object("senderAvatar"))).Select(a => a.Text("id")));
+        var items = new List<View>();
+        foreach (var row in rows)
+        {
+            var sender = Icon(row.Object("senderAvatar"), people);
+            var content = row.Text("deletedAtIso") == "" ? row : new Doc();
+            var view = row.Strings("id clientId sentAtIso deletedAtIso deletedByUserId deletedByName");
+            foreach (var kv in content.Strings("text editedAtIso pinnedAtIso pinnedByUserId")) view.Add(kv.Key, kv.Value);
+            view["senderId"] = sender["id"];
+            view["senderName"] = (string?)sender["gender"] == "deleted" ? "Deleted user" : row.Text("sender");
+            view["senderInitials"] = sender["initials"];
+            view["senderGender"] = sender["gender"];
+            view["senderImageUrl"] = sender["imageUrl"];
+            view["mine"] = (string?)sender["id"] == uid;
+            view["readBy"] = content.List("readBy").OfType<Doc>().Select(a => Icon(a, people)).ToArray();
+            view["replyTo"] = content.Value("replyTo");
+            view["reactions"] = content.Value("reactions") ?? Array.Empty<object>();
+            view["attachments"] = content.Value("attachments") ?? Array.Empty<object>();
+            items.Add(view);
+        }
+        return items;
+    }
+    static Doc Increments(Doc chat, int delta)
+    {
+        var inc = new Doc { { "activities.chats", delta }, { "activities.chat.all", delta } };
+        if (chat.Text("channelType") == "contact") inc.Add("activities.chat.contacts", delta);
+        else if (chat.Text("channelType") is "appSupport" or "supportCase") inc.Add("activities.chat.appSupport", delta);
+        return inc;
+    }
+    public static async Task<View?> Mark(HttpContext ctx, Doc user, Doc chat, List<Doc> rows, bool whole, string target = "")
+    {
+        var db = ctx.Db();
+        var uid = user.Text("userId");
+        var id = chat.Text("id");
+        var reader = Avatar(user);
+        var ts = Iso();
+        List<string> ids = [];
+        foreach (var r in rows)
+        {
+            if (target != "" && target != r.Text("id") || r.Text("deletedAtIso") != "" || r.Object("senderAvatar").Text("id") == uid || r.List("messageReadByUserIds").Contains(uid)) continue;
+            ids.Add(r.Text("id"));
+            if (!r.Contains("readBy")) r["readBy"] = new BsonArray();
+            r.List("readBy").Add(reader);
+        }
+        if (ids.Count == 0 && !whole) return null;
+        var match = new Doc { { "chatId", id }, { "senderAvatar.id", new Doc("$ne", uid) }, { "messageReadByUserIds", new Doc("$ne", uid) }, { "deletedAtIso", new Doc("$in", new BsonArray { BsonNull.Value, "" }) } };
+        var alerts = new Doc { { "recipientUserId", uid }, { "kind", "chat-message" }, { "sourceType", "chat" }, { "sourceId", id }, { "readAtIso", BsonNull.Value } };
+        if (!whole) match["id"] = alerts["payload.messageId"] = new Doc("$in", new BsonArray(ids));
+        var seen = await db.Table("chatMessages").UpdateManyAsync(match, new Doc("$addToSet", new Doc { { "readBy", reader }, { "messageReadByUserIds", uid } }));
+        var readUpdate = new Doc { { "readAtIso", ts }, { "updatedDate", ts }, { "updatedUser", new Doc("$literal", uid) }, { "revision", new Doc("$add", new BsonArray { new Doc("$ifNull", new BsonArray { "$revision", 1 }), 1 }) } };
+        PipelineDefinition<Doc, Doc> readPipe = new Doc[] { new("$set", readUpdate) };
+        var changed = await db.Table("userNotifications").UpdateManyAsync(alerts, Builders<Doc>.Update.Pipeline(readPipe));
+        var counts = changed.ModifiedCount > 0 ? new Doc("activities.notifications", -changed.ModifiedCount) : new Doc();
+        BsonValue remaining = whole ? new BsonInt32(0) : new Doc("$max", new BsonArray { 0, new Doc("$subtract", new BsonArray { "$unread", seen.ModifiedCount }) });
+        var revision = new Doc("$add", new BsonArray { new Doc("$max", new BsonArray { 1, "$revision" }), 1 });
+        PipelineDefinition<Doc, Doc> update = new Doc[] { new("$set", new Doc { { "revision", revision }, { "unread", remaining } }) };
+        var prev = await db.Table("chats").FindOneAndUpdateAsync(new Doc { { "ownerUserId", uid }, { "id", id }, { "unread", new Doc("$gt", 0) } }, Builders<Doc>.Update.Pipeline(update));
+        var before = prev.CountOf("unread");
+        var left = whole ? 0 : Math.Max(0, before - (int)seen.ModifiedCount);
+        if (prev != null) counts.Merge(Increments(chat, left - before));
+        if (counts.ElementCount > 0) await db.Table("users").UpdateOneAsync(new Doc("userId", uid), new Doc("$inc", counts));
+        if (seen.ModifiedCount == 0 && prev == null) return null;
+        var image = user.List("images").FirstOrDefault()?.AsString ?? "";
+        var details = new View { { "messageIds", ids }, { "readAtIso", ts }, { "unread", left } };
+        if (ids.Count > 0) await Publish(ctx, new View(details) { { "type", "read" }, { "chatId", id }, { "senderId", uid }, { "senderInitials", reader.Text("initials") }, { "senderGender", reader.Text("gender") }, { "senderImageUrl", image } });
+        return new View(details) { { "userId", uid }, { "userInitials", reader.Text("initials") }, { "userGender", reader.Text("gender") }, { "userImageUrl", image } };
+    }
+    public static async Task<View> History(HttpContext ctx, Doc user, string id, bool reading = false)
+    {
+        var db = ctx.Db();
+        var uid = user.Text("userId");
+        var (chat, _) = await Require(db, user, id);
+        var (offset, size) = Bounds(ctx, 20);
+        var target = ctx.Param("targetMessageId");
+        var rows = db.Table("chatMessages");
+        if (target != "")
+        {
+            var row = await rows.Find(new Doc { { "chatId", id }, { "id", target } }).Project<Doc>(new Doc("sentAtIso", 1)).FirstOrDefaultAsync() ?? throw Reject(404);
+            if (ctx.Param("cursor") == "")
+            {
+                var date = row.Text("sentAtIso");
+                var query = new Doc { { "chatId", id }, { "$or", new BsonArray { new Doc("sentAtIso", new Doc("$gt", date)), new Doc { { "sentAtIso", date }, { "id", new Doc("$gt", target) } } } } };
+                offset = (int)await rows.CountDocumentsAsync(query) / size * size;
+            }
+        }
+        var (items, total) = await Fetch(rows, new Doc("chatId", id), Order, offset, size);
+        var read = reading && items.Count > 0 ? await Mark(ctx, user, chat, items, offset == 0 && target == "", target) : null;
+        var result = Page(await Project(db, items, uid), offset, total);
+        result["read"] = read;
+        result["notificationUnread"] = await Inbox.Unread(db, uid);
+        return result;
+    }
+
+    public static async Task<View> Write(HttpContext ctx, Doc user, string id, Doc data, string action = "send", string key = "", string client = "")
+    {
+        var db = ctx.Db();
+        var uid = user.Text("userId");
+        var (viewer, copies) = await Require(db, user, id);
+        await Policy.Authorize(db, Policy.ChatActions[action], uid, uid, id, "actorCanAccessChat");
+        if (ctx.Param("userId") is { Length: > 0 } subject && subject != uid) throw Reject(403);
+        var ts = Iso();
+        var content = data.Text("text");
+        var attachments = data.List("attachments");
+        if (content == "" && (action == "edit" || action == "send" && attachments.Count == 0)) throw Reject(400);
+        var rows = db.Table("chatMessages");
+        Doc msg;
+        if (action == "send")
+        {
+            var members = viewer.List("memberIds").OfType<BsonString>().Select(s => s.Value).ToArray();
+            if (viewer.Text("channelType") == "contact" && members.Length == 2)
+            {
+                await ApprovedPair(db, members);
+            }
+            key = client == "" ? Guid.NewGuid().ToString() : NameUuid(uid + "\n" + client);
+            msg = new Doc{{"_id",$"chat-message:{id}:{key}"},{"chatId",id},{"id",key},{"clientId",client},{"sender",user.Text("name")},{"senderAvatar",Avatar(user)},
+                {"text",content},{"sentAtIso",ts},{"mine",false},{"replyTo",data.GetValue("replyTo",BsonNull.Value)},{"reactions",new BsonArray()},{"readBy",new BsonArray()},
+                {"attachments",attachments},{"messageSenderUserIds",new BsonArray{uid}},{"messageReadByUserIds",new BsonArray()}};
+            try { await rows.InsertOneAsync(msg); }
+            catch (MongoWriteException e) when (e.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                var saved = await rows.Find(new Doc { { "_id", msg["_id"] }, { "senderAvatar.id", uid } }).FirstOrDefaultAsync() ?? throw Reject(409);
+                return (await Project(db, [saved], uid))[0];
+            }
+        }
+        else
+        {
+            msg = await rows.Find(new Doc { { "chatId", id }, { "id", key } }).FirstOrDefaultAsync() ?? throw Reject(404);
+            if ((action is "edit" or "delete") && msg.Object("senderAvatar").Text("id") != uid) throw Reject(403);
+            if (msg.Text("deletedAtIso") != "" && (action is "edit" or "attachments")) throw Reject(400);
+            Doc change;
+            switch (action)
+            {
+                case "edit": change = new Doc { { "text", content }, { "editedAtIso", ts } }; break;
+                case "delete":
+                    change = new Doc{{"text",""},{"deletedAtIso",ts},{"deletedByUserId",uid},{"deletedByName",user.Text("name")},{"attachments",new BsonArray()},
+                    {"replyTo",BsonNull.Value},{"editedAtIso",""},{"pinnedAtIso",""},{"pinnedByUserId",""}}; break;
+                case "pin": change = new Doc { { "pinnedAtIso", data.Flag("pinned") ? ts : "" }, { "pinnedByUserId", data.Flag("pinned") ? uid : "" } }; break;
+                case "attachments": change = new Doc("attachments", attachments); break;
+                case "reaction":
+                    var reactions = new BsonArray(msg.List("reactions").OfType<Doc>().Where(r => r.Text("userId") != uid));
+                    if (data.Text("emoji") is { Length: > 0 } emoji) reactions.Add(new Doc{{"userId",uid},{"userName",user.Text("name")},{"userInitials",user.Text("initials")},
+                        {"userGender",user.Text("gender")},{"emoji",emoji},{"reactedAtIso",ts}});
+                    change = new Doc("reactions", reactions); break;
+                default: throw Reject(404);
+            }
+            await rows.UpdateOneAsync(new Doc("_id", msg["_id"]), new Doc("$set", change));
+            msg.Merge(change, true);
+        }
+        var latest = action == "send" ? msg : await rows.Find(new Doc("chatId", id)).Sort(Order).FirstAsync();
+        var summary = new Doc { { "lastMessage", latest.Text("text") }, { "lastSenderId", latest.Object("senderAvatar").Text("id") }, { "dateIso", latest.Text("sentAtIso") } };
+        List<WriteModel<Doc>> updates = [], counts = [];
+        foreach (var copy in copies)
+        {
+            var sender = copy.Text("ownerUserId") == uid;
+            var set = new Doc(summary.Elements);
+            var increment = new Doc("revision", 1);
+            if (action == "send")
+            {
+                if (sender) set["unread"] = 0; else increment["unread"] = 1;
+                var delta = sender ? -copy.CountOf("unread") : 1;
+                if (delta != 0) counts.Add(new UpdateOneModel<Doc>(new Doc("userId", copy["ownerUserId"]), new Doc("$inc", Increments(copy, delta))));
+            }
+            updates.Add(new UpdateOneModel<Doc>(new Doc("_id", copy["_id"]), new Doc { { "$set", set }, { "$inc", increment } }));
+        }
+        await db.Table("chats").BulkWriteAsync(updates, new BulkWriteOptions { IsOrdered = false });
+        if (counts.Count > 0) await db.Table("users").BulkWriteAsync(counts, new BulkWriteOptions { IsOrdered = false });
+        var result = (await Project(db, [msg], uid))[0];
+        if (action == "send") await ChatAlerts.Notify(ctx, id, copies, result);
+        await Publish(ctx, new View(result) { { "type", "message" }, { "chatId", id } });
+        return result;
+    }
+    public static void MapMessages(this WebApplication app)
+    {
+        const string path = Root + "/{id}/messages";
+        app.MapGet(path, async (HttpContext ctx, string id) => Results.Json(await History(ctx, await Actor(ctx), id, true)));
+        app.MapPost(path, async (HttpContext ctx, string id) => Results.Json(await Write(ctx, await Session.Identify(ctx), id, await ctx.Body())));
+        app.MapPost(path + "/{key}/{action}", async (HttpContext ctx, string id, string key, string action) =>
+            Results.Json(await Write(ctx, await Session.Identify(ctx), id, action == "delete" ? new Doc() : await ctx.Body(), action, key)));
+    }
+}
