@@ -34,11 +34,15 @@ func Allows(ctx context.Context, db *mongo.Database, key, actor, subject, resour
 	if err != nil {
 		return false, err
 	}
+	return evaluatePolicy(policy, grants, actor, subject, facts, time.Now()), nil
+}
+
+func evaluatePolicy(policy *document.AccessPolicyDefinition, grants []document.AccessGrant, actor, subject string, facts map[string]bool, now time.Time) bool {
 	allow, deny := false, false
 	for _, grant := range grants {
 		if s := strings.TrimSpace(grant.ExpiresAtISO); s != "" {
 			at := util.ParseExactInstant(s)
-			if at == nil || at.Before(time.Now()) {
+			if at == nil || at.Before(now) {
 				continue
 			}
 		}
@@ -66,16 +70,16 @@ func Allows(ctx context.Context, db *mongo.Database, key, actor, subject, resour
 	for _, name := range policy.Required {
 		v, known := check(name)
 		if !known || !v {
-			return false, nil
+			return false
 		}
 	}
 	satisfies := len(policy.AnyOf) == 0
 	for _, name := range policy.AnyOf {
 		v, known := check(name)
 		if !known {
-			return false, nil
+			return false
 		}
 		satisfies = satisfies || v
 	}
-	return satisfies, nil
+	return satisfies
 }

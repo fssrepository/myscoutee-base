@@ -133,6 +133,16 @@ func active(state *document.UserSessionState, id string) *document.ActiveSession
 }
 
 func bySession(user, id string) bson.M { return bson.M{"_id": user, "activeSessions.sessionId": id} }
+
+func (s Sessions) admissionFilter(user, id string) bson.M {
+	// The limit and absence of this session are tested in the same write.
+	match := bson.M{"_id": user, "activeSessions.sessionId": bson.M{"$ne": id}}
+	if s.Limit > 0 {
+		match[fmt.Sprintf("activeSessions.%d", s.Limit-1)] = bson.M{"$exists": false}
+	}
+	return match
+}
+
 func (s Sessions) admit(ctx context.Context, l Login, now time.Time, label string) (*document.UserSessionState, bool, bool, error) {
 	states := s.states()
 	key := bson.M{"_id": l.UserID}
@@ -157,11 +167,7 @@ func (s Sessions) admit(ctx context.Context, l Login, now time.Time, label strin
 	if !s.Demo {
 		entry["accessTokenExpiresAt"] = now.Add(sessionTTL)
 	}
-	// The limit and absence of this session are tested in the same write.
-	match["activeSessions.sessionId"] = bson.M{"$ne": l.SessionID}
-	if s.Limit > 0 {
-		match[fmt.Sprintf("activeSessions.%d", s.Limit-1)] = bson.M{"$exists": false}
-	}
+	match = s.admissionFilter(l.UserID, l.SessionID)
 	state, err = store.One[document.UserSessionState](states.FindOneAndUpdate(ctx, match, bson.M{"$push": bson.M{"activeSessions": entry}, "$set": bson.M{"updatedDate": ts}}, after))
 	if state != nil || err != nil {
 		return state, true, false, err
