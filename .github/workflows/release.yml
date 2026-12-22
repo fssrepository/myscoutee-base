@@ -116,7 +116,15 @@ jobs:
           node-version-file: frontend/angular/.nvmrc
           registry-url: https://npm.pkg.github.com
           scope: '@fssrepository'
+      - name: Check for an already published Maven distribution
+        id: maven
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 config/packaging/packages.py check-maven >> "$GITHUB_OUTPUT"
       - name: Publish Maven modules
+        if: steps.maven.outputs.published == 'false'
         working-directory: server/java
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -127,8 +135,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          registry=https://npm.pkg.github.com
           for package in build/distribution/*.tgz; do
-            npm publish "$package" --ignore-scripts --registry=https://npm.pkg.github.com
+            metadata=$(tar -xOf "$package" package/package.json)
+            name=$(jq -er .name <<<"$metadata")
+            version=$(jq -er .version <<<"$metadata")
+            tag=${version##*-}
+            [[ "$tag" =~ ^(angular|react|mobile|nodejs)$ ]]
+            expected="sha512-$(openssl dgst -sha512 -binary "$package" | openssl base64 -A)"
+            if ! actual=$(npm view "$name@$version" dist.integrity --registry="$registry" --prefer-online); then
+              npm publish "$package" --tag "$tag" --ignore-scripts --registry="$registry"
+              actual=$(npm view "$name@$version" dist.integrity --registry="$registry" --prefer-online)
+            fi
+            test "$expected" = "$actual"
           done
           dotnet nuget push build/distribution/*.nupkg --api-key "$GH_TOKEN" \
             --source "https://nuget.pkg.github.com/$GITHUB_REPOSITORY_OWNER/index.json"

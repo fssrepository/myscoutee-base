@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage versioned Base packages locally or in a CI matrix. No publication."""
 import argparse
+import base64
 import gzip
 import hashlib
 import json
@@ -11,6 +12,8 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import urllib.error
+import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +82,34 @@ def metadata(replacement=None):
 
 def run(*args, cwd=ROOT, capture=False):
     return subprocess.run(args, cwd=cwd, check=True, text=True, capture_output=capture).stdout
+
+
+def maven_published(directory, product, revision):
+    """Reuse a completed Maven step only if every immutable artifact matches."""
+    version = product + '-java'
+    archive = directory / f'myscoutee-base-{version}-maven.zip'
+    verify_maven(archive, version, revision)
+    with zipfile.ZipFile(archive) as staged:
+        manifest = json.loads(staged.read('release-manifest.json'))
+    credentials = os.environ['GITHUB_ACTOR'] + ':' + os.environ['GITHUB_TOKEN']
+    auth = 'Basic ' + base64.b64encode(credentials.encode()).decode()
+    root = 'https://maven.pkg.github.com/fssrepository/myscoutee-base/'
+    checked = 0
+    for module in manifest['artifacts']:
+        for item in module['files']:
+            request = urllib.request.Request(root + item['path'])
+            request.add_unredirected_header('Authorization', auth)
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    checksum = hashlib.sha256(response.read()).hexdigest()
+            except urllib.error.HTTPError as error:
+                if error.code == 404 and checked == 0:
+                    return False
+                raise
+            if checksum != item['sha256']:
+                raise ValueError(f"Different Maven artifact already published: {item['path']}")
+            checked += 1
+    return True
 
 
 def verify_maven(archive, expected, revision):
@@ -214,7 +245,7 @@ def collect(selected, product, revision, root, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['plan', 'set-version', 'build', 'collect'])
+    parser.add_argument('action', choices=['plan', 'set-version', 'build', 'collect', 'check-maven'])
     parser.add_argument('value', nargs='?')
     parser.add_argument('--output', type=Path, default=ROOT / 'build/distribution')
     args = parser.parse_args()
@@ -226,6 +257,9 @@ def main():
     selected = targets(os.getenv('BASE_TARGETS'))
     if args.action == 'plan':
         print(json.dumps({'version': product, 'target': selected}))
+    elif args.action == 'check-maven':
+        revision = run('git', 'rev-parse', 'HEAD', capture=True).strip()
+        print('published=' + str(maven_published(args.output, product, revision)).lower())
     elif args.action in ('build', 'collect'):
         revision = run('git', 'rev-parse', 'HEAD', capture=True).strip()
         root = ROOT / 'build/packages'
