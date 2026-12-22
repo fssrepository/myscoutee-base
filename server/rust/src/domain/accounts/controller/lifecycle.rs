@@ -45,13 +45,13 @@ async fn delete(
     if !input.is_null() && !input.is_object() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let failed = || {
+    let failed = async || {
         Json(
-            json!({"submitted":false,"message":labels[usize::from(a.demo)].snapshot().request_message(header(&headers,"accept-language"),"account.delete.error")}),
+            json!({"submitted":false,"message":labels[usize::from(a.demo)].messages(crate::common::bootstrap::header(&headers,"accept-language")).await.snapshot().request_message(header(&headers,"accept-language"),"account.delete.error")}),
         )
     };
     let Some(id) = a.selected_id() else {
-        return Ok(failed());
+        return Ok(failed().await);
     };
     if !a.optional
         && input["userId"]
@@ -67,6 +67,6 @@ async fn delete(
     Ok(if ok {
         Json(json!({"submitted":true,"message":null}))
     } else {
-        failed()
+        failed().await
     })
 }

@@ -93,6 +93,11 @@ func (c Chats) AdjustCounters(ctx context.Context, chat *api.Chat, delta int32) 
 	if delta == 0 || chat.OwnerUserID == "" {
 		return nil
 	}
+	_, err := c.DB.Collection("users").UpdateOne(ctx, bson.M{"userId": chat.OwnerUserID}, c.counterUpdate(chat, delta))
+	return err
+}
+
+func (c Chats) counterUpdate(chat *api.Chat, delta int32) bson.M {
 	field := ""
 	switch chat.ChannelType {
 	case "contact":
@@ -111,8 +116,7 @@ func (c Chats) AdjustCounters(ctx context.Context, chat *api.Chat, delta int32) 
 	if field != "" {
 		inc["activities.chat."+field] = delta
 	}
-	_, err := c.DB.Collection("users").UpdateOne(ctx, bson.M{"userId": chat.OwnerUserID}, bson.M{"$inc": inc})
-	return err
+	return bson.M{"$inc": inc}
 }
 
 // Use the previous stored count so concurrent readers cannot debit the same messages twice.

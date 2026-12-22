@@ -6,6 +6,7 @@ require __DIR__ . "/bootstrap.php";
 require __DIR__ . "/../domain/accounts/location.php";
 require __DIR__ . "/../domain/accounts/profile.php";
 require __DIR__ . "/../domain/accounts/session.php";
+require __DIR__ . "/../domain/accounts/realtime.php";
 require __DIR__ . "/../domain/help/documents.php";
 require __DIR__ . "/../domain/localization/bundle.php";
 require __DIR__ . "/../domain/platform/configuration.php";

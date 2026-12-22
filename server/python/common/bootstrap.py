@@ -63,7 +63,7 @@ async def lifespan(app):
 
     from base.domain.localization.bundle import Catalog
 
-    app.state.catalogs = {database: Catalog(database) for database in {real, demo}}
+    app.state.catalogs = {database: Catalog(database, database is not real) for database in {real, demo}}
     watchers = (
         [asyncio.create_task(c.watch()) for c in app.state.catalogs.values()]
         if os.getenv("MONGODB_REPLICA_SET")

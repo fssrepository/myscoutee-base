@@ -1,0 +1,41 @@
+<main class="landing" appLandingGuideSurface="landing.entry">
+  <header class="entry-header">
+    <a class="brand" href="./" [attr.aria-label]="deployment.branding().productName"><app-deployment-brand /></a>
+    <nav class="entry-actions" data-guide-field="entry-login" [attr.aria-label]="'navigation.account.aria' | i18n">
+      <button class="entry-auth-btn" type="button" matRipple [matRippleColor]="'rgba(255, 255, 255, 0.24)'"
+        [disabled]="busy()" (click)="requestEntry('login')">
+        <mat-icon>login</mat-icon><span>{{ 'landing.login' | i18n }}</span>
+      </button>
+    </nav>
+  </header>
+  <section class="entry-hero-content">
+    <h1 data-i18n-ignore>Templates</h1>
+    <app-menu class="entry-explore" kind="inline" layout="row" [model]="{ actionSizing: 'content' }"
+      [items]="exploreItems()" (itemSelect)="requestEntry('explore')" />
+  </section>
+  @if (error()) { <p class="entry-error" role="alert">{{ error() | i18n }}</p> }
+  @if (pwa.appVersionLabel()) { <span class="version" data-i18n-ignore>{{ pwa.appVersionLabel() }}</span> }
+</main>
+@if (!frontendOffline()) {
+  <app-explanation-launcher [introduce]="!busy()"/>
+}
+@if (consentOpen()) {
+  <ng-container #privacyDocumentHost />
+  @if (!documentViewerComponent()) {
+    <app-popup [model]="{ title: 'privacy.document.title', size: 'wide', height: 'full', headerLayout: 'document', closeOnBackdrop: false }" (close)="closeConsent()">
+      <div class="entry-consent-loading" role="status" [attr.aria-label]="'privacy.document.loading' | i18n">
+        <app-indicator kind="load-ring" state="loading" />
+      </div>
+    </app-popup>
+  }
+}
+<ng-container #authPopupHost />
+@if (authOpen() && !authPopupComponent()) {
+  <app-popup [model]="{ title: 'login', size: 'small', height: 'auto' }" (close)="authOpen.set(false)">
+    <app-indicator kind="load-ring" state="loading" />
+  </app-popup>
+}
+
+@if (profileEditorHostComponent(); as component) {
+  <ng-container *ngComponentOutlet="component" />
+}

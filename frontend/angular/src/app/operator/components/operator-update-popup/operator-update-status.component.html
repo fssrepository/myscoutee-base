@@ -1,0 +1,53 @@
+@let update = status();
+<div class="operator-action-popup__summary">
+  <span>
+    <small>{{ 'operator.update.current.version' | i18n }}</small>
+    <strong class="operator-action-popup__version operator-action-popup__version--current">{{ update.currentVersion }}</strong>
+  </span>
+  <mat-icon aria-hidden="true">arrow_forward</mat-icon>
+  <span>
+    <small>{{ 'operator.update.available.version' | i18n }}</small>
+    <strong class="operator-action-popup__version operator-action-popup__version--available">{{ update.availableVersion }}</strong>
+  </span>
+</div>
+@if (update.lastUpdatedAt) {
+  <p class="operator-action-popup__hint">
+    {{ 'operator.update.last.updated' | i18n }}:
+    {{ update.updatedLabel }}
+  </p>
+}
+@if (update.progress.phase === 'FAILED') {
+  <p class="operator-action-popup__result is-error" role="alert">
+    <mat-icon>error_outline</mat-icon>
+    <span>{{ (update.progress.message || 'operator.update.error.failed') | i18n }}</span>
+  </p>
+} @else if (update.progress.phase !== 'IDLE') {
+  <div
+    class="operator-action-popup__update-progress"
+    [attr.data-phase]="update.progress.phase"
+    role="status"
+  >
+    <span class="operator-action-popup__update-progress-header">
+      <mat-icon>
+        {{ update.progress.phase === 'COMPLETED' ? 'check_circle' : 'sync' }}
+      </mat-icon>
+      <strong>{{ update.phaseLabel | i18n }}</strong>
+      <b>{{ update.progress.percent }}%</b>
+    </span>
+    <progress
+      max="100"
+      [value]="update.progress.percent"
+      [attr.aria-label]="update.phaseLabel | i18n"
+    ></progress>
+    @if (update.progress.bytesTotal > 0) {
+      <small>
+        {{ update.downloaded }}
+        /
+        {{ update.total }}
+      </small>
+    }
+    @if (update.progress.message) {
+      <span>{{ update.progress.message | i18n }}</span>
+    }
+  </div>
+}

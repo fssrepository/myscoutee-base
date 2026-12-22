@@ -1,0 +1,5 @@
+<resources>
+    <string name="update_channel">App updates</string>
+    <string name="update_available">A new version is available</string>
+    <string name="update_action">Tap to update %1$s.</string>
+</resources>

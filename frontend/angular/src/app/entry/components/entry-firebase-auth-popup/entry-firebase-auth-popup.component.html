@@ -1,0 +1,219 @@
+@if (open) {
+  <section class="firebase-auth-overlay">
+    <div class="firebase-auth-backdrop" (click)="requestClose()"></div>
+    <div class="firebase-auth-panel" appLandingGuideSurface="landing.auth" [class.mobile-fullscreen]="isMobileView" (click)="$event.stopPropagation()">
+      <div class="firebase-auth-header">
+        <h2>{{ 'login' | i18n }}</h2>
+        <button
+          type="button"
+          class="popup-close"
+          matRipple
+          [matRippleColor]="'rgba(41, 78, 128, 0.12)'"
+          (click)="requestClose()"
+          [attr.aria-label]="'close.login.popup' | i18n"
+          >
+          <mat-icon aria-hidden="true">close</mat-icon>
+        </button>
+      </div>
+      @if (statusMessage) {
+        <p class="firebase-auth-status" role="status">{{ statusMessage | i18n }}</p>
+      }
+      @if (authStep === 'providers') {
+        <div class="firebase-auth-provider-list" data-guide-field="providers">
+          <button
+            type="button"
+            class="firebase-auth-provider-btn google"
+            [disabled]="busy"
+            matRipple
+            [matRippleColor]="'rgba(66, 133, 244, 0.12)'"
+            (click)="requestProvider('google')"
+            >
+            <span class="firebase-auth-brand-mark google-mark" aria-hidden="true">
+              <span class="google-mark-letter">G</span>
+            </span>
+            <span>{{ (busy ? 'connecting' : 'continue.with.google') | i18n }}</span>
+          </button>
+          <button
+            type="button"
+            class="firebase-auth-provider-btn facebook coming-soon"
+            disabled
+            aria-disabled="true"
+            [attr.title]="'facebook.login.coming.soon' | i18n"
+            >
+            <span class="firebase-auth-brand-mark facebook-mark" aria-hidden="true">f</span>
+            <span>{{ 'continue.with.facebook' | i18n }}</span>
+            <span class="firebase-auth-provider-badge">{{ 'coming.soon' | i18n }}</span>
+          </button>
+          <button
+            type="button"
+            class="firebase-auth-provider-btn email"
+            [disabled]="busy"
+            matRipple
+            [matRippleColor]="'rgba(54, 74, 104, 0.12)'"
+            (click)="openEmail()"
+            >
+            <span class="firebase-auth-brand-mark email-mark" aria-hidden="true">
+              <mat-icon>mail</mat-icon>
+            </span>
+            <span>{{ 'continue.with.email' | i18n }}</span>
+          </button>
+          <p class="firebase-auth-provider-terms">
+            {{ 'firebase.auth.provider.terms.prefix' | i18n }}
+            <a [href]="googleTermsUrl" target="_blank" rel="noopener noreferrer">Google</a>
+            {{ 'and' | i18n }}
+            <a [href]="facebookTermsUrl" target="_blank" rel="noopener noreferrer">Meta/Facebook</a>
+            {{ 'firebase.auth.provider.terms.suffix' | i18n }}
+          </p>
+        </div>
+      } @else {
+        <button
+          type="button"
+          class="firebase-auth-back-btn"
+          [disabled]="busy"
+          data-motion="none"
+          (click)="backToProviders()"
+          >
+          <mat-icon>arrow_back</mat-icon>
+          <span>{{ 'all.login.methods' | i18n }}</span>
+        </button>
+        <form class="firebase-auth-email-form" (submit)="$event.preventDefault(); requestEmail()">
+          <div class="firebase-auth-email-tabs" data-guide-field="account-mode" role="tablist" [attr.aria-label]="'email.login.mode' | i18n">
+            <button
+              type="button"
+              role="tab"
+              [class.active]="emailMode === 'sign-in'"
+              [attr.aria-selected]="emailMode === 'sign-in'"
+              [disabled]="busy"
+              data-motion="none"
+              (click)="setEmailMode('sign-in')"
+              >
+              {{ 'login' | i18n }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              [class.active]="emailMode === 'create'"
+              [attr.aria-selected]="emailMode === 'create'"
+              [disabled]="busy"
+              data-motion="none"
+              (click)="setEmailMode('create')"
+              >
+              {{ 'create' | i18n }}
+            </button>
+          </div>
+          <label>
+            <span>{{ 'email' | i18n }}</span>
+            <input
+              type="email"
+              name="email" data-guide-field="email"
+              autocomplete="email"
+              [disabled]="busy"
+              [(ngModel)]="email"
+              >
+          </label>
+          <label>
+            <span>{{ 'password' | i18n }}</span>
+            <span class="firebase-auth-password-control">
+              <input
+                [type]="passwordVisible ? 'text' : 'password'"
+                name="password" data-guide-field="password"
+                [autocomplete]="emailMode === 'create' ? 'new-password' : 'current-password'"
+                [placeholder]="(emailMode === 'create' ? 'firebase.auth.password.create.placeholder' : 'password') | i18n"
+                [disabled]="busy"
+                [(ngModel)]="password"
+                >
+              <button
+                type="button"
+                class="firebase-auth-password-toggle"
+                [disabled]="busy"
+                data-motion="none"
+                [attr.aria-label]="(passwordVisible ? 'hide.password' : 'show.password') | i18n"
+                (click)="togglePasswordVisibility()"
+                >
+                <mat-icon>{{ passwordVisible ? 'visibility_off' : 'visibility' }}</mat-icon>
+              </button>
+            </span>
+          </label>
+          @let strength = passwordState();
+          <div
+            class="firebase-password-strength"
+            [class.level-1]="strength.level === 1"
+            [class.level-2]="strength.level === 2"
+            [class.level-3]="strength.level === 3"
+            [class.level-4]="strength.level === 4"
+            [attr.aria-label]="strength.text | i18n"
+            >
+            <div class="firebase-password-strength-lines" aria-hidden="true">
+              @for (segment of passwordStrengthSegments; track segment) {
+                <span [class.active]="segment <= strength.level"></span>
+              }
+            </div>
+            <span>{{ strength.text | i18n }}</span>
+          </div>
+          @if (emailMode === 'create') {
+            <ul class="firebase-password-rules" data-guide-field="password-rules" [attr.aria-label]="'password.rules' | i18n">
+              <li [class.met]="strength.minimumLength">
+                <mat-icon>{{ strength.minimumLength ? 'check_circle' : 'radio_button_unchecked' }}</mat-icon>
+                <span>{{ 'password.minimum.8' | i18n }}</span>
+              </li>
+              <li [class.met]="strength.letter">
+                <mat-icon>{{ strength.letter ? 'check_circle' : 'radio_button_unchecked' }}</mat-icon>
+                <span>{{ 'password.letter' | i18n }}</span>
+              </li>
+              <li [class.met]="strength.number">
+                <mat-icon>{{ strength.number ? 'check_circle' : 'radio_button_unchecked' }}</mat-icon>
+                <span>{{ 'password.number' | i18n }}</span>
+              </li>
+              <li [class.met]="strength.symbol">
+                <mat-icon>{{ strength.symbol ? 'check_circle' : 'radio_button_unchecked' }}</mat-icon>
+                <span>{{ 'password.symbol.optional' | i18n }}</span>
+              </li>
+              @let matches = passwordConfirmation.length > 0 && passwordConfirmation === password();
+              <li [class.met]="matches">
+                <mat-icon>{{ matches ? 'check_circle' : 'radio_button_unchecked' }}</mat-icon>
+                <span>{{ 'passwords.match' | i18n }}</span>
+              </li>
+            </ul>
+          }
+          @if (emailMode === 'create') {
+            <label>
+              <span>{{ 'confirm.password' | i18n }}</span>
+              <span class="firebase-auth-password-control">
+                <input
+                  [type]="passwordConfirmationVisible ? 'text' : 'password'"
+                  name="passwordConfirmation" data-guide-field="confirmation"
+                  autocomplete="new-password"
+                  [disabled]="busy"
+                  [(ngModel)]="passwordConfirmation"
+                  >
+                <button
+                  type="button"
+                  class="firebase-auth-password-toggle"
+                  [disabled]="busy"
+                  data-motion="none"
+                  [attr.aria-label]="(passwordConfirmationVisible ? 'hide.password' : 'show.password') | i18n"
+                  (click)="togglePasswordConfirmationVisibility()"
+                  >
+                  <mat-icon>{{ passwordConfirmationVisible ? 'visibility_off' : 'visibility' }}</mat-icon>
+                </button>
+              </span>
+            </label>
+          }
+          @if (emailError) {
+            <p class="firebase-auth-error">{{ emailError | i18n }}</p>
+          }
+          <button
+            type="submit" data-guide-field="submit"
+            class="firebase-auth-main-btn"
+            [disabled]="busy"
+            matRipple
+            [matRippleColor]="'rgba(255, 255, 255, 0.22)'"
+            >
+            <mat-icon>mail</mat-icon>
+            <span>{{ (busy ? 'connecting' : emailMode === 'create' ? 'create.account' : 'login') | i18n }}</span>
+          </button>
+        </form>
+      }
+    </div>
+  </section>
+}

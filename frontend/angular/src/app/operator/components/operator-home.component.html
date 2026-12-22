@@ -1,0 +1,18 @@
+<main data-guide-surface="operator.home" class="operator-home" [attr.aria-busy]="loading">
+  <header class="operator-home-header">
+    <a class="operator-brand" [attr.aria-label]="branding().productName">
+      <app-deployment-brand />
+    </a>
+  </header>
+  @if (loading) {
+    <section class="operator-home-loading" aria-busy="true" aria-live="polite">
+      <app-indicator kind="load-ring" state="loading" />
+      <span>{{ 'operator.workspace.loading' | i18n }}</span>
+    </section>
+  } @else {
+    <section class="operator-actions" [attr.aria-label]="'operator.actions' | i18n">
+      <app-menu kind="inline" layout="row" [items]="items" (itemSelect)="actionSelected.emit($event.id)" />
+    </section>
+  }
+  <ng-content />
+</main>

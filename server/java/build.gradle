@@ -31,9 +31,9 @@ subprojects {
             testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
         }
         tasks.withType(JavaCompile).configureEach { options.compilerArgs += ['-parameters'] }
-        tasks.withType(Test).configureEach {
+        tasks.withType(Test).configureEach { maxHeapSize = '512m' }
+        tasks.named('test') {
             useJUnitPlatform { excludeTags 'integration', 'qualification', 'embedded' }
-            maxHeapSize = '512m'
         }
     } else {
         apply plugin: 'java-platform'

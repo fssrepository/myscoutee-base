@@ -1,0 +1,121 @@
+{
+  "name": "@fssrepository/myscoutee-base",
+  "version": "1.6.0-angular",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fssrepository/myscoutee-base.git",
+    "directory": "frontend/angular"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "dist",
+    "assets",
+    "BRANDING.md",
+    "startup-bundles.cjs",
+    "src/_styles",
+    "src/app/profile/components/integration-settings-popup/_integration-sections.scss",
+    "src/app/app.scss",
+    "src/app/app.routes.ts",
+    "src/app/profile/components/profile-editor/_profile-editor.scss",
+    "src/app/home/shared/_home-page-frame.scss",
+    "src/app/operator/components/_operator-configuration.scss",
+    "src/app/operator/components/_operator-feedback.scss",
+    "src/app/operator/components/_operator-page.scss",
+    "src/app/shared/ui/components/side-menu/_navigator-avatar.scss",
+    "src/app/member/components/chat/_chat.scss",
+    "src/app/shared/ui/components/side-menu/_navigator.scss",
+    "LICENSE-template"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/application.d.ts",
+      "default": "./dist/application.js"
+    },
+    "./startup-bundles": "./startup-bundles.cjs",
+    "./*.json": "./dist/*.json",
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    },
+    "./styles/integration-sections": {
+      "sass": "./src/app/profile/components/integration-settings-popup/_integration-sections.scss"
+    },
+    "./styles/profile-editor": {
+      "sass": "./src/app/profile/components/profile-editor/_profile-editor.scss"
+    },
+    "./styles/application-shell": {
+      "sass": "./src/app/app.scss"
+    },
+    "./styles/home-page-frame": {
+      "sass": "./src/app/home/shared/_home-page-frame.scss"
+    },
+    "./styles/operator-page": {
+      "sass": "./src/app/operator/components/_operator-page.scss"
+    },
+    "./styles/operator-configuration": {
+      "sass": "./src/app/operator/components/_operator-configuration.scss"
+    },
+    "./styles/navigator-avatar": {
+      "sass": "./src/app/shared/ui/components/side-menu/_navigator-avatar.scss"
+    },
+    "./styles/chat": {
+      "sass": "./src/app/member/components/chat/_chat.scss"
+    },
+    "./styles/navigator": {
+      "sass": "./src/app/shared/ui/components/side-menu/_navigator.scss"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "ng test myscoutee",
+    "prepack": "npm run build"
+  },
+  "packageManager": "npm@11.8.0",
+  "engines": {
+    "node": "^22.22.3 || ^24.15.0 || >=26.0.0"
+  },
+  "dependencies": {
+    "tslib": "^2.3.0"
+  },
+  "peerDependencies": {
+    "@angular/cdk": "^22.2.3",
+    "@angular/common": "^22.2.3",
+    "@angular/compiler": "^22.2.3",
+    "@angular/core": "^22.2.3",
+    "@angular/forms": "^22.2.3",
+    "@angular/platform-browser": "^22.2.3",
+    "@angular/router": "^22.2.3",
+    "@fssrepository/myscoutee-components": "1.6.0-snapshot",
+    "@wireapp/core-crypto": "10.5.4",
+    "dompurify": "3.4.17",
+    "firebase": "^13.1.0",
+    "qrcode": "1.5.4",
+    "rxjs": "~7.8.0",
+    "@angular/material": "^22.2.3"
+  },
+  "devDependencies": {
+    "@angular/build": "^22.2.4",
+    "@angular/cli": "^22.2.4",
+    "@angular/compiler-cli": "^22.2.3",
+    "@angular/material": "^22.2.3",
+    "@types/qrcode": "1.5.6",
+    "@vitest/coverage-v8": "4.1.12",
+    "jsdom": "^27.1.0",
+    "typescript": "~6.0.3",
+    "vitest": "4.1.12",
+    "vitest-sonar-reporter": "3.0.0",
+    "sass": "1.104.1"
+  },
+  "overrides": {
+    "@angular/build": {
+      "vite": "^8.3.5"
+    },
+    "@firebase/firestore": {
+      "@grpc/grpc-js": "^1.14.6"
+    }
+  }
+}

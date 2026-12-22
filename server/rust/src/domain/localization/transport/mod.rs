@@ -1,7 +1,7 @@
-use super::I18nBundleResponseDto;
+use super::{Cache, I18nBundleResponseDto};
 use crate::common::{
     bootstrap::Error,
-    transport::{Principal, Remote, bounded, endpoint},
+    transport::{Binding, Mode, Principal, Remote, bounded, endpoint},
 };
 use axum::{
     Extension, Json,
@@ -43,4 +43,54 @@ pub fn bundle_endpoint(
             .into_response();
     }
     endpoint(owner(lang, accept, version), "LOCALIZATION_UNAVAILABLE")
+}
+
+const LOCALIZATION: Binding = Binding {
+    name: "localization",
+    credential: "READ_TOKEN",
+};
+pub fn caches() -> Result<[Cache; 2], Error> {
+    let client = LOCALIZATION.client()?;
+    Ok([
+        Cache::consumer(client.clone(), false),
+        Cache::consumer(client, true),
+    ])
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Query {
+    lang: String,
+    accept_language: String,
+    version: String,
+}
+async fn serve(
+    axum::extract::State(labels): axum::extract::State<[Cache; 2]>,
+    principal: Extension<Principal>,
+    axum::extract::Query(q): axum::extract::Query<Query>,
+) -> Response {
+    let catalog = labels[usize::from(matches!(principal.mode, Mode::Demo))].snapshot();
+    bundle_endpoint(
+        principal,
+        &q.lang,
+        &q.accept_language,
+        &q.version,
+        |lang, accept, version| {
+            let b = catalog.bundle(lang, accept, version);
+            Ok(I18nBundleResponseDto {
+                lang: b.lang.into(),
+                version: b.version.into(),
+                data: b
+                    .data
+                    .map(|d| d.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+            })
+        },
+    )
+}
+pub fn routes(labels: [Cache; 2]) -> Result<axum::Router, Error> {
+    LOCALIZATION.protect(
+        axum::Router::new()
+            .route(PATH, axum::routing::get(serve))
+            .with_state(labels),
+    )
 }

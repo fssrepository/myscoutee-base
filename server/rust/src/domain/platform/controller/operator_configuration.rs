@@ -111,6 +111,8 @@ async fn test(
     if let Some(key) = result["message"].as_str() {
         result["message"] = serde_json::json!(
             labels[mode]
+                .messages(crate::common::bootstrap::header(&h, "accept-language"))
+                .await
                 .snapshot()
                 .request_message(crate::common::bootstrap::header(&h, "accept-language"), key)
         );

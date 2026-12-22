@@ -11,8 +11,10 @@ wide = set(
 )
 
 
-def language(req):
-    for value in [req.query_params.get("lang", ""), *req.headers.get("accept-language", "").split(",")]:
+def language(req, accept=None):
+    if accept is None:
+        accept = req.headers.get("accept-language", "")
+    for value in [req.query_params.get("lang", ""), *accept.split(",")]:
         lang = re.split("[;-]", value.strip().lower(), 1)[0]
         if lang in languages:
             return lang

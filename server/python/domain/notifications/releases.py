@@ -21,6 +21,7 @@ emails = list(
 async def notify(state, db, tag):
     if not emails:
         return
+    labels = None
     where = {"email": {"$in": emails}, "operator": True, "status": {"$ne": "D"}}
     async for user in db.users.find(
         where, {"userId": 1, "devices": 1, "locationCoordinates": 1, "integrationAccess": 1}
@@ -29,7 +30,8 @@ async def notify(state, db, tag):
         key = "role:release-available:" + tag + ":" + uid
         if await db.notificationOutbox.find_one({"_id": key}, {"_id": 1}):
             continue
-        labels = (await state.catalogs[db].load("en"))["data"]
+        if labels is None:
+            labels = (await state.catalogs[db].load("en"))["data"]
         title = labels[fields["notification_title_key"]]
         body = labels[fields["notification_message_key"]].replace("{releaseVersion}", tag)
         ts = settings.iso(settings.utc())

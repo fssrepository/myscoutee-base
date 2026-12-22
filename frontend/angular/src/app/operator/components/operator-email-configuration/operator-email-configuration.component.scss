@@ -1,0 +1,14 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+@use '../operator-configuration';
+
+:host { display: block; }
+
+.email-configuration__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.58rem;
+}
+
+@include ui.mobile {
+  .email-configuration__fields { grid-template-columns: minmax(0, 1fr); }
+}

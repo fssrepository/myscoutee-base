@@ -1,0 +1,72 @@
+.integration-help-body h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.9rem;
+}
+
+.integration-help-body ul,
+.integration-help-body ol {
+  margin: 0 0 1rem;
+  padding-left: 1.35rem;
+  line-height: 1.45;
+}
+
+.integration-help-body li + li {
+  margin-top: 0.4rem;
+}
+
+.integration-help-body p {
+  margin: 0 0 0.75rem;
+  line-height: 1.45;
+}
+
+.integration-help-body a {
+  color: #1769aa;
+  font-weight: 700;
+}
+
+.integration-settings-section {
+  display: grid;
+  gap: 0.44rem;
+  padding: 0.74rem;
+  border: 1px solid rgba(26, 48, 78, 0.14);
+  border-radius: 12px;
+  background: #fbfdff;
+}
+
+.integration-section-heading h3 {
+  margin: 0;
+  color: var(--text-main);
+  font-size: 0.82rem;
+  font-weight: 800;
+}
+
+.integration-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.integration-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 2.25rem;
+  height: 2.25rem;
+  box-sizing: border-box;
+  padding: 0 0.72rem;
+  border-radius: 999px;
+  background: #e8eef6;
+  color: #28476d;
+  font-size: 0.74rem;
+  font-weight: 900;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.integration-settings-section small {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}

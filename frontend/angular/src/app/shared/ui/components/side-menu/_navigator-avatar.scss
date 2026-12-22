@@ -1,0 +1,18 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+@mixin position {
+  position: fixed;
+  top: 0.95rem;
+  right: 1rem;
+  z-index: 1480;
+
+  @include ui.mobile {
+    top: 0.7rem;
+    right: 0.7rem;
+  }
+}
+
+@mixin size {
+  --app-menu-image-button-size: 48px;
+  --app-menu-image-ring-inset: -5px;
+}

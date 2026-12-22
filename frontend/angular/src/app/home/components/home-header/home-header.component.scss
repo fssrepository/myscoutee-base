@@ -1,0 +1,45 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+:host { display: block; }
+
+.game-header {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 0.72rem;
+}
+
+.game-brand {
+  display: inline-flex;
+  align-items: flex-end;
+  text-decoration: none;
+  color: var(--deployment-brand-text);
+
+  --deployment-brand-logo-size: 30px;
+  font-size: 1.32rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 0.8;
+}
+
+.game-header p {
+  margin: 0.22rem 0 0;
+  color: rgba(20, 33, 53, 0.72);
+  font-size: 0.84rem;
+}
+
+.game-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.game-header-menu {
+  display: inline-flex;
+  align-items: center;
+}
+
+@include ui.mobile {
+  .game-header { flex-direction: column; justify-content: space-between; align-items: flex-start; }
+  .game-actions { justify-content: flex-end; }
+}

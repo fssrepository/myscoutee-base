@@ -1,0 +1,4 @@
+@use './profile-editor';
+@use '@fssrepository/myscoutee-components/styles' as ui;
+@include ui.popup-shell();
+@include ui.form-controls();

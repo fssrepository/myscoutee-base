@@ -1,0 +1,127 @@
+@if (open) {
+  <ng-template #portrait let-url="url" let-label="label" let-color="color">
+    <span class="user-avatar" [ngClass]="color" data-i18n-ignore>
+      {{ label }}
+      @if (url) {
+        <img #photo [src]="url" alt="" loading="lazy" decoding="async"
+             (load)="photo.classList.add('is-loaded')" (error)="photo.classList.remove('is-loaded')" />
+      }
+    </span>
+  </ng-template>
+  <app-popup [model]="popupModel()" [zIndex]="2800">
+    <div class="demo-user-stage" appLandingGuideSurface="landing.demo">
+        @if (loading) {
+          <div class="demo-user-grid demo-user-grid-loading">
+            <div class="demo-user-loading-shell">
+              <div class="demo-user-loading-copy-group">
+                <p class="demo-user-loading-eyebrow">
+                  {{ (submitting ? 'demo.session.opening.title' : 'demo.selector.loading.title') | i18n }}
+                </p>
+                @if (submitting && selectedUser; as row) {
+                  <div class="demo-user-selected-session">
+                    @if (row.avatar; as avatar) {
+                      <span class="demo-user-selected-avatar-wrap">
+                        <span class="demo-user-selected-ring" aria-hidden="true"></span>
+                        <ng-container [ngTemplateOutlet]="portrait" [ngTemplateOutletContext]="avatar" />
+                      </span>
+                    }
+                    <span class="demo-user-selected-copy">
+                      <strong>{{ row.user.name }}</strong>
+                      <small>{{ 'demo.selector.selection.automatic' | i18n }}</small>
+                    </span>
+                  </div>
+                }
+                <p class="demo-user-loading-copy">{{ (submitting && !loading ? 'demo.session.opening.description' : loadingLabel) | i18n }}</p>
+                <div
+                  class="demo-user-progress-shell"
+                  role="progressbar"
+                  [attr.aria-label]="'demo.bootstrap.progress.aria' | i18n"
+                  [attr.aria-valuemin]="0"
+                  [attr.aria-valuemax]="100"
+                  [attr.aria-valuenow]="loadingUserList || !loading ? null : progress"
+                  >
+                  @if (loadingUserList) {
+                    <app-indicator
+                      kind="load-ring"
+                      state="loading"
+                      [durationMs]="userListLoadDurationMs"
+                    ></app-indicator>
+                  } @else {
+                    <app-indicator
+                      kind="pill-bar"
+                      [position]="loading ? loadingPosition : 0"
+                    ></app-indicator>
+                  }
+                </div>
+                @if (loading && !loadingUserList) {
+                  <p class="demo-user-progress-value">{{ progress }}%</p>
+                }
+              </div>
+            </div>
+          </div>
+        } @else {
+          @if (errorMessage) {
+            <div class="demo-user-grid demo-user-grid-loading">
+              <div class="demo-user-loading-shell">
+                <div class="demo-user-loading-copy-group">
+                  <p class="demo-user-loading-eyebrow">{{ 'demo.selector.unavailable.title' | i18n }}</p>
+                  <p class="demo-user-loading-copy">{{ errorMessage | i18n }}</p>
+                  <button
+                    mat-flat-button
+                    type="button"
+                    class="demo-user-retry-btn"
+                    [disabled]="submitting"
+                    (click)="requestRetry()"
+                  >
+                    {{ 'try.again' | i18n }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          } @else if (visibleUsers.length > 0) {
+            <div class="demo-user-grid">
+              @for (row of visibleUsers; track row.user.id) {
+                @let user = row.user;
+                <button
+                  type="button"
+                  class="demo-user-item" data-guide-field="member-card"
+                  [attr.data-user-id]="user.id"
+                  [ngClass]="row.statusClass"
+                  [class.demo-user-item-selected]="row === selectedUser"
+                  [disabled]="submitting"
+                  matRipple
+                  [matRippleColor]="'rgba(72, 111, 196, 0.16)'"
+                  (click)="requestUserSelect(user.id)"
+                  >
+                  @if (row.avatar; as avatar) {
+                    <ng-container [ngTemplateOutlet]="portrait" [ngTemplateOutletContext]="avatar" />
+                  }
+                  @if (row.name) {
+                    <span class="demo-user-name" data-i18n-ignore>{{ row.name }}</span>
+                  } @else {
+                    <span class="demo-user-name">{{ 'new.demo.profile' | i18n }}</span>
+                  }
+                  <span class="demo-user-meta">
+                    <span>{{ row.genderLabel | i18n }}</span>
+                    <span class="demo-user-meta-separator" aria-hidden="true"> · </span>
+                    @if (row.city) {
+                      <span class="demo-user-city" data-i18n-ignore>{{ row.city }}</span>
+                    } @else {
+                      <span class="demo-user-city">{{ 'needs.setup' | i18n }}</span>
+                    }
+                  </span>
+                  @if (row.statusLabel) {
+                    <span class="demo-user-status-pill">{{ row.statusLabel | i18n }}</span>
+                  }
+                </button>
+              }
+            </div>
+          } @else {
+            <div class="demo-user-grid demo-user-grid-loading">
+              <p class="demo-user-loading-copy">{{ 'demo.selector.empty.description' | i18n }}</p>
+            </div>
+          }
+        }
+    </div>
+  </app-popup>
+}

@@ -131,7 +131,7 @@ async fn deliver(
     let warnings = db.collection::<Document>(COLLECTION);
     warnings.update_many(doc!{"baseGroupId":group,"status":"sending","startedAtIso":{"$lt":iso(now-Duration::seconds(120))}},
  doc!{"$set":{"status":"unknown","error":"Delivery outcome is unknown; automatic resend suppressed."}}).await?;
-    let catalog = delivery.labels.snapshot();
+    let catalog = delivery.labels.resolve("en").await?.snapshot();
     let subject = catalog
         .message("en", "account.deletion.warning.subject")
         .ok_or("missing warning subject")?;

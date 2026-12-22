@@ -15,6 +15,7 @@ const emails = [process.env.OPERATOR_USER, process.env.OPERATOR_BOOTSTRAP_EMAIL]
 export async function notify(app, db, tag) {
   if (!emails.length) return;
   const where = { email: { $in: emails }, operator: true, status: { $ne: 'D' } };
+  let labels;
   for await (const user of db
     .collection('users')
     .find(where, { projection: { userId: 1, devices: 1, locationCoordinates: 1, integrationAccess: 1 } })) {
@@ -22,7 +23,7 @@ export async function notify(app, db, tag) {
       key = 'role:release-available:' + tag + ':' + uid,
       rows = db.collection('notificationOutbox');
     if (await rows.findOne({ _id: key }, { projection: { _id: 1 } })) continue;
-    const { data: labels } = await load(db, 'en');
+    labels ??= (await load(db, 'en')).data;
     const title = labels[fields.notification_title_key],
       body = labels[fields.notification_message_key].replaceAll('{releaseVersion}', tag);
     const ts = new Date().toISOString(),

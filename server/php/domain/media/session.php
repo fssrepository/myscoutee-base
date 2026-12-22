@@ -90,7 +90,7 @@ function mediaProfile(Context $ctx, \MongoDB\Database $db, string $uid): array
     if (!$user) {
         reject(403);
     }
-    $cfg = ($ctx->server->catalogs[spl_object_id($db)] ??= new Catalog($db))->settings();
+    $cfg = ($ctx->server->catalogs[spl_object_id($db)] ??= new Catalog($db, $db !== $ctx->server->real))->settings();
     $user["admin"] =
         ($cfg["adminAccessEnabled"] ?? false) &&
         in_array(strtolower(text($user, "email")), $cfg["adminEmails"] ?? [], true);

@@ -144,7 +144,7 @@ function accountWarnings(Database $db, bool $demo, float $at): int
         ]);
         $result = ["cancelled"];
         if ($user && $purgeAt > $at) {
-            $labels ??= new Catalog($db)->load("en")["data"];
+            $labels ??= new Catalog($db, $demo)->load("en")["data"];
             $brand ??= $db->deploymentConfigurations->findOne(
                 ["_id" => "deployment-configuration"],
                 ["projection" => ["branding" => 1]],

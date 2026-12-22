@@ -103,7 +103,7 @@ func LocationEligibility(ctx context.Context, db *mongo.Database, coords *Coordi
 			}
 		}
 		if key == nil {
-			message = labels.RequestMessage(accept, "account.login.region.unavailable")
+			message = labels.Messages(ctx, accept).RequestMessage(accept, "account.login.region.unavailable")
 		}
 	}
 	return map[string]any{"eligible": !enabled || key != nil, "partitionKey": key, "message": message, "securityGateEnabled": enabled, "locationRequired": enabled && coords == nil}, nil

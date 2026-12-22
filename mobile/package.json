@@ -1,0 +1,37 @@
+{
+  "name": "@fssrepository/myscoutee-base-mobile",
+  "version": "1.6.0-mobile",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fssrepository/myscoutee-base.git",
+    "directory": "mobile"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "bin": {
+    "myscoutee-android": "android/build.sh",
+    "myscoutee-ios": "ios/prepare.sh",
+    "myscoutee-verify-apk": "android/verify-apk.py"
+  },
+  "files": [
+    "android/build.sh",
+    "android/verify-apk.py",
+    "android/gradlew*",
+    "android/gradle/wrapper",
+    "android/gradle.properties",
+    "android/*.gradle.kts",
+    "android/app/build.gradle.kts",
+    "android/app/src",
+    "android/README.md",
+    "huawei/src",
+    "huawei/README.md",
+    "ios/*.sh",
+    "ios/MyScoutee",
+    "ios/MyScoutee.xcodeproj",
+    "ios/Tests",
+    "ios/Scripts",
+    "ios/README.md"
+  ]
+}

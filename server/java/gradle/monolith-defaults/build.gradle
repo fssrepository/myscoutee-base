@@ -3,6 +3,19 @@ sourceSets.main.java {
     include 'com/raxim/myscoutee/common/config/AppConfig.java'
 }
 
+sourceSets.test {
+    java {
+        srcDirs = [rootProject.canonicalTests]
+        // These tests already run in their individual modules.
+        exclude '**/common/config/mongo/MongoChangeStreamServiceTest.java'
+        exclude '**/domain/accounts/controller/AuthProfileBindingTest.java'
+        exclude '**/domain/chat/service/ChatStreamIsolationTest.java'
+        exclude '**/domain/email/service/EmailTemplateRendererTest.java'
+        exclude '**/domain/localization/**'
+    }
+    resources.srcDirs = [rootProject.file('src/test/resources')]
+}
+
 dependencies {
     api 'org.springframework:spring-webmvc'
     api project(':email-defaults')
@@ -17,4 +30,16 @@ dependencies {
     api project(':accounts-defaults')
     api project(':platform-defaults')
     api project(':common-defaults')
+    testImplementation 'org.springframework.boot:spring-boot-starter-web'
+    testImplementation 'org.springframework.security:spring-security-test'
+    testImplementation 'de.flapdoodle.embed:de.flapdoodle.embed.mongo:4.7.0'
+}
+
+['embedded', 'integration'].each { level ->
+    tasks.register("${level}Test", Test) {
+        group = 'verification'
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform { includeTags level; excludeTags 'qualification' }
+    }
 }

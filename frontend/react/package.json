@@ -1,0 +1,32 @@
+{
+  "name": "@fssrepository/myscoutee-base",
+  "version": "1.6.0-react",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fssrepository/myscoutee-base.git",
+    "directory": "frontend/react"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "dist",
+    "bin"
+  ],
+  "bin": {
+    "myscoutee-react": "bin/build.mjs"
+  },
+  "scripts": {
+    "start": "vite",
+    "build": "vite build --base=./ && mkdir -p dist/assets/icon && cp ../angular/assets/icon/android-chrome-512x512.png dist/assets/icon/ && cat node_modules/react/LICENSE node_modules/react-dom/LICENSE node_modules/scheduler/LICENSE > dist/3rdpartylicenses.txt",
+    "test": "vitest run src"
+  },
+  "devDependencies": {
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "vite": "8.3.5",
+    "vitest": "4.1.12"
+  }
+}

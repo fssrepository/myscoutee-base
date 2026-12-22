@@ -84,7 +84,10 @@ async fn register(
     };
     let alerts = &outbox;
     let has_account = p.user.is_some();
-    let catalog = labels[usize::from(accounts.sessions.demo)].snapshot();
+    let catalog = labels[usize::from(accounts.sessions.demo)]
+        .messages(crate::common::bootstrap::header(&h, "accept-language"))
+        .await
+        .snapshot();
     let accept = header(&h, "accept-language");
     let translations = &catalog;
     let mut result = accounts
@@ -152,7 +155,7 @@ async fn logout(
         .filter(|v| !v.is_empty())
     else {
         return Ok(Json(
-            json!({"submitted":false,"message":labels[usize::from(accounts.sessions.demo)].snapshot().request_message(header(&h,"accept-language"),"account.logout.error")}),
+            json!({"submitted":false,"message":labels[usize::from(accounts.sessions.demo)].messages(crate::common::bootstrap::header(&h,"accept-language")).await.snapshot().request_message(header(&h,"accept-language"),"account.logout.error")}),
         ));
     };
     accounts

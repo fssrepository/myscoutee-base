@@ -1,0 +1,46 @@
+:host {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0.6rem;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.profile-editor-header-card {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 1;
+}
+
+.profile-editor-header-card > app-header-card {
+  display: block;
+}
+
+.profile-editor-scroll-area {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: block;
+  box-sizing: border-box;
+  padding-right: 0;
+  padding-bottom: 0.74rem;
+  scroll-padding-bottom: 0.74rem;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.profile-editor-flow-area {
+  min-height: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.profile-api-integration-action {
+  position: absolute;
+  right: 0.72rem;
+  bottom: 0.72rem;
+  z-index: 2;
+  max-width: calc(100% - 1.44rem);
+}

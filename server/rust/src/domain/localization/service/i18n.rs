@@ -23,7 +23,7 @@ struct Message {
 #[derive(Serialize, Debug)]
 pub struct Bundle<'a> {
     pub lang: &'a str,
-    version: &'a str,
+    pub version: &'a str,
     pub data: Option<&'a HashMap<String, String>>,
 }
 
@@ -123,9 +123,61 @@ impl Catalog {
 }
 
 #[derive(Clone, Default)]
-pub struct Cache(Arc<RwLock<Arc<Catalog>>>);
+pub struct Cache(
+    Arc<RwLock<Arc<Catalog>>>,
+    #[cfg(feature = "transport")] Option<(Arc<crate::common::transport::Client>, bool)>,
+);
 
 impl Cache {
+    #[cfg(feature = "transport")]
+    pub fn consumer(client: Arc<crate::common::transport::Client>, demo: bool) -> Self {
+        Self(Default::default(), Some((client, demo)))
+    }
+    pub async fn resolve(&self, _accept: &str) -> Result<Self, crate::common::bootstrap::Error> {
+        #[cfg(feature = "transport")]
+        if let Some((client, demo)) = &self.1 {
+            let remote = client.for_mode(*demo);
+            let previous = self.snapshot();
+            let mut next = Catalog::default();
+            for header in [_accept, "en"] {
+                let current = previous.bundle("", header, "");
+                let version = if current.data.is_some() {
+                    current.version
+                } else {
+                    ""
+                };
+                let mut b =
+                    crate::domain::localization::transport::bundle(&remote, "", header, version)
+                        .await?;
+                if b.data.is_none() && b.lang != current.lang {
+                    b = crate::domain::localization::transport::bundle(&remote, "", header, "")
+                        .await?;
+                }
+                let english = b.lang == "en";
+                let data = match b.data {
+                    Some(values) => values.into_iter().collect(),
+                    None => previous
+                        .0
+                        .get(&b.lang)
+                        .filter(|(v, _)| v == &b.version)
+                        .map(|(_, d)| d.clone())
+                        .unwrap_or_default(),
+                };
+                next.0.insert(b.lang, (b.version, data));
+                if english {
+                    break;
+                }
+            }
+            let next = Arc::new(next);
+            *self.0.write().unwrap() = next.clone();
+            return Ok(Self(Arc::new(RwLock::new(next)), None));
+        }
+        Ok(self.clone())
+    }
+    pub async fn messages(&self, accept: &str) -> Self {
+        self.resolve(accept).await.unwrap_or_default()
+    }
+
     pub fn snapshot(&self) -> Arc<Catalog> {
         self.0.read().unwrap().clone()
     }

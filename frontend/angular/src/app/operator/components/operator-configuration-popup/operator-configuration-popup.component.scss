@@ -1,0 +1,40 @@
+@use '../operator-configuration';
+@use '@fssrepository/myscoutee-components/styles' as ui;
+@include ui.popup-shell();
+@include operator-configuration.action-panel;
+
+.operator-action-popup--configuration {
+  flex: 0 0 auto;
+}
+
+@include operator-configuration.branding;
+
+@include operator-configuration.social-actions;
+
+.operator-action-popup app-form-flow {
+  min-width: 0;
+  width: 100%;
+}
+
+@include operator-configuration.mobile;
+
+.operator-action-popup--loading {
+  min-height: 100%;
+  flex: 1 1 auto;
+}
+
+.operator-action-popup__loading {
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.55rem;
+  color: rgba(36, 56, 83, 0.7);
+  font-size: 0.78rem;
+  font-weight: 900;
+  text-align: center;
+}
+
+.operator-action-popup--loading .operator-action-popup__loading {
+  min-height: 100%;
+}

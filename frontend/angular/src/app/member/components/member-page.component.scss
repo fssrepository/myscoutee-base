@@ -1,0 +1,16 @@
+@use '../../shared/ui/components/side-menu/navigator';
+@use '../../home/shared/home-page-frame' as home-frame;
+
+:host {
+  display: block;
+  height: 100%;
+  min-height: 0;
+}
+
+@include navigator.panel;
+
+@include navigator.toolbar;
+
+@include navigator.mobile;
+
+:host { display: block; @include home-frame.geometry; }

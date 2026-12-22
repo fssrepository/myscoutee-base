@@ -1,6 +1,7 @@
 sourceSets.main.java {
     srcDirs = [rootProject.canonicalJava]
     include 'com/raxim/myscoutee/common/config/WebSecurityConfig.java'
+    include 'com/raxim/myscoutee/domain/accounts/controller/AuthController.java'
     include 'com/raxim/myscoutee/domain/accounts/document/Users.java'
     include 'com/raxim/myscoutee/domain/accounts/repository/UsersRepository.java'
     include 'com/raxim/myscoutee/domain/accounts/service/AccountChatCounterService.java'
@@ -10,6 +11,11 @@ sourceSets.main.java {
     include 'com/raxim/myscoutee/domain/accounts/service/DeletedAccountPurgeService.java'
     include 'com/raxim/myscoutee/domain/accounts/service/HomeUserProfileService.java'
     include 'com/raxim/myscoutee/domain/accounts/service/ProfileDirectoryService.java'
+}
+
+sourceSets.test.java {
+    srcDirs = [rootProject.canonicalTests]
+    include 'com/raxim/myscoutee/domain/accounts/controller/AuthProfileBindingTest.java'
 }
 
 dependencies {
@@ -24,4 +30,5 @@ dependencies {
     api project(':access')
     api project(':accounts')
     api project(':defaults-api')
+    testImplementation 'org.springframework.boot:spring-boot-starter-web'
 }

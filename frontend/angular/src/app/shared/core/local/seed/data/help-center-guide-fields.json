@@ -1,0 +1,829 @@
+{
+  "home": [
+    {
+      "id": "member-avatar",
+      "screenKey": "home",
+      "group": "controls",
+      "i18nKey": "guide.template.home.member-avatar",
+      "order": 0
+    }
+  ],
+  "navigation": [
+    {
+      "id": "navigation-profile",
+      "screenKey": "navigation",
+      "group": "controls",
+      "i18nKey": "guide.template.navigation.navigation-profile",
+      "order": 0
+    },
+    {
+      "id": "chat",
+      "screenKey": "navigation",
+      "group": "controls",
+      "i18nKey": "guide.template.navigation.chat",
+      "order": 2
+    }
+  ],
+  "chat": [
+    {
+      "id": "chat-list",
+      "screenKey": "chat",
+      "group": "controls",
+      "i18nKey": "guide.template.chat.chat-list",
+      "order": 0
+    },
+    {
+      "id": "chat-compose",
+      "screenKey": "chat",
+      "group": "card",
+      "i18nKey": "guide.chats.chat-compose",
+      "order": 1
+    },
+    {
+      "id": "chat-send",
+      "screenKey": "chat",
+      "group": "card",
+      "i18nKey": "guide.chats.chat-send",
+      "order": 2
+    },
+    {
+      "id": "chat-message-actions",
+      "screenKey": "chat",
+      "group": "card",
+      "i18nKey": "guide.chats.chat-actions",
+      "order": 3
+    },
+    {
+      "id": "chat-call",
+      "screenKey": "chat",
+      "group": "menus",
+      "i18nKey": "guide.chats.chat-call",
+      "order": 4
+    },
+    {
+      "id": "chat-header-members",
+      "screenKey": "chat",
+      "group": "menus",
+      "i18nKey": "guide.event.chat.chat-members",
+      "order": 5
+    },
+    {
+      "id": "chat-header-pins",
+      "screenKey": "chat",
+      "group": "controls",
+      "i18nKey": "guide.template.chat.chat-pins",
+      "order": 6
+    },
+    {
+      "id": "close",
+      "screenKey": "chat",
+      "group": "popup",
+      "i18nKey": "guide.common.close",
+      "order": 7
+    }
+  ],
+  "profile": [
+    {
+      "id": "profile-photo",
+      "screenKey": "profile",
+      "group": "card",
+      "i18nKey": "guide.profile.editor.profile.photo",
+      "order": 0
+    },
+    {
+      "id": "profile-api-integration",
+      "screenKey": "profile",
+      "group": "menus",
+      "i18nKey": "guide.profile.editor.api-integration",
+      "order": 1
+    },
+    {
+      "id": "full-name",
+      "screenKey": "profile",
+      "group": "card",
+      "i18nKey": "guide.profile.editor.profile-name",
+      "order": 2
+    },
+    {
+      "id": "name",
+      "screenKey": "profile",
+      "group": "card",
+      "i18nKey": "guide.template.profile.name",
+      "order": 3
+    },
+    {
+      "id": "about",
+      "screenKey": "profile",
+      "group": "fields",
+      "i18nKey": "guide.profile.editor.about",
+      "order": 4
+    },
+    {
+      "id": "profile-status:trigger",
+      "screenKey": "profile",
+      "group": "menus",
+      "i18nKey": "guide.profile.editor.profile-status.trigger",
+      "order": 5
+    },
+    {
+      "id": "profile-save",
+      "screenKey": "profile",
+      "group": "card",
+      "i18nKey": "guide.profile.editor.profile-save",
+      "order": 6
+    },
+    {
+      "id": "close",
+      "screenKey": "profile",
+      "group": "popup",
+      "i18nKey": "guide.common.close",
+      "order": 7
+    },
+    {
+      "id": "image-preview",
+      "screenKey": "profile",
+      "group": "fields",
+      "i18nKey": "guide.profile.editor.image-preview",
+      "order": 8
+    },
+    {
+      "id": "image-upload",
+      "screenKey": "profile",
+      "group": "fields",
+      "i18nKey": "guide.profile.editor.image-upload",
+      "order": 9
+    },
+    {
+      "id": "image-replace",
+      "screenKey": "profile",
+      "group": "fields",
+      "i18nKey": "guide.profile.editor.image-replace",
+      "order": 10
+    },
+    {
+      "id": "image-copy",
+      "screenKey": "profile",
+      "group": "fields",
+      "i18nKey": "guide.profile.editor.image-copy",
+      "order": 11
+    },
+    {
+      "id": "image-remove",
+      "screenKey": "profile",
+      "group": "fields",
+      "i18nKey": "guide.profile.editor.image-remove",
+      "order": 12
+    },
+    {
+      "id": "image-pages",
+      "screenKey": "profile",
+      "group": "fields",
+      "i18nKey": "guide.profile.editor.image-pages",
+      "order": 13
+    }
+  ],
+  "notifications": [
+    {
+      "id": "notification-list",
+      "screenKey": "notifications",
+      "group": "controls",
+      "i18nKey": "guide.template.notifications.notification-list",
+      "order": 0
+    },
+    {
+      "id": "notification-attention-toggle",
+      "screenKey": "notifications",
+      "group": "controls",
+      "i18nKey": "guide.template.notifications.notification-attention-toggle",
+      "order": 1
+    }
+  ],
+  "landing.guide": [
+    {
+      "id": "guide-launcher",
+      "screenKey": "landing.guide",
+      "group": "card",
+      "i18nKey": "guide.landing.guide.guide-launcher",
+      "order": 1
+    }
+  ],
+  "landing.entry": [
+    {
+      "id": "entry-login",
+      "screenKey": "landing.entry",
+      "group": "controls",
+      "i18nKey": "guide.template.entry.login",
+      "order": 0
+    }
+  ],
+  "landing.setup": [
+    {
+      "id": "help",
+      "screenKey": "landing.setup",
+      "group": "fields",
+      "i18nKey": "guide.landing.setup.help",
+      "order": 0
+    },
+    {
+      "id": "location",
+      "screenKey": "landing.setup",
+      "group": "fields",
+      "i18nKey": "guide.landing.setup.location",
+      "order": 1
+    },
+    {
+      "id": "notifications",
+      "screenKey": "landing.setup",
+      "group": "fields",
+      "i18nKey": "guide.landing.setup.notifications",
+      "order": 2
+    },
+    {
+      "id": "install",
+      "screenKey": "landing.setup",
+      "group": "fields",
+      "i18nKey": "guide.landing.setup.install",
+      "order": 3
+    }
+  ],
+  "profile.integrations": [
+    {
+      "id": "integration-base-url",
+      "screenKey": "profile.integrations",
+      "group": "card",
+      "i18nKey": "guide.profile.integrations.integration-base-url",
+      "order": 1
+    },
+    {
+      "id": "integration-tokens",
+      "screenKey": "profile.integrations",
+      "group": "card",
+      "i18nKey": "guide.profile.integrations.integration-tokens",
+      "order": 2
+    },
+    {
+      "id": "generate-integration-token",
+      "screenKey": "profile.integrations",
+      "group": "menus",
+      "i18nKey": "guide.profile.integrations.generate-integration-token",
+      "order": 3
+    },
+    {
+      "id": "integration-token-row",
+      "screenKey": "profile.integrations",
+      "group": "card",
+      "i18nKey": "guide.profile.integrations.integration-token-row",
+      "order": 4
+    },
+    {
+      "id": "integration-token-actions",
+      "screenKey": "profile.integrations",
+      "group": "menus",
+      "i18nKey": "guide.profile.integrations.integration-token-actions",
+      "order": 5
+    },
+    {
+      "id": "mcp-purpose",
+      "screenKey": "profile.integrations",
+      "group": "fields",
+      "i18nKey": "guide.profile.integrations.mcp-purpose",
+      "order": 6
+    },
+    {
+      "id": "mcp-url",
+      "screenKey": "profile.integrations",
+      "group": "fields",
+      "i18nKey": "guide.profile.integrations.mcp-url",
+      "order": 7
+    },
+    {
+      "id": "mcp-permissions",
+      "screenKey": "profile.integrations",
+      "group": "fields",
+      "i18nKey": "guide.profile.integrations.mcp-permissions",
+      "order": 8
+    },
+    {
+      "id": "mcp-connection",
+      "screenKey": "profile.integrations",
+      "group": "fields",
+      "i18nKey": "guide.profile.integrations.mcp-connection",
+      "order": 9
+    },
+    {
+      "id": "mcp-connection-actions",
+      "screenKey": "profile.integrations",
+      "group": "fields",
+      "i18nKey": "guide.profile.integrations.mcp-connection-actions",
+      "order": 10
+    },
+    {
+      "id": "mcp-advanced",
+      "screenKey": "profile.integrations",
+      "group": "fields",
+      "i18nKey": "guide.profile.integrations.mcp-advanced",
+      "order": 11
+    },
+    {
+      "id": "integration-help",
+      "screenKey": "profile.integrations",
+      "group": "menus",
+      "i18nKey": "guide.profile.integrations.integration-help",
+      "order": 14
+    },
+    {
+      "id": "close",
+      "screenKey": "profile.integrations",
+      "group": "popup",
+      "i18nKey": "guide.profile.integrations.close",
+      "order": 15
+    },
+    {
+      "id": "integration-token-access",
+      "screenKey": "profile.integrations",
+      "group": "menus",
+      "i18nKey": "guide.profile.integrations.integration-token-access",
+      "order": 23
+    },
+    {
+      "id": "mcp-main-access",
+      "screenKey": "profile.integrations",
+      "group": "menus",
+      "i18nKey": "guide.profile.integrations.mcp-main-access",
+      "order": 24
+    },
+    {
+      "id": "mcp-client-access",
+      "screenKey": "profile.integrations",
+      "group": "menus",
+      "i18nKey": "guide.profile.integrations.mcp-client-access",
+      "order": 25
+    },
+    {
+      "id": "integration-access-save",
+      "screenKey": "profile.integrations",
+      "group": "menus",
+      "i18nKey": "guide.profile.integrations.integration-access-save",
+      "order": 26
+    }
+  ],
+  "profile.integration-access": [
+    {
+      "id": "integration-access-level",
+      "screenKey": "profile.integration-access",
+      "group": "fields",
+      "i18nKey": "guide.profile.integration-access.integration-access-level",
+      "order": 0
+    },
+    {
+      "id": "integration-access-description",
+      "screenKey": "profile.integration-access",
+      "group": "fields",
+      "i18nKey": "guide.profile.integration-access.integration-access-description",
+      "order": 1
+    },
+    {
+      "id": "integration-access-apply",
+      "screenKey": "profile.integration-access",
+      "group": "menus",
+      "i18nKey": "guide.profile.integration-access.integration-access-apply",
+      "order": 2
+    },
+    {
+      "id": "close",
+      "screenKey": "profile.integration-access",
+      "group": "popup",
+      "i18nKey": "guide.profile.integration-access.close",
+      "order": 3
+    }
+  ],
+  "profile.integration-help": [
+    {
+      "id": "integration-help-setup",
+      "screenKey": "profile.integration-help",
+      "group": "card",
+      "i18nKey": "guide.profile.integration-help.integration-help-setup",
+      "order": 0
+    },
+    {
+      "id": "integration-help-levels",
+      "screenKey": "profile.integration-help",
+      "group": "card",
+      "i18nKey": "guide.profile.integration-help.integration-help-levels",
+      "order": 1
+    },
+    {
+      "id": "integration-help-roles",
+      "screenKey": "profile.integration-help",
+      "group": "card",
+      "i18nKey": "guide.profile.integration-help.integration-help-roles",
+      "order": 3
+    },
+    {
+      "id": "integration-help-manual",
+      "screenKey": "profile.integration-help",
+      "group": "card",
+      "i18nKey": "guide.profile.integration-help.integration-help-manual",
+      "order": 4
+    },
+    {
+      "id": "close",
+      "screenKey": "profile.integration-help",
+      "group": "popup",
+      "i18nKey": "guide.profile.integration-help.close",
+      "order": 5
+    }
+  ],
+  "profile.mcp-authorization": [
+    {
+      "id": "mcp-authorize-client",
+      "screenKey": "profile.mcp-authorization",
+      "order": 1,
+      "i18nKey": "guide.profile.mcp-authorization.mcp-authorize-client",
+      "group": "form"
+    },
+    {
+      "id": "mcp-authorize-profile",
+      "screenKey": "profile.mcp-authorization",
+      "order": 2,
+      "i18nKey": "guide.profile.mcp-authorization.mcp-authorize-profile",
+      "group": "form"
+    },
+    {
+      "id": "mcp-authorize-access",
+      "screenKey": "profile.mcp-authorization",
+      "order": 3,
+      "i18nKey": "guide.profile.mcp-authorization.mcp-authorize-access",
+      "group": "form"
+    },
+    {
+      "id": "mcp-authorize-actions",
+      "screenKey": "profile.mcp-authorization",
+      "order": 4,
+      "i18nKey": "guide.profile.mcp-authorization.mcp-authorize-actions",
+      "group": "form"
+    },
+    {
+      "id": "close",
+      "screenKey": "profile.mcp-authorization",
+      "order": 5,
+      "i18nKey": "guide.profile.mcp-authorization.close",
+      "group": "popup"
+    }
+  ],
+  "profile.mcp-advanced": [
+    {
+      "id": "mcp-client-id",
+      "screenKey": "profile.mcp-advanced",
+      "order": 1,
+      "i18nKey": "guide.profile.mcp-advanced.mcp-client-id",
+      "group": "form"
+    },
+    {
+      "id": "mcp-client-access",
+      "screenKey": "profile.mcp-advanced",
+      "order": 2,
+      "i18nKey": "guide.profile.mcp-advanced.mcp-client-access",
+      "group": "form"
+    },
+    {
+      "id": "mcp-client-secret",
+      "screenKey": "profile.mcp-advanced",
+      "order": 3,
+      "i18nKey": "guide.profile.mcp-advanced.mcp-client-secret",
+      "group": "form"
+    },
+    {
+      "id": "mcp-manual-keys",
+      "screenKey": "profile.mcp-advanced",
+      "order": 4,
+      "i18nKey": "guide.profile.mcp-advanced.mcp-manual-keys",
+      "group": "form"
+    },
+    {
+      "id": "mcp-generate",
+      "screenKey": "profile.mcp-advanced",
+      "order": 5,
+      "i18nKey": "guide.profile.mcp-advanced.mcp-generate",
+      "group": "form"
+    },
+    {
+      "id": "mcp-client-revoke",
+      "screenKey": "profile.mcp-advanced",
+      "order": 6,
+      "i18nKey": "guide.profile.mcp-advanced.mcp-client-revoke",
+      "group": "form"
+    },
+    {
+      "id": "close",
+      "screenKey": "profile.mcp-advanced",
+      "order": 7,
+      "i18nKey": "guide.profile.mcp-advanced.close",
+      "group": "popup"
+    }
+  ],
+  "profile.mcp-details": [
+    {
+      "id": "mcp-client-id",
+      "screenKey": "profile.mcp-details",
+      "order": 1,
+      "i18nKey": "guide.profile.mcp-details.mcp-client-id",
+      "group": "form"
+    },
+    {
+      "id": "mcp-client-access",
+      "screenKey": "profile.mcp-details",
+      "order": 2,
+      "i18nKey": "guide.profile.mcp-details.mcp-client-access",
+      "group": "form"
+    },
+    {
+      "id": "mcp-client-secret",
+      "screenKey": "profile.mcp-details",
+      "order": 3,
+      "i18nKey": "guide.profile.mcp-details.mcp-client-secret",
+      "group": "form"
+    },
+    {
+      "id": "mcp-client-callback",
+      "screenKey": "profile.mcp-details",
+      "order": 4,
+      "i18nKey": "guide.profile.mcp-details.mcp-client-callback",
+      "group": "form"
+    },
+    {
+      "id": "close",
+      "screenKey": "profile.mcp-details",
+      "order": 5,
+      "i18nKey": "guide.profile.mcp-details.close",
+      "group": "popup"
+    }
+  ],
+  "operator.configuration": [
+    {
+      "id": "operator-save-branding",
+      "screenKey": "operator.configuration",
+      "group": "menus",
+      "i18nKey": "guide.operator.configuration.operator-save-branding",
+      "order": 0
+    },
+    {
+      "id": "operator-save-admin-emails",
+      "screenKey": "operator.configuration",
+      "group": "menus",
+      "i18nKey": "guide.operator.configuration.operator-save-admin-emails",
+      "order": 1
+    },
+    {
+      "id": "operator-save-privacy-contact",
+      "screenKey": "operator.configuration",
+      "group": "menus",
+      "i18nKey": "guide.operator.configuration.operator-save-privacy-contact",
+      "order": 2
+    },
+    {
+      "id": "operator-save-firebase",
+      "screenKey": "operator.configuration",
+      "group": "menus",
+      "i18nKey": "guide.operator.configuration.operator-save-firebase",
+      "order": 3
+    },
+    {
+      "id": "operator-save-integration",
+      "screenKey": "operator.configuration",
+      "group": "menus",
+      "i18nKey": "guide.operator.configuration.operator-save-integration",
+      "order": 4
+    },
+    {
+      "id": "operator-save-social-links",
+      "screenKey": "operator.configuration",
+      "group": "menus",
+      "i18nKey": "guide.operator.configuration.operator-save-social-links",
+      "order": 5
+    },
+    {
+      "id": "close",
+      "screenKey": "operator.configuration",
+      "group": "popup",
+      "i18nKey": "guide.operator.configuration.close",
+      "order": 6
+    },
+    {
+      "id": "operator-save-tls",
+      "screenKey": "operator.configuration",
+      "group": "menus",
+      "i18nKey": "guide.operator.configuration.operator-save-tls",
+      "order": 7
+    }
+  ],
+  "operator.updates": [
+    {
+      "id": "overview",
+      "screenKey": "operator.updates",
+      "group": "menus",
+      "i18nKey": "guide.operator.updates.overview",
+      "order": 0
+    },
+    {
+      "id": "operator-refresh-update",
+      "screenKey": "operator.updates",
+      "group": "menus",
+      "i18nKey": "guide.operator.updates.operator-refresh-update",
+      "order": 1
+    },
+    {
+      "id": "operator-apply-update",
+      "screenKey": "operator.updates",
+      "group": "menus",
+      "i18nKey": "guide.operator.updates.operator-apply-update",
+      "order": 2
+    },
+    {
+      "id": "operator-rollback-update",
+      "screenKey": "operator.updates",
+      "group": "menus",
+      "i18nKey": "guide.operator.updates.operator-rollback-update",
+      "order": 3
+    },
+    {
+      "id": "close",
+      "screenKey": "operator.updates",
+      "group": "popup",
+      "i18nKey": "guide.operator.updates.close",
+      "order": 4
+    }
+  ],
+  "chat.call": [
+    {
+      "id": "call-participants",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-participants",
+      "order": 0
+    },
+    {
+      "id": "call-follow-speakers",
+      "screenKey": "chat.call",
+      "group": "menus",
+      "i18nKey": "guide.chat.call.call-follow-speakers",
+      "order": 1
+    },
+    {
+      "id": "call-self-mute",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-self-mute",
+      "order": 2
+    },
+    {
+      "id": "call-self-camera",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-self-camera",
+      "order": 3
+    },
+    {
+      "id": "call-peer-mute",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-peer-mute",
+      "order": 4
+    },
+    {
+      "id": "call-peer-video",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-peer-video",
+      "order": 5
+    },
+    {
+      "id": "call-admin-mute",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-admin-mute",
+      "order": 6
+    },
+    {
+      "id": "call-zoom",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-zoom",
+      "order": 7
+    },
+    {
+      "id": "call-spectrum",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-spectrum",
+      "order": 8
+    },
+    {
+      "id": "call-accept",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-accept",
+      "order": 9
+    },
+    {
+      "id": "call-decline",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-decline",
+      "order": 10
+    },
+    {
+      "id": "call-microphone",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-microphone",
+      "order": 11
+    },
+    {
+      "id": "call-camera",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-camera",
+      "order": 12
+    },
+    {
+      "id": "call-volume",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-volume",
+      "order": 13
+    },
+    {
+      "id": "call-play-audio",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-play-audio",
+      "order": 14
+    },
+    {
+      "id": "call-hangup",
+      "screenKey": "chat.call",
+      "group": "card",
+      "i18nKey": "guide.chat.call.call-hangup",
+      "order": 15
+    },
+    {
+      "id": "close",
+      "screenKey": "chat.call",
+      "group": "popup",
+      "i18nKey": "guide.chat.call.close",
+      "order": 16
+    }
+  ],
+  "chat.call.volume": [
+    {
+      "id": "master-volume",
+      "screenKey": "chat.call.volume",
+      "group": "card",
+      "i18nKey": "guide.chat.call.volume.master-volume",
+      "order": 0
+    },
+    {
+      "id": "master-mute",
+      "screenKey": "chat.call.volume",
+      "group": "card",
+      "i18nKey": "guide.chat.call.volume.master-mute",
+      "order": 1
+    },
+    {
+      "id": "self-camera",
+      "screenKey": "chat.call.volume",
+      "group": "card",
+      "i18nKey": "guide.chat.call.volume.self-camera",
+      "order": 2
+    },
+    {
+      "id": "peer-volume",
+      "screenKey": "chat.call.volume",
+      "group": "card",
+      "i18nKey": "guide.chat.call.volume.peer-volume",
+      "order": 3
+    },
+    {
+      "id": "peer-mute",
+      "screenKey": "chat.call.volume",
+      "group": "card",
+      "i18nKey": "guide.chat.call.volume.peer-mute",
+      "order": 4
+    },
+    {
+      "id": "peer-video",
+      "screenKey": "chat.call.volume",
+      "group": "card",
+      "i18nKey": "guide.chat.call.volume.peer-video",
+      "order": 5
+    },
+    {
+      "id": "close",
+      "screenKey": "chat.call.volume",
+      "group": "popup",
+      "i18nKey": "guide.chat.call.volume.close",
+      "order": 6
+    }
+  ]
+}

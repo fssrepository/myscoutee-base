@@ -118,7 +118,11 @@ async fn availability(
             .remove(&point)
             .filter(|v| !v.trim().is_empty());
     }
-    let messages = (gate && !missing && key.is_none()).then(|| labels.snapshot());
+    let messages = if gate && !missing && key.is_none() {
+        Some(labels.messages(accept).await.snapshot())
+    } else {
+        None
+    };
     let message = messages
         .as_ref()
         .and_then(|m| m.request_message(accept, "account.login.region.unavailable"));

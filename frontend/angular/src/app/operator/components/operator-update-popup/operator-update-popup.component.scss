@@ -1,0 +1,45 @@
+@use '../operator-feedback';
+@use '@fssrepository/myscoutee-components/styles' as ui;
+@include ui.popup-shell();
+:host {
+  display: contents;
+}
+
+.operator-action-popup {
+  position: relative;
+  min-height: 150px;
+  display: grid;
+  gap: 0.85rem;
+  color: #243853;
+}
+
+.operator-action-popup--updates {
+  min-height: 0;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.operator-action-popup__actions {
+  min-width: 0;
+}
+
+.operator-action-popup--loading {
+  min-height: 100%;
+  flex: 1 1 auto;
+}
+
+.operator-action-popup__loading {
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.55rem;
+  color: rgba(36, 56, 83, 0.7);
+  font-size: 0.78rem;
+  font-weight: 900;
+  text-align: center;
+}
+
+.operator-action-popup--loading .operator-action-popup__loading {
+  min-height: 100%;
+}

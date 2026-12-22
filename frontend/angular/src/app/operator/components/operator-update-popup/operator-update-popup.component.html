@@ -1,0 +1,20 @@
+<app-popup [model]="popup()" guideContext="operator.updates">
+  @let pending = loading();
+  <section class="operator-action-popup operator-action-popup--updates" [attr.aria-busy]="busy()"
+    [class.operator-action-popup--loading]="pending">
+    @if (pending) {
+      <div class="operator-action-popup__loading" role="status">
+        <app-indicator kind="load-ring" state="loading" />
+        <span>{{ 'operator.loading' | i18n }}</span>
+      </div>
+    }
+    @if (workspace.deploymentUpdate(); as update) {
+      <app-operator-update-status [update]="update" />
+    }
+    @if (workspace.error() && workspace.deploymentUpdate()?.progress?.phase !== 'FAILED') {
+      <p class="operator-action-popup__result is-error" role="alert">{{ workspace.error() | i18n }}</p>
+    }
+    <app-menu class="operator-action-popup__actions" kind="inline" layout="row"
+      [model]="{ actionSizing: 'content' }" [items]="actionItems()" (itemSelect)="onAction($event)" />
+  </section>
+</app-popup>

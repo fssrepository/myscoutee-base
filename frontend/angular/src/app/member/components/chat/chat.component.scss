@@ -1,0 +1,32 @@
+@use './chat' as chat;
+@use '@fssrepository/myscoutee-components/styles' as ui;
+@include chat.frame;
+
+@include chat.thread;
+
+@include chat.message-content;
+
+@include chat.message-actions;
+
+@keyframes chat-voice-bar-pulse {
+  from {
+    transform: scaleY(0.55);
+    opacity: 0.72;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@include chat.composer;
+
+@include chat.reactions;
+
+@include chat.pinned-messages;
+
+@include chat.mobile;
+@include ui.smart-list-shell();
+
+:host { display: contents; }
+.activities-popup { display: flex; flex-direction: column; height: 100%; min-height: 0; }

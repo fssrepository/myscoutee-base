@@ -1,0 +1,32 @@
+# Gradle
+.gradle/
+**/build/
+local.properties
+
+# Android Studio
+.idea/
+*.iml
+
+# Generated frontend bundle
+android/app/src/main/assets/www/
+
+# Signing credentials
+*.jks
+*.keystore
+keystore.properties
+
+# Firebase Android config (local project credentials)
+android/app/**/google-services.json
+
+# Local AppGallery Connect configuration
+huawei/agconnect-services.json
+
+# Apple signing and private application configuration
+ios/GoogleService-Info.plist
+ios/Facebook.plist
+ios/**/*.xcuserstate
+ios/**/xcuserdata/
+ios/DerivedData/
+*.p8
+*.p12
+*.mobileprovision

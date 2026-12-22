@@ -168,7 +168,9 @@ func (c Chats) WriteMessage(ctx context.Context, id, key, action, subject, clien
 			return nil, 503
 		}
 		if len(latest) > 0 {
-			if err := c.updateSummaries(ctx, snap.Records, &latest[0], ""); err != nil {
+			// Editing a message only refreshes the preview and revision.
+			update := bson.M{"$set": summaryFields(&latest[0]), "$inc": bson.M{"revision": int64(1)}}
+			if _, err := c.DB.Collection(api.ChatCollection).UpdateMany(ctx, bson.M{"id": id}, update); err != nil {
 				return nil, 503
 			}
 		}
@@ -221,7 +223,7 @@ func (c Chats) InsertMessage(ctx context.Context, records []api.Chat, m *documen
 		}
 		m.ReplyTo = reply
 	}
-	if err := c.updateSummaries(ctx, records, m, actor); err != nil {
+	if err := c.applyNewMessage(ctx, records, m, actor); err != nil {
 		return nil, 503
 	}
 	if event != "" {
@@ -278,19 +280,20 @@ func (c Chats) EnsureOwners(ctx context.Context, snap *Snapshot, actor string) e
 	return nil
 }
 
-// An edit updates the preview and revision. Only a new message changes unread counts.
-func (c Chats) updateSummaries(ctx context.Context, records []api.Chat, m *document.ChatMessage, sender string) error {
+func summaryFields(m *document.ChatMessage) bson.M {
 	author := ""
 	if m.SenderAvatar != nil {
 		author = strings.TrimSpace(m.SenderAvatar.ID)
 	}
-	fields := bson.M{"lastMessage": mapper.Summary(m), "lastSenderId": author, "dateIso": m.SentAtISO}
+	return bson.M{"lastMessage": mapper.Summary(m), "lastSenderId": author, "dateIso": m.SentAtISO}
+}
+
+// System messages have no sender copy. Every participant receives an unread message.
+func (c Chats) applyNewMessage(ctx context.Context, records []api.Chat, m *document.ChatMessage, sender string) error {
+	fields := summaryFields(m)
 	collection := c.DB.Collection(api.ChatCollection)
-	if sender == "" {
-		_, err := collection.UpdateMany(ctx, bson.M{"id": m.ChatID}, bson.M{"$set": fields, "$inc": bson.M{"revision": int64(1)}})
-		return err
-	}
 	writes := make([]mongo.WriteModel, 0, len(records))
+	counters := make([]mongo.WriteModel, 0, len(records))
 	for i := range records {
 		chat := &records[i]
 		if chat.MongoID == "" {
@@ -298,8 +301,13 @@ func (c Chats) updateSummaries(ctx context.Context, records []api.Chat, m *docum
 		}
 		previous := mapper.Unread(chat)
 		current := previous + 1
-		if chat.OwnerUserID == sender {
+		if sender != "" && chat.OwnerUserID == sender {
 			current = 0
+		}
+		if delta := current - previous; delta != 0 && chat.OwnerUserID != "" {
+			counters = append(counters, mongo.NewUpdateOneModel().
+				SetFilter(bson.M{"userId": chat.OwnerUserID}).
+				SetUpdate(c.counterUpdate(chat, delta)))
 		}
 		next := maps.Clone(fields)
 		next["unread"] = current
@@ -311,18 +319,9 @@ func (c Chats) updateSummaries(ctx context.Context, records []api.Chat, m *docum
 	if _, err := collection.BulkWrite(ctx, writes, options.BulkWrite().SetOrdered(false)); err != nil {
 		return err
 	}
-	for i := range records {
-		chat := &records[i]
-		if chat.MongoID == "" {
-			continue
-		}
-		delta := int32(1)
-		if chat.OwnerUserID == sender {
-			delta = -mapper.Unread(chat)
-		}
-		if err := c.AdjustCounters(ctx, chat, delta); err != nil {
-			return err
-		}
+	if len(counters) > 0 {
+		_, err := c.DB.Collection("users").BulkWrite(ctx, counters, options.BulkWrite().SetOrdered(false))
+		return err
 	}
 	return nil
 }

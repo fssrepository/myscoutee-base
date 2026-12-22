@@ -1,0 +1,106 @@
+[
+  {
+    "name": "Alex Morgan",
+    "initials": "AM",
+    "profileStatus": "public",
+    "city": "Budapest",
+    "locationCoordinates": {
+      "latitude": 47.4979,
+      "longitude": 19.0402
+    },
+    "partitionKey": "country:hu",
+    "images": [
+      "images/demo-profiles/b29df68956f3fe15e04558de/photo-01/large.webp"
+    ],
+    "activities": {
+      "chats": 1,
+      "notifications": 1,
+      "chat": {
+        "all": 1,
+        "contacts": 1,
+        "appSupport": 0
+      }
+    },
+    "id": "100000000000000000000001",
+    "gender": "man"
+  },
+  {
+    "name": "Sam Taylor",
+    "initials": "ST",
+    "profileStatus": "public",
+    "city": "Berlin",
+    "locationCoordinates": {
+      "latitude": 52.52,
+      "longitude": 13.405
+    },
+    "partitionKey": "country:de",
+    "images": [
+      "images/demo-profiles/cdd937e0adcbd1a5e38f3ceb/photo-01/large.webp"
+    ],
+    "activities": {
+      "chats": 1,
+      "notifications": 1,
+      "chat": {
+        "all": 1,
+        "contacts": 1,
+        "appSupport": 0
+      }
+    },
+    "id": "100000000000000000000002",
+    "gender": "man"
+  },
+  {
+    "name": "Template Admin",
+    "initials": "TA",
+    "profileStatus": "public",
+    "city": "Madrid",
+    "locationCoordinates": {
+      "latitude": 40.4168,
+      "longitude": -3.7038
+    },
+    "partitionKey": "country:es",
+    "images": [
+      "images/demo-profiles/1d7d3545ba5e0f1d63918589/photo-01/large.webp",
+      "images/demo-profiles/1d7d3545ba5e0f1d63918589/photo-02/large.webp"
+    ],
+    "activities": {
+      "chats": 0,
+      "notifications": 0,
+      "chat": {
+        "all": 0,
+        "contacts": 0,
+        "appSupport": 0
+      }
+    },
+    "id": "100000000000000000000003",
+    "gender": "man",
+    "admin": true
+  },
+  {
+    "name": "Template Operator",
+    "initials": "TO",
+    "profileStatus": "public",
+    "city": "London",
+    "locationCoordinates": {
+      "latitude": 51.5074,
+      "longitude": -0.1278
+    },
+    "partitionKey": "country:gb",
+    "images": [
+      "images/demo-profiles/7822c5f99eff99d63abe8933/photo-01/large.webp",
+      "images/demo-profiles/7822c5f99eff99d63abe8933/photo-02/large.webp"
+    ],
+    "activities": {
+      "chats": 0,
+      "notifications": 0,
+      "chat": {
+        "all": 0,
+        "contacts": 0,
+        "appSupport": 0
+      }
+    },
+    "operator": true,
+    "id": "100000000000000000000004",
+    "gender": "man"
+  }
+]

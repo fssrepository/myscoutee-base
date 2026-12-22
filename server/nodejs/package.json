@@ -1,7 +1,9 @@
 {
   "name": "@fssrepository/myscoutee-base-server",
   "version": "1.6.0-nodejs",
-  "private": true,
+  "files": ["common", "domain"],
+  "publishConfig": { "registry": "https://npm.pkg.github.com" },
+  "repository": { "type": "git", "url": "git+https://github.com/fssrepository/myscoutee-base.git", "directory": "server/nodejs" },
   "type": "module",
   "engines": { "node": ">=24" },
   "dependencies": {

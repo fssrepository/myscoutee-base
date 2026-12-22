@@ -119,7 +119,11 @@ func deliverWarnings(ctx context.Context, run *jobs.JobRun, scope PurgeScope, la
 	if err != nil {
 		return 0, err
 	}
-	bundle := labels.Bundle("en", "en", "").Data
+	selected, err := labels.Resolve(ctx, "en")
+	if err != nil {
+		return 0, err
+	}
+	bundle := selected.Bundle("en", "en", "").Data
 	subject, hasSubject := bundle["account.deletion.warning.subject"]
 	body, hasBody := bundle["account.deletion.warning.body"]
 	if !hasSubject || !hasBody {

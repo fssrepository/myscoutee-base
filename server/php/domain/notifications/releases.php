@@ -31,8 +31,8 @@ function notifyRelease(Server $server, Database $db, string $tag): void
         if ($db->notificationOutbox->findOne(["_id" => $key], ["projection" => ["_id" => 1]])) {
             continue;
         }
-        $catalog = $server->catalogs[spl_object_id($db)] ??= new Catalog($db);
-        $labels = $catalog->load("en")["data"];
+        $catalog = $server->catalogs[spl_object_id($db)] ??= new Catalog($db, $db !== $server->real);
+        $labels ??= $catalog->load("en")["data"];
         $title = $labels[$fields["notification_title_key"]];
         $body = str_replace("{releaseVersion}", $tag, $labels[$fields["notification_message_key"]]);
         $ts = now();

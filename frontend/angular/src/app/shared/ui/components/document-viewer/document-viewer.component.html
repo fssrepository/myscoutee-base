@@ -1,0 +1,113 @@
+@if (view(); as doc) {
+  <ng-template #documentViewerBody>
+    <div class="document-viewer-content" [class.document-viewer-content-loading]="doc.loading">
+      @if (doc.loading) {
+        <article class="document-viewer-status document-viewer-status-loading">
+          <app-indicator
+            kind="load-ring"
+            state="loading"
+          ></app-indicator>
+          <span>{{ doc.loadingLabel }}</span>
+        </article>
+      } @else if (doc.hasSections) {
+        <app-accordion
+          class="document-viewer-accordion"
+          [model]="documentAccordionModel()"
+          [itemTemplate]="documentSectionTemplate"
+          (itemToggle)="onDocumentAccordionToggle($event)"
+          (itemSelectionToggle)="onDocumentAccordionSelectionToggle($event)"
+        ></app-accordion>
+        <ng-template #documentSectionTemplate let-item>
+          @if (item.context; as section) {
+            <div class="document-viewer-section-body">
+              @if (section.blurb) {
+                <p class="document-viewer-lead" data-i18n-ignore>{{ section.blurb }}</p>
+              }
+              @if (section.contentHtml) {
+                <div
+                  class="document-viewer-html"
+                  appLazyBgImage
+                  [appLazyHtmlImages]="true"
+                  data-i18n-ignore
+                  [innerHTML]="section.contentHtml"
+                ></div>
+              }
+              @if (section.points?.length) {
+                <ul class="document-viewer-list">
+                  @for (point of section.points; track point) {
+                    <li data-i18n-ignore>{{ point }}</li>
+                  }
+                </ul>
+              }
+              @if (section.details?.length) {
+                <ul class="document-viewer-list">
+                  @for (detail of section.details; track detail) {
+                    <li data-i18n-ignore>{{ detail }}</li>
+                  }
+                </ul>
+              }
+            </div>
+          }
+        </ng-template>
+      } @else {
+        <article class="document-viewer-status">
+          <mat-icon>{{ doc.emptyIcon }}</mat-icon>
+          <h4>{{ doc.emptyTitle }}</h4>
+          <p>{{ doc.emptyDescription }}</p>
+        </article>
+      }
+    </div>
+
+    @let actions = actionMenuItems();
+    @if (doc.statusMessage || actions.length > 0) {
+      <footer class="document-viewer-actions" [class.document-viewer-actions-single]="actions.length <= 1">
+        @if (doc.statusMessage) {
+          <span class="document-viewer-status-message" [ngClass]="doc.statusToneClass" role="status">{{ doc.statusMessage }}</span>
+        }
+        @if (actions.length > 0) {
+          <app-menu
+            class="document-viewer-action-menu"
+            kind="inline"
+            layout="row"
+            [model]="actionLayout"
+            [items]="actions"
+            (itemSelect)="onActionMenuSelect($event)"
+          ></app-menu>
+        }
+      </footer>
+    }
+  </ng-template>
+
+  @if (doc.popup; as popup) {
+    <app-popup [model]="popup" [zIndex]="2400">
+      <ng-container [ngTemplateOutlet]="documentViewerBody"></ng-container>
+    </app-popup>
+  } @else {
+    <section class="document-viewer-page" [attr.aria-label]="doc.ariaLabel">
+      <article class="document-viewer-page-panel">
+        <header class="document-viewer-head" [ngClass]="doc.headerPaletteClass">
+          @if (doc.showBrand) {
+            <a class="document-viewer-brand" href="/">
+              <app-deployment-brand />
+            </a>
+          }
+          <div class="document-viewer-head-row">
+            <div class="document-viewer-title-wrap">
+              <h2>
+                <span data-i18n-ignore>{{ doc.title }}</span>
+              </h2>
+              @if (doc.description) {
+                <p data-i18n-ignore>{{ doc.description }}</p>
+              }
+            </div>
+            @if (doc.versionLabel) {
+              <span class="document-viewer-version">{{ doc.versionLabel }}</span>
+            }
+          </div>
+        </header>
+
+        <ng-container [ngTemplateOutlet]="documentViewerBody"></ng-container>
+      </article>
+    </section>
+  }
+}

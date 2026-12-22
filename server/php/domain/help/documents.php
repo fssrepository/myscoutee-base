@@ -4,9 +4,9 @@ namespace MyScoutee;
 const LANGUAGES = ["en" => "English", "hu" => "Magyar"];
 const ICONS = ["terms" => "rule", "privacy" => "policy", "explanation" => "tips_and_updates", "help" => "help_outline"];
 
-function language(Context $ctx): string
+function language(Context $ctx, ?string $accept = null): string
 {
-    foreach ([text($ctx->query, "lang"), ...explode(",", $ctx->request->header("accept-language", ""))] as $v) {
+    foreach ([text($ctx->query, "lang"), ...explode(",", $accept ?? $ctx->request->header("accept-language", ""))] as $v) {
         $lang = strtolower(strtok(trim($v), ";-") ?: "");
         if (isset(LANGUAGES[$lang])) {
             return $lang;

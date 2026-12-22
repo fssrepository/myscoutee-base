@@ -23,7 +23,59 @@ type Bundle struct {
 }
 
 type catalog map[string]Bundle
-type Cache struct{ snapshot atomic.Pointer[catalog] }
+type Cache struct {
+	snapshot atomic.Pointer[catalog]
+	fetch    func(context.Context, string, string, string) (Bundle, error)
+}
+
+// A consumer retains only the last selected language and its English fallback.
+// Each operation revalidates the version with the catalog owner.
+func Consumer(fetch func(context.Context, string, string, string) (Bundle, error)) *Cache {
+	cache := &Cache{fetch: fetch}
+	cache.snapshot.Store(&catalog{})
+	return cache
+}
+
+func (cache *Cache) Resolve(ctx context.Context, accept string) (*Cache, error) {
+	if cache.fetch == nil {
+		return cache, nil
+	}
+	previous := *cache.snapshot.Load()
+	next := catalog{}
+	for _, header := range []string{accept, "en"} {
+		lang := previous.selectLanguage("", header)
+		b, err := cache.fetch(ctx, "", header, previous[lang].Version)
+		if err != nil {
+			return nil, err
+		}
+		if b.Data == nil && b.Lang != lang {
+			b, err = cache.fetch(ctx, "", header, "")
+			if err != nil {
+				return nil, err
+			}
+		}
+		if b.Data == nil && previous[b.Lang].Version == b.Version {
+			b = previous[b.Lang]
+		}
+		next[b.Lang] = b
+		if b.Lang == "en" {
+			break
+		}
+	}
+	cache.snapshot.Store(&next)
+	selected := &Cache{}
+	selected.snapshot.Store(&next)
+	return selected, nil
+}
+
+// Optional UI text may be absent. Never read a different service's database.
+func (cache *Cache) Messages(ctx context.Context, accept string) *Cache {
+	selected, err := cache.Resolve(ctx, accept)
+	if err != nil {
+		return Consumer(nil)
+	}
+	return selected
+}
 
 func language(raw string) string {
 	raw = strings.ToLower(strings.TrimSpace(raw))

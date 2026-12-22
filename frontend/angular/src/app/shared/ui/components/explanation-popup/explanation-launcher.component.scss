@@ -1,0 +1,10 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+:host ::ng-deep app-tour-dialog .explanation-guide-overlay { z-index: var(--explanation-guide-layer); }
+.explanation-guide-loading { position: fixed; inset: 0; display: grid; place-items: center;
+background: rgba(10, 18, 37, 0.73); }
+.floating-launcher-rail { position: fixed; right: 1.4rem;
+bottom: calc(2.75rem + env(safe-area-inset-bottom, 0px)); pointer-events: none; }
+.floating-launcher-rail.with-setup { display: flex; flex-direction: column; align-items: flex-end; gap: 1rem; }
+.floating-launcher-rail.is-embedded { position: relative; right: auto; bottom: auto; }
+@include ui.mobile { .floating-launcher-rail { right: .8rem; } }

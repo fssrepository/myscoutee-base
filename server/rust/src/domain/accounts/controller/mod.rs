@@ -6,3 +6,4 @@ pub mod eligibility;
 mod facebook_data_deletion;
 pub mod lifecycle;
 pub mod profile;
+pub mod realtime;

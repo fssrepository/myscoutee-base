@@ -1,0 +1,12 @@
+{
+  "Simulator Target Bundle": "com.myscoutee.mobile",
+  "aps": {
+    "alert": {
+      "title": "MyScoutee",
+      "body": "You have a new message."
+    },
+    "sound": "default"
+  },
+  "type": "chat-message",
+  "url": "/game"
+}

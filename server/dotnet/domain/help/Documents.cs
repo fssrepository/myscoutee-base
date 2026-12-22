@@ -4,9 +4,9 @@ public static class Documents
 {
     static readonly HashSet<string> Wide = new("affinity-network activity-event-entry activity-event-actions activity-event-hosting activity-chat-message-window contacts-list contacts-card contacts-private-methods assets-entry assets-card assets-editor assets-requests assets-scope event-editor-main event-editor-subevents".Split(' '));
     static readonly Dictionary<string, string> Icons = new() { { "help", "help_outline" }, { "privacy", "policy" }, { "terms", "rule" }, { "explanation", "tips_and_updates" } };
-    public static string Language(HttpContext ctx)
+    public static string Language(HttpContext ctx, string? accept = null)
     {
-        foreach (var raw in ctx.Header("Accept-Language").Split(',').Prepend(ctx.Param("lang")))
+        foreach (var raw in (accept ?? ctx.Header("Accept-Language")).Split(',').Prepend(ctx.Param("lang")))
         {
             var lang = raw.Trim().ToLowerInvariant().Split(';', '-')[0];
             if (lang is "en" or "hu") return lang;

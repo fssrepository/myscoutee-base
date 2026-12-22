@@ -1,0 +1,44 @@
+body {
+  background: #f3f5ef;
+  color: #123d36;
+  font: 16px system-ui, sans-serif;
+}
+#root {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+}
+main { width: min(440px, 90vw); padding: 26px 0; }
+header, footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+header, aside { color: #48635a; font-size: 14px; }
+strong { font-size: 22px; letter-spacing: -1px; color: #123d36; }
+article {
+  background: white;
+  margin: 18px 0;
+  overflow: hidden;
+  border-radius: 24px;
+  box-shadow: 0 12px 35px #25443913;
+}
+.landscape { aspect-ratio: 2; background: url('./ridge.svg') center / cover; }
+section { padding: clamp(18px, 5vw, 28px); }
+small { color: #a53e20; text-transform: uppercase; letter-spacing: 1.5px; font-weight: 700; }
+h1 { margin: 8px 0 4px; font-size: 36px; letter-spacing: -1.5px; }
+p { margin: 0; color: #48635a; }
+footer { margin-top: 24px; padding-top: 18px; border-top: 1px solid #e4ebe6; font-size: 14px; }
+button {
+  background: #115c4c;
+  border: none;
+  border-radius: 24px;
+  font: 600 16px system-ui, sans-serif;
+  color: white;
+  cursor: pointer;
+  padding: 13px 22px;
+}
+button:hover { background: #123d36; }
+aside { text-align: center; font-size: 13px; }

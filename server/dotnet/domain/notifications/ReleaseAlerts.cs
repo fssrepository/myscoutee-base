@@ -10,12 +10,13 @@ static class ReleaseAlerts
         if (Emails.Length == 0) return;
         var where = new Doc { { "email", new Doc("$in", new BsonArray(Emails)) }, { "operator", true }, { "status", new Doc("$ne", "D") } };
         var projection = new Doc { { "userId", 1 }, { "devices", 1 }, { "locationCoordinates", 1 }, { "integrationAccess", 1 } };
+        Dictionary<string, string>? labels = null;
         var rows = db.Table("notificationOutbox");
         foreach (var user in await db.Table("users").Find(where).Project<Doc>(projection).ToListAsync())
         {
             var uid = user.Text("userId"); var key = "role:release-available:" + tag + ":" + uid;
             if (await rows.Find(new Doc("_id", key)).AnyAsync()) continue;
-            var labels = (await catalog.Load(db, "en")).Data!;
+            labels ??= (await catalog.Load(db, "en")).Data!;
             var title = labels[Fields.Text("notification_title_key")]; var body = labels[Fields.Text("notification_message_key")].Replace("{releaseVersion}", tag);
             var ts = Jobs.Stamp(DateTime.UtcNow);
             var payload = new Doc(Fields) { { "releaseVersion", tag }, { "title", title }, { "body", body }, { "tag", "release-available-" + tag } };

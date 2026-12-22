@@ -1,0 +1,26 @@
+<app-popup [model]="popup()" guideContext="profile">
+  <div class="profile-editor-popup-content" [attr.inert]="panel() !== 'profile' ? '' : null">
+    <div appProfileEditorBody [header]="header()" (edit)="panel.set('image')" (actionSelected)="openApi($event)">
+      <app-form-flow class="profile-editor-flow" data-guide-field="profile-form"
+        [model]="form()" [ngModel]="editor.draft()" (ngModelChange)="editor.draft.set($event)"
+        [saving]="editor.saving()" [disabled]="editor.busy()" />
+    </div>
+  </div>
+</app-popup>
+@if (panel() === 'image') {
+  <app-popup [model]="imagePopup" guideContext="profile">
+    <div class="profile-editor-popup-content">
+      <div class="image-editor-wrap">
+        <app-image-carousel data-guide-field="profile-picture" presentation="editor"
+          [ngModel]="editor.draft().images" (ngModelChange)="updateImages($event)"
+          [uploadOwnerId]="profiles.activeUserId()" [disabled]="editor.saving()"
+          (uploadingChange)="editor.uploading.set($event)" />
+      </div>
+    </div>
+  </app-popup>
+}
+
+@if (apiOpen()) {
+  <app-integration-settings-popup [adminMode]="profiles.activeUserIsAdmin()"
+    [roleReadOnly]="profiles.activeUserIsAdmin() || profiles.activeUserIsOperator()" (closed)="apiOpen.set(false)" />
+}

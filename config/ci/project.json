@@ -1,7 +1,9 @@
 {
   "project": "myscoutee-base",
   "type": "java-base",
-  "depends_on": [],
+  "depends_on": [
+    "myscoutee-components"
+  ],
   "variables": {
     "LAB_GITHUB_REPOSITORY": "fssrepository/myscoutee-base"
   },

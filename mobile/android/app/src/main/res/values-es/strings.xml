@@ -1,0 +1,5 @@
+<resources>
+    <string name="update_channel">Actualizaciones de la aplicación</string>
+    <string name="update_available">Hay una nueva versión disponible</string>
+    <string name="update_action">Toca para actualizar %1$s.</string>
+</resources>

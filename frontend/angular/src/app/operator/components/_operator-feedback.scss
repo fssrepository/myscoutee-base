@@ -1,0 +1,57 @@
+.operator-action-popup__hint {
+  margin: 0;
+  color: rgba(36, 56, 83, 0.72);
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.operator-action-popup__result {
+  margin: 0;
+  padding: 0.58rem 0.68rem;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.operator-action-popup__result .mat-icon {
+  flex: 0 0 18px;
+  align-self: flex-start;
+  width: 18px;
+  height: 18px;
+  font-size: 18px;
+}
+
+.operator-action-popup__result > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.operator-action-popup__result-copy {
+  display: grid;
+  gap: 0.08rem;
+}
+
+.operator-action-popup__result-copy small {
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.operator-action-popup__result.is-success {
+  background: #eaf8f2;
+  color: #146b54;
+}
+
+.operator-action-popup__result.is-error {
+  background: #fff0f3;
+  color: #9b3447;
+}
+
+.operator-action-popup__result.is-pending {
+  background: #fff7e7;
+  color: #946114;
+}

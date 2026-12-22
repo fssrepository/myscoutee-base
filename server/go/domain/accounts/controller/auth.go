@@ -174,7 +174,7 @@ func (a *Auth) Require(next AuthHandler) http.HandlerFunc {
 }
 
 func (a *Auth) RequestMessage(db *mongo.Database, r *http.Request, key string) *string {
-	return a.labels[db].RequestMessage(r.Header.Get("Accept-Language"), key)
+	return a.labels[db].Messages(r.Context(), r.Header.Get("Accept-Language")).RequestMessage(r.Header.Get("Accept-Language"), key)
 }
 
 func (a *Auth) logout(w http.ResponseWriter, r *http.Request, accounts service.Accounts, p *service.Principal) {
