@@ -20,6 +20,7 @@
         android:usesCleartextTraffic="${allowCleartextTraffic}">
         <activity
             android:name=".MainActivity"
+            android:screenOrientation="${screenOrientation}"
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize"
             android:exported="true">
             <intent-filter>

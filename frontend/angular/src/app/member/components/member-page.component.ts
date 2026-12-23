@@ -268,7 +268,6 @@ export class MemberPageComponent implements OnDestroy {
    if (synced) { this.profile.clearPrivacyConsentRequirement(); return; }
   } catch { if (!isCurrent()) return; }
   this.profile.requirePrivacyConsent(checkKey);
-  this.profile.openSettingsPopup('privacy');
  }
  protected headerAction(id: string): void {
   if (id === 'notifications') this.openNotifications();

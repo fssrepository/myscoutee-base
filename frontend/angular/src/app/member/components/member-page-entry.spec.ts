@@ -127,13 +127,13 @@ describe('destination account consent follows the native side menu', () => {
   expect(value.privacy.syncAnonymousEntryConsent).toHaveBeenCalledExactlyOnceWith('member', revision);
   expect(value.profile.requirePrivacyConsent).not.toHaveBeenCalled();
  });
- it.each(['missing', 'failed'])('requires the existing privacy popup when consent is %s', async outcome => {
-  const value = member(null);
+ it.each(['missing', 'outdated', 'failed'])('marks %s consent as pending without opening settings', async outcome => {
+  const value = member(outcome === 'outdated' ? { revisionId: 'privacy', revisionVersion: 1 } : null);
   value.privacy.syncAnonymousEntryConsent.mockResolvedValue(false);
   if (outcome === 'failed') value.privacy.loadConsent.mockRejectedValue(new Error('offline'));
   await value.ensureActivePrivacyConsent('member', revision, key);
   expect(value.profile.requirePrivacyConsent).toHaveBeenCalledExactlyOnceWith(key);
-  expect(value.profile.openSettingsPopup).toHaveBeenCalledExactlyOnceWith('privacy');
+  expect(value.profile.openSettingsPopup).not.toHaveBeenCalled();
  });
  it('ignores a consent response after leaving the destination', async () => {
   const value = member(null);

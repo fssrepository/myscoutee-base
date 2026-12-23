@@ -69,13 +69,19 @@ func links(data bson.A) ([]bson.M, bool) {
 }
 
 func publicDeployment(row bson.M, payments bool) (bson.M, bool) {
+	// The article migrations leave the deployment configuration contract unchanged.
+	switch row["schemaVersion"] {
+	case "1.6.0", "1.6.1":
+	default:
+		return nil, false
+	}
 	brand, _ := row["branding"].(bson.M)
 	f, _ := row["firebase"].(bson.M)
 	contact, _ := row["privacyContact"].(bson.M)
 	social, _ := row["socialLinks"].(bson.A)
 	items, ok := links(social)
 	name, home, index := str(brand, "productName"), str(brand, "homeLabel"), integer(brand["logoCharacterIndex"])
-	if !ok || row["version"] == nil || row["schemaVersion"] != "1.6.0" || contact == nil || row["integration"] == nil || f["projectId"] == nil || integer(f["revision"]) < 0 || name == "" || home == "" || brand["logoUrl"] == nil || brand["revision"] == nil || integer(brand["revision"]) < 0 || index < -1 || index >= int64(utf8.RuneCountInString(name)) {
+	if !ok || row["version"] == nil || contact == nil || row["integration"] == nil || f["projectId"] == nil || integer(f["revision"]) < 0 || name == "" || home == "" || brand["logoUrl"] == nil || brand["revision"] == nil || integer(brand["revision"]) < 0 || index < -1 || index >= int64(utf8.RuneCountInString(name)) {
 		return nil, false
 	}
 	if f["active"] == true {

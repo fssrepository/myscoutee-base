@@ -5,6 +5,7 @@ package in the application's `frontend/mobile` directory. Its sibling
 `angular/prod` holds the default web application. Export `FRONTEND_FRAMEWORK=react`
 to use `react/prod` for Android, Huawei, APK verification and iOS. No server checkout is needed.
 Each app owns its identity, origins, credentials and native extensions.
+Set `portraitOnly=true` in the app’s `mobile/app.properties` to request portrait orientation on Android, Huawei and iOS. Omit it to keep the default orientations.
 
 [Android](android/README.md) is the default mobile target. The optional
 [AppGallery](huawei/README.md) and [iOS](ios/README.md) targets remain disabled

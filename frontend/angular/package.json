@@ -1,6 +1,6 @@
 {
   "name": "@fssrepository/myscoutee-base",
-  "version": "1.6.0-angular",
+  "version": "1.6.1-angular",
   "type": "module",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -89,7 +89,7 @@
     "@angular/forms": "^22.2.3",
     "@angular/platform-browser": "^22.2.3",
     "@angular/router": "^22.2.3",
-    "@fssrepository/myscoutee-components": "1.6.0",
+    "@fssrepository/myscoutee-components": "1.6.1",
     "@wireapp/core-crypto": "10.5.4",
     "dompurify": "3.4.17",
     "firebase": "^13.1.0",

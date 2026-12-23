@@ -1,4 +1,5 @@
 @use '@angular/material' as mat;
+@use '@fssrepository/myscoutee-components/styles' as ui;
 @use 'deployment-themes';
 
 html {
@@ -20,6 +21,30 @@ body {
   font: var(--mat-sys-body-medium);
   margin: 0;
   height: 100%;
+}
+
+app-root:has(app-entry-page) {
+  background: var(--deployment-brand-soft);
+}
+
+@include ui.mobile {
+  // Match the visible viewport even when the browser toolbar is expanded.
+  :root:has(app-entry-page, .content-single .game-page) {
+    overscroll-behavior-y: none;
+
+    app-root, .main, .content-public, .content-area-public {
+      min-height: 100dvh;
+    }
+  }
+
+  // Home lists scroll independently. The document must stay at the top.
+  :root:has(.content-single .game-page) {
+    overflow-y: hidden;
+
+    .main {
+      height: 100dvh;
+    }
+  }
 }
 
 html.admin-document-no-scroll,

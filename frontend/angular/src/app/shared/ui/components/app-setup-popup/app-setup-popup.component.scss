@@ -21,6 +21,13 @@ p { font-size: 0.9rem; overflow-wrap: anywhere; }
 app-menu { max-width: 100%; }
 
 .app-setup-action { justify-self: stretch; }
+.app-setup-next {
+  --app-menu-row-width: 100%;
+  --app-menu-row-item-width: 100%;
+  justify-self: stretch;
+  border-top: 1px solid #dce3ed;
+  padding-top: 0.8rem;
+}
 .app-setup-toggle {
   --app-menu-row-width: 100%;
   --app-menu-row-justify: flex-start;

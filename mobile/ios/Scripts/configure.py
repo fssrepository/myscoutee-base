@@ -30,6 +30,8 @@ def configure(directory, profile, origin, store_id="", inputs=None):
         raise ValueError("MOBILE_ORIGIN must be an HTTPS origin or local HTTP loopback")
     info = plistlib.loads((directory / "MyScoutee/Info.plist").read_bytes())
     info["CFBundleDisplayName"] = PRODUCT["appName"]
+    if PRODUCT.get("portraitOnly") == "true":
+        info["UISupportedInterfaceOrientations"] = ["UIInterfaceOrientationPortrait"]
     info["ServerPaths"] = list(filter(None, PRODUCT.get("serverPaths", "").split(",")))
     info["MobileOrigin"] = origin.rstrip("/") + "/"
     if store_id:

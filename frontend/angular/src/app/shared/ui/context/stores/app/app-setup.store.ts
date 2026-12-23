@@ -1,5 +1,6 @@
 import { markLandingDebug } from '../../../../core/common/landing-debug';
 import { Injectable, OnDestroy, computed, effect, inject, signal } from '@angular/core';
+import { automaticPrivacyConsentEnabled } from '../../../../core/base/services/help/privacy-policy.service';
 import { AppLocationService } from '../../../../core/base/services/accounts/app-location.service';
 import { FirebaseMessagingService } from '../../../../core/base/services/notifications/firebase-messaging.service';
 import { I18nService } from '../../../../core/base/services/localization/i18n.service';
@@ -42,6 +43,10 @@ export class AppSetupStore implements OnDestroy {
   readonly dragPosition = signal({ x: 0, y: 0 });
   // Count only device choices that this browser currently offers.
   readonly locationSetupMissing = computed(() => !this.locationAvailable() || !this.location.trackingEnabled());
+  readonly loginNextEnabled = computed(() => this.isOpen() && this.loginRequested()
+    && !this.actionPending() && !this.locationPermissionPending()
+    && this.locationSelected() && !this.locationSetupMissing()
+    && (!this.privacyMissing() || !automaticPrivacyConsentEnabled()));
   readonly missingCount = computed(() => Number(this.locationSetupMissing())
     + Number(this.messaging.notificationsConfigured && !this.messaging.deviceNotificationsEnabled())
     + Number(!this.pwa.installed() && (this.pwa.installAvailable() || this.pwa.installActionPending()))
@@ -180,15 +185,18 @@ export class AppSetupStore implements OnDestroy {
     this.privacyRequested.set(true);
   }
 
-  async allow(control?: 'location' | 'notifications'): Promise<void> {
+  async allow(control?: 'location' | 'notifications' | 'next'): Promise<void> {
     markLandingDebug('setup.save');
+    const confirming = control === 'next';
+    const submit = !control || confirming;
+    if (confirming && !this.loginNextEnabled()) return;
     if (!this.isOpen() || this.actionPending()
       || (control !== 'notifications' && this.locationPermissionPending())
-      || (control !== 'location' && this.notificationConfigurationPending())) return;
+      || (!confirming && control !== 'location' && this.notificationConfigurationPending())) return;
     this.clearSaveFeedback();
-    this.activeControl.set(control ?? null);
+    this.activeControl.set(confirming ? null : control ?? null);
     const updateLocation = control !== 'notifications';
-    const updateNotifications = control !== 'location';
+    const updateNotifications = !confirming && control !== 'location';
     if (updateLocation && (this.loginRequested() || (!control && (!this.loggedIn() || this.checkLocation))) && !this.locationSelected()) {
       this.error.set(this.i18n.translate('entry.permissions.location.required'));
       return;
@@ -220,11 +228,11 @@ export class AppSetupStore implements OnDestroy {
           await this.messaging.setDeviceNotificationsEnabled(this.notificationsSelected());
         }
         if (generation === this.generation) {
-          this.showSaveFeedback(updateLocation);
+          this.showSaveFeedback(submit);
         }
         return;
       }
-      const savedCoordinates = !this.checkLocation ? this.location.browserCoordinates() : null;
+      const savedCoordinates = !this.checkLocation || confirming ? this.location.browserCoordinates() : null;
       if (!savedCoordinates) {
         this.locationRequestPending = true;
         this.locationRequestAbort = new AbortController();
@@ -246,7 +254,8 @@ export class AppSetupStore implements OnDestroy {
       this.locationSelected.set(true);
       this.nativePending.set(false);
       if (this.checkLocation || this.notificationsSelected()) this.busy.set(true);
-      if (this.checkLocation && !await this.checkLocation(coordinates)) return;
+      // Changing a switch saves the device choice. Only Next may advance Login.
+      if (submit && this.checkLocation && !await this.checkLocation(coordinates)) return;
       if (this.loggedIn() && !this.checkLocation) {
         this.busy.set(true);
         if (!await this.location.saveCurrentCoordinates(coordinates)) {
@@ -260,7 +269,7 @@ export class AppSetupStore implements OnDestroy {
         await this.messaging.setDeviceNotificationsEnabled(this.notificationsSelected());
       }
       if (generation === this.generation) {
-        this.showSaveFeedback(updateLocation);
+        this.showSaveFeedback(submit);
       }
     } catch (error) {
       markLandingDebug('setup.failed');
@@ -297,9 +306,9 @@ export class AppSetupStore implements OnDestroy {
     this.locationRequestAbort = null;
   }
 
-  private showSaveFeedback(allowLogin = true): void {
+  private showSaveFeedback(allowLogin: boolean): void {
     this.clearSaveFeedback();
-    if (this.completeLogin && (allowLogin || (this.locationAvailable() && !this.checkLocation))) {
+    if (this.completeLogin && allowLogin) {
       this.finish(true);
       return;
     }

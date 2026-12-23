@@ -1,19 +1,23 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { AppSetupStore } from '../../context/stores/app/app-setup.store';
-import { PopupPresenceStore, DialogStore } from '@fssrepository/myscoutee-components';
+import { PopupPresenceStore, DialogStore, provideUiTranslations } from '@fssrepository/myscoutee-components';
 import { I18nService } from '../../../core/base/services/localization/i18n.service';
 import { AppSetupPopupComponent } from './app-setup-popup.component';
 import { SessionService } from '../../../core/base/services/accounts/session.service';
+import { PrivacyPolicyService } from '../../../core/base/services/help/privacy-policy.service';
+import { ROUTE_ADAPTERS } from '../../../core/base/application-services';
 
 describe('Setup permission help', () => {
   afterEach(() => TestBed.resetTestingModule());
 
   it.each([false, true])('keeps browser guidance and its action visible regardless of detected capability (%s)', externalBrowserAvailable => {
     const openInBrowser = vi.fn(), install = vi.fn(), allow = vi.fn();
+    const reference = vi.fn();
+    const privacyLabel = signal('Privacy');
     const store = {
       privacyMissing: signal(true), missingCount: () => 4, locationSetupMissing: () => true, openPrivacy: vi.fn(),
-      isOpen: signal(true), loginRequested: signal(false), actionPending: signal(false), busy: signal(false),
+      isOpen: signal(true), loginRequested: signal(false), loginNextEnabled: signal(false), actionPending: signal(false), busy: signal(false),
       notificationConfigurationPending: signal(false), locationPermissionPending: signal(false),
       locationPermission: signal('prompt'), locationAvailable: signal(false), locationSelected: signal(false),
       activeControl: signal(null), notificationsSelected: signal(false),
@@ -22,9 +26,20 @@ describe('Setup permission help', () => {
       messaging: { deviceNotificationsEnabled: () => false, notificationPermission: signal(null), notificationsConfigured: false }
     };
     TestBed.configureTestingModule({ imports: [AppSetupPopupComponent], providers: [
+      provideUiTranslations(I18nService),
       { provide: AppSetupStore, useValue: store },
-      { provide: I18nService, useValue: { currentLanguage: () => 'en', revision: () => 0, translate: (value: string) => value } }
+      { provide: SessionService, useValue: {} },
+      { provide: ROUTE_ADAPTERS, useValue: { reference } },
+      { provide: I18nService, useValue: { currentLanguage: () => 'en', revision: () => 0,
+        translate: (value: string) => value === 'privacy' ? privacyLabel() : value } }
     ] });
+    const policy = TestBed.inject(PrivacyPolicyService);
+    const publish = (version: number) => policy.applyState({
+      activeRevision: { id: 'privacy', version, lang: 'en', languageLabel: 'English', title: 'Privacy',
+        summary: '', description: '', sections: [], active: true,
+        createdAtIso: '', createdByUserId: '', updatedAtIso: '', updatedByUserId: '' },
+      revisions: [], auditTrail: [], availableLanguages: [], guideFields: []
+    });
     const fixture = TestBed.createComponent(AppSetupPopupComponent);
     fixture.detectChanges();
     const section = (fixture.nativeElement as HTMLElement).querySelector('[aria-labelledby="setup-browser"]');
@@ -40,10 +55,15 @@ describe('Setup permission help', () => {
     section!.querySelector<HTMLButtonElement>('button')!.click();
     expect(openInBrowser).toHaveBeenCalledOnce();
     const root = fixture.nativeElement as HTMLElement;
+    const next = () => root.querySelector<HTMLButtonElement>('.app-setup-next button');
+    expect(next()).toBeNull();
     store.loginRequested.set(true);
     store.locationPermission.set('granted');
     store.locationSelected.set(false);
     fixture.detectChanges();
+    expect(next()?.disabled).toBe(true);
+    next()!.click();
+    expect(allow).not.toHaveBeenCalled();
     const notice = root.querySelector('.ui-popup__error');
     expect(notice?.getAttribute('role')).toBe('alert');
     expect(notice?.textContent).toContain('entry.permissions.location.required');
@@ -53,8 +73,19 @@ describe('Setup permission help', () => {
     fixture.detectChanges();
     expect(root.querySelector('.ui-popup__error')?.textContent).toContain('Region is unavailable');
     store.error.set('');
+    store.loginNextEnabled.set(true);
+    fixture.detectChanges();
+    const nextActions = fixture.componentInstance.loginActions();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.loginActions()).toBe(nextActions);
+    expect(next()?.disabled).toBe(false);
+    expect(next()?.textContent).toContain('next');
+    next()!.click();
+    expect(allow).toHaveBeenCalledExactlyOnceWith('next');
+    allow.mockClear();
     store.loginRequested.set(false);
     fixture.detectChanges();
+    expect(next()).toBeNull();
     expect(root.querySelector('.ui-popup__error')?.textContent).toContain('entry.permissions.location.required');
     store.locationSelected.set(true);
     fixture.detectChanges();
@@ -62,8 +93,25 @@ describe('Setup permission help', () => {
     store.locationSelected.set(false);
 
     const privacy = root.querySelector('[data-step="privacy"]')!;
+    const buttonLabel = () => privacy.querySelector('.app-menu__button-row-label')?.textContent?.trim();
+    const buttonBadge = () => privacy.querySelector('.app-menu__counter--trigger')?.textContent?.trim();
+    expect(buttonLabel()).toBe('Privacy');
+    expect(buttonBadge()).toBe('1');
+    publish(2);
+    fixture.detectChanges();
+    expect(buttonLabel()).toBe('Privacy');
+    expect(buttonBadge()).toBe('v2');
+    const actions = fixture.componentInstance.privacyActions();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.privacyActions()).toBe(actions);
+    privacyLabel.set('Adatvédelem');
+    publish(3);
+    fixture.detectChanges();
+    expect(buttonLabel()).toBe('Adatvédelem');
+    expect(buttonBadge()).toBe('v3');
+    expect(reference).not.toHaveBeenCalled();
     expect(privacy.querySelector('.app-setup-step-badge')?.textContent).toBe('priority_high');
-    expect(privacy.querySelector('.app-menu__counter--alert')).not.toBeNull();
+    expect(privacy.querySelector('.app-menu__counter.app-menu__palette--red')).not.toBeNull();
     expect(root.querySelector('.app-setup-step-status')).toBeNull();
     expect(root.querySelector('[data-step="notifications"] .app-setup-step-badge')?.textContent).toBe('block');
     expect(root.querySelector('[data-step="location"] .app-setup-step-badge')?.textContent).toBe('priority_high');
@@ -83,7 +131,9 @@ describe('Setup permission help', () => {
     fixture.detectChanges();
     expect(privacy.querySelector('.app-setup-step-badge')?.textContent).toBe('check');
     expect(fixture.componentInstance.privacyActions()[0].palette).toBe('green');
-    expect(privacy.querySelector('.app-menu__counter--alert')).toBeNull();
+    expect(buttonLabel()).toBe('Adatvédelem');
+    expect(buttonBadge()).toBe('v3');
+    expect(privacy.querySelector('.app-menu__counter.app-menu__palette--violet')).not.toBeNull();
     privacy.querySelector<HTMLButtonElement>('button')!.click();
     expect(store.openPrivacy).toHaveBeenCalledOnce();
     expect(install).not.toHaveBeenCalled();
@@ -114,7 +164,7 @@ describe('Setup permission help', () => {
     const allow = vi.fn(), close = vi.fn();
     const store = {
       privacyMissing: signal(true), missingCount: () => 4, locationSetupMissing: () => true, openPrivacy: vi.fn(),
-      isOpen: signal(true), loginRequested: signal(false), actionPending: signal(false), busy: signal(false),
+      isOpen: signal(true), loginRequested: signal(false), loginNextEnabled: signal(false), actionPending: signal(false), busy: signal(false),
       notificationConfigurationPending: signal(false), locationPermissionPending: signal(false), locationMissing: signal(false),
       locationPermission: signal('denied'), locationAvailable: signal(false), locationSelected: signal(false), locationGranted: signal(false),
       activeControl: signal(null), nativePending: signal(false),

@@ -6,10 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path("Scripts").resolve()))
-from configure import configure, BUNDLE_ID
+from configure import configure, BUNDLE_ID, PRODUCT
 
 
 class MobileConfigTests(unittest.TestCase):
@@ -26,6 +27,16 @@ class MobileConfigTests(unittest.TestCase):
 
     def read(self):
         return plistlib.loads((self.root / "build/Info.plist").read_bytes())
+
+    def test_orientation_follows_the_product_setting(self):
+        key = "UISupportedInterfaceOrientations"
+        with patch.dict(PRODUCT, {"portraitOnly": "true"}):
+            configure(self.root, "prod", "https://myscoutee.com")
+            self.assertEqual(self.read()[key], ["UIInterfaceOrientationPortrait"])
+        with patch.dict(PRODUCT):
+            PRODUCT.pop("portraitOnly", None)
+            configure(self.root, "prod", "https://myscoutee.com")
+            self.assertIn("UIInterfaceOrientationLandscapeLeft", self.read()[key])
 
     def test_device_permissions_and_network_policy(self):
         configure(self.root, "local", "http://localhost:8080")

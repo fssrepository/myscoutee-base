@@ -1,0 +1,44 @@
+package controller
+
+import (
+	"testing"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+func TestPublicDeploymentSchemaAndFirebase(t *testing.T) {
+	firebase := bson.M{
+		"active": true, "projectId": "test", "revision": 1,
+		"authenticationTestedRevision": 1, "messagingTestedRevision": 1,
+		"authenticationCredentialEnvelope": bson.M{}, "messagingCredentialEnvelope": bson.M{},
+		"publicClient": bson.M{
+			"apiKey": "test", "authDomain": "test.invalid", "messagingSenderId": "test",
+			"appId": "test", "vapidKey": "test",
+		},
+	}
+	row := bson.M{
+		"version": 1, "firebase": firebase, "integration": bson.M{}, "payment": bson.M{},
+		"privacyContact": bson.M{}, "socialLinks": bson.A{},
+		"branding": bson.M{"productName": "Test", "homeLabel": "Home", "logoUrl": "", "revision": 1},
+	}
+	for _, schema := range []string{"1.6.0", "1.6.1"} {
+		row["schemaVersion"] = schema
+		for _, payments := range []bool{false, true} {
+			public, ok := publicDeployment(row, payments)
+			if !ok || public["firebaseMessagingConfigured"] != true {
+				t.Errorf("schema %s, payments %v: active Firebase configuration rejected", schema, payments)
+			}
+		}
+	}
+	for _, invalid := range []any{nil, 5, "", "1.5.2", "1.6.3-invalid", "2.0.0"} {
+		row["schemaVersion"] = invalid
+		if _, ok := publicDeployment(row, true); ok {
+			t.Errorf("accepted unsupported schema %v", invalid)
+		}
+	}
+	row["schemaVersion"] = "1.6.1"
+	firebase["authenticationTestedRevision"] = 0
+	if _, ok := publicDeployment(row, true); ok {
+		t.Error("accepted a stale Firebase authentication test")
+	}
+}

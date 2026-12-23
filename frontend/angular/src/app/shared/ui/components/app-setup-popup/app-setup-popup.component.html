@@ -44,6 +44,9 @@
         </section>
       }
       </div>
+      @if (store.loginRequested()) {
+        <app-menu class="app-setup-next" kind="inline" [items]="loginActions()" (itemSelect)="action($event)"></app-menu>
+      }
     </div>
   </app-popup>
   @if (helpOpen()) {

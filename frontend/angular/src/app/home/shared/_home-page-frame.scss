@@ -4,7 +4,6 @@
   --home-frame-width: min(1160px, calc(100vw - 2rem));
   --home-frame-height: calc(100dvh - 2rem);
   --home-frame-top: 0.9rem;
-  --home-frame-radius: 18px;
 
   @include ui.mobile {
     --home-frame-width: calc(100vw - 0.9rem);
@@ -19,14 +18,8 @@
   min-height: var(--home-frame-height);
   display: flex;
   flex-direction: column;
-  border: 1px solid rgba(21, 38, 62, 0.14);
-  border-radius: var(--home-frame-radius);
   padding: 0.9rem;
   box-sizing: border-box;
-  background:
-    radial-gradient(circle at 20% -10%, var(--deployment-brand-shadow), transparent 36%),
-    radial-gradient(circle at 95% 0%, color-mix(in srgb, var(--deployment-brand-secondary) 14%, transparent), transparent 34%),
-    #f8faff;
 }
 
 @include ui.mobile {
@@ -44,9 +37,6 @@
     min-height: 100%;
     height: 100%;
     max-height: 100%;
-    border-radius: var(--home-frame-radius);
-    padding: 0.9rem;
-    box-sizing: border-box;
     overflow: hidden;
   }
 }

@@ -102,6 +102,8 @@ android {
         versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orNull?.toInt()
             ?: config.getProperty("versionCode").toInt()
         manifestPlaceholders["appLabel"] = config.getProperty("appName")
+        manifestPlaceholders["screenOrientation"] =
+            if (config.getProperty("portraitOnly").toBoolean()) "portrait" else "unspecified"
         buildConfigField("boolean", "FIREBASE_CONFIGURED", googleConfig.isFile.toString())
         buildConfigField("String", "RELEASE_URL", buildConfigString(config.getProperty("releaseUrl")))
         val paths = config.getProperty("serverPaths", "").split(',').filter { it.isNotBlank() }

@@ -12,6 +12,7 @@ import {
 } from '@fssrepository/myscoutee-components';
 
 import { APP_SETUP_CONFIG } from '../../../core/base/config';
+import { PrivacyPolicyService } from '../../../core/base/services/help/privacy-policy.service';
 import { I18nService } from '../../../core/base/services/localization/i18n.service';
 
 @Component({
@@ -24,13 +25,23 @@ import { I18nService } from '../../../core/base/services/localization/i18n.servi
 export class AppSetupPopupComponent {
   readonly store = inject(AppSetupStore);
   private readonly i18n = inject(I18nService);
+  private readonly privacyVersion = inject(PrivacyPolicyService).activeVersionLabel;
   readonly helpOpen = signal(false);
   readonly actionModel: AppMenuModel = { actionSizing: 'content' };
   readonly browserActions: AppMenuItem[] = [{ id: 'open-browser', icon: 'open_in_browser',
     layout: 'action', label: 'app.setup.open.browser', palette: 'blue' }];
-  readonly privacyActions = computed<AppMenuItem[]>(() => [{ id: 'privacy', icon: 'policy',
-    layout: 'pill', label: 'privacy', palette: this.store.privacyMissing() ? 'blue' : 'green',
-    counter: this.store.privacyMissing() ? 1 : null, counterTone: 'alert', disabled: this.store.actionPending() }]);
+  readonly privacyActions = computed<AppMenuItem[]>(() => {
+    const missing = this.store.privacyMissing();
+    const version = this.privacyVersion();
+    return [{ id: 'privacy', icon: 'policy', layout: 'pill', label: 'privacy',
+      palette: missing ? 'blue' : 'green', counter: version || (missing ? 1 : null),
+      counterPalette: missing ? 'red' : 'violet', disabled: this.store.actionPending() }];
+  });
+  readonly loginActions = computed<AppMenuItem[]>(() => [{
+    id: 'next', layout: 'action', label: 'next', palette: 'violet',
+    disabled: !this.store.loginNextEnabled(),
+    progress: this.store.busy() && !this.store.activeControl() ? { state: 'loading', shape: 'button' } : null
+  }]);
   readonly installedActions: AppMenuItem[] = [{ id: 'install', icon: 'install_desktop',
     layout: 'pill', label: 'install.app', palette: 'green', disabled: true }];
   readonly model = computed<PopupModel>(() => ({
@@ -115,7 +126,8 @@ export class AppSetupPopupComponent {
   }
 
   action(event: AppMenuItemSelectEvent): void {
-    if (event.id === 'install') this.store.install();
+    if (event.id === 'next' && this.store.loginNextEnabled()) void this.store.allow('next');
+    else if (event.id === 'install') this.store.install();
     else if (event.id === 'open-browser') this.store.pwa.openInBrowser();
     else if (event.id === 'privacy') this.store.openPrivacy();
   }

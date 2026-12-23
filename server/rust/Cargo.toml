@@ -1,6 +1,6 @@
 [package]
 name = "myscoutee-base"
-version = "1.6.0-rust"
+version = "1.6.1-rust"
 edition = "2024"
 publish = false
 
