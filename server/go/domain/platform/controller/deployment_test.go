@@ -26,7 +26,7 @@ func deploymentRow() bson.M {
 func TestPublicDeploymentSchemaAndFirebase(t *testing.T) {
 	row := deploymentRow()
 	firebase := row["firebase"].(bson.M)
-	for _, schema := range []string{"1.6.0", "1.6.1"} {
+	for _, schema := range []string{"1.6.0", "1.6.1", "1.6.2", "1.6.10", "1.10.0"} {
 		row["schemaVersion"] = schema
 		for _, payments := range []bool{false, true} {
 			public, ok := publicDeployment(row, payments)
@@ -35,7 +35,7 @@ func TestPublicDeploymentSchemaAndFirebase(t *testing.T) {
 			}
 		}
 	}
-	for _, invalid := range []any{nil, 5, "", "1.5.2", "1.6.3-invalid", "2.0.0"} {
+	for _, invalid := range []any{nil, 5, "", "1.5.2", "1.6", "1.6.01", "1.6.3-invalid", "1.6.3+build", "2.0.0"} {
 		row["schemaVersion"] = invalid
 		if _, ok := publicDeployment(row, true); ok {
 			t.Errorf("accepted unsupported schema %v", invalid)

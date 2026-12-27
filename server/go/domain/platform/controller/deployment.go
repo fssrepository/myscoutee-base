@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"golang.org/x/mod/semver"
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/bootstrap"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/service"
@@ -69,10 +70,12 @@ func links(data bson.A) ([]bson.M, bool) {
 }
 
 func publicDeployment(row bson.M, payments bool) (bson.M, bool) {
-	// The article migrations leave the deployment configuration contract unchanged.
-	switch row["schemaVersion"] {
-	case "1.6.0", "1.6.1":
-	default:
+	// A data migration may advance the stored schema without changing these fields.
+	const minimumSchema = "v1.6.0"
+	schema, _ := row["schemaVersion"].(string)
+	v := "v" + schema
+	if semver.Canonical(v) != v || semver.Prerelease(v) != "" ||
+		semver.Major(v) != semver.Major(minimumSchema) || semver.Compare(v, minimumSchema) < 0 {
 		return nil, false
 	}
 	brand, _ := row["branding"].(bson.M)

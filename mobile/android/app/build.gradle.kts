@@ -112,7 +112,11 @@ android {
         versionName = mobileVersion
     }
 
-    val providerDir = if (huawei) rootProject.file("../huawei/src/main") else file("src/google")
+    val providerDir = if (huawei) {
+        appDir.resolve("../node_modules/@fssrepository/myscoutee-base-huawei/src/main").also {
+            require(it.isDirectory) { "Install the Huawei package before selecting the Huawei store" }
+        }
+    } else file("src/google")
     val extension = if (huawei) huaweiDir.resolve("src/main") else appDir.resolve("app/src/main")
     sourceSets.getByName("main") {
         java.directories.add(extension.resolve("java").path)

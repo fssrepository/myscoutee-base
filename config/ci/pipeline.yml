@@ -3,6 +3,8 @@ include:
   - project: "$LAB_CI_PATH"
     ref: "$LAB_CI_REF"
     file: /ci/project.gitlab-ci.yml
+    inputs:
+      targets: ["go", "angular", "android"]
     rules:
       - if: '$LAB_MATRIX_CHECK != "true"'
   - project: "$LAB_CI_PATH"
@@ -10,6 +12,8 @@ include:
     file: /ci/matrix.gitlab-ci.yml
     rules:
       - if: '$LAB_MATRIX_CHECK == "true"'
+    inputs:
+      targets: ["go", "angular", "android"]
 variables:
   LAB_APPLICATION: "false"
   LAB_FRONTEND: "false"

@@ -8,6 +8,23 @@ version across Java, Go and Rust. UI and technological components remain in
 - [Existing source comparison](guides/development/extraction/20261017-template-myscoutee-source-comparison.md)
 - [Implementation progress](guides/development/extraction/PROGRESS.md)
 
+## Build selection
+
+`python3 config/packaging/packages.py plan` shows the shared version and
+selected targets. The defaults are `server/go`, `frontend/angular` and
+`mobile/android`. Run `python3 config/packaging/packages.py build` to test and
+package that selection. Run `collect` with the same settings to check the
+revision, version and file hashes.
+
+Each application selects `server`, `frontend` and a `mobile` array under
+`matrix` in the CI catalog. The generated `config/ci/project.json` lists the
+combined Base targets once. Use `[]` for web only. For a local selection
+`BASE_TARGETS` accepts a comma-separated list or `all`.
+
+Run `python3 config/packaging/packages.py set-version X.Y.Z-snapshot` once
+for the whole matrix. Use `X.Y.Z` for a release after its dependencies
+are published. Only the selected packages are built.
+
 ## Frontend packages
 
 The [Angular application](frontend/angular/README.md) and

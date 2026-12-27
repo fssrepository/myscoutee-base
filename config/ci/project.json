@@ -11,5 +11,10 @@
     "LAB_GITHUB_REPOSITORY": "fssrepository/myscoutee-base"
   },
   "release_notes": "guides/releases/v{version}.md",
-  "release_name": "MyScoutee Base"
+  "release_name": "MyScoutee Base",
+  "targets": [
+    "go",
+    "angular",
+    "android"
+  ]
 }

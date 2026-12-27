@@ -133,7 +133,6 @@ public class OperatorConfigurationService
             applySocialLinks(configuration, socialLinks);
             applyIntegration(configuration, request.integration());
             applyFirebase(configuration, request.firebase());
-            configuration.setSchemaVersion(DeploymentConfiguration.SCHEMA_VERSION);
             configuration.setUpdatedAt(clock.instant().toString());
             DeploymentConfiguration saved = saveUpdate(configuration);
             refreshFirebaseRuntime();

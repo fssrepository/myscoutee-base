@@ -1,7 +1,14 @@
 # Native frontend package
 
-Web and native packaging consume a common frontend version. Install this
-package in the application's `frontend/mobile` directory. Its sibling
+Web and native packaging consume a common frontend version. Install the selected packages in the application's `frontend/mobile` directory.
+
+| Matrix target | Source | npm package |
+| --- | --- | --- |
+| `android` | `mobile/android` | `@fssrepository/myscoutee-base-mobile` |
+| `huawei` | `mobile/huawei` | `@fssrepository/myscoutee-base-huawei` with the matching Android package |
+| `ios` | `mobile/ios` | `@fssrepository/myscoutee-base-ios` |
+
+The sibling
 `angular/prod` holds the default web application. Export `FRONTEND_FRAMEWORK=react`
 to use `react/prod` for Android, Huawei, APK verification and iOS. No server checkout is needed.
 Each app owns its identity, origins, credentials and native extensions.

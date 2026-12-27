@@ -1,0 +1,23 @@
+{
+  "name": "@fssrepository/myscoutee-base-ios",
+  "version": "1.6.2-snapshot-ios",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fssrepository/myscoutee-base.git",
+    "directory": "mobile/ios"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "bin": {
+    "myscoutee-ios": "prepare.sh"
+  },
+  "files": [
+    "*.sh",
+    "MyScoutee",
+    "MyScoutee.xcodeproj",
+    "Tests",
+    "Scripts"
+  ]
+}

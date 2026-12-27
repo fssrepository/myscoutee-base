@@ -390,7 +390,7 @@ public abstract class DeploymentOperations<D extends DeploymentDocument, M exten
             D configuration) {
         if (!DeploymentDocument.SINGLETON_ID.equals(configuration.getId())
                 || configuration.getVersion() == null
-                || !DeploymentDocument.SCHEMA_VERSION.equals(configuration.getSchemaVersion())
+                || !DeploymentDocument.supportsSchemaVersion(configuration.getSchemaVersion())
                 || configuration.getBranding() == null
                 || configuration.getSocialLinks() == null
                 || configuration.getPrivacyContact() == null

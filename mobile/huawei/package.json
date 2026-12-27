@@ -1,0 +1,19 @@
+{
+  "name": "@fssrepository/myscoutee-base-huawei",
+  "version": "1.6.2-snapshot-huawei",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fssrepository/myscoutee-base.git",
+    "directory": "mobile/huawei"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "src"
+  ],
+  "peerDependencies": {
+    "@fssrepository/myscoutee-base-mobile": "1.6.2-snapshot-android"
+  }
+}

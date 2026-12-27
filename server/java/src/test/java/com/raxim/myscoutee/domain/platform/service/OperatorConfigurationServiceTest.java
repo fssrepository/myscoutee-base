@@ -101,13 +101,27 @@ class OperatorConfigurationServiceTest {
         verifyNoInteractions(firebase);
     }
 
+    @Test void onlyAcceptsCanonicalVersionsInTheSupportedSchemaSeries() {
+        for (String version : List.of("1.6.0", "1.6.1", "1.6.2", "1.6.10", "1.7.0", "1.10.0")) {
+            configuration.setSchemaVersion(version);
+            assertThat(service.configuration().capability()).as(version).isEqualTo("AVAILABLE");
+        }
+        for (String version : java.util.Arrays.asList(null, "", "1.5.2", "1.6.01", "1.6.3-invalid", "1.6.3+build", "2.0.0")) {
+            configuration.setSchemaVersion(version);
+            assertThatThrownBy(service::configuration).as(version)
+                    .isInstanceOf(ResponseStatusException.class);
+        }
+    }
+
     @Test void savesGenericSettingsAndPreservesOmittedFirebaseConfiguration() {
+        configuration.setSchemaVersion("1.6.2");
         var originalFirebase = configuration.getFirebase();
         var result = service.update(update(null));
         assertThat(result.branding().productName()).isEqualTo("New project");
         assertThat(result.integration().publicBaseUrl()).isEqualTo("https://example.test/api/integrations/v1");
         assertThat(result.privacyContact().privacyContactEmail()).isEqualTo("privacy@example.test");
         assertThat(configuration.getFirebase()).isSameAs(originalFirebase);
+        assertThat(configuration.getSchemaVersion()).isEqualTo("1.6.2");
         verify(repository).save(configuration);
         verifyNoInteractions(firebase);
     }

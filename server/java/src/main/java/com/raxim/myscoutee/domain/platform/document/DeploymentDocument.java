@@ -1,5 +1,6 @@
 package com.raxim.myscoutee.domain.platform.document;
 
+import com.raxim.myscoutee.domain.platform.api.ReleaseProtocol;
 import com.raxim.myscoutee.domain.platform.dto.EncryptedSecret;
 import java.util.List;
 import org.springframework.data.annotation.Version;
@@ -7,7 +8,23 @@ import org.springframework.data.annotation.Version;
 @lombok.Getter @lombok.Setter
 public abstract class DeploymentDocument implements com.raxim.myscoutee.domain.platform.api.IntegrationDeployment.Configuration, DeploymentView {
     public static final String SINGLETON_ID = DeploymentView.SINGLETON_ID;
+    // Minimum compatible schema. Only database migrations advance the stored version.
     public static final String SCHEMA_VERSION = "1.6.0";
+    private static final ReleaseProtocol.SemanticVersion MINIMUM_SCHEMA =
+            ReleaseProtocol.requireSemanticVersion(SCHEMA_VERSION, "minimum schema");
+
+    public static boolean supportsSchemaVersion(String version) {
+        if (version == null || version.contains("-") || version.contains("+")) {
+            return false;
+        }
+        try {
+            var schema = ReleaseProtocol.requireSemanticVersion(version, "schemaVersion");
+            return schema.major().equals(MINIMUM_SCHEMA.major())
+                    && ReleaseProtocol.compareSemanticVersions(schema, MINIMUM_SCHEMA) >= 0;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
 
     public abstract String getId();
     @Version

@@ -17,53 +17,56 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGETS = ('java', 'go', 'rust', 'python', 'nodejs', 'dotnet', 'php', 'angular', 'react', 'mobile')
+SERVER_TARGETS = ('java', 'go', 'rust', 'python', 'nodejs', 'dotnet', 'php')
+MOBILE_TARGETS = ('android', 'huawei', 'ios')
+NPM_TARGETS = ('angular', 'react', 'nodejs', *MOBILE_TARGETS)
+TARGETS = (*SERVER_TARGETS, 'angular', 'react', *MOBILE_TARGETS)
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')
 
 
 def targets(selection):
-    if not selection or selection == 'all':
+    if selection == 'all':
         return list(TARGETS)
-    names = [name.strip() for name in selection.split(',')]
+    if not selection:
+        names = json.loads((ROOT / 'config/ci/project.json').read_text())['targets']
+    else:
+        names = [name.strip() for name in selection.split(',')]
+    if not isinstance(names,list) or not names:
+        raise ValueError('Select at least one Base target')
     if len(set(names)) != len(names) or not set(names) <= set(TARGETS):
         raise ValueError(f'Expected unique targets from {TARGETS}')
-    return [name for name in TARGETS if name in names]
+    return names
 
 
 def directory(name):
-    if name == 'mobile':
-        return ROOT / name
+    if name in MOBILE_TARGETS:
+        return ROOT / 'mobile' / name
     return ROOT / ('frontend' if name in ('angular', 'react') else 'server') / name
 
 
 def version():
     value = re.search(r'^version=(.+)-java$', (directory('java') / 'gradle.properties').read_text(), re.M)
-    if not value or not VERSION.fullmatch(value[1]):
-        raise ValueError('Expected a compatible Java version X.Y.Z-java')
+    if not value or not VERSION.fullmatch(value[1].removesuffix('-snapshot')):
+        raise ValueError('Expected X.Y.Z-java or X.Y.Z-snapshot-java')
     return value[1]
 
 
 def package_version(target, product):
-    expected = product + '-' + target
-    if target not in ('angular', 'react'):
-        return expected
-    manifest = json.loads((directory(target) / 'package.json').read_text())
-    actual = manifest['version']
-    peer = manifest['peerDependencies']['@fssrepository/myscoutee-components']
-    suffix = '-snapshot-' + target
     if os.environ.get('GITHUB_REF_TYPE') == 'tag' or os.environ.get('CI_COMMIT_TAG'):
-        if suffix in actual or suffix in peer:
-            raise ValueError(f'Cannot release {target} with snapshot dependencies or metadata')
-    if actual.endswith(suffix) and VERSION.fullmatch(actual.removesuffix(suffix)):
-        return actual
-    return expected
+        if product.endswith('-snapshot'):
+            raise ValueError('Cannot release a Base snapshot')
+        if target in ('angular', 'react'):
+            manifest = json.loads((directory(target) / 'package.json').read_text())
+            if '-snapshot-' in manifest['peerDependencies']['@fssrepository/myscoutee-components']:
+                raise ValueError(f'Cannot release {target} with snapshot dependencies')
+    return product + '-' + target
 
 
 def metadata(replacement=None):
     """Update only the candidate checkout. Validate all pins before writing any file."""
     current = version()
-    if replacement is not None and not VERSION.fullmatch(replacement):
-        raise ValueError('Expected X.Y.Z')
+    if replacement is not None and not VERSION.fullmatch(replacement.removesuffix('-snapshot')):
+        raise ValueError('Expected X.Y.Z or X.Y.Z-snapshot')
     edits = {}
     for target, filename, pattern in [
         ('java', 'gradle.properties', r'^version=({})$'),
@@ -79,7 +82,7 @@ def metadata(replacement=None):
         start, end = matches[0].span(1)
         if replacement:
             edits[path] = source[:start] + replacement + '-' + target + source[end:]
-    for target in ('angular', 'react', 'nodejs', 'mobile'):
+    for target in NPM_TARGETS:
         for filename in ('package.json', 'package-lock.json'):
             path = directory(target) / filename
             source = path.read_text()
@@ -88,6 +91,11 @@ def metadata(replacement=None):
             entries = [data] if filename == 'package.json' else [data, data['packages']['']]
             if any(item['version'] != old for item in entries):
                 raise ValueError(f'Inconsistent version in {path}')
+            if target == 'huawei':
+                if entries[-1]['peerDependencies']['@fssrepository/myscoutee-base-mobile'] != current + '-android':
+                    raise ValueError('Huawei requires the matching Android version')
+                if replacement:
+                    source = source.replace('"' + current + '-android"', '"' + replacement + '-android"')
             if replacement:
                 edits[path] = source.replace('"version": "' + old + '"',
                                             '"version": "' + replacement + '-' + target + '"', len(entries))
@@ -201,7 +209,7 @@ def stage(target, product, revision, root):
         name = label + '-maven.zip'
         verify_maven(cwd / 'build/releases' / name, release, revision)
         shutil.copyfile(cwd / 'build/releases' / name, out / name)
-    elif target in ('nodejs', 'angular', 'react', 'mobile'):
+    elif target in NPM_TARGETS:
         if target in ('angular', 'react'):
             cache_snapshot(target)
             run('npm', 'ci', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', cwd=cwd)
@@ -224,8 +232,15 @@ def stage(target, product, revision, root):
                               'assets/icon/android-chrome-512x512.png',
                               'assets/chat-call-crypto/index_bg.wasm'):
                     package.getmember('package/dist/' + asset)
-            if target == 'mobile':
-                for script in info['bin'].values():
+            if target in MOBILE_TARGETS:
+                if target == 'android':
+                    package.getmember('package/gradle/wrapper/gradle-wrapper.jar')
+                    package.getmember('package/app/src/main/AndroidManifest.xml')
+                elif target == 'huawei':
+                    package.getmember('package/src/main/AndroidManifest.xml')
+                else:
+                    package.getmember('package/MyScoutee.xcodeproj/project.pbxproj')
+                for script in info.get('bin', {}).values():
                     package.getmember('package/' + script)
                 if any(Path(p).name in {'google-services.json', 'keystore.properties', 'local.properties',
                                          'GoogleService-Info.plist'} or p.endswith(('.keystore', '.jks', '.apk'))
@@ -306,8 +321,8 @@ def main():
         revision = run('git', 'rev-parse', 'HEAD', capture=True).strip()
         root = ROOT / 'build/packages'
         if args.action == 'build':
-            if args.value and args.value not in TARGETS:
-                parser.error('Unknown target')
+            if args.value and args.value not in selected:
+                parser.error('Build target is not in the selected Base matrix')
             for name in selected:
                 if args.value is None or name == args.value:
                     stage(name, product, revision, root)

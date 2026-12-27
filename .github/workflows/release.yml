@@ -6,7 +6,7 @@ on:
       targets:
         description: Comma-separated package targets or all (build only)
         type: string
-        default: all
+        default: ""
   push:
     branches: ['master']
     paths: ['.github/workflows/release.yml', 'config/packaging/**', 'server/**', 'frontend/**', 'mobile/**']
@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BASE_TARGETS: ${{ inputs.targets || 'all' }}
+  BASE_TARGETS: ${{ github.ref_type == 'tag' && 'all' || inputs.targets || '' }}
 
 jobs:
   plan:
@@ -67,7 +67,7 @@ jobs:
           distribution: temurin
           java-version: '25'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        if: matrix.target == 'angular' || matrix.target == 'react' || matrix.target == 'nodejs' || matrix.target == 'mobile'
+        if: matrix.target == 'angular' || matrix.target == 'react' || matrix.target == 'nodejs' || matrix.target == 'android' || matrix.target == 'huawei' || matrix.target == 'ios'
         with:
           node-version-file: frontend/common/.nvmrc
           registry-url: https://npm.pkg.github.com
@@ -146,7 +146,7 @@ jobs:
             name=$(jq -er .name <<<"$metadata")
             version=$(jq -er .version <<<"$metadata")
             tag=${version##*-}
-            [[ "$tag" =~ ^(angular|react|mobile|nodejs)$ ]]
+            [[ "$tag" =~ ^(angular|react|android|huawei|ios|nodejs)$ ]]
             expected="sha512-$(openssl dgst -sha512 -binary "$package" | openssl base64 -A)"
             if ! actual=$(npm view "$name@$version" dist.integrity --registry="$registry" --prefer-online); then
               npm publish "$package" --tag "$tag" --ignore-scripts --registry="$registry"

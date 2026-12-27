@@ -1,0 +1,27 @@
+{
+  "name": "@fssrepository/myscoutee-base-mobile",
+  "version": "1.6.2-snapshot-android",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fssrepository/myscoutee-base.git",
+    "directory": "mobile/android"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "bin": {
+    "myscoutee-android": "build.sh",
+    "myscoutee-verify-apk": "verify-apk.py"
+  },
+  "files": [
+    "build.sh",
+    "verify-apk.py",
+    "gradlew*",
+    "gradle/wrapper",
+    "gradle.properties",
+    "*.gradle.kts",
+    "app/build.gradle.kts",
+    "app/src"
+  ]
+}
