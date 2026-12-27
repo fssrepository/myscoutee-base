@@ -17,6 +17,10 @@ sourceSets {
         include 'com/raxim/myscoutee/domain/chat/dto/ChatSupportStatusDto.java'
         include 'com/raxim/myscoutee/domain/chat/dto/ChatUnreadVersionDto.java'
     }
+    test.java {
+        srcDirs = [rootProject.canonicalTests]
+        include 'com/raxim/myscoutee/domain/chat/api/ContactPermissionsTest.java'
+    }
 }
 
 dependencies {

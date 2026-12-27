@@ -6,7 +6,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-func TestPublicDeploymentSchemaAndFirebase(t *testing.T) {
+func deploymentRow() bson.M {
 	firebase := bson.M{
 		"active": true, "projectId": "test", "revision": 1,
 		"authenticationTestedRevision": 1, "messagingTestedRevision": 1,
@@ -16,11 +16,16 @@ func TestPublicDeploymentSchemaAndFirebase(t *testing.T) {
 			"appId": "test", "vapidKey": "test",
 		},
 	}
-	row := bson.M{
-		"version": 1, "firebase": firebase, "integration": bson.M{}, "payment": bson.M{},
+	return bson.M{
+		"_id": "deployment-configuration", "schemaVersion": "1.6.1", "version": 1, "firebase": firebase, "integration": bson.M{}, "payment": bson.M{},
 		"privacyContact": bson.M{}, "socialLinks": bson.A{},
 		"branding": bson.M{"productName": "Test", "homeLabel": "Home", "logoUrl": "", "revision": 1},
 	}
+}
+
+func TestPublicDeploymentSchemaAndFirebase(t *testing.T) {
+	row := deploymentRow()
+	firebase := row["firebase"].(bson.M)
 	for _, schema := range []string{"1.6.0", "1.6.1"} {
 		row["schemaVersion"] = schema
 		for _, payments := range []bool{false, true} {

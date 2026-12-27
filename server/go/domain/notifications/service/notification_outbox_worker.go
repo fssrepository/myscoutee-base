@@ -323,9 +323,12 @@ func (p pushPolicy) inside(now time.Time) bool {
 
 func (p pushPolicy) opening(now time.Time) time.Time {
 	y, m, d := now.Date()
-	next := time.Date(y, m, d, 0, 0, 0, 0, now.Location()).Add(time.Duration(p.start) * time.Hour)
+	// The policy specifies a local clock hour. Choose the calendar date
+	// before resolving the time through a daylight saving transition.
+	wall := time.Date(y, m, d, p.start, 0, 0, 0, time.UTC)
+	next := util.ResolveLocalTime(wall, now.Location(), nil)
 	if !next.After(now) {
-		next = next.AddDate(0, 0, 1)
+		next = util.ResolveLocalTime(wall.AddDate(0, 0, 1), now.Location(), nil)
 	}
 	return next
 }

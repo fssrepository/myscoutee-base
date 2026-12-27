@@ -2,7 +2,8 @@
   "id": "base",
   "modules": {
     "backend": "server/java",
-    "frontend": "frontend"
+    "frontend": "frontend",
+    "runtime": "server/go"
   },
   "bytecode": {
     "backend": "gradle-output"

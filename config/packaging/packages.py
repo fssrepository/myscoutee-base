@@ -238,6 +238,8 @@ def stage(target, product, revision, root):
             'sh', '-ec', 'cp -r /source /tmp/src && cd /tmp/src && dotnet restore --locked-mode && '
             'dotnet pack --configuration Release --no-restore --output /out')
     else:
+        if target == 'go':
+            run('go', 'test', '-mod=readonly', '-count=1', './...', cwd=cwd)
         # Keep the existing module, Composer, requirements and path-dependency roots.
         name = label + '.tar.gz'
         # A tree-only git archive otherwise stamps its files with the wall clock.

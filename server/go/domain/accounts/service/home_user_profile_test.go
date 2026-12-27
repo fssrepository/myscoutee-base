@@ -1,0 +1,62 @@
+package service
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+)
+
+func TestProfileAndRealtimePrivacy(t *testing.T) {
+	u := bson.M{"userId": "alice", "name": "Alice", "email": "private-email", "admin": true, "operator": true, "firebaseUid": "private-identity",
+		"notificationPreferences": bson.M{"muted": true, "token": "private-token"},
+		"locationCoordinates":     bson.M{"latitude": 1, "longitude": 2, "address": "private-address"},
+		"devices":                 bson.A{bson.M{"deviceId": "phone", "notificationsEnabled": true, "token": "private-push"}},
+		"activities":              bson.M{"chats": int32(3), "notifications": -1, "chat": bson.M{"supportCases": bson.M{"all": int64(1 << 32)}}}}
+	p := Principal{User: u}
+	for _, tc := range []struct{ mode, want string }{{"", "lite"}, {"unknown", "lite"}, {"advanced", "advanced"}} {
+		u["interfaceMode"] = tc.mode
+		profile := p.Profile("alice")
+		if profile["id"] != "alice" || profile["admin"] != false || profile["operator"] != false || profile["interfaceMode"] != tc.want {
+			t.Fatal("incorrect profile or privileges")
+		}
+		counters := profile["activities"].(bson.M)
+		if counters["chats"] != 3 || counters["notifications"] != 0 || counters["chat"].(bson.M)["supportCases"].(bson.M)["all"] != 2147483647 {
+			t.Fatalf("counters %v", counters)
+		}
+		snapshot := RealtimeSnapshot(u)
+		devices := snapshot["notificationDevices"].(bson.A)
+		if len(devices) != 1 || devices[0].(bson.M)["deviceId"] != "phone" || devices[0].(bson.M)["notificationsEnabled"] != true {
+			t.Fatal("missing device preference")
+		}
+		data, err := json.Marshal([]bson.M{profile, snapshot})
+		if err != nil || strings.Contains(string(data), "private-") {
+			t.Fatal("private details leaked")
+		}
+	}
+}
+
+func TestProfileFallbackAndVisibility(t *testing.T) {
+	p := Principal{Operator: true}
+	p.UserID = "operator"
+	if p.Profile("alice") != nil || p.Profile("")["name"] != "Operator" {
+		t.Fatal("operator fallback crossed profile boundary")
+	}
+	p.Operator = false
+	if p.Profile("") != nil {
+		t.Fatal("member without profile")
+	}
+	p.Admin = true
+	p.Email = "Alex.Smith@example.org"
+	if p.Profile("")["name"] != "Alex Smith" {
+		t.Fatal("admin display name")
+	}
+	for _, tc := range []struct{ status, fallback, want string }{
+		{"A", "blocked", "blocked"}, {"H", "onboarding", "onboarding"}, {"H", "", "host only"}, {"D", "", "deleted"}, {"F", "", "friends only"}, {"I", "", "inactive"}, {"B", "", "blocked"}, {"A", "", "public"},
+	} {
+		if status := ProfileStatus(tc.status, tc.fallback); status != tc.want {
+			t.Errorf("%+v got %s", tc, status)
+		}
+	}
+}
