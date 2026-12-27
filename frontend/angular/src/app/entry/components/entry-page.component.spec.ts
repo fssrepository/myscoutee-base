@@ -1,8 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { EntryPageComponent } from './entry-page.component';
-import { APP_STORAGE_KEYS } from '../../shared/core/common/storage-scope';
-import { DemoBootstrapSelectorStore } from '../../shared/ui/context/stores/app/demo-bootstrap-selector.store';
+import { APP_STORAGE_KEYS } from '@common/app/shared/core/common/storage-scope';
+import { DemoBootstrapSelectorStore } from '@common/app/shared/ui/context/stores/app/demo-bootstrap-selector.store';
 
 function entry(localMode: boolean, pendingEntry: 'operator' | 'login' | 'explore') {
   return Object.assign(Object.create(EntryPageComponent.prototype), {
@@ -72,6 +72,7 @@ describe('demo selector handoff to the destination', () => {
     const failure = new Error('Session unavailable');
     const component = Object.assign(entry(localMode, 'explore'), {
       session: {
+        currentSession: () => null,
         startDemoSession: vi.fn(() => { throw failure; }),
         startTrackedDemoSession: vi.fn().mockRejectedValue(failure)
       },

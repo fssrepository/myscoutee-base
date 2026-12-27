@@ -1,4 +1,4 @@
-import { AppUtils } from '../../../shared/core/base/app-utils';
+import { AppUtils } from '@common/app/shared/core/base/app-utils';
 import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
@@ -10,8 +10,8 @@ import {
   type AppMenuItemSelectEvent,
   type AppMenuPalette
 } from '@fssrepository/myscoutee-components';
-import { OperatorEmailService } from '../../../shared/core/base/services/email/operator-email.service';
-import type { OperatorEmailConfiguration } from '../../../shared/core/contracts/email/operator-email.interface';
+import { OperatorEmailService } from '@common/app/shared/core/base/services/email/operator-email.service';
+import type { OperatorEmailConfiguration } from '@common/app/shared/core/contracts/email/operator-email.interface';
 @Component({ selector: 'app-operator-email-configuration', standalone: true, imports: [FormsModule, MatIconModule, AppMenuComponent, I18nPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -36,7 +36,7 @@ import type { OperatorEmailConfiguration } from '../../../shared/core/contracts/
             <label class="operator-action-popup__field"><span>{{ 'operator.email.fromName' | i18n }}</span><input type="text" maxlength="100" [disabled]="busy()" [ngModel]="config.fromName" (ngModelChange)="field('fromName', $event)"></label>
           </div>
           <label class="operator-action-popup__field"><span>{{ 'operator.email.credential' | i18n }}</span>
-            <input type="password" maxlength="4096" autocomplete="new-password" [disabled]="busy()" [(ngModel)]="credential" (ngModelChange)="saved.set(false)"
+            <input type="password" maxlength="4096" autocomplete="new-password" [disabled]="busy()" [ngModel]="credential()" (ngModelChange)="credential.set($event); saved.set(false)"
               [placeholder]="(config.credentialConfigured ? 'operator.email.credentialKept' : 'operator.email.credential') | i18n">
           </label>
           <p class="operator-action-popup__hint">{{ 'operator.email.purpose' | i18n }}</p>

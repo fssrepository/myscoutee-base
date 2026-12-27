@@ -1,6 +1,6 @@
 import { DialogComponent, type DialogViewConfig } from '@fssrepository/myscoutee-components';
-import { SETUP_LAUNCHER, myScouteeTourDialogOptions } from './guide-dialog-options';
-import { ExplanationGuideService } from '../../../core/base/services/help/explanation-guide.service';
+import { SETUP_LAUNCHER, myScouteeTourDialogOptions } from '@common/app/shared/ui/components/explanation-popup/guide-dialog-options';
+import { ExplanationGuideService } from '@common/app/shared/core/base/services/help/explanation-guide.service';
 import { Component, DestroyRef, ElementRef, Input, afterEveryRender, computed, inject, signal, untracked, ChangeDetectionStrategy } from '@angular/core';
 import {
   FloatingLauncherComponent,

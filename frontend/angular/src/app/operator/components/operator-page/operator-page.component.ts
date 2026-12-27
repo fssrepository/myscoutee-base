@@ -1,7 +1,7 @@
 import { Component, computed, effect, inject, output, untracked, ChangeDetectionStrategy } from '@angular/core';
 import { OperatorHomeComponent, deploymentActions } from '../operator-home.component';
-import { OperatorWorkspaceStore } from '../../../shared/ui/context/stores/operator/operator-workspace.store';
-import { UserProfileStore } from '../../../shared/ui/context/stores/profile/user-profile.store';
+import { OperatorWorkspaceStore } from '@common/app/shared/ui/context/stores/operator/operator-workspace.store';
+import { UserProfileStore } from '@common/app/shared/ui/context/stores/profile/user-profile.store';
 
 @Component({
   selector: 'app-operator-page', standalone: true,

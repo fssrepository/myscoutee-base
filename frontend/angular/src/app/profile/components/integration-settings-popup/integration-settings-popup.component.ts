@@ -1,8 +1,8 @@
-import { ExplanationGuideService } from '../../../shared/core/base/services/help/explanation-guide.service';
+import { ExplanationGuideService } from '@common/app/shared/core/base/services/help/explanation-guide.service';
 import { input, OnInit } from '@angular/core';
 import { McpConnectionsComponent } from './mcp-connections.component';
 import { IntegrationAccessButtonComponent } from './integration-access-button.component';
-import { IntegrationSettingsStore } from '../../../shared/ui/context/stores/profile/integration-settings.store';
+import { IntegrationSettingsStore } from '@common/app/shared/ui/context/stores/profile/integration-settings.store';
 import {
   CopyLinkComponent,
   IndicatorComponent,
@@ -20,12 +20,12 @@ import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, Component, Input, OnDestroy, computed, effect, inject, signal, output } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 
-import { IntegrationService } from '../../../shared/core/base/services/integrations/integration.service';
-import { I18nService } from '../../../shared/core/base/services/localization/i18n.service';
+import { IntegrationService } from '@common/app/shared/core/base/services/integrations/integration.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
 
 import type {
   IntegrationTokenDto
-} from '../../../shared/core/contracts/integrations/integration.interface';
+} from '@common/app/shared/core/contracts/integrations/integration.interface';
 
 type IntegrationActionContext =
   | { action: 'revoke'; token: IntegrationTokenDto };
@@ -77,9 +77,10 @@ export class IntegrationSettingsPopupComponent implements OnInit, OnDestroy {
   });
   protected readonly errorMessage = this.store.error;
   protected readonly baseUrl = computed(() => this.integrationService.absoluteBaseUrl(this.settings()?.baseUrl ?? ''));
-  protected readonly canGenerate = computed(() => {
+  protected readonly nextTokenIndex = computed(() => {
     const settings = this.settings();
-    return !!settings && settings.tokens.length < settings.maxActiveTokens && !this.mutating();
+    return settings && settings.tokens.length < settings.maxActiveTokens && !this.mutating()
+      ? settings.tokens.length + 1 : null;
   });
   protected readonly actionMenuModel: AppMenuModel = { actionSizing: 'content' };
   protected readonly generateTokenActions = computed<readonly AppMenuItem[]>(() => [{
@@ -90,7 +91,7 @@ export class IntegrationSettingsPopupComponent implements OnInit, OnDestroy {
     ariaLabel: 'integration.token.generate.aria',
     layout: 'action',
     palette: 'blue',
-    disabled: !this.canGenerate(),
+    disabled: this.nextTokenIndex() === null,
     progress: this.mutating() ? { state: 'loading', shape: 'button' } : null
   }]);
 
@@ -183,12 +184,13 @@ export class IntegrationSettingsPopupComponent implements OnInit, OnDestroy {
   }
 
   protected requestGenerate(): void {
-    if (!this.canGenerate()) {
+    const index = this.nextTokenIndex();
+    if (index === null) {
       return;
     }
     const name = this.i18nService.translateParams(
       'integration.token.client.name',
-      { index: (this.settings()?.tokens.length ?? 0) + 1 }
+      { index }
     );
     const expiresInDays = 90;
     this.dialogStore.open({

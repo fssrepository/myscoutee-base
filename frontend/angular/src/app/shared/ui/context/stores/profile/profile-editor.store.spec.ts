@@ -1,9 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ProfileEditorStore } from './profile-editor.store';
-import { UserProfileStore } from './user-profile.store';
-import { UsersService } from '../../../../core/base/services/accounts/users.service';
-import { UserDto } from '../../../../core/contracts/accounts/user.interface';
+import { UserProfileStore } from '@common/app/shared/ui/context/stores/profile/user-profile.store';
+import { UsersService } from '@common/app/shared/core/base/services/accounts/users.service';
+import { UserDto } from '@common/app/shared/core/contracts/accounts/user.interface';
 
 describe('minimal profile editing', () => {
  let editor: ProfileEditorStore, profiles: UserProfileStore;
@@ -61,4 +61,72 @@ describe('minimal profile editing', () => {
   expect(profiles.activeUserProfile()?.profileStatus).toBe('onboarding');
  });
 
+
+ it('shares an editor import and reuses the loaded component after cancelling the loading popup', async () => {
+  const onSaved=vi.fn().mockResolvedValue(undefined),onCancel=vi.fn().mockResolvedValue(undefined);
+  editor.begin({onSaved,onCancel});
+  const loaded=editor.ensureLoaded();
+  expect(editor.component()).toBeNull();
+  editor.loadingModel.onClose!(new Event('close'));
+  expect(editor.open()).toBe(false);
+  expect(onCancel).toHaveBeenCalledOnce();
+  await loaded;
+  const { ProfileEditorComponent } = await import('../../../../../profile/components/profile-editor/profile-editor.component');
+  expect(editor.component()).toBe(ProfileEditorComponent);
+  expect(editor.loadFailed()).toBe(false);
+  expect(editor.open()).toBe(false);
+  editor.begin();
+  expect(editor.component()).toBe(ProfileEditorComponent);
+  expect(editor.open()).toBe(true);
+  editor.close();
+  expect(onCancel).toHaveBeenCalledOnce();
+ });
+
+ it('ignores open requests without a profile or during image uploads and accepts a profile without images', () => {
+  profiles.setActiveUserId('');
+  editor.begin();
+  expect(editor.open()).toBe(false);
+  profiles.setActiveUserProfile({...new UserDto(),id:'alex',name:'Alex',images:undefined});
+  editor.begin();
+  expect(editor.draft()).toMatchObject({name:'Alex',images:[]});
+  editor.draft.set({name:'Pending name',images:[]});
+  editor.uploading.set(true);
+  editor.begin();
+  expect(editor.draft().name).toBe('Pending name');
+ });
+
+ it('never applies an old profile save callback after another account becomes active', async () => {
+  const onSaved=vi.fn().mockResolvedValue(undefined),onCancel=vi.fn().mockResolvedValue(undefined);
+  let finish!: (user: UserDto) => void;
+  save.mockReturnValueOnce(new Promise<UserDto>(resolve=>{finish=resolve;}));
+  const previous=profiles.activeUserProfile()!;
+  editor.begin({onSaved,onCancel});
+  const saving=editor.save();
+  expect(editor.saving()).toBe(true);
+  profiles.setActiveUserProfile({...new UserDto(),id:'b',name:'Sam'});
+  TestBed.tick();
+  finish(previous);
+  await saving;
+  expect(editor.saving()).toBe(false);
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(onCancel).not.toHaveBeenCalled();
+  expect(editor.open()).toBe(false);
+  expect(profiles.activeUserProfile()?.id).toBe('b');
+ });
+ it('lets the editor retry after a scheduling failure without losing the profile draft', async () => {
+  vi.stubGlobal('requestAnimationFrame', () => { throw new Error('Frame scheduling unavailable'); });
+  try {
+   editor.begin();
+   await editor.ensureLoaded();
+   expect(editor.loadFailed()).toBe(true);
+   expect(editor.component()).toBeNull();
+   expect(editor.draft().name).toBe('Alex Morgan');
+  } finally {
+   vi.unstubAllGlobals();
+  }
+  await editor.ensureLoaded();
+  expect(editor.component()).not.toBeNull();
+  expect(editor.loadFailed()).toBe(false);
+  expect(editor.open()).toBe(true);
+ });
 });

@@ -14,7 +14,10 @@ npm test -- --watch=false
 npm pack
 ```
 
-Packing compiles Angular in partial mode. The consuming Angular builder links components
+The Angular compiler reads shared services, stores and repositories from
+`../common/src`. Tests include the shared business suites and the Angular
+views. Packing compiles Angular in partial mode and stages the common assets
+and branding files at their existing package paths. The consuming Angular builder links components
 and retains the dynamic imports. Use the resulting tarball for local verification before
 publishing. For a lockfile pinned to the same build, use `npm cache add /path/to/package.tgz`
 followed by `npm ci --offline` in the consumer with its other dependencies cached.
@@ -30,7 +33,7 @@ tarballs. The package versions and integrity hashes must match the lockfiles.
 
 Copy `assets/icon` and `assets/logo` from the installed package to the same
 paths in the app. Projects with their own identity can supply their own
-files there. See [branding permissions](BRANDING.md). Only the default
+files there. See [branding permissions](../common/BRANDING.md). Only the default
 entry title uses `assets/fonts/unifrakturmaguntia`. The unmodified font
 and its SIL Open Font License are included together.
 

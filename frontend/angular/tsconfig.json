@@ -14,7 +14,22 @@
     "experimentalDecorators": true,
     "importHelpers": true,
     "target": "ES2022",
-    "module": "preserve"
+    "module": "preserve",
+    "rootDirs": ["./src", "../common/src"],
+    "paths": {
+      "@common/*": ["../common/src/*"],
+      "@platform/options": ["./src/application.ts"],
+      "@platform/*": ["./src/platform/*"],
+      "@angular/core": ["./node_modules/@angular/core/types/core.d.ts"],
+      "@wireapp/core-crypto/browser": ["./node_modules/@wireapp/core-crypto/dist/browser/corecrypto"],
+      "rxjs": ["./node_modules/rxjs"],
+      "fake-indexeddb": ["./node_modules/fake-indexeddb"],
+      "dompurify": ["./node_modules/dompurify"],
+      "firebase/*": ["./node_modules/firebase/*"],
+      "tslib": ["./node_modules/tslib"],
+      "vitest": ["./node_modules/vitest"],
+      "@fssrepository/myscoutee-components": ["./node_modules/@fssrepository/myscoutee-components"]
+    }
   },
   "angularCompilerOptions": {
     "enableI18nLegacyMessageIdFormat": false,

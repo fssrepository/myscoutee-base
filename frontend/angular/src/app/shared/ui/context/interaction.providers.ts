@@ -3,12 +3,12 @@ import {
   DIALOG_TEXT, GUIDE_CONTEXT, OverlayNavigationStore, provideUiTranslations,
   UI_BRANDING, UI_IMAGE_UPLOAD
 } from '@fssrepository/myscoutee-components';
-import { ACTIVE_PROFILE, FIREBASE_DEPLOYMENT } from '../../core/base/application-services';
-import { ExplanationGuideService } from '../../core/base/services/help/explanation-guide.service';
-import { I18nService } from '../../core/base/services/localization/i18n.service';
-import { MediaService } from '../../core/base/services/media/media.service';
-import { DeploymentConfigurationService } from '../../core/base/services/platform/deployment-configuration.service';
-import { UserProfileStore } from './stores/profile/user-profile.store';
+import { ACTIVE_PROFILE, FIREBASE_DEPLOYMENT } from '@common/app/shared/core/base/application-services';
+import { ExplanationGuideService } from '@common/app/shared/core/base/services/help/explanation-guide.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import { MediaService } from '@common/app/shared/core/base/services/media/media.service';
+import { DeploymentConfigurationService } from '@common/app/shared/core/base/services/platform/deployment-configuration.service';
+import { UserProfileStore } from '@common/app/shared/ui/context/stores/profile/user-profile.store';
 
 export const INTERACTION_PROVIDERS = [
   // Register popup history before the router installs its popstate listener.

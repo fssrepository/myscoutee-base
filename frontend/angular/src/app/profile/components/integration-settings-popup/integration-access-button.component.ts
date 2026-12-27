@@ -1,4 +1,4 @@
-import { ExplanationGuideService } from '../../../shared/core/base/services/help/explanation-guide.service';
+import { ExplanationGuideService } from '@common/app/shared/core/base/services/help/explanation-guide.service';
 import { ChangeDetectionStrategy, Component, OnDestroy, computed, effect, inject, input, signal } from '@angular/core';
 import {
   AppMenuComponent,
@@ -9,8 +9,8 @@ import {
   type PopupModel,
   I18nPipe
 } from '@fssrepository/myscoutee-components';
-import type { IntegrationAccessMode } from '../../../shared/core/contracts/integrations/integration.interface';
-import { IntegrationSettingsStore } from '../../../shared/ui/context/stores/profile/integration-settings.store';
+import type { IntegrationAccessMode } from '@common/app/shared/core/contracts/integrations/integration.interface';
+import { IntegrationSettingsStore } from '@common/app/shared/ui/context/stores/profile/integration-settings.store';
 
 const MODES: readonly IntegrationAccessMode[] = ['blocked', 'write', 'read', 'full'];
 const STYLE = {

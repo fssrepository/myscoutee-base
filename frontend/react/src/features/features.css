@@ -1,0 +1,76 @@
+[data-guide-field="integration-settings"] { overflow-wrap: anywhere; }
+.call-room summary { cursor: pointer; padding: .5rem 0; font-weight: 600; }
+.chat-channels, .chat-list, .conversation, .notification-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  gap: .5rem;
+}
+.conversation, .chat-supplement { overflow-wrap: anywhere; }
+.conversation > p, .notification-list > p { margin-block: .25rem; }
+.chat-supplement { display: flex; height: min(50dvh, 22rem); min-height: 0; }
+.chat-composer textarea { flex: 1; field-sizing: content; min-width: 0; max-height: 9rem; resize: vertical; }
+.message {
+  display: grid;
+  justify-items: start;
+  gap: .25rem;
+  padding: .4rem;
+  width: min(88%, 42rem);
+  margin-right: auto;
+  text-align: left;
+}
+.message.mine { justify-items: end; margin-left: auto; margin-right: 0; }
+.message .message-bubble, .message .message-reply {
+  display: grid;
+  gap: .4rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  border-radius: 1rem 1rem 1rem .25rem;
+  background: #e8edf5;
+  color: #172033;
+  padding: .6rem .8rem;
+}
+.message.mine .message-bubble { background: #18479a; border-radius: 1rem 1rem .25rem 1rem; color: white; }
+.message .message-reply { opacity: .8; font-size: .85em; }
+.message .message-text { white-space: pre-wrap; user-select: text; }
+.message time { font-size: .8em; }
+.message[data-delivery-state="timed-out"] .message-bubble { outline: 2px solid #d02744; }
+.message[data-delivery-state="pending"] { opacity: .75; }
+.message .message-reactions, .message-readers { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+.message .message-readers .avatar { width: 1.4rem; height: 1.4rem; font-size: .75rem; }
+.call-room { overflow: auto; padding: 1rem; }
+.call-stage { min-width: 0; height: clamp(20rem, 55dvh, 42rem); overflow: auto; }
+.call-grid { display: grid; gap: .65rem; padding: .25rem; align-items: start; }
+.call-stage .call-grid .actions { flex-wrap: wrap; }
+.call-stage .call-tile { overflow-wrap: anywhere; }
+.call-stage .call-tile button { min-width: 0; white-space: normal; }
+.call-tile { position: relative; background: #101927; color: white; border-radius: .75rem; overflow: hidden; }
+.call-tile[data-speaking="true"] { outline: 3px solid #1ca778; }
+.call-tile :is(video, img, .call-initials) {
+  display: grid;
+  place-content: center;
+  font-size: 2rem;
+  width: 100%;
+  height: clamp(8rem, 24dvh, 24rem);
+  object-fit: contain;
+}
+.call-tile .actions, .call-caption { padding: .5rem; font-size: .875rem; }
+.call-caption { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.call-spectrum { display: flex; align-items: center; height: 1.25rem; gap: 2px; }
+.call-spectrum i { display: block; width: 3px; background: #5befc2; }
+.base-attention {
+  position: fixed;
+  right: max(1.4rem, env(safe-area-inset-right, 0px));
+  bottom: max(1.4rem, env(safe-area-inset-bottom, 0px));
+  z-index: 24060;
+  --app-menu-draggable-cursor: pointer;
+  --app-menu-trigger-counter-top: -.58rem;
+  --app-menu-trigger-counter-right: -.48rem;
+}
+@media (max-width: 48rem) {
+  .base-attention { right: max(1rem, env(safe-area-inset-right, 0px)); bottom: max(1rem, env(safe-area-inset-bottom, 0px)); }
+  .base-attention[data-popup-open="true"] { bottom: calc(3.6rem + 5px + env(safe-area-inset-bottom, 0px)); }
+}

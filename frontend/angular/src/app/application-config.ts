@@ -1,15 +1,15 @@
-import { SessionService } from './shared/core/base/services/accounts/session.service';
-import { sessionModeInterceptor } from './shared/core/http/interceptors/accounts/session-mode.interceptor';
-import { sessionAuthInterceptor } from './shared/core/http/interceptors/accounts/session-auth.interceptor';
-import { anonymousLanding } from './shared/core/common/demo-failover';
-import { I18nService } from './shared/core/base/services/localization/i18n.service';
-import { DeploymentConfigurationService } from './shared/core/base/services/platform/deployment-configuration.service';
-import { connectivityInterceptor } from './shared/core/http/interceptors/platform/connectivity.interceptor';
+import { SessionService } from '@common/app/shared/core/base/services/accounts/session.service';
+import { sessionModeInterceptor } from '@common/app/shared/core/http/interceptors/accounts/session-mode.interceptor';
+import { sessionAuthInterceptor } from '@common/app/shared/core/http/interceptors/accounts/session-auth.interceptor';
+import { anonymousLanding } from '@common/app/shared/core/common/demo-failover';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import { DeploymentConfigurationService } from '@common/app/shared/core/base/services/platform/deployment-configuration.service';
+import { connectivityInterceptor } from '@common/app/shared/core/http/interceptors/platform/connectivity.interceptor';
 import { ApplicationConfig, inject, provideAppInitializer, provideBrowserGlobalErrorListeners } from '@angular/core';
 import { type HttpInterceptorFn, provideHttpClient, withInterceptors, withXhr } from '@angular/common/http';
 import { provideRouter, type Routes } from '@angular/router';
-import { environment } from '../environments/environment';
-import { ROUTE_CONFIG, type RouteMode } from './shared/core/base/config';
+import { environment } from '@common/environments/environment';
+import { ROUTE_CONFIG, type RouteMode } from '@common/app/shared/core/base/config';
 
 export function createApplicationConfig(options: {
   routes: Routes;

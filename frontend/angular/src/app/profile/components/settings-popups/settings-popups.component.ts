@@ -13,21 +13,21 @@ import {
 
 import {
   AppUtils
-} from '../../../shared/core/base/app-utils';
+} from '@common/app/shared/core/base/app-utils';
 import {
   APP_STATIC_DATA
-} from '../../../shared/core/common/app-static-data';
-import { HelpCenterService } from '../../../shared/core/base/services/help/help-center.service';
-import { PrivacyPolicyService } from '../../../shared/core/base/services/help/privacy-policy.service';
+} from '@common/app/shared/core/common/app-static-data';
+import { HelpCenterService } from '@common/app/shared/core/base/services/help/help-center.service';
+import { PrivacyPolicyService } from '@common/app/shared/core/base/services/help/privacy-policy.service';
 
 import { DocumentViewerComponent } from '../../../shared/ui/components/document-viewer/document-viewer.component';
 import { type DocumentViewerAction, type DocumentViewerActionEvent, type DocumentViewerActionVisibility, type DocumentViewerConfig } from '../../../shared/ui/components/document-viewer';
 
-import { HelpCenterRevisionDocumentViewerConfigConverter } from '../../../shared/ui/converters/app/help-center-revision-document-viewer.converter';
+import { HelpCenterRevisionDocumentViewerConfigConverter } from '@common/app/shared/ui/converters/app/help-center-revision-document-viewer.converter';
 import {
   ProfileStore
-} from '../../../shared/ui/context/stores/profile/profile.store';
-import { ACTIVE_PROFILE } from '../../../shared/core/base/application-services';
+} from '@common/app/shared/ui/context/stores/profile/profile.store';
+import { ACTIVE_PROFILE } from '@common/app/shared/core/base/application-services';
 
 @Component({
   selector: 'app-profile-settings-popups',

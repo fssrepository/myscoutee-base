@@ -1,11 +1,11 @@
-import { OperatorConfigurationControls } from '../operator-configuration-controls';
+import { OperatorConfigurationControls } from '@common/app/operator/components/operator-configuration-controls';
 import { OnInit } from '@angular/core';
 import {OperatorEmailConfigurationComponent} from '../operator-email-configuration/operator-email-configuration.component';
 import {Component,ChangeDetectionStrategy,computed,inject,output,OnDestroy} from '@angular/core';
 import {FormsModule} from '@angular/forms';
 import {MatIconModule} from '@angular/material/icon';
 import {IndicatorComponent,ImageCarouselComponent,FormFlowComponent,LinkInputComponent,AppMenuComponent,PopupComponent,type PopupModel,I18nPipe} from '@fssrepository/myscoutee-components';
-import {OperatorWorkspaceStore} from '../../../shared/ui/context/stores/operator/operator-workspace.store';
+import {OperatorWorkspaceStore} from '@common/app/shared/ui/context/stores/operator/operator-workspace.store';
 @Component({selector:'app-operator-configuration-popup',standalone:true,
  imports:[OperatorEmailConfigurationComponent,FormsModule,MatIconModule,IndicatorComponent,ImageCarouselComponent,FormFlowComponent,LinkInputComponent,AppMenuComponent,PopupComponent,I18nPipe],
  templateUrl:'./operator-configuration-popup.component.html',styleUrl:'./operator-configuration-popup.component.scss',changeDetection:ChangeDetectionStrategy.OnPush})

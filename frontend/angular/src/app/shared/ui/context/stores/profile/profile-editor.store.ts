@@ -1,9 +1,9 @@
 import { Injectable, computed, effect, inject, signal, untracked, type Type } from '@angular/core';
 import { scheduleAfterPaint, type PopupModel } from '@fssrepository/myscoutee-components';
-import type { UserDto } from '../../../../core/contracts/accounts/user.interface';
-import { UsersService } from '../../../../core/base/services/accounts/users.service';
-import { AppUtils } from '../../../../core/base/app-utils';
-import { UserProfileStore } from './user-profile.store';
+import type { UserDto } from '@common/app/shared/core/contracts/accounts/user.interface';
+import { UsersService } from '@common/app/shared/core/base/services/accounts/users.service';
+import { AppUtils } from '@common/app/shared/core/base/app-utils';
+import { UserProfileStore } from '@common/app/shared/ui/context/stores/profile/user-profile.store';
 
 export interface ProfileDraft { name: string; images: string[]; profileStatus?: UserDto['profileStatus']; about?: string; headline?: string; }
 

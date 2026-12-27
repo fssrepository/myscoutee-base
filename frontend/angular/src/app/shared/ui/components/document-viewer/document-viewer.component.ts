@@ -1,16 +1,17 @@
-import { type HelpCenterDocumentKind } from '../../../core/contracts/content/content.interface';
-import { type HelpCenterRevisionDto } from '../../../core/contracts/content/content.interface';
+import { type HelpCenterDocumentKind } from '@common/app/shared/core/contracts/content/content.interface';
+import { type HelpCenterRevisionDto } from '@common/app/shared/core/contracts/content/content.interface';
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, computed, input, OnChanges, OnInit, Output, SimpleChanges, inject, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Component, EventEmitter, computed, input, OnChanges, OnInit, Output, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { ActivatedRoute } from '@angular/router';
 
-import { AppUtils } from '../../../core/base/app-utils';
-import { DOCUMENT_VIEWER_HEADER_PALETTES } from './document-viewer.types';
-import { HelpCenterService } from '../../../core/base/services/help/help-center.service';
-import { I18nService } from '../../../core/base/services/localization/i18n.service';
-import { resolveDeploymentPrivacyTokens } from '../../../core/common/deployment-privacy-token.resolver';
-import { FIREBASE_DEPLOYMENT } from '../../../core/base/application-services';
+import { AppUtils } from '@common/app/shared/core/base/app-utils';
+import { documentSectionLead } from '@common/app/shared/ui/converters/app/help-center-revision-document-viewer.converter';
+import { DOCUMENT_VIEWER_HEADER_PALETTES } from '@common/app/shared/ui/components/document-viewer/document-viewer.types';
+import { HelpCenterService } from '@common/app/shared/core/base/services/help/help-center.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import { resolveDeploymentPrivacyTokens } from '@common/app/shared/core/common/deployment-privacy-token.resolver';
+import { FIREBASE_DEPLOYMENT } from '@common/app/shared/core/base/application-services';
 import {
   LazyBgImageDirective,
   AccordionComponent,
@@ -36,7 +37,7 @@ import type {
   DocumentViewerHeaderPalette,
   DocumentViewerRouteData,
   DocumentViewerSection
-} from './document-viewer.types';
+} from '@common/app/shared/ui/components/document-viewer/document-viewer.types';
 
 @Component({
   selector: 'app-document-viewer',
@@ -83,11 +84,9 @@ export class DocumentViewerComponent implements OnChanges, OnInit {
     }
   }
 
-  ngOnChanges(changes: SimpleChanges): void {
-    if (changes['config']) {
-      this.syncSelectionFromConfig();
-      this.syncOpenSection();
-    }
+  ngOnChanges(): void {
+    this.syncSelectionFromConfig();
+    this.syncOpenSection();
   }
 
   protected readonly view = computed(() => {
@@ -382,6 +381,7 @@ export class DocumentViewerComponent implements OnChanges, OnInit {
     };
     return (this.activeConfig()?.sections ?? []).map(section => ({
       ...section,
+      blurb: documentSectionLead(section),
       contentHtml: resolveDeploymentPrivacyTokens(
         section.contentHtml,
         privacyContact,

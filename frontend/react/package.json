@@ -1,6 +1,6 @@
 {
   "name": "@fssrepository/myscoutee-base",
-  "version": "1.6.1-react",
+  "version": "1.6.2-snapshot-react",
   "type": "module",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -12,21 +12,48 @@
     "registry": "https://npm.pkg.github.com"
   },
   "files": [
-    "dist",
-    "bin"
+    "dist"
   ],
-  "bin": {
-    "myscoutee-react": "bin/build.mjs"
-  },
   "scripts": {
-    "start": "vite",
-    "build": "vite build --base=./ && mkdir -p dist/assets/icon && cp ../angular/assets/icon/android-chrome-512x512.png dist/assets/icon/ && cat node_modules/react/LICENSE node_modules/react-dom/LICENSE node_modules/scheduler/LICENSE > dist/3rdpartylicenses.txt",
-    "test": "vitest run src"
+    "build": "vite build",
+    "prepack": "npm run build",
+    "test": "npm run test:ui && npm run test:shared",
+    "test:ui": "vitest run src --maxWorkers 4",
+    "test:shared": "vitest run --config vitest.shared.config.js --maxWorkers 4",
+    "test:coverage": "npm run test:ui -- --coverage && npm run test:shared -- --coverage",
+    "posttest:coverage": "node ../common/scripts/sonar-paths.mjs test-results/ui.xml test-results/shared.xml coverage/ui/lcov.info coverage/shared/lcov.info"
   },
   "devDependencies": {
+    "@vitest/coverage-v8": "4.1.12",
+    "fake-indexeddb": "6.2.5",
+    "jsdom": "27.4.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "vite": "8.3.5",
-    "vitest": "4.1.12"
+    "vitest": "4.1.12",
+    "vitest-sonar-reporter": "3.0.0"
+  },
+  "exports": {
+    ".": "./dist/application.js",
+    "./style.css": "./dist/style.css",
+    "./assets/*": "./dist/assets/*"
+  },
+  "dependencies": {
+    "@preact/signals-core": "1.15.0",
+    "@wireapp/core-crypto": "10.5.4",
+    "dompurify": "3.4.17",
+    "firebase": "13.1.0",
+    "qrcode": "1.5.4",
+    "rxjs": "7.8.2"
+  },
+  "peerDependencies": {
+    "@fssrepository/myscoutee-components": "1.6.2-snapshot-react",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "overrides": {
+    "@firebase/firestore": {
+      "@grpc/grpc-js": "^1.14.6"
+    }
   }
 }

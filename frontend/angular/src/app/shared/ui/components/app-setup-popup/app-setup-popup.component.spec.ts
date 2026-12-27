@@ -1,12 +1,12 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { AppSetupStore } from '../../context/stores/app/app-setup.store';
+import { AppSetupStore } from '@common/app/shared/ui/context/stores/app/app-setup.store';
 import { PopupPresenceStore, DialogStore, provideUiTranslations } from '@fssrepository/myscoutee-components';
-import { I18nService } from '../../../core/base/services/localization/i18n.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
 import { AppSetupPopupComponent } from './app-setup-popup.component';
-import { SessionService } from '../../../core/base/services/accounts/session.service';
-import { PrivacyPolicyService } from '../../../core/base/services/help/privacy-policy.service';
-import { ROUTE_ADAPTERS } from '../../../core/base/application-services';
+import { SessionService } from '@common/app/shared/core/base/services/accounts/session.service';
+import { PrivacyPolicyService } from '@common/app/shared/core/base/services/help/privacy-policy.service';
+import { ROUTE_ADAPTERS } from '@common/app/shared/core/base/application-services';
 
 describe('Setup permission help', () => {
   afterEach(() => TestBed.resetTestingModule());
@@ -294,5 +294,58 @@ describe('Setup automatic installation offer', () => {
     store.pwa.installPromptVisible.set(true);
     TestBed.tick();
     expect(store.open).not.toHaveBeenCalled();
+  });
+
+  it('refreshes only an open native permission sheet on focus and directs progress to the active action', () => {
+    const store = {
+      pwa: { nativeContainer: true }, isOpen: signal(true), refreshPermissions: vi.fn(),
+      loginRequested: signal(true), loginNextEnabled: signal(false), busy: signal(true), actionPending: signal(true),
+      locationSetupMissing: signal(false), locationSelected: signal(true), locationAvailable: signal(true),
+      locationPermission: signal('granted'), locationPermissionPending: signal(false),
+      activeControl: signal<string | null>(null), error: signal(''), saveSucceeded: signal(false),
+      notificationConfigurationPending: signal(false), notificationsSelected: signal(true),
+      messaging: { notificationsConfigured: true, deviceNotificationsEnabled: signal(true), notificationPermission: signal('granted') },
+      privacyMissing: signal(false), toggleLocation: vi.fn(), toggleNotifications: vi.fn(), allow: vi.fn()
+    };
+    TestBed.configureTestingModule({ providers: [
+      { provide: AppSetupStore, useValue: store },
+      { provide: PrivacyPolicyService, useValue: { activeVersionLabel: signal('') } },
+      { provide: I18nService, useValue: { revision: signal(0), currentLanguage: () => 'en', translate: (key: string) => key } }
+    ] });
+    const fixture = TestBed.createComponent(AppSetupPopupComponent);
+    const component = fixture.componentInstance;
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.detectChanges();
+    expect(host.querySelector('#setup-install, #setup-browser')).toBeNull();
+    expect(component.helpSections().some(section => section.id === 'install')).toBe(false);
+    expect(component.privacyActions()[0].counter).toBeNull();
+    expect(component.loginActions()[0].progress).toMatchObject({ state: 'loading', shape: 'button' });
+    window.dispatchEvent(new Event('focus'));
+    expect(store.refreshPermissions).toHaveBeenCalledOnce();
+    store.activeControl.set('notifications');
+    expect(component.loginActions()[0].progress).toBeNull();
+    store.actionPending.set(false);
+    store.busy.set(false);
+    fixture.detectChanges();
+    const location = host.querySelector<HTMLButtonElement>('[data-step=location] button')!;
+    const notifications = host.querySelector<HTMLButtonElement>('[data-step=notifications] button')!;
+    location.click();
+    store.actionPending.set(true);
+    notifications.click();
+    expect(store.toggleLocation).toHaveBeenCalledOnce();
+    expect(store.toggleNotifications).not.toHaveBeenCalled();
+    store.actionPending.set(false);
+    notifications.click();
+    expect(store.toggleNotifications).toHaveBeenCalledOnce();
+    const removed = { id: 'retired', item: { id: 'retired' }, sourceEvent: new Event('click') };
+    component.toggle(removed);
+    component.action(removed);
+    expect(store.toggleLocation).toHaveBeenCalledOnce();
+    expect(store.toggleNotifications).toHaveBeenCalledOnce();
+    expect(store.allow).not.toHaveBeenCalled();
+    store.isOpen.set(false);
+    fixture.detectChanges();
+    window.dispatchEvent(new Event('focus'));
+    expect(store.refreshPermissions).toHaveBeenCalledOnce();
   });
 });

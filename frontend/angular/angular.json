@@ -27,6 +27,7 @@
           "configurations": {
             "local": {},
             "unit-test": {
+              "externalDependencies": ["firebase", "@wireapp/core-crypto/browser"],
               "polyfills": [
                 "@angular/compiler"
               ]
@@ -40,15 +41,14 @@
             "buildTarget": "myscoutee:build:local,unit-test",
             "providersFile": "src/app/shared/ui/context/ui.providers.ts",
             "include": [
-              "**/*.spec.ts"
+              "**/*.spec.ts",
+              "../../common/src/**/*.spec.ts"
             ],
             "setupFiles": [
-              "src/test-browser.ts"
+              "../common/src/test-browser.ts"
             ],
             "runnerConfig": "vitest.config.ts",
-            "coverageInclude": [
-              "src/**/*.ts"
-            ],
+            "coverageExclude": ["**/*.spec.ts", "**/*.fixture.ts", "**/test-browser.ts", "**/*.json"],
             "coverageReporters": [
               "lcov",
               "text-summary"

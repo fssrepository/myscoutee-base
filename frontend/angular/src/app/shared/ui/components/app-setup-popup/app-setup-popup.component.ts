@@ -1,6 +1,6 @@
 import { Component, HostListener, computed, effect, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
-import { AppSetupStore } from '../../context/stores/app/app-setup.store';
+import { AppSetupStore } from '@common/app/shared/ui/context/stores/app/app-setup.store';
 import {
   PopupComponent,
   type PopupModel,
@@ -11,9 +11,9 @@ import {
   I18nPipe
 } from '@fssrepository/myscoutee-components';
 
-import { APP_SETUP_CONFIG } from '../../../core/base/config';
-import { PrivacyPolicyService } from '../../../core/base/services/help/privacy-policy.service';
-import { I18nService } from '../../../core/base/services/localization/i18n.service';
+import { APP_SETUP_CONFIG } from '@common/app/shared/core/base/config';
+import { PrivacyPolicyService } from '@common/app/shared/core/base/services/help/privacy-policy.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
 
 @Component({
   selector: 'app-setup-popup',

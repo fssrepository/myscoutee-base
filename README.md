@@ -8,6 +8,27 @@ version across Java, Go and Rust. UI and technological components remain in
 - [Existing source comparison](guides/development/extraction/20261017-template-myscoutee-source-comparison.md)
 - [Implementation progress](guides/development/extraction/PROGRESS.md)
 
+## Frontend packages
+
+The [Angular application](frontend/angular/README.md) and
+[React application](frontend/react/README.md) ship as separate versions of
+`@fssrepository/myscoutee-base`. Select the framework with the matching
+`-angular` or `-react` suffix. Both use the Base business services, local
+repositories and HTTP routes. The host supplies its identity, translations,
+member pages and demo data.
+
+Run `BASE_TARGETS=angular,react python3 config/packaging/packages.py build`
+from this directory to build, test and stage the two frontend archives.
+The release matrix uses the same package targets. Coordinate version changes
+through `config/packaging/packages.py set-version X.Y.Z` for the whole Base
+release. Each frontend declares its own compatible Components dependency.
+
+For a focused local run in `frontend/angular`, use `npm run test:ui` for Angular
+or `npm run test:shared` for the common code. In `frontend/react`, use
+`npm run test:ui -- --reporter=default` or
+`npm run test:shared -- --reporter=default` to keep the last Sonar reports.
+The React shared suite also checks the React service scope.
+
 ## Server libraries
 
 The original three source trees mirror the same `common` and `domain` packages under
@@ -77,3 +98,20 @@ The Gradle report task runs the existing module tests, collects their native
 JUnit XML in `server/java/build/sonar-test-results` and aggregates JaCoCo coverage in
 `server/java/build/reports/jacoco.xml`. The versioned Sonar properties import both.
 Generated reports remain ignored; no credentials or generated XML are committed.
+
+For frontend coverage, run `npm run test:coverage` in `frontend/angular` and
+then in `frontend/react`. Each command prepares its test and coverage reports
+relative to `frontend/`. From `../myscoutee-sonarqube`, run
+`./run.sh ../myscoutee-base scan frontend` to import both sets of reports into
+`myscoutee-base-frontend`. The dashboard shows Angular, React and shared code
+separately. Each renderer reports coverage for code it exercises in
+`frontend/common/src`. Sonar combines hits by source file. Both test runs
+exercise the shared suite, so its tests count twice in the execution total.
+
+## Frontend snapshots
+
+For local development run `python3 config/packaging/packages.py snapshot angular`
+or select `react` before the first `npm ci`. The command builds the Components
+commit in `config/ci/project.json` and checks the archive against the selected
+lockfile. The matrix performs the same step. Published dependencies use the
+registry. A release must have published dependencies and release versions.

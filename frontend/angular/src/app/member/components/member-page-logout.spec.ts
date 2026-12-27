@@ -1,15 +1,15 @@
 import { TestBed } from '@angular/core/testing';
-import { resolveRouteConfigEntry } from '../../shared/core/base/config';
-import { environment } from '../../../environments/environment';
+import { resolveRouteConfigEntry } from '@common/app/shared/core/base/config';
+import { environment } from '@common/environments/environment';
 import { MemberPageComponent } from './member-page.component';
-import { UsersService } from '../../shared/core/base/services/accounts/users.service';
-import { USER_LOGOUT_CONTEXT_KEY } from '../../shared/core/base/services/accounts/account-actions';
-import { SessionService } from '../../shared/core/base/services/accounts/session.service';
-import { HttpUsersService } from '../../shared/core/http/services/accounts/users.service';
-import { LocalUsersRepository } from '../../shared/core/local/source/repositories/accounts/users.repository';
-import { LocalNotificationsRepository } from '../../shared/core/local/source/repositories/notifications/notifications.repository';
-import { LocalCountryPartitionsRepository } from '../../shared/core/local/source/repositories/platform/country-partitions.repository';
-import { AppRuntimeStore } from '../../shared/ui/context/stores/app/app-runtime.store';
+import { UsersService } from '@common/app/shared/core/base/services/accounts/users.service';
+import { USER_LOGOUT_CONTEXT_KEY } from '@common/app/shared/core/base/services/accounts/account-actions';
+import { SessionService } from '@common/app/shared/core/base/services/accounts/session.service';
+import { HttpUsersService } from '@common/app/shared/core/http/services/accounts/users.service';
+import { LocalUsersRepository } from '@common/app/shared/core/local/source/repositories/accounts/users.repository';
+import { LocalNotificationsRepository } from '@common/app/shared/core/local/source/repositories/notifications/notifications.repository';
+import { LocalCountryPartitionsRepository } from '@common/app/shared/core/local/source/repositories/platform/country-partitions.repository';
+import { AppRuntimeStore } from '@common/app/shared/ui/context/stores/app/app-runtime.store';
 
 describe('logout confirmation uses the native user action before clearing the session', () => {
   const originalMode = environment.activitiesDataSource;

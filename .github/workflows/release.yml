@@ -64,7 +64,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: matrix.target == 'angular' || matrix.target == 'react' || matrix.target == 'nodejs' || matrix.target == 'mobile'
         with:
-          node-version-file: frontend/angular/.nvmrc
+          node-version-file: frontend/common/.nvmrc
           registry-url: https://npm.pkg.github.com
           scope: '@fssrepository'
       - name: Build and verify the selected package
@@ -113,7 +113,7 @@ jobs:
           java-version: '25'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: frontend/angular/.nvmrc
+          node-version-file: frontend/common/.nvmrc
           registry-url: https://npm.pkg.github.com
           scope: '@fssrepository'
       - name: Check for an already published Maven distribution

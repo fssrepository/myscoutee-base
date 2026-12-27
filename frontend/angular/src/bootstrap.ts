@@ -1,9 +1,9 @@
-import { markLandingDebug } from './app/shared/core/common/landing-debug';
+import { markLandingDebug } from '@common/app/shared/core/common/landing-debug';
 import type { ApplicationConfig, Type } from '@angular/core';
 import { application } from './application';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { Injector, inject, provideAppInitializer } from '@angular/core';
-import { prepareDemoFailover, prewarmDemoFailover, demoFailoverLocalUser, startDemoFailover } from './app/shared/core/common/demo-failover';
+import { prepareDemoFailover, prewarmDemoFailover, demoFailoverLocalUser, startDemoFailover } from '@common/app/shared/core/common/demo-failover';
 
 type MutableConsole = Console & Record<string, (...args: unknown[]) => void>;
 

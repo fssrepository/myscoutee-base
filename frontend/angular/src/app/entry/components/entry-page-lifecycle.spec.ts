@@ -1,7 +1,7 @@
 import { signal } from '@angular/core';
 import { describe, it, expect, vi } from 'vitest';
 import { EntryPageComponent } from './entry-page.component';
-import { UserDto } from '../../shared/core/contracts/accounts/user.interface';
+import { UserDto } from '@common/app/shared/core/contracts/accounts/user.interface';
 
 describe('entry account lifecycle', () => {
  function fixture(status: UserDto['profileStatus']='deleted') {

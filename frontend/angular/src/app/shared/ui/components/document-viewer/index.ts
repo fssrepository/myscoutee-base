@@ -1,2 +1,2 @@
 export * from './document-viewer.component';
-export * from './document-viewer.types';
+export * from '@common/app/shared/ui/components/document-viewer/document-viewer.types';

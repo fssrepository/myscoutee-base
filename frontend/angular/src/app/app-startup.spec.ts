@@ -1,20 +1,20 @@
-import { Component, EventEmitter, Output, signal } from '@angular/core';
+import { ChangeDetectorRef, Component, ErrorHandler, EventEmitter, input, Output, signal } from '@angular/core';
 import { NgComponentOutlet } from '@angular/common';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { NavigationCancel, NavigationCancellationCode, NavigationEnd, NavigationError, NavigationStart, Router } from '@angular/router';
+import { NavigationCancel, NavigationCancellationCode, NavigationEnd, NavigationError, NavigationStart, RouteConfigLoadStart, Router } from '@angular/router';
 import { Subject, type Subscription } from 'rxjs';
 import { App, SHELL_EXTENSIONS } from './app';
-import { DEFAULT_DEPLOYMENT_BRANDING } from './shared/core/contracts/platform/deployment-configuration.interface';
+import { DEFAULT_DEPLOYMENT_BRANDING } from '@common/app/shared/core/contracts/platform/deployment-configuration.interface';
 import { HomeHeaderComponent } from './home/components/home-header/home-header.component';
 import { AppMenuComponent } from '@fssrepository/myscoutee-components';
-import { SessionService } from './shared/core/base/services/accounts/session.service';
-import { OfflineCacheService } from './shared/core/base/services/platform/offline-cache.service';
-import { PwaService } from './shared/core/base/services/platform/pwa.service';
-import { I18nService } from './shared/core/base/services/localization/i18n.service';
-import { AppLocationService } from './shared/core/base/services/accounts/app-location.service';
-import { DeploymentConfigurationService } from './shared/core/base/services/platform/deployment-configuration.service';
-import { DemoBootstrapSelectorStore } from './shared/ui/context/stores/app/demo-bootstrap-selector.store';
+import { SessionService } from '@common/app/shared/core/base/services/accounts/session.service';
+import { OfflineCacheService } from '@common/app/shared/core/base/services/platform/offline-cache.service';
+import { PwaService } from '@common/app/shared/core/base/services/platform/pwa.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import { AppLocationService } from '@common/app/shared/core/base/services/accounts/app-location.service';
+import { DeploymentConfigurationService } from '@common/app/shared/core/base/services/platform/deployment-configuration.service';
+import { DemoBootstrapSelectorStore } from '@common/app/shared/ui/context/stores/app/demo-bootstrap-selector.store';
 
 @Component({ selector: 'router-outlet', template: '' })
 class TestOutlet { @Output() activate = new EventEmitter<void>(); }
@@ -22,6 +22,10 @@ class TestOutlet { @Output() activate = new EventEmitter<void>(); }
 class TestDialog {}
 @Component({ selector: 'test-demo-selector', template: '<button>Selected demo user</button>' })
 class TestDemoSelector {}
+@Component({ selector: 'test-side-menu', template: '<nav [attr.data-start]="avatarLoadStartedAt()">Member actions</nav>' })
+class TestSideMenu { readonly avatarLoadStartedAt = input.required<number>(); }
+@Component({ selector: 'test-overlay', template: '<section>Persistent overlay</section>' })
+class TestOverlay {}
 
 describe('application startup loading handoff', () => {
   let events: Subject<unknown>;
@@ -49,7 +53,7 @@ describe('application startup loading handoff', () => {
       { provide: DeploymentConfigurationService, useValue: {
         initialize: vi.fn(), branding: signal({ productName: 'MyScoutee', logoUrl: '' })
       } }
-    ] }).overrideComponent(App, { set: { imports: [NgComponentOutlet, TestOutlet, HomeHeaderComponent, AppMenuComponent, TestDialog] } });
+    ] });
   });
 
   afterEach(() => {
@@ -60,12 +64,207 @@ describe('application startup loading handoff', () => {
     window.history.replaceState(null, '', originalUrl);
   });
 
-  function create(url = '/') {
+  function create(url = '/', useRealOutlet = false) {
+    if (!useRealOutlet) {
+      TestBed.overrideComponent(App, { set: { imports: [NgComponentOutlet, TestOutlet, HomeHeaderComponent, AppMenuComponent, TestDialog] } });
+    }
     window.history.replaceState(null, '', url);
     const fixture = TestBed.createComponent(App);
     fixture.detectChanges();
     return fixture;
   }
+
+  it('mounts the public entry in the application outlet alongside the global dialog', () => {
+    const fixture = create('/entry', true);
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelector('main.main-public router-outlet')).not.toBeNull();
+    expect(host.querySelector('app-dialog')).not.toBeNull();
+    expect(host.querySelector('.game-startup')).toBeNull();
+  });
+
+  it('shares one in-flight extension load, preserves its avatar start time and keeps overlays mounted on public routes', async () => {
+    let resolveMenu!: (component: typeof TestSideMenu) => void;
+    const loadSideMenu = vi.fn(() => new Promise<typeof TestSideMenu>(resolve => { resolveMenu = resolve; }));
+    TestBed.overrideProvider(SHELL_EXTENSIONS, { useValue: { loadSideMenu, overlays: TestOverlay } });
+    const fixture = create('/entry');
+    const host = fixture.nativeElement as HTMLElement;
+    const overlay = host.querySelector('test-overlay');
+    expect(overlay?.textContent).toContain('Persistent overlay');
+    expect(loadSideMenu).not.toHaveBeenCalled();
+    const started = Date.now();
+    events.next(new NavigationEnd(1, '/entry', '/home?tab=messages'));
+    fixture.detectChanges();
+    expect(host.querySelector('.game-startup-avatar')).not.toBeNull();
+    vi.advanceTimersByTime(260);
+    events.next(new NavigationEnd(2, '/home', '/profile'));
+    expect(loadSideMenu).toHaveBeenCalledOnce();
+    resolveMenu(TestSideMenu);
+    await vi.advanceTimersByTimeAsync(0);
+    fixture.detectChanges();
+    expect(host.querySelector('test-side-menu nav')?.getAttribute('data-start')).toBe(String(started));
+    expect(host.querySelector('.game-startup-avatar')).toBeNull();
+    events.next(new NavigationEnd(3, '/help', '/admin/help?tab=terms'));
+    fixture.detectChanges();
+    expect(host.querySelector('test-side-menu')).toBeNull();
+    expect(host.querySelector('test-overlay')).toBe(overlay);
+    events.next(new NavigationEnd(4, '/admin/help', '/home'));
+    fixture.detectChanges();
+    expect(host.querySelector('test-side-menu nav')?.textContent).toBe('Member actions');
+    expect(loadSideMenu).toHaveBeenCalledOnce();
+  });
+
+  it('reports a rejected side menu and retries on a later navigation without replacing the active outlet', async () => {
+    const error = new Error('Menu chunk unavailable');
+    const loadSideMenu = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(TestSideMenu);
+    const handleError = vi.fn();
+    TestBed.overrideProvider(ErrorHandler, { useValue: { handleError } });
+    TestBed.overrideProvider(SHELL_EXTENSIONS, { useValue: { loadSideMenu, overlays: TestOverlay } });
+    const fixture = create('/profile');
+    const outlet = fixture.nativeElement.querySelector('router-outlet');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handleError).toHaveBeenCalledExactlyOnceWith(error);
+    events.next(new NavigationEnd(2, '/profile', '/messages'));
+    await vi.advanceTimersByTimeAsync(0);
+    fixture.detectChanges();
+    expect(loadSideMenu).toHaveBeenCalledTimes(2);
+    expect(fixture.nativeElement.querySelector('test-side-menu')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('router-outlet')).toBe(outlet);
+  });
+
+  it('reports background initialization errors while keeping a public route usable without optional extensions', async () => {
+    const error = new Error('Offline startup');
+    const handleError = vi.fn();
+    TestBed.overrideProvider(ErrorHandler, { useValue: { handleError } });
+    TestBed.overrideProvider(SHELL_EXTENSIONS, { useValue: null });
+    TestBed.overrideProvider(PwaService, { useValue: { initialize: vi.fn().mockRejectedValue(error) } });
+    const fixture = create('/entry');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handleError).toHaveBeenCalledExactlyOnceWith(error);
+    fixture.debugElement.query(By.directive(TestOutlet)).componentInstance.activate.emit();
+    expect(fixture.nativeElement.querySelector('main.main-public router-outlet')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.app-route-warmup, .game-startup-avatar')).toBeNull();
+  });
+
+  it('waits for the initial route to settle before the watchdog releases the warmup', () => {
+    const fixture = create('/entry');
+    const loading = () => fixture.nativeElement.querySelector('.app-route-warmup');
+    router.navigated = true;
+    router.getCurrentNavigation.mockReturnValue(null);
+    vi.advanceTimersByTime(6119);
+    expect(loading()).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(loading()).toBeNull();
+  });
+
+  it('ignores background visibility changes, coalesces resume events and rechecks visibility at recovery time', () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const loadSideMenu = vi.fn(async () => TestSideMenu);
+    TestBed.overrideProvider(SHELL_EXTENSIONS, { useValue: { loadSideMenu, overlays: null } });
+    const fixture = create('/entry');
+    router.navigated = true;
+    router.getCurrentNavigation.mockReturnValue(null);
+    window.history.replaceState(null, '', '/profile');
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(300);
+    visibility.mockReturnValue('visible');
+    window.dispatchEvent(new Event('pageshow'));
+    vi.advanceTimersByTime(200);
+    visibility.mockReturnValue('hidden');
+    vi.advanceTimersByTime(80);
+    expect(loadSideMenu).not.toHaveBeenCalled();
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(200);
+    window.dispatchEvent(new Event('focus'));
+    vi.advanceTimersByTime(279);
+    expect(loadSideMenu).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(loadSideMenu).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(120);
+    expect(fixture.nativeElement.querySelector('.app-route-warmup')).toBeNull();
+  });
+
+  it('normalizes a relative entry path before removing the configured base path', () => {
+    const base = document.createElement('base');
+    base.setAttribute('href', '/portal/');
+    document.head.prepend(base);
+    try {
+      expect(create().componentInstance['stripBasePath']('portal/entry')).toBe('/entry');
+    } finally { base.remove(); }
+  });
+
+  it.each([
+    ['/portal/', '/portal/entry?next=/game', true],
+    ['/portal/', '/portal/?lang=hu#privacy', true],
+    ['/portal/', '/portal/home?panel=chat#latest', false],
+    ['http://[', '/entry', true]
+  ] as const)('resolves the shell for base %s at %s', (href, url, isPublic) => {
+    const base = document.createElement('base');
+    base.setAttribute('href', href);
+    document.head.prepend(base);
+    try {
+      const fixture = create(url);
+      expect(fixture.nativeElement.querySelector('main').classList.contains('main-public')).toBe(isPublic);
+    } finally { base.remove(); }
+  });
+
+  it.each([['/profile', 1], ['/entry', 0], ['', 0]] as const)(
+    'uses the router URL %s to select the initial shell without a browser window', (url, menuLoads) => {
+      router.url = url;
+      const loadSideMenu = vi.fn(async () => TestSideMenu);
+      TestBed.overrideProvider(SHELL_EXTENSIONS, { useValue: { loadSideMenu, overlays: null } });
+      TestBed.configureTestingModule({ providers: [
+        { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } }
+      ] });
+      // Exercise the non-DOM constructor path without installing browser event listeners.
+      const browser = window;
+      TestBed.inject(Router);
+      vi.stubGlobal('window', undefined);
+      try {
+        const app = TestBed.runInInjectionContext(() => new App());
+        app.ngOnDestroy();
+      } finally { vi.stubGlobal('window', browser); }
+      expect(loadSideMenu).toHaveBeenCalledTimes(menuLoads);
+    }
+  );
+
+  it.each([false, true])('places the close feedback at the pointer and clears it after 520 ms (custom surface=%s)', custom => {
+    const fixture = create('/entry');
+    const button = document.createElement('button');
+    button.setAttribute('aria-label', 'Bezár');
+    const icon = document.createElement('span');
+    button.append(icon);
+    fixture.nativeElement.append(button);
+    const surface = custom ? icon : button;
+    if (custom) surface.dataset['actionWaveSurface'] = 'true';
+    surface.getBoundingClientRect = () => new DOMRect(10, 5, 40, 20);
+    icon.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 35, clientY: 15 }));
+    const ripple = surface.querySelector<HTMLElement>('.app-global-action-wave')!;
+    expect(ripple.parentElement).toBe(surface);
+    expect([ripple.style.width, ripple.style.height, ripple.style.left, ripple.style.top]).toEqual(['96px', '96px', '-23px', '-38px']);
+    vi.advanceTimersByTime(519);
+    expect(ripple.isConnected).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(ripple.isConnected).toBe(false);
+  });
+
+  it('skips disabled, unrelated, hidden and independently animated buttons', () => {
+    const fixture = create('/entry');
+    const host = fixture.nativeElement as HTMLElement;
+    for (const attributes of ['', 'disabled aria-label="Close"', 'aria-disabled="true" title="Cancel"',
+      'data-close-action="true"', 'data-action-wave="true"']) {
+      const holder = document.createElement('div');
+      holder.innerHTML = '<button ' + attributes + '>Action</button>';
+      host.append(holder);
+      const button = holder.querySelector('button')!;
+      if (!button.hasAttribute('data-action-wave')) button.getBoundingClientRect = () => new DOMRect(0, 0, 32, 32);
+      if (button.hasAttribute('data-close-action')) button.innerHTML = '<span class="mat-ripple"></span>';
+      button.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      expect(button.querySelector('.app-global-action-wave')).toBeNull();
+    }
+    document.dispatchEvent(new MouseEvent('pointerdown'));
+    expect(host.querySelector('.app-global-action-wave')).toBeNull();
+  });
 
   it('shows the default logo and releases the page before branding finishes', () => {
     const loading = signal(true);
@@ -343,5 +542,46 @@ describe('application startup loading handoff', () => {
     // Root overlay services retain their own subscriptions until TestBed teardown.
     expect(subscription.closed).toBe(true);
     expect(() => vi.advanceTimersByTime(8000)).not.toThrow();
+  });
+
+  it('keeps the public loader during lazy route discovery and releases it only when navigation finishes', () => {
+    const loadSideMenu = vi.fn(async () => TestSideMenu);
+    TestBed.overrideProvider(SHELL_EXTENSIONS, { useValue: { loadSideMenu, overlays: null } });
+    const fixture = create('/entry');
+    const host: HTMLElement = fixture.nativeElement;
+    const loader = host.querySelector('.app-route-warmup');
+    expect(loader).not.toBeNull();
+    events.next(new NavigationStart(1, '/home'));
+    events.next(new RouteConfigLoadStart({ path: 'home' }));
+    fixture.detectChanges();
+    expect(host.querySelector('.app-route-warmup')).toBe(loader);
+    expect(host.querySelector('main.main-public')).not.toBeNull();
+    expect(loadSideMenu).not.toHaveBeenCalled();
+    events.next(new NavigationError(1, '/home', new Error('Lazy workspace unavailable')));
+    fixture.detectChanges();
+    expect(host.querySelector('.app-route-warmup')).toBeNull();
+    expect(host.querySelector('main.main-public router-outlet')).not.toBeNull();
+    expect(loadSideMenu).not.toHaveBeenCalled();
+  });
+
+  it('restores the public shell on a root or query-only navigation and reuses the loaded menu later', async () => {
+    const loadSideMenu = vi.fn(async () => TestSideMenu);
+    TestBed.overrideProvider(SHELL_EXTENSIONS, { useValue: { loadSideMenu, overlays: null } });
+    const fixture = create('/profile');
+    const host: HTMLElement = fixture.nativeElement;
+    await vi.advanceTimersByTimeAsync(0);
+    fixture.detectChanges();
+    expect(host.querySelector('test-side-menu')).not.toBeNull();
+    for (const [index, destination] of ['', '?redirect=/home'].entries()) {
+      events.next(new NavigationEnd(index + 1, '/profile', destination));
+      fixture.detectChanges();
+      expect(host.querySelector('main.main-public')).not.toBeNull();
+      expect(host.querySelector('test-side-menu')).toBeNull();
+      expect(host.querySelector('.game-startup-avatar')).toBeNull();
+    }
+    events.next(new NavigationEnd(3, '/', '/home'));
+    fixture.detectChanges();
+    expect(host.querySelector('test-side-menu nav')?.textContent).toBe('Member actions');
+    expect(loadSideMenu).toHaveBeenCalledOnce();
   });
 });

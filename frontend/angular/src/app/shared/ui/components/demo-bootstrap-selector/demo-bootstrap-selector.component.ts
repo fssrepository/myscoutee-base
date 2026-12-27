@@ -28,10 +28,12 @@ import {
 import {
   DEMO_SELECTOR,
   DemoBootstrapSelectorStore,
+  demoAutoSelection,
+  demoSelectionAccepted,
   type DemoBootstrapSelectorMode,
   type DemoBootstrapSelectorState
-} from '../../context/stores/app/demo-bootstrap-selector.store';
-import { AppUtils } from '../../../core/base/app-utils';
+} from '@common/app/shared/ui/context/stores/app/demo-bootstrap-selector.store';
+import { AppUtils } from '@common/app/shared/core/base/app-utils';
 import {
   IndicatorComponent,
   type AppMenuItem,
@@ -43,9 +45,9 @@ import {
   I18nPipe
 } from '@fssrepository/myscoutee-components';
 
-import { I18nService } from '../../../core/base/services/localization/i18n.service';
-import type { BootstrapProcessState } from '../../../core/base/services/platform/bootstrap.service';
-import type { UserSelectorListItemDto } from '../../../core/contracts/accounts/user.interface';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import type { BootstrapProcessState } from '@common/app/shared/core/base/services/platform/bootstrap.service';
+import type { UserSelectorListItemDto } from '@common/app/shared/core/contracts/accounts/user.interface';
 
 interface DemoUserRow {
   user: UserSelectorListItemDto;
@@ -352,7 +354,7 @@ export class DemoBootstrapSelectorComponent {
     showSelectorProgress: boolean
   ): Promise<void> {
     await this.waitForPopupPaint();
-    if (!this.isCurrentContextRequest(requestToken)) {
+    if (!this.currentContextRequest(requestToken)) {
       return;
     }
     try {
@@ -360,7 +362,7 @@ export class DemoBootstrapSelectorComponent {
         const seedBootstrap = await this.selector.seed();
         if (showSelectorProgress) {
           await seedBootstrap.ensureDemoSelectorReady(this.selectorSeedMode(request), state => {
-            if (!this.isCurrentContextRequest(requestToken)) {
+            if (!this.currentContextRequest(requestToken)) {
               return;
             }
             this.commit(() => {
@@ -384,7 +386,7 @@ export class DemoBootstrapSelectorComponent {
           await this.waitForPhaseReadyBlink();
         }
       }
-      if (!this.isCurrentContextRequest(requestToken)) {
+      if (!this.currentContextRequest(requestToken)) {
         return;
       }
       let users = mode === request.mode
@@ -399,7 +401,7 @@ export class DemoBootstrapSelectorComponent {
         });
         users = await this.usersService.loadAvailableDemoUsers(mode);
       }
-      if (!this.isCurrentContextRequest(requestToken)) {
+      if (!this.currentContextRequest(requestToken)) {
         return;
       }
       this.commit(() => {
@@ -408,9 +410,8 @@ export class DemoBootstrapSelectorComponent {
         this.errorMessage = '';
         this.loadingUserList = false;
       });
-      const autoSelectUserId = `${request.autoSelectUserId ?? ''}`.trim();
-      if (autoSelectUserId && mode === request.mode) {
-        const autoSelectedUser = users.find(user => user.id.trim() === autoSelectUserId) ?? null;
+      const autoSelectedUser = demoAutoSelection(users, mode, request);
+      if (autoSelectedUser !== undefined) {
         if (!autoSelectedUser) {
           this.commit(() => {
             this.loading = false;
@@ -422,14 +423,14 @@ export class DemoBootstrapSelectorComponent {
           });
           return;
         }
-        this.selectContextUser(autoSelectUserId);
+        this.selectContextUser(autoSelectedUser.id, requestToken);
         return;
       }
       this.commit(() => {
         this.loading = false;
       });
     } catch {
-      if (!this.isCurrentContextRequest(requestToken)) {
+      if (!this.currentContextRequest(requestToken)) {
         return;
       }
       this.commit(() => {
@@ -443,15 +444,14 @@ export class DemoBootstrapSelectorComponent {
     }
   }
 
-  private selectContextUser(userId: string): void {
-    if (!this.contextRequest) {
+  private selectContextUser(userId: string, requestToken = this.contextRequestToken): void {
+    if (!this.currentContextRequest(requestToken)) {
       return;
     }
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
       return;
     }
-    const requestToken = this.contextRequestToken;
     if (!this.usersService.localModeEnabled) {
       this.commit(() => {
         this.submitting = true;
@@ -537,12 +537,12 @@ export class DemoBootstrapSelectorComponent {
     requestToken: number
   ): Promise<void> {
     await this.waitForPopupPaint();
-    if (!this.isCurrentContextRequest(requestToken) || !this.contextRequest) {
+    if (!this.currentContextRequest(requestToken)) {
       return;
     }
     try {
       const onProgress = (state: BootstrapProcessState<string>) => {
-        if (!this.isCurrentContextRequest(requestToken)) {
+        if (!this.currentContextRequest(requestToken)) {
           return;
         }
         this.commit(() => {
@@ -557,7 +557,7 @@ export class DemoBootstrapSelectorComponent {
       } else {
         await this.usersService.prepareDemoUserSession(userId, onProgress);
       }
-      if (!this.isCurrentContextRequest(requestToken)) {
+      if (!this.currentContextRequest(requestToken)) {
         return;
       }
       this.commit(() => {
@@ -566,12 +566,9 @@ export class DemoBootstrapSelectorComponent {
         this.loadingStage = 'sessionReady';
       });
       await this.waitForLoaderCompletionBeat();
-      if (!this.isCurrentContextRequest(requestToken)) {
-        return;
-      }
       await this.completeContextSelection(userId, mode, requestToken);
     } catch {
-      if (this.isCurrentContextRequest(requestToken)) {
+      if (this.currentContextRequest(requestToken)) {
         this.resetContextSelectionFailure('Unable to open demo session.');
       }
     }
@@ -582,45 +579,42 @@ export class DemoBootstrapSelectorComponent {
     mode: DemoBootstrapSelectorMode,
     requestToken: number
   ): Promise<void> {
-    const request = this.contextRequest;
-    if (!request || !this.isCurrentContextRequest(requestToken)) {
+    const request = this.currentContextRequest(requestToken);
+    if (!request) {
       return;
     }
     // Keep the completed progress visible until the store closes the selector
     // after successful entry. Only a failed selection resets the loading state.
     try {
       const result = await request.onSelect(userId, mode, this.rows.find(({ user }) => user.id === userId)?.user);
-      if (!this.isCurrentContextRequest(requestToken)) {
-        return;
-      }
-      if (result !== false && typeof result !== 'string') {
-        return;
-      }
+      // A successful submission already closed its request in the store.
+      // Only a rejection belonging to the current selector can update its error.
+      if (demoSelectionAccepted(result) || !this.currentContextRequest(requestToken)) return;
       this.resetContextSelectionFailure(
         typeof result === 'string'
           ? result.trim()
           : 'demo.session.open.error'
       );
     } catch {
-      if (this.isCurrentContextRequest(requestToken)) {
+      if (this.currentContextRequest(requestToken)) {
         this.resetContextSelectionFailure('demo.session.open.error');
       }
     }
   }
 
   private async completeContextNewProfileSelection(requestToken: number): Promise<void> {
-    const request = this.contextRequest;
-    if (!request?.onNewProfile || !this.isCurrentContextRequest(requestToken)) {
+    const request = this.currentContextRequest(requestToken);
+    if (!request?.onNewProfile) {
       return;
     }
     try {
       await request.onNewProfile();
-      if (!this.isCurrentContextRequest(requestToken)) {
+      if (!this.currentContextRequest(requestToken)) {
         return;
       }
       this.commit(() => { this.submitting = false; });
     } catch {
-      if (this.isCurrentContextRequest(requestToken)) {
+      if (this.currentContextRequest(requestToken)) {
         this.resetContextSelectionFailure('Unable to open profile setup.');
       }
     }
@@ -666,8 +660,11 @@ export class DemoBootstrapSelectorComponent {
     });
   }
 
-  private isCurrentContextRequest(requestToken: number): boolean {
-    return this.open && this.contextRequestToken === requestToken && this.contextRequest !== null;
+  private currentContextRequest(requestToken: number): DemoBootstrapSelectorState | null {
+    if (!this.open || this.contextRequestToken !== requestToken) return null;
+    // The host can close or replace the request before the selector effect catches up.
+    const active = this.demoBootstrapSelectorStore.demoBootstrapSelector();
+    return active === this.contextRequest ? active : null;
   }
 
   private resetContextState(): void {

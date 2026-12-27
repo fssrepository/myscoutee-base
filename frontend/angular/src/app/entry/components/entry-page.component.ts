@@ -1,11 +1,11 @@
 import { GUIDE_CONTEXT } from '@fssrepository/myscoutee-components';
-import { ExplanationGuideService } from '../../shared/core/base/services/help/explanation-guide.service';
-import { preloadAdapterMode } from '../../shared/core/base/adapter-loaders';
-import { frontendUnavailable } from '../../shared/core/common/backend-connectivity';
-import { AppRuntimeStore } from '../../shared/ui/context/stores/app/app-runtime.store';
-import { UserProfileStore } from '../../shared/ui/context/stores/profile/user-profile.store';
+import { ExplanationGuideService } from '@common/app/shared/core/base/services/help/explanation-guide.service';
+import { preloadAdapterMode } from '@common/app/shared/core/base/adapter-loaders';
+import { frontendUnavailable } from '@common/app/shared/core/common/backend-connectivity';
+import { AppRuntimeStore } from '@common/app/shared/ui/context/stores/app/app-runtime.store';
+import { UserProfileStore } from '@common/app/shared/ui/context/stores/profile/user-profile.store';
 import { NgComponentOutlet } from '@angular/common';
-import type { UserDto } from '../../shared/core/contracts/accounts/user.interface';
+import type { UserDto } from '@common/app/shared/core/contracts/accounts/user.interface';
 import { Component, DestroyRef, ErrorHandler, Injector, OnInit, ViewContainerRef, computed, effect, inject, inputBinding, outputBinding, signal, untracked, viewChild, type Type, ChangeDetectionStrategy } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { DeploymentBrandComponent, IndicatorComponent, PopupComponent, I18nPipe, DialogStore, AppMenuComponent, type AppMenuItem } from '@fssrepository/myscoutee-components';
@@ -13,23 +13,23 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatRippleModule } from '@angular/material/core';
 import { ExplanationLauncherComponent } from '../../shared/ui/components/explanation-popup/explanation-launcher.component';
 import { LandingGuideSurfaceDirective } from './entry-landing/landing-guide-surface.directive';
-import { LANDING_EXPLANATION_GUIDE } from '../../shared/core/base/services/help/landing-explanation-guide';
+import { LANDING_EXPLANATION_GUIDE } from '@common/app/shared/core/base/services/help/landing-explanation-guide';
 import type { EntryFirebaseAuthPopupComponent } from './entry-firebase-auth-popup/entry-firebase-auth-popup.component';
 import type { DocumentViewerComponent } from '../../shared/ui/components/document-viewer';
 import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../shared/ui/context/popup-adapter-loaders';
-import { HelpCenterRevisionDocumentViewerConfigConverter } from '../../shared/ui/converters/app/help-center-revision-document-viewer.converter';
+import { HelpCenterRevisionDocumentViewerConfigConverter } from '@common/app/shared/ui/converters/app/help-center-revision-document-viewer.converter';
 import type { DocumentViewerActionEvent, DocumentViewerConfig } from '../../shared/ui/components/document-viewer';
-import type { FirebaseAuthRequestDto, EntryConsentStateDto, EntryConsentAuditRecordDto } from '../../shared/core/contracts/accounts/user.interface';
-import { SessionService } from '../../shared/core/base/services/accounts/session.service';
-import { FirebaseAppService } from '../../shared/core/base/services/accounts/firebase-app.service';
-import type { UsersService } from '../../shared/core/base/services/accounts/users.service';
-import { PrivacyPolicyService } from '../../shared/core/base/services/help/privacy-policy.service';
-import { DeploymentConfigurationService } from '../../shared/core/base/services/platform/deployment-configuration.service';
-import { PwaService } from '../../shared/core/base/services/platform/pwa.service';
-import { I18nService } from '../../shared/core/base/services/localization/i18n.service';
-import { APP_STORAGE_KEYS } from '../../shared/core/common/storage-scope';
-import { environment } from '../../../environments/environment';
-import { DemoBootstrapSelectorStore, checkDemoLocation, navigateDemoMember } from '../../shared/ui/context/stores/app/demo-bootstrap-selector.store';
+import type { FirebaseAuthRequestDto, EntryConsentStateDto, EntryConsentAuditRecordDto } from '@common/app/shared/core/contracts/accounts/user.interface';
+import { SessionService, type AppSession } from '@common/app/shared/core/base/services/accounts/session.service';
+import { FirebaseAppService } from '@common/app/shared/core/base/services/accounts/firebase-app.service';
+import type { UsersService } from '@common/app/shared/core/base/services/accounts/users.service';
+import { PrivacyPolicyService } from '@common/app/shared/core/base/services/help/privacy-policy.service';
+import { DeploymentConfigurationService } from '@common/app/shared/core/base/services/platform/deployment-configuration.service';
+import { PwaService } from '@common/app/shared/core/base/services/platform/pwa.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import { APP_STORAGE_KEYS } from '@common/app/shared/core/common/storage-scope';
+import { environment } from '@common/environments/environment';
+import { DemoBootstrapSelectorStore, checkDemoLocation, navigateDemoMember } from '@common/app/shared/ui/context/stores/app/demo-bootstrap-selector.store';
 
 @Component({
   selector: 'app-entry-page', standalone: true,
@@ -244,26 +244,33 @@ export class EntryPageComponent implements OnInit {
       mode: mode === 'operator' ? 'operator' : 'member',
       selectableModes: mode === 'operator' ? ['operator'] : ['member', 'admin', 'operator'],
       onSelect: async (userId) => {
+        const previous = this.session.currentSession();
+        let selected: AppSession | null = null;
         try {
-          const session = this.localMode ? this.session.startDemoSession(userId) : await this.session.startTrackedDemoSession(userId);
-          if (!session) return this.i18n.translate(this.session.authNotice() || 'demo.session.open.error');
-          return await this.finishEntry(true);
+          selected = this.localMode ? this.session.startDemoSession(userId) : await this.session.startTrackedDemoSession(userId);
+          if (!selected) return this.i18n.translate(this.session.authNotice() || 'demo.session.open.error');
+          if (selected !== this.session.currentSession()) return false;
+          if (await this.finishEntry(true)) return true;
+        } catch { this.error.set('entry.user.open.error'); }
+        // A retry can reuse a tracked session. Roll back only a new login still owned by this selection.
+        if (selected && selected === this.session.currentSession() && (!previous || previous.sessionId !== selected.sessionId)) {
+          this.profiles.setActiveUserId('');
+          await this.session.cancelDemoEntry(selected);
         }
-        catch { this.error.set('entry.user.open.error'); return false; }
+        return false;
       }
     });
   }
 
   private async loadUsersService(): Promise<UsersService> {
     if (this.users) return this.users;
-    const { UsersService } = await import('../../shared/core/base/services/accounts/users.service');
+    const { UsersService } = await import('@common/app/shared/core/base/services/accounts/users.service');
     return this.users ??= this.injector.get(UsersService);
   }
 
   private async finishEntry(fromSelector = false): Promise<boolean> {
     const session = this.session.currentSession();
     if (!session) return false;
-    if (session.kind === 'authenticated') return this.router.navigateByUrl('/operator');
     const users = await this.loadUsersService();
     const cachedUser = this.localMode && session.kind === 'demo'
       ? users.peekCachedUserById(session.userId) : null;

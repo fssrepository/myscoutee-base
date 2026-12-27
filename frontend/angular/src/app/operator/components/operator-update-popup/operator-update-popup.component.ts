@@ -3,8 +3,8 @@ import {
   AppMenuComponent, type AppMenuItemSelectEvent, IndicatorComponent, PopupComponent,
   type PopupModel, I18nPipe
 } from '@fssrepository/myscoutee-components';
-import { OperatorWorkspaceStore } from '../../../shared/ui/context/stores/operator/operator-workspace.store';
-import type { UpdateAction } from '../../../shared/ui/context/stores/operator/operator-settings';
+import { OperatorWorkspaceStore } from '@common/app/shared/ui/context/stores/operator/operator-workspace.store';
+import type { UpdateAction } from '@common/app/shared/ui/context/stores/operator/operator-settings';
 import { OperatorUpdateStatusComponent, operatorUpdateActions } from './operator-update-status.component';
 
 @Component({

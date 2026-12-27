@@ -1,8 +1,8 @@
 import { ExplanationLauncherComponent } from '../../../shared/ui/components/explanation-popup/explanation-launcher.component';
 import { Component, OnInit, computed, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import { IntegrationService } from '../../../shared/core/base/services/integrations/integration.service';
-import type { McpAuthorizationContext, McpAuthorizationRequest } from '../../../shared/core/contracts/integrations/integration.interface';
+import { IntegrationService } from '@common/app/shared/core/base/services/integrations/integration.service';
+import type { McpAuthorizationContext, McpAuthorizationRequest } from '@common/app/shared/core/contracts/integrations/integration.interface';
 import {
   PopupComponent,
   type PopupModel,

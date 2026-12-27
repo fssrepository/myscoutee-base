@@ -1,4 +1,4 @@
-import { AppUtils } from '../../../shared/core/base/app-utils';
+import { AppUtils } from '@common/app/shared/core/base/app-utils';
 import { LandingGuideSurfaceDirective } from '../entry-landing/landing-guide-surface.directive';
 import { Component, computed, EventEmitter, Input, Output, signal, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -9,7 +9,7 @@ import type {
   FirebaseAuthProvider,
   FirebaseAuthRequestDto,
   FirebaseEmailAuthMode
-} from '../../../shared/core/contracts/accounts/user.interface';
+} from '@common/app/shared/core/contracts/accounts/user.interface';
 import { I18nPipe } from '@fssrepository/myscoutee-components';
 
 @Component({

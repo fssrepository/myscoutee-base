@@ -5,3 +5,6 @@
 /test-results/
 /coverage/
 /*.tgz
+/assets/
+/BRANDING.md
+/LICENSE-template

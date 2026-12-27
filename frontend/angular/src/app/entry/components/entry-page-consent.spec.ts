@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EntryPageComponent } from './entry-page.component';
 
-describe.each(['demo', 'firebase'] as const)('%s standalone MCP entry preserves current account consent', kind => {
+describe.each(['demo', 'authenticated'] as const)('%s standalone MCP entry preserves current account consent', kind => {
  function context(consent: unknown) {
   return Object.assign(Object.create(EntryPageComponent.prototype), {
     location: { loadSavedCoordinates: vi.fn().mockResolvedValue(null) },

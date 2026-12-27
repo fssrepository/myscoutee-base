@@ -1,6 +1,6 @@
-import { ExplanationGuideService } from '../../../core/base/services/help/explanation-guide.service';
+import { listDayLabel } from '@common/app/shared/ui/converters/list-day-label';
+import { ExplanationGuideService } from '@common/app/shared/core/base/services/help/explanation-guide.service';
 import {
-  UiDateUtils,
   type ListQuery,
   DialogStore,
   type AppMenuItem,
@@ -17,13 +17,14 @@ import {
   type SingleRowData
 } from '@fssrepository/myscoutee-components';
 import { Router } from '@angular/router';
-import { environment } from '../../../../../environments/environment';
-import { backendUnavailable } from '../../../core/common/backend-connectivity';
-import { AppRuntimeStore } from '../../context/stores/app/app-runtime.store';
+import { environment } from '@common/environments/environment';
+import { backendUnavailable } from '@common/app/shared/core/common/backend-connectivity';
+import { AppRuntimeStore } from '@common/app/shared/ui/context/stores/app/app-runtime.store';
 import {
   ChangeDetectionStrategy,
   Component,
   Pipe,
+  type PipeTransform,
   InjectionToken,
   OnDestroy,
   ViewChild,
@@ -33,19 +34,19 @@ import {
 } from '@angular/core';
 import { from } from 'rxjs';
 
-import { I18nService } from '../../../core/base/services/localization/i18n.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
 import type {
   NotificationBucket,
   NotificationDto,
   NotificationListFilters,
   NotificationSyncRequestDto
-} from '../../../core/contracts/notifications/notification.interface';
+} from '@common/app/shared/core/contracts/notifications/notification.interface';
 
 import {
   type NotificationSingleRowConverter,
   notificationSingleRowConverter
-} from '../../converters/notification/notification-single-row.converter';
-import { NotificationCenterStore } from '../../context/stores/notification/notification-center.store';
+} from '@common/app/shared/ui/converters/notification/notification-single-row.converter';
+import { NotificationCenterStore } from '@common/app/shared/ui/context/stores/notification/notification-center.store';
 
 interface NotificationRowMenuContext extends Record<string, unknown> {
   notification: NotificationDto;
@@ -66,7 +67,7 @@ export interface NotificationActions {
 export const NOTIFICATION_ACTIONS = new InjectionToken<NotificationActions>('Notification actions');
 
 @Pipe({ name: 'notificationDisplay', standalone: true })
-class NotificationDisplayPipe {
+class NotificationDisplayPipe implements PipeTransform {
   private readonly i18n = inject(I18nService);
   private readonly converter = inject(NOTIFICATION_ACTIONS, { optional: true })?.converter ?? notificationSingleRowConverter;
 
@@ -203,7 +204,7 @@ export class NotificationCenterPopupComponent implements OnDestroy {
         item.id
       ]
     },
-    groupBy: item => this.notificationDateGroupLabel(item.createdAtIso),
+    groupBy: item => listDayLabel(item.createdAtIso),
     showFirstGroupMarker: true,
     trackBy: (_index, item) => item.id
   };
@@ -287,13 +288,6 @@ export class NotificationCenterPopupComponent implements OnDestroy {
     };
   });
 
-  private notificationDateGroupLabel(value: string): string {
-    const groupDate = new Date(value);
-    return Number.isNaN(groupDate.getTime())
-      ? 'Date unavailable'
-      : UiDateUtils.smartListDayLabel(groupDate);
-  }
-
   private notificationDateMs(value: string): number {
     const timestamp = Date.parse(value);
     return Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY;
@@ -330,10 +324,13 @@ export class NotificationCenterPopupComponent implements OnDestroy {
     }
     const path = actionId === 'openNotificationRoleTarget' ? this.converter.roleTargetPath(notification) : null;
     const chatId = notification.sourceType === 'chat' ? notification.payload?.['chatId'] : null;
-    if (!path && !chatId) return;
-    this.store.close();
-    if (chatId) await this.router.navigate(['/home'], { queryParams: { page: 'chat', chatId } });
-    else if (path) await this.router.navigateByUrl(path);
+    if (chatId) {
+      this.store.close();
+      await this.router.navigate(['/home'], { queryParams: { page: 'chat', chatId } });
+    } else if (path) {
+      this.store.close();
+      await this.router.navigateByUrl(path);
+    }
   }
 
   private onHeaderMenuSelect(

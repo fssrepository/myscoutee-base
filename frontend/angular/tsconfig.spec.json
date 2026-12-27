@@ -3,7 +3,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "rootDir": "./src",
+    "rootDir": "..",
     "outDir": "./out-tsc/spec",
     "types": [
       "vitest/globals"
@@ -12,7 +12,8 @@
   "include": [
     "src/app/shared/ui/context/ui.providers.ts",
     "src/**/*.d.ts",
-    "src/test-browser.ts",
-    "src/**/*.spec.ts"
+    "../common/src/test-browser.ts",
+    "src/**/*.spec.ts",
+    "../common/src/**/*.spec.ts"
   ]
 }

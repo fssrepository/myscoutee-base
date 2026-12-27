@@ -1,13 +1,13 @@
 import { ProfileEditorBodyComponent } from './profile-editor-body.component';
-import { profileStatusMenu, type ProfileEditorMenuContext } from '../../../shared/ui/converters/profile/profile-status-menu';
-import { ProfileHeaderCardConverter } from '../../../shared/ui/converters/profile/profile-header-card.converter';
+import { profileStatusMenu, type ProfileEditorMenuContext } from '@common/app/shared/ui/converters/profile/profile-status-menu';
+import { ProfileHeaderCardConverter } from '@common/app/shared/ui/converters/profile/profile-header-card.converter';
 import { IntegrationSettingsPopupComponent } from '../integration-settings-popup/integration-settings-popup.component';
 import { Component, computed, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { FormFlowComponent, ImageCarouselComponent, PopupComponent, type AppMenuItemSelectEvent, type HeaderCardModel, type FormFlowModel, type PopupModel } from '@fssrepository/myscoutee-components';
 import { ProfileEditorStore } from '../../../shared/ui/context/stores/profile/profile-editor.store';
-import { UserProfileStore } from '../../../shared/ui/context/stores/profile/user-profile.store';
-import { I18nService } from '../../../shared/core/base/services/localization/i18n.service';
+import { UserProfileStore } from '@common/app/shared/ui/context/stores/profile/user-profile.store';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
 
 @Component({
   selector: 'app-profile-editor', standalone: true,

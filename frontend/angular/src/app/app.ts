@@ -3,7 +3,7 @@ import { RouterOutlet } from '@angular/router';
 import { HomeHeaderComponent } from './home/components/home-header/home-header.component';
 import { AppMenuComponent, DialogComponent } from '@fssrepository/myscoutee-components';
 
-import { markLandingDebug } from './shared/core/common/landing-debug';
+import { markLandingDebug } from '@common/app/shared/core/common/landing-debug';
 import { ChangeDetectorRef, Component, ChangeDetectionStrategy, InjectionToken, Type, signal, ErrorHandler, HostListener, OnDestroy, OnInit, computed, inject } from '@angular/core';
 import {
   NavigationCancel,
@@ -14,17 +14,17 @@ import {
   Router
 } from '@angular/router';
 import { Subscription } from 'rxjs';
-import { PwaService } from './shared/core/base/services/platform/pwa.service';
-import { I18nService } from './shared/core/base/services/localization/i18n.service';
-import { AppLocationService } from './shared/core/base/services/accounts/app-location.service';
-import { DeploymentConfigurationService } from './shared/core/base/services/platform/deployment-configuration.service';
-import { SessionService } from './shared/core/base/services/accounts/session.service';
+import { PwaService } from '@common/app/shared/core/base/services/platform/pwa.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import { AppLocationService } from '@common/app/shared/core/base/services/accounts/app-location.service';
+import { DeploymentConfigurationService } from '@common/app/shared/core/base/services/platform/deployment-configuration.service';
+import { SessionService } from '@common/app/shared/core/base/services/accounts/session.service';
 import { type AppMenuItem } from '@fssrepository/myscoutee-components';
 
-import { OfflineCacheService } from './shared/core/base/services/platform/offline-cache.service';
+import { OfflineCacheService } from '@common/app/shared/core/base/services/platform/offline-cache.service';
 
-import { DemoBootstrapSelectorStore } from './shared/ui/context/stores/app/demo-bootstrap-selector.store';
-import { AppUtils } from './shared/core/base/app-utils';
+import { DemoBootstrapSelectorStore } from '@common/app/shared/ui/context/stores/app/demo-bootstrap-selector.store';
+import { AppUtils } from '@common/app/shared/core/base/app-utils';
 
 
 export const SHELL_EXTENSIONS = new InjectionToken<{
@@ -117,9 +117,7 @@ export class App implements OnInit, OnDestroy {
     this.initialLandingWarmupPending = true;
     this.routeWarmupVisible = this.initialLandingWarmupPending;
     this.syncGameStartup(initialRouteUrl);
-    if (this.routeWarmupVisible) {
-      this.scheduleRouteWarmupWatchdog();
-    }
+    this.scheduleRouteWarmupWatchdog();
     this.routerEventsSubscription = this.router.events.subscribe(event => {
       if (event instanceof NavigationStart) {
         // Keep the current page shell until guards and lazy loading commit
@@ -356,8 +354,8 @@ export class App implements OnInit, OnDestroy {
     if (typeof window === 'undefined') {
       return this.router.url || '/';
     }
-    const routePath = this.stripBasePath(window.location.pathname || '/');
-    return `${routePath}${window.location.search}${window.location.hash}` || '/';
+    const routePath = this.stripBasePath(window.location.pathname);
+    return `${routePath}${window.location.search}${window.location.hash}`;
   }
 
   private stripBasePath(pathname: string): string {
@@ -366,7 +364,7 @@ export class App implements OnInit, OnDestroy {
     try {
       const basePath = new URL(baseHref, window.location.origin).pathname;
       if (basePath !== '/' && normalizedPathname.startsWith(basePath)) {
-        return `/${normalizedPathname.slice(basePath.length)}`.replace('//', '/') || '/';
+        return `/${normalizedPathname.slice(basePath.length)}`.replace('//', '/');
       }
     } catch {
       return normalizedPathname;

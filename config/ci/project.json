@@ -1,6 +1,9 @@
 {
   "project": "myscoutee-base",
   "type": "java-base",
+  "frontend_snapshots": {
+    "components": "e04e1bd2352d822065fec0c5e14be27dab327d85"
+  },
   "depends_on": [
     "myscoutee-components"
   ],

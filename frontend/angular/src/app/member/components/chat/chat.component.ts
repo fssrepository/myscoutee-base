@@ -1,30 +1,31 @@
+import { listDayLabel } from '@common/app/shared/ui/converters/list-day-label';
 import { MatIconModule } from '@angular/material/icon';
-import { ActivityChatSingleRowConverter } from '../../../shared/ui/converters/chat/activity-chat-single-row.converter';
-import { AppRuntimeStore } from '../../../shared/ui/context/stores/app/app-runtime.store';
-import { Component, Pipe, computed, effect, inject, ElementRef, EventEmitter, Output, OnDestroy, signal, untracked, ViewChild, ChangeDetectionStrategy } from '@angular/core';
+import { ActivityChatSingleRowConverter } from '@common/app/shared/ui/converters/chat/activity-chat-single-row.converter';
+import { AppRuntimeStore } from '@common/app/shared/ui/context/stores/app/app-runtime.store';
+import { Component, Pipe, type PipeTransform, computed, effect, inject, ElementRef, EventEmitter, Output, OnDestroy, signal, untracked, ViewChild, ChangeDetectionStrategy } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute } from '@angular/router';
-import { NotificationCenterStore } from '../../../shared/ui/context/stores/notification/notification-center.store';
+import { NotificationCenterStore } from '@common/app/shared/ui/context/stores/notification/notification-center.store';
 import { FormsModule } from '@angular/forms';
 import { defer, from, of } from 'rxjs';
-import { SmartListComponent, SingleRowComponent, I18nPipe, UiDateUtils, AppMenuComponent, AppMenuTriggerComponent, PopupComponent, DialogStore, type PopupModel, type AppMenuTrigger, type AppMenuItemSelectEvent, type SmartListConfig, type SmartListLoadPage, type SingleRowData } from '@fssrepository/myscoutee-components';
+import { SmartListComponent, SingleRowComponent, I18nPipe, AppMenuComponent, AppMenuTriggerComponent, PopupComponent, DialogStore, type PopupModel, type AppMenuTrigger, type AppMenuItemSelectEvent, type SmartListConfig, type SmartListLoadPage, type SingleRowData } from '@fssrepository/myscoutee-components';
 import type { ChatDTO, ChatMessageDto, ChatLiveEvent, ChatReadReceipt, ChatMessageMutation, ChatTypingIndicator } from '../../../shared/core/contracts';
-import { ChatsService } from '../../../shared/core/base/services/chat/chats.service';
-import { UserProfileStore } from '../../../shared/ui/context/stores/profile/user-profile.store';
-import { ChatCallService } from '../../../shared/core/base/services/chat/chat-call.service';
+import { ChatsService } from '@common/app/shared/core/base/services/chat/chats.service';
+import { UserProfileStore } from '@common/app/shared/ui/context/stores/profile/user-profile.store';
+import { ChatCallService } from '@common/app/shared/core/base/services/chat/chat-call.service';
 import { ChatCallPopupComponent } from '../../../shared/ui/components/chat-call-popup/chat-call-popup.component';
 import { ChatMessageMenuConverter, ChatReactionSummaryPipe, type ChatMessageMenuContext } from '../../../shared/ui/converters/chat/chat-message-menu.converter';
-import { AppUtils } from '../../../shared/core/base/app-utils';
+import { AppUtils } from '@common/app/shared/core/base/app-utils';
 
 @Pipe({ name: 'chatActions', standalone: true })
-class ChatActionsPipe {
+class ChatActionsPipe implements PipeTransform {
   transform(message: ChatMessageDto) {
     return ChatMessageMenuConverter.items(message);
   }
 }
 
 @Pipe({ name: 'chatRow', standalone: true })
-class ChatRowPipe {
+class ChatRowPipe implements PipeTransform {
   transform(chat: ChatDTO, groupLabel: string | undefined, activeUser: ReturnType<UserProfileStore['activeUserProfile']>,
             users: ReturnType<UserProfileStore['userProfilesByUserId']>): SingleRowData {
     const row = ActivityChatSingleRowConverter.convert(chat, {
@@ -133,11 +134,11 @@ export class ChatComponent implements OnDestroy {
   pageSize:10, initialPageSize:20, defaultView:'day', listLayout:'card-grid', desktopColumns:1, mobileColumns:1,
   scrollPaddingTop:'2.6rem',
   pollIntervalMs:()=>!this.selected()&&!this.dialogs.dialog()?30000:0,
-  trackBy:(_i,chat)=>chat.id, groupBy: chat=>UiDateUtils.smartListDayLabel(new Date(chat.dateIso??'')),
+  trackBy:(_i,chat)=>chat.id, groupBy: chat=>listDayLabel(chat.dateIso),
   showGroupMarker:({groupIndex})=>groupIndex>0,
   emptyLabel:'chat.empty',headerProgress:{enabled:true,state:()=>this.runtime.isDataSourceAvailable()?'active':'inactive'}};
  protected readonly threadConfig:SmartListConfig<ChatMessageDto>={
-  pageSize:10,initialPageSize:15,preloadOffsetPx:48,mobilePageSizeCap:null,showStickyHeader:false,showFirstGroupMarker:true,containerClass:['chat-thread-list','chat-thread-list--reverse'],groupMarkerClass:'chat-thread-group-marker',groupBy:message=>UiDateUtils.smartListDayLabel(new Date(message.sentAtIso)),listLayout:'thread',listFlow:'reverse',loadTriggerEdge:'end',mergeStrategy:'append',initialScrollAnchor:'start',
+  pageSize:10,initialPageSize:15,preloadOffsetPx:48,mobilePageSizeCap:null,showStickyHeader:false,showFirstGroupMarker:true,containerClass:['chat-thread-list','chat-thread-list--reverse'],groupMarkerClass:'chat-thread-group-marker',groupBy:message=>listDayLabel(message.sentAtIso),listLayout:'thread',listFlow:'reverse',loadTriggerEdge:'end',mergeStrategy:'append',initialScrollAnchor:'start',
   defaultDirection:'desc',sortable:{sortKey:message=>[-Date.parse(message.sentAtIso),message.id]},
   trackBy:(_i,message)=>message.id,emptyLabel:'chat.messages.empty',headerProgress:{enabled:true,tone:'chat',state:()=>this.runtime.isDataSourceAvailable()?'active':'inactive'}
  };

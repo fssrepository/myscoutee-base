@@ -1,11 +1,11 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { I18nPipe, type AppMenuItem } from '@fssrepository/myscoutee-components';
-import { I18nService } from '../../../shared/core/base/services/localization/i18n.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
 import type {
   OperatorDeploymentUpdateDto
-} from '../../../shared/core/contracts/operator/operator-update.interface';
-import type { UpdateAction } from '../../../shared/ui/context/stores/operator/operator-settings';
+} from '@common/app/shared/core/contracts/operator/operator-update.interface';
+import type { UpdateAction } from '@common/app/shared/ui/context/stores/operator/operator-settings';
 
 export function operatorUpdateActions(workspace: {
   deploymentUpdate(): OperatorDeploymentUpdateDto | null;

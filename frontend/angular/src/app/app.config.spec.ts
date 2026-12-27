@@ -1,13 +1,13 @@
 import { HttpClient } from '@angular/common/http';
 import { routes } from './app.routes';
 import { TestBed } from '@angular/core/testing';
-import { environment } from '../environments/environment';
-import { ROUTE_CONFIG } from './shared/core/base/config';
-import { ADAPTER_MODE_LOADERS } from './shared/core/base/adapter-loaders';
+import { environment } from '@common/environments/environment';
+import { ROUTE_CONFIG } from '@common/app/shared/core/base/config';
+import { ADAPTER_MODE_LOADERS } from '@common/app/shared/core/base/adapter-loaders';
 import { loadAppConfig, appConfig, initializeApplication } from './app.config';
-import { I18nService } from './shared/core/base/services/localization/i18n.service';
-import { SessionService } from './shared/core/base/services/accounts/session.service';
-import { DeploymentConfigurationService } from './shared/core/base/services/platform/deployment-configuration.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import { SessionService } from '@common/app/shared/core/base/services/accounts/session.service';
+import { DeploymentConfigurationService } from '@common/app/shared/core/base/services/platform/deployment-configuration.service';
 
 describe('template bootstrap adapter loading', () => {
   const originalMode = environment.activitiesDataSource;

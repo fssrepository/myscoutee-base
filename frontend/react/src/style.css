@@ -1,44 +1,81 @@
-body {
-  background: #f3f5ef;
-  color: #123d36;
-  font: 16px system-ui, sans-serif;
+:root {
+  --deployment-brand-text: #18395c;
+  --deployment-brand-logo-size: 30px;
+  --deployment-brand-soft: #81a8ee;
+  --deployment-brand-shadow: #30599829;
+  --deployment-hero-background: linear-gradient(120deg, #205ab7, #17809c);
+  --deployment-hero-text: white;
+  font-family: Roboto, system-ui, sans-serif;
+  color: #233d59;
+  background: #f5f8fc;
 }
-#root {
-  min-height: 100svh;
-  display: grid;
-  place-items: center;
+body { margin: 0; }
+.base-app, .base-landing, .base-workspace { min-height: 100dvh; }
+.base-landing, .base-workspace {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(ellipse at 68% 12%, #def7f8, transparent 56%),
+    radial-gradient(ellipse at 18% 83%, #e1eaff, transparent 63%), #f8fbff;
 }
-main { width: min(440px, 90vw); padding: 26px 0; }
-header, footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
+.base-header {
+  position: absolute; inset: max(env(safe-area-inset-top), 1.5rem) 1.5rem auto;
+  display: flex; align-items: center; justify-content: space-between; gap: .75rem;
+  font-size: 1.3rem; font-weight: 800; color: var(--deployment-brand-text);
 }
-header, aside { color: #48635a; font-size: 14px; }
-strong { font-size: 22px; letter-spacing: -1px; color: #123d36; }
-article {
-  background: white;
-  margin: 18px 0;
-  overflow: hidden;
-  border-radius: 24px;
-  box-shadow: 0 12px 35px #25443913;
+.base-hero { display: grid; justify-items: center; gap: 1rem; text-align: center; }
+.base-hero h1 {
+  font: 400 clamp(3rem, 14vw, 11rem)/1.2 UnifrakturMaguntia, Georgia, serif;
+  letter-spacing: -.04em; color: var(--deployment-brand-text); margin: 0;
 }
-.landscape { aspect-ratio: 2; background: url('./ridge.svg') center / cover; }
-section { padding: clamp(18px, 5vw, 28px); }
-small { color: #a53e20; text-transform: uppercase; letter-spacing: 1.5px; font-weight: 700; }
-h1 { margin: 8px 0 4px; font-size: 36px; letter-spacing: -1.5px; }
-p { margin: 0; color: #48635a; }
-footer { margin-top: 24px; padding-top: 18px; border-top: 1px solid #e4ebe6; font-size: 14px; }
-button {
-  background: #115c4c;
-  border: none;
-  border-radius: 24px;
-  font: 600 16px system-ui, sans-serif;
-  color: white;
-  cursor: pointer;
-  padding: 13px 22px;
+.base-landing > small {
+  position: absolute; bottom: 1.5rem; right: 1.5rem; border: 1px solid #d2dbe6;
+  border-radius: 2rem; padding: .25rem .65rem; color: #53647a;
 }
-button:hover { background: #123d36; }
-aside { text-align: center; font-size: 13px; }
+.base-guide { position: fixed; z-index: 24060; bottom: max(1.5rem, env(safe-area-inset-bottom)); left: 1.5rem; }
+.base-shade { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; padding: 0; background: #142f5355; z-index: 50; }
+.base-navigation {
+  position: fixed; z-index: 51; inset: 0 0 0 auto; align-content: start; width: min(94vw, 27rem);
+  grid-template-columns: minmax(0, 1fr);
+  box-sizing: border-box; padding: 1.25rem; overflow: auto; background: white; font-size: 1rem;
+  --app-menu-row-width: 100%; --app-menu-row-wrap: wrap; --app-menu-row-justify: flex-start;
+}
+.base-navigation-header {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .75rem; align-items: start;
+  --app-header-card-text-flex: 1 1 0; overflow-wrap: anywhere;
+}
+.base-public { max-width: 60rem; margin: auto; padding: 2rem; }
+.base-document { line-height: 1.55; overflow-wrap: anywhere; }
+.base-document h2 small { color: #52677b; font-size: .9rem; }
+.base-document img { max-width: 100%; }
+.base-profiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .65rem; }
+.base-profiles button { text-align: left; }
+.base-profiles small { display: block; color: #52677b; }
+.base-password-rules { padding: 0; margin: 0; list-style: none; line-height: 1.65; }
+.base-password-rules [data-met=true] { color: #096942; }
+:where(.base-app, .ui-popup) :where(.stack, .panel, .card) { display: grid; gap: 1rem; align-content: start; min-width: 0; }
+:where(.base-app, .ui-popup) :where(.panel, .card, fieldset) {
+  border-radius: 1rem; border: 1px solid #dce5ef; padding: 1rem; background: white; min-width: 0;
+}
+:where(.base-app, .ui-popup) :where(.row, .actions) { display: flex; align-items: center; gap: .65rem; }
+:where(.base-app, .ui-popup) .actions { justify-content: space-between; flex-wrap: wrap; }
+:where(.base-app, .ui-popup) :where(button:not([class]), .row, .primary, .actions button) { font: inherit; }
+:where(.base-app, .ui-popup) :where(button:not([class]), button.row, .primary, .actions button) {
+  border-radius: 1.25rem; padding: .55rem .95rem; min-height: 2.5rem; border: 1px solid #d1dce9;
+  background: white; font-size: .9rem; font-weight: 600; cursor: pointer; color: var(--deployment-brand-text);
+}
+:where(.base-app, .ui-popup) :where(button:hover:not(:disabled)) { border-color: #5998ce; }
+:where(.base-app, .ui-popup) :where(button:disabled) { opacity: .58; cursor: not-allowed; }
+:where(.base-app, .ui-popup) :where(button.primary, button[aria-pressed=true]) {
+  background: var(--deployment-hero-background); color: white; box-shadow: 0 6px 18px var(--deployment-brand-shadow);
+}
+:where(.base-app, .ui-popup) :where(label:not(.row)) { display: grid; gap: .35rem; font-size: .9rem; font-weight: 500; }
+:where(.base-app, .ui-popup) :where(input:not([type=checkbox],[type=radio]), select, textarea) {
+  border: 1px solid #b7c8da; border-radius: .65rem; padding: .65rem; min-width: 0; font: inherit; color: inherit;
+}
+:where(.base-app, .ui-popup) .avatar { display: grid; place-items: center; width: 2.4rem; height: 2.4rem;
+  flex: none; object-fit: cover; background: #e3f2ff; border-radius: 50%; color: #2a4e7b; }
+:where(.base-app, .ui-popup) .error { color: #a72e36; }
+:where(.base-app, .ui-popup) .muted { color: #52677b; }
+@media (max-width: 38rem) {
+  .base-header { inset: max(env(safe-area-inset-top), 1rem) 1rem auto; font-size: 1rem; --deployment-brand-logo-size: 24px; }
+  .base-account > span:last-child { display: none; }
+}

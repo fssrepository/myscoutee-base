@@ -1,17 +1,21 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "rootDir": "./src",
+    "rootDir": "..",
     "outDir": "./dist",
     "types": [],
     "declaration": true
   },
   "include": [
-    "src/**/*.ts"
+    "src/**/*.ts",
+    "../common/src/**/*.ts"
   ],
   "exclude": [
     "src/**/*.spec.ts",
-    "src/test-browser.ts"
+    "../common/src/**/*.spec.ts",
+    "../common/src/**/*.fixture.ts",
+    "../common/src/test-browser.ts",
+    "src/platform/*.ts"
   ],
   "angularCompilerOptions": {
     "extendedDiagnostics": {

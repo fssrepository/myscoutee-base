@@ -1,6 +1,6 @@
 {
   "name": "@fssrepository/myscoutee-base",
-  "version": "1.6.1-angular",
+  "version": "1.6.2-snapshot-angular",
   "type": "module",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -72,6 +72,10 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "ng test myscoutee",
+    "test:ui": "ng test myscoutee --watch=false --reporters=default --include=\"src/**/*.spec.ts\"",
+    "test:shared": "ng test myscoutee --watch=false --reporters=default --include=\"../../common/src/**/*.spec.ts\"",
+    "test:coverage": "npm test -- --watch=false --coverage",
+    "posttest:coverage": "node ../common/scripts/sonar-paths.mjs test-results/sonar.xml coverage/myscoutee/lcov.info",
     "prepack": "npm run build"
   },
   "packageManager": "npm@11.8.0",
@@ -89,7 +93,7 @@
     "@angular/forms": "^22.2.3",
     "@angular/platform-browser": "^22.2.3",
     "@angular/router": "^22.2.3",
-    "@fssrepository/myscoutee-components": "1.6.1",
+    "@fssrepository/myscoutee-components": "1.6.2-snapshot-angular",
     "@wireapp/core-crypto": "10.5.4",
     "dompurify": "3.4.17",
     "firebase": "^13.1.0",
@@ -104,6 +108,7 @@
     "@angular/material": "^22.2.3",
     "@types/qrcode": "1.5.6",
     "@vitest/coverage-v8": "4.1.12",
+    "fake-indexeddb": "6.2.5",
     "jsdom": "^27.1.0",
     "typescript": "~6.0.3",
     "vitest": "4.1.12",

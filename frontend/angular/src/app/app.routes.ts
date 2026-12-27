@@ -2,9 +2,9 @@ import { documentRoutes, entryRedirect } from './public-routes';
 import { application } from '../application';
 import { inject, Injector } from '@angular/core';
 import { CanActivateFn, ResolveFn, Router, Routes } from '@angular/router';
-import { environment } from '../environments/environment';
-import { SessionService } from './shared/core/base/services/accounts/session.service';
-import { PrivacyPolicyService } from './shared/core/base/services/help/privacy-policy.service';
+import { environment } from '@common/environments/environment';
+import { SessionService } from '@common/app/shared/core/base/services/accounts/session.service';
+import { PrivacyPolicyService } from '@common/app/shared/core/base/services/help/privacy-policy.service';
 
 const sessionGuard: CanActivateFn = async (route, state) => {
  const injector = inject(Injector);
@@ -15,10 +15,10 @@ const sessionGuard: CanActivateFn = async (route, state) => {
  try {
   const session = await sessionService.ensureSession();
   if (!session) return entry();
-  const { UsersService } = await import('./shared/core/base/services/accounts/users.service');
+  const { UsersService } = await import('@common/app/shared/core/base/services/accounts/users.service');
   const users = injector.get(UsersService);
   if (users.localModeEnabled) {
-   const { SeedDemoBootstrapService } = await import('./shared/core/local/seed/services/platform/demo-bootstrap.service');
+   const { SeedDemoBootstrapService } = await import('@common/app/shared/core/local/seed/services/platform/demo-bootstrap.service');
    await injector.get(SeedDemoBootstrapService).ensureDemoSelectorReady('union');
   }
   const cachedWorkspaceUser = users.localModeEnabled && session.kind === 'demo'
@@ -43,7 +43,7 @@ const sessionGuard: CanActivateFn = async (route, state) => {
 const publicContent: ResolveFn<void> = async () => {
  const injector = inject(Injector);
  if (environment.activitiesDataSource === 'local') {
-  const { SeedStaticContentService } = await import('./shared/core/local/seed/services/platform/static-content.service');
+  const { SeedStaticContentService } = await import('@common/app/shared/core/local/seed/services/platform/static-content.service');
   await injector.get(SeedStaticContentService).ensureReady();
  }
 };

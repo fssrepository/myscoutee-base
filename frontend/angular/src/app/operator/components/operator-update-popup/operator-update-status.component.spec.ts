@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideUiTranslations } from '@fssrepository/myscoutee-components';
-import { I18nService } from '../../../shared/core/base/services/localization/i18n.service';
-import type { OperatorDeploymentUpdateDto } from '../../../shared/core/contracts/operator/operator-update.interface';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import type { OperatorDeploymentUpdateDto } from '@common/app/shared/core/contracts/operator/operator-update.interface';
 import { OperatorUpdateStatusComponent } from './operator-update-status.component';
 
 describe('OperatorUpdateStatusComponent', () => {
@@ -50,4 +50,33 @@ describe('OperatorUpdateStatusComponent', () => {
     expect(root.querySelector('progress')).toBeNull();
     expect(root.querySelector('[role=alert]')?.textContent).toContain('operator.update.error.failed');
   });
+
+  it('reports progress without a byte estimate and clears it again at idle', () => {
+    const formatBytes = vi.fn();
+    TestBed.configureTestingModule({ providers: [
+      provideUiTranslations(I18nService),
+      { provide: I18nService, useValue: { formatBytes, currentLanguage: () => 'en', revision: () => 0, translate: (key: string) => key } }
+    ] });
+    const fixture = TestBed.createComponent(OperatorUpdateStatusComponent);
+    const host: HTMLElement = fixture.nativeElement;
+    const show = (phase: string, percent: number, message: string | null = null) => {
+      fixture.componentRef.setInput('update', {
+        currentVersion: '1.0', availableVersion: '1.1', lastUpdatedAt: null, lastCheckedAt: null,
+        progress: { phase, percent, message, bytesTotal: 0, bytesDownloaded: 0 }
+      });
+      fixture.detectChanges();
+    };
+    show('INSTALLING', 70, 'Installing release');
+    expect(host.querySelector('[role=status]')?.textContent).toContain('Installing release');
+    expect(host.querySelector('progress')?.value).toBe(70);
+    expect(host.querySelector('[role=status] small')).toBeNull();
+    show('COMPLETED', 100);
+    expect(host.querySelector('[role=status] mat-icon')?.textContent).toContain('check_circle');
+    show('FAILED', 0);
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('operator.update.error.failed');
+    show('IDLE', 0);
+    expect(host.querySelector('[role=status], [role=alert]')).toBeNull();
+    expect(formatBytes).not.toHaveBeenCalled();
+  });
+
 });

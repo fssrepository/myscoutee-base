@@ -1,12 +1,12 @@
 import { MOBILE_VIEWPORT_QUERY } from '@fssrepository/myscoutee-components/foundation';
-import { ExplanationGuideService } from '../../../core/base/services/help/explanation-guide.service';
+import { ExplanationGuideService } from '@common/app/shared/core/base/services/help/explanation-guide.service';
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Input, QueryList, ViewChildren, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { of } from 'rxjs';
-import { ChatCallService } from '../../../core/base/services/chat/chat-call.service';
-import { I18nService } from '../../../core/base/services/localization/i18n.service';
-import { AppUtils } from '../../../core/base/app-utils';
-import { ACTIVE_PROFILE } from '../../../core/base/application-services';
+import { ChatCallService } from '@common/app/shared/core/base/services/chat/chat-call.service';
+import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
+import { AppUtils } from '@common/app/shared/core/base/app-utils';
+import { ACTIVE_PROFILE } from '@common/app/shared/core/base/application-services';
 import {
   PopupComponent,
   SmartListComponent,
@@ -278,9 +278,12 @@ export class ChatCallPopupComponent {
     effect(onCleanup => {
       if (this.call.open() && this.volumePanel()) onCleanup(untracked(() => this.guide.registerContext('chat.call.volume')));
     });
-    const updateCompact = () => this.compact.set(this.compactMedia?.matches ?? true);
-    this.compactMedia?.addEventListener('change', updateCompact);
-    inject(DestroyRef).onDestroy(() => this.compactMedia?.removeEventListener('change', updateCompact));
+    const mediaQuery = this.compactMedia;
+    if (mediaQuery) {
+      const updateCompact = () => this.compact.set(mediaQuery.matches);
+      mediaQuery.addEventListener('change', updateCompact);
+      inject(DestroyRef).onDestroy(() => mediaQuery.removeEventListener('change', updateCompact));
+    }
     effect(onCleanup => {
       const stage = this.stage(); if (!stage) return;
       const observer = new ResizeObserver(([entry]) => this.stageSize.set({ width: entry.contentRect.width, height: entry.contentRect.height }));

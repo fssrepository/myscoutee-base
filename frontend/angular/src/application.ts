@@ -1,9 +1,9 @@
-import './app/shared/core/common/native-container';
+import '@common/app/shared/core/common/native-container';
 import type { Injector, Type } from '@angular/core';
 import type { ActivatedRoute, ParamMap, Router } from '@angular/router';
 import type { AppMenuItem, PopupModel } from '@fssrepository/myscoutee-components';
-import type { HelpCenterGuideFieldRecord } from './app/shared/core/local/source/entity/content/content.entity';
-import { environment, useEnvironment } from './environments/environment';
+import type { HelpCenterGuideFieldRecord } from '@common/app/shared/core/local/source/entity/content/content.entity';
+import { environment, useEnvironment } from '@common/environments/environment';
 
 export interface MemberPage {
   menu: AppMenuItem;
@@ -45,8 +45,8 @@ export function configureApplication(mode: typeof environment, options: Applicat
 export async function startApplication(mode: typeof environment, options: ApplicationOptions): Promise<void> {
   configureApplication(mode, {
     preloadDemo: () => Promise.all([
-      import('./app/shared/core/local/seed/services/platform/demo-bootstrap.service'),
-      import('./app/shared/core/base/adapter-loaders').then(module => module.preloadAdapterMode('local'))
+      import('@common/app/shared/core/local/seed/services/platform/demo-bootstrap.service'),
+      import('@common/app/shared/core/base/adapter-loaders').then(module => module.preloadAdapterMode('local'))
     ]),
     ...options
   });
@@ -54,7 +54,7 @@ export async function startApplication(mode: typeof environment, options: Applic
   return bootstrap({
     app: () => import('./app/app').then(module => module.App),
     config: () => import('./app/app.config').then(module => module.loadAppConfig()),
-    demo: () => import('./app/shared/core/local/seed/services/platform/demo-bootstrap.service')
+    demo: () => import('@common/app/shared/core/local/seed/services/platform/demo-bootstrap.service')
       .then(module => module.SeedDemoBootstrapService)
   });
 }

@@ -43,6 +43,22 @@ def version():
     return value[1]
 
 
+def package_version(target, product):
+    expected = product + '-' + target
+    if target not in ('angular', 'react'):
+        return expected
+    manifest = json.loads((directory(target) / 'package.json').read_text())
+    actual = manifest['version']
+    peer = manifest['peerDependencies']['@fssrepository/myscoutee-components']
+    suffix = '-snapshot-' + target
+    if os.environ.get('GITHUB_REF_TYPE') == 'tag' or os.environ.get('CI_COMMIT_TAG'):
+        if suffix in actual or suffix in peer:
+            raise ValueError(f'Cannot release {target} with snapshot dependencies or metadata')
+    if actual.endswith(suffix) and VERSION.fullmatch(actual.removesuffix(suffix)):
+        return actual
+    return expected
+
+
 def metadata(replacement=None):
     """Update only the candidate checkout. Validate all pins before writing any file."""
     current = version()
@@ -68,7 +84,7 @@ def metadata(replacement=None):
             path = directory(target) / filename
             source = path.read_text()
             data = json.loads(source)
-            old = current + '-' + target
+            old = package_version(target, current)
             entries = [data] if filename == 'package.json' else [data, data['packages']['']]
             if any(item['version'] != old for item in entries):
                 raise ValueError(f'Inconsistent version in {path}')
@@ -130,14 +146,30 @@ def verify_maven(archive, expected, revision):
             raise ValueError('Missing Maven JAR files')
 
 
-def cache_snapshot():
-    """Rebuild the unreleased Components pin in CI. npm ci checks its locked integrity."""
+def cache_snapshot(target):
+    """Prepare a verified local archive only for an explicit snapshot dependency."""
+    if target not in ('angular', 'react'):
+        raise ValueError('Expected an Angular or React workspace')
     package = '@fssrepository/myscoutee-components'
-    lock = json.loads((directory('angular') / 'package-lock.json').read_text())
+    lock = json.loads((directory(target) / 'package-lock.json').read_text())
     pin = lock['packages']['node_modules/' + package]
-    if not pin['version'].endswith('-snapshot'):
-        return
-    revision = 'c06cb5599992d6f13ed6d6b06a5ece74686fd7c9'
+    if not pin['version'].endswith('-snapshot-' + target):
+        return None
+    if os.environ.get('GITHUB_REF_TYPE') == 'tag' or os.environ.get('CI_COMMIT_TAG'):
+        raise ValueError('Publish and lock Components before tagging Base')
+    config = json.loads((ROOT / 'config/ci/project.json').read_text())
+    revision = config['frontend_snapshots']['components']
+    if not re.fullmatch(r'[0-9a-f]{40}', revision):
+        raise ValueError('Pin the Components snapshot to a Git commit')
+    filename = 'fssrepository-myscoutee-components-' + pin['version'] + '.tgz'
+    destination = ROOT / 'build/snapshots' / filename
+    if pin['resolved'] != 'file:../../build/snapshots/' + filename:
+        raise ValueError('Components snapshots must use the local archive')
+    def matches(path):
+        checksum = base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
+        return 'sha512-' + checksum == pin['integrity']
+    if destination.is_file() and matches(destination):
+        return destination
     with tempfile.TemporaryDirectory() as work:
         path = Path(work)
         run('git', 'init', '-q', cwd=path)
@@ -145,18 +177,22 @@ def cache_snapshot():
             revision, cwd=path)
         run('git', 'checkout', '-q', '--detach', revision, cwd=path)
         run('npm', 'ci', '--ignore-scripts', '--no-fund', '--no-audit', cwd=path)
-        run('npm', 'run', 'build', cwd=path)
-        run('npm', 'run', 'prepare:release', cwd=path)
-        info = json.loads(run('npm', 'pack', '--json', '--ignore-scripts', '--pack-destination',
-                              path, cwd=path / 'dist', capture=True))[0]
-        if info['name'] != package or info['version'] != pin['version'] or info['integrity'] != pin['integrity']:
-            raise ValueError('Components snapshot does not match the Angular lock')
-        run('npm', 'cache', 'add', path / info['filename'])
+        workspace = 'packages/' + target
+        run('npm', 'run', 'build', '-w', workspace, cwd=path)
+        if target == 'angular':
+            run('npm', 'run', 'prepare:release', '-w', workspace, cwd=path)
+        run('node', 'scripts/pack.mjs', target, cwd=path)
+        archive = path / 'build/packages' / target / filename
+        if not matches(archive):
+            raise ValueError(f'Components snapshot does not match the {target} lock')
+        destination.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(archive, destination)
+        return destination
 
 
 def stage(target, product, revision, root):
     cwd = directory(target)
-    release = product + '-' + target
+    release = package_version(target, product)
     out = root / target
     out.mkdir(parents=True, exist_ok=True)
     label = 'myscoutee-base-' + release
@@ -167,8 +203,7 @@ def stage(target, product, revision, root):
         shutil.copyfile(cwd / 'build/releases' / name, out / name)
     elif target in ('nodejs', 'angular', 'react', 'mobile'):
         if target in ('angular', 'react'):
-            if target == 'angular' and os.environ.get('CI') == 'true':
-                cache_snapshot()
+            cache_snapshot(target)
             run('npm', 'ci', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', cwd=cwd)
             run('npm', 'run', 'build', cwd=cwd)
             run('npm', 'test', '--', '--watch=false', cwd=cwd)
@@ -185,8 +220,10 @@ def stage(target, product, revision, root):
             if target == 'angular':
                 package.getmember('package/dist/application.js')
             if target == 'react':
-                package.getmember('package/dist/index.html')
-                package.getmember('package/bin/build.mjs')
+                for asset in ('application.js', 'style.css', 'LICENSE', 'LICENSE-template', 'BRANDING.md',
+                              'assets/icon/android-chrome-512x512.png',
+                              'assets/chat-call-crypto/index_bg.wasm'):
+                    package.getmember('package/dist/' + asset)
             if target == 'mobile':
                 for script in info['bin'].values():
                     package.getmember('package/' + script)
@@ -227,7 +264,7 @@ def collect(selected, product, revision, root, destination):
         path = root / target
         entry = json.loads((path / 'package.json').read_text())
         name = entry['file']
-        if (entry['target'] != target or entry['version'] != product + '-' + target
+        if (entry['target'] != target or entry['version'] != package_version(target, product)
                 or entry['revision'] != revision or Path(name).name != name or name == 'package.json'
                 or (path / name).is_symlink() or name in [p['file'] for p in packages]
                 or hashlib.sha256((path / name).read_bytes()).hexdigest() != entry['sha256']):
@@ -245,10 +282,13 @@ def collect(selected, product, revision, root, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['plan', 'set-version', 'build', 'collect', 'check-maven'])
+    parser.add_argument('action', choices=['plan', 'snapshot', 'set-version', 'build', 'collect', 'check-maven'])
     parser.add_argument('value', nargs='?')
     parser.add_argument('--output', type=Path, default=ROOT / 'build/distribution')
     args = parser.parse_args()
+    if args.action == 'snapshot':
+        cache_snapshot(args.value)
+        return
     if args.action == 'set-version':
         if not args.value:
             parser.error('A release version is required')
