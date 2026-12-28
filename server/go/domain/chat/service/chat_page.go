@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	store "github.com/fssrepository/myscoutee-base/server/go/common/mongo"
@@ -26,6 +28,55 @@ type PageQuery struct {
 type MemberPage struct {
 	IDs   []string
 	Total int64
+	Next  any
+}
+
+// Cursors contain only sort values. The owner and visibility filters always come from the request.
+type chatCursor struct {
+	ID     string `json:"id"`
+	At     string `json:"at,omitempty"`
+	Unread *int32 `json:"unread,omitempty"`
+}
+
+func (c chatCursor) encode() string {
+	raw, _ := json.Marshal(c)
+	return string(raw)
+}
+
+func readCursor(raw string) chatCursor {
+	if !strings.HasPrefix(raw, "{") {
+		return chatCursor{}
+	}
+	var c chatCursor
+	if json.Unmarshal([]byte(raw), &c) != nil || c.ID == "" {
+		return chatCursor{}
+	}
+	return c
+}
+
+// Match q.order(), including MongoDB's null-before-number order for missing unread counts.
+func (q PageQuery) after(c chatCursor) bson.A {
+	order := q.order()
+	op := "$lt"
+	if order[0].Value == 1 {
+		op = "$gt"
+	}
+	if len(order) == 2 {
+		return bson.A{bson.M{"dateIso": bson.M{op: c.At}}, bson.M{"dateIso": c.At, "id": bson.M{"$gt": c.ID}}}
+	}
+	rows := bson.A{
+		bson.M{"unread": c.Unread, "dateIso": bson.M{"$lt": c.At}},
+		bson.M{"unread": c.Unread, "dateIso": c.At, "id": bson.M{"$gt": c.ID}},
+	}
+	if c.Unread != nil {
+		rows = append(rows, bson.M{"unread": bson.M{op: *c.Unread}})
+		if op == "$lt" {
+			rows = append(rows, bson.M{"unread": nil})
+		}
+	} else if op == "$gt" {
+		rows = append(rows, bson.M{"unread": bson.M{"$ne": nil}})
+	}
+	return rows
 }
 
 func (q PageQuery) bounds() (int64, int64) {
@@ -94,6 +145,8 @@ func (c Chats) Page(ctx context.Context, q PageQuery) (bson.M, int) {
 	}
 	filter := strings.TrimSpace(q.Filter)
 	var records []api.Chat
+	var next *chatCursor
+	anchor := readCursor(q.Cursor)
 	var total int64
 	var err error
 	if q.Admin && filter == "service" {
@@ -122,10 +175,15 @@ func (c Chats) Page(ctx context.Context, q PageQuery) (bson.M, int) {
 		if dates := q.dates(false); len(dates) > 0 {
 			match["dateIso"] = dates
 		}
-		collection := c.DB.Collection(api.ChatCollection)
-		records, err = store.Find[api.Chat](ctx, collection, match, options.Find().SetSort(q.order()).SetSkip(offset).SetLimit(limit))
-		if err == nil {
-			total, err = store.PageTotal(ctx, collection, match, offset, limit, len(records))
+		var after bson.M
+		if anchor.At != "" {
+			after = bson.M{"$or": q.after(anchor)}
+		}
+		var more bool
+		records, total, more, err = findChatPage[api.Chat](ctx, c.DB.Collection(api.ChatCollection), match, after, options.Find().SetSort(q.order()), offset, limit)
+		if more {
+			last := records[len(records)-1]
+			next = &chatCursor{ID: last.ChatID, At: last.DateISO, Unread: last.Unread}
 		}
 	}
 	if err != nil {
@@ -159,7 +217,13 @@ func (c Chats) Page(ctx context.Context, q PageQuery) (bson.M, int) {
 		}
 		items = append(items, item)
 	}
-	return result(items, total), 200
+	out := result(items, total)
+	if next != nil && next.At != "" {
+		out["nextCursor"] = next.encode()
+	} else if anchor.At != "" && !(q.Admin && filter == "service") {
+		out["nextCursor"] = nil
+	}
+	return out, 200
 }
 
 func (c Chats) supportPage(ctx context.Context, q PageQuery, owner string, offset, limit int64) ([]api.Chat, int64, error) {
@@ -206,19 +270,56 @@ func (c Chats) supportPage(ctx context.Context, q PageQuery, owner string, offse
 	return out.Items, out.Metadata[0].Total, nil
 }
 
+// A continuation reads one extra record because inserts can change the total between pages.
+func findChatPage[T any](ctx context.Context, collection *mongo.Collection, match, after bson.M, opts *options.FindOptionsBuilder, offset, limit int64) ([]T, int64, bool, error) {
+	window := match
+	if after != nil {
+		window = bson.M{"$and": bson.A{match, after}}
+		opts.SetLimit(limit + 1)
+	} else {
+		opts.SetSkip(offset).SetLimit(limit)
+	}
+	rows, err := store.Find[T](ctx, collection, window, opts)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if after != nil {
+		total, err := collection.CountDocuments(ctx, match)
+		return rows[:min(int64(len(rows)), limit)], total, int64(len(rows)) > limit, err
+	}
+	total, err := store.PageTotal(ctx, collection, match, offset, limit, len(rows))
+	return rows, total, len(rows) > 0 && offset+int64(len(rows)) < total, err
+}
+
+// MemberRows pages both the room roster and pending invitations in user ID order.
+func (q PageQuery) MemberRows(ctx context.Context, collection *mongo.Collection, filter, projection bson.M) ([]bson.M, int64, any, error) {
+	offset, limit := q.bounds()
+	var after bson.M
+	if id := readCursor(q.Cursor).ID; id != "" {
+		after = bson.M{"userId": bson.M{"$gt": id}}
+	}
+	opts := options.Find().SetProjection(projection).SetSort(bson.D{{Key: "userId", Value: 1}})
+	rows, total, more, err := findChatPage[bson.M](ctx, collection, filter, after, opts, offset, limit)
+	var next any
+	if more {
+		next = chatCursor{ID: mapper.Text(rows[len(rows)-1], "userId")}.encode()
+	}
+	return rows, total, next, err
+}
+
 func (c Chats) Members(ctx context.Context, id string, q PageQuery) (bson.M, int) {
 	snap, status := c.Require(ctx, id)
 	if status != 200 {
 		return nil, status
 	}
-	offset, limit := q.bounds()
+	offset, _ := q.bounds()
 	state := "accepted"
 	if q.Pending {
 		state = "pending"
 	}
 	items := []bson.M{}
 	if c.MemberPage != nil {
-		selected, err := c.MemberPage(ctx, c.DB, snap.Viewer, snap.Actor, state, offset, limit)
+		selected, err := c.MemberPage(ctx, c.DB, snap.Viewer, snap.Actor, state, q)
 		if err != nil {
 			return nil, 503
 		}
@@ -232,7 +333,9 @@ func (c Chats) Members(ctx context.Context, id string, q PageQuery) (bson.M, int
 					items = append(items, mapper.Member(u, state))
 				}
 			}
-			return page(items, selected.Total, offset), 200
+			out := page(items, selected.Total, offset)
+			out["nextCursor"] = selected.Next
+			return out, 200
 		}
 	}
 	ids := util.DistinctIDs(snap.Viewer.MemberIDs)
@@ -246,16 +349,14 @@ func (c Chats) Members(ctx context.Context, id string, q PageQuery) (bson.M, int
 	} else {
 		match["userId"] = bson.M{"$in": ids}
 	}
-	profiles, err := store.Find[bson.M](ctx, users, match, options.Find().SetProjection(bson.M{"userId": 1, "name": 1, "initials": 1, "gender": 1, "images": 1}).SetSort(bson.D{{Key: "userId", Value: 1}}).SetSkip(offset).SetLimit(limit))
-	if err != nil {
-		return nil, 503
-	}
-	total, err := store.PageTotal(ctx, users, match, offset, limit, len(profiles))
+	profiles, total, next, err := q.MemberRows(ctx, users, match, bson.M{"_id": 0, "userId": 1, "name": 1, "initials": 1, "gender": 1, "images": 1})
 	if err != nil {
 		return nil, 503
 	}
 	for _, u := range profiles {
 		items = append(items, mapper.Member(u, state))
 	}
-	return page(items, total, offset), 200
+	out := page(items, total, offset)
+	out["nextCursor"] = next
+	return out, 200
 }

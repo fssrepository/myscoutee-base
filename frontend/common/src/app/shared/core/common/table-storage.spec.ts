@@ -250,6 +250,42 @@ describe('Scoped IndexedDB persistence', () => {
     expect(reset).toHaveBeenCalledOnce();
   });
 
+  it('reads and checkpoints a complete schema in one transaction each', async () => {
+    const db = await readyDb();
+    const connection = await openScopedDatabase();
+    const transactions = vi.spyOn(Object.getPrototypeOf(connection) as IDBDatabase, 'transaction');
+    connection.close();
+    db.write(state => ({ ...state, users: { ids: ['one'], byId: {} } }));
+    await db.flushToIndexedDb();
+    expect(transactions.mock.calls).toEqual([[APP_TABLES_STORE, 'readwrite']]);
+    transactions.mockClear();
+    const restored = await readyDb();
+    expect(restored.read().users.ids).toEqual(['one']);
+    expect(transactions.mock.calls).toEqual([[APP_TABLES_STORE, 'readonly']]);
+  });
+
+  it('keeps the later checkpoint when two saves overlap', async () => {
+    const first = await readyDb();
+    const second = await readyDb();
+    first.write(state => ({ ...state, users: { ids: ['old'], byId: {} }, chats: { ids: ['old-chat'], byId: {} } }));
+    second.write(state => ({ ...state, users: { ids: ['new'], byId: {} } }));
+    await Promise.all([first.flushToIndexedDb(), second.flushToIndexedDb()]);
+    const restored = await readyDb();
+    expect(restored.read().users.ids).toEqual(['new']);
+    expect(restored.read().chats.ids).toEqual([]);
+  });
+
+  it('rolls back earlier table writes when a later table cannot be cloned', async () => {
+    const db = await readyDb();
+    await db.writeIndexedDbTableEntry('users', { ids: ['saved'], byId: {} });
+    db.write(state => ({ ...state, users: { ids: ['partial'], byId: {} }, chats: { ids: ['room'], byId: {} } }));
+    const storage = db as unknown as { indexedDbEntryForPersistence(key: string, value: unknown): unknown };
+    vi.spyOn(storage, 'indexedDbEntryForPersistence').mockImplementation((key, value) =>
+      key === 'chats' ? { ids: ['room'], invalid: () => true } : value);
+    await expect(db.flushToIndexedDb()).rejects.toMatchObject({ name: 'DataCloneError' });
+    expect(await db.readIndexedDbTableEntry('users')).toMatchObject({ ids: ['saved'] });
+  });
+
   it('persists the latest queued snapshot, removes emptied tables and hydrates only the active scope', async () => {
     const db = await readyDb();
     db.write(state => ({ ...state, users: { ids: ['old'], byId: {} } }));

@@ -32,13 +32,22 @@ func messageFilter(chat, cutoff string) bson.M {
 }
 
 func MessagePage(ctx context.Context, db *mongo.Database, chat string, skip, limit int64, cutoff string) ([]document.ChatMessage, error) {
-	c := db.Collection(document.ChatMessageCollection)
+	return MessagesBefore(ctx, db, chat, skip, limit, cutoff, "", "")
+}
+
+func MessagesBefore(ctx context.Context, db *mongo.Database, chat string, skip, limit int64, cutoff, at, id string) ([]document.ChatMessage, error) {
 	filter := messageFilter(chat, cutoff)
+	if at != "" {
+		filter["$or"] = bson.A{
+			bson.M{"sentAtIso": bson.M{"$lt": at}},
+			bson.M{"sentAtIso": at, "id": bson.M{"$lt": id}},
+		}
+	}
 	opts := options.Find()
 	if cutoff == "" {
 		opts.SetProjection(bson.M{"previousText": 0})
 	}
-	return mongostore.Find[document.ChatMessage](ctx, c, filter, opts.SetSort(bson.D{{Key: "sentAtIso", Value: -1}, {Key: "id", Value: -1}}).SetSkip(skip).SetLimit(limit))
+	return mongostore.Find[document.ChatMessage](ctx, db.Collection(document.ChatMessageCollection), filter, opts.SetSort(bson.D{{Key: "sentAtIso", Value: -1}, {Key: "id", Value: -1}}).SetSkip(skip).SetLimit(limit))
 }
 
 func MessageCount(ctx context.Context, db *mongo.Database, chat, cutoff string) (int64, error) {
@@ -47,14 +56,19 @@ func MessageCount(ctx context.Context, db *mongo.Database, chat, cutoff string) 
 	return c.CountDocuments(ctx, filter)
 }
 
-func MessagesAfter(ctx context.Context, db *mongo.Database, chat string, sinceISO, messageID, cutoff string) (int64, error) {
+// TargetBoundary finds the row just before the target's page. Walking from
+// the target in reverse keeps the skip smaller than one page even for old messages.
+func TargetBoundary(ctx context.Context, db *mongo.Database, chat string, target *document.ChatMessage, cutoff string, limit int64) (*document.ChatMessage,error) {
 	c := db.Collection(document.ChatMessageCollection)
 	filter := messageFilter(chat, cutoff)
 	filter["$or"] = bson.A{
-		bson.M{"sentAtIso": bson.M{"$gt": sinceISO}},
-		bson.M{"sentAtIso": sinceISO, "id": bson.M{"$gt": messageID}},
+		bson.M{"sentAtIso": bson.M{"$gt": target.SentAtISO}},
+		bson.M{"sentAtIso": target.SentAtISO, "id": bson.M{"$gt": target.ID}},
 	}
-	return c.CountDocuments(ctx, filter)
+	newer,err:=c.CountDocuments(ctx,filter)
+	if err!=nil || newer<limit {return nil,err}
+	opts:=options.FindOne().SetProjection(bson.M{"_id":0,"id":1,"sentAtIso":1}).SetSort(bson.D{{Key:"sentAtIso",Value:1},{Key:"id",Value:1}}).SetSkip(newer%limit)
+	return mongostore.One[document.ChatMessage](c.FindOne(ctx,filter,opts))
 }
 
 func Message(ctx context.Context, db *mongo.Database, chat string, message string) (*document.ChatMessage, error) {

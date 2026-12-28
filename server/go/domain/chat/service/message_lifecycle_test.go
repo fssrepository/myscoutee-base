@@ -249,13 +249,18 @@ func TestMessagePageSeeksTargetAndBatchesProfiles(t *testing.T) {
 	other := item
 	other.ID = "other"
 	count := func(n int) bson.D { return chatRows("counts", bson.M{"n": n}) }
-	c, commands := messageChat(t, chatRows(api.ChatCollection, ownedChat()), chatRows("messages", item), count(3), count(7), chatRows("messages", item, other), chatRows("users", bson.M{"userId": "peer"}), count(2))
+	c, commands := messageChat(t, chatRows(api.ChatCollection, ownedChat()), chatRows("messages", item), count(14001), chatRows("messages", bson.M{"id": "z", "sentAtIso": item.SentAtISO}), count(14005), chatRows("messages", item, other, item), chatRows("users", bson.M{"userId": "peer"}), count(2))
 	out, status := c.Messages(t.Context(), "chat", "", "m", 2, false)
-	if status != 200 || out["total"] != int64(7) || out["nextCursor"] != "4" || out["notificationUnread"] != int64(2) || len(out["items"].([]bson.M)) != 2 || len(*commands) != 7 {
+	if status != 200 || out["total"] != int64(14005) || out["nextCursor"] != (chatCursor{ID: other.ID, At: other.SentAtISO}).encode() || out["notificationUnread"] != int64(2) || len(out["items"].([]bson.M)) != 2 || len(*commands) != 8 {
 		t.Fatal(out, status, len(*commands))
 	}
-	if (*commands)[4].Lookup("skip").AsInt64() != 2 || (*commands)[5].Lookup("filter", "userId", "$in").Array().Index(0).StringValue() != "peer" {
+	if (*commands)[3].Lookup("skip").AsInt64() != 1 || (*commands)[5].Lookup("filter", "$or", "1", "id", "$lt").StringValue() != "z" || (*commands)[6].Lookup("filter", "userId", "$in").Array().Index(0).StringValue() != "peer" {
 		t.Fatal("target page or profile filter")
+	}
+	c, commands = messageChat(t, chatRows(api.ChatCollection, ownedChat()), count(14006), chatRows("messages", item), chatRows("users", bson.M{"userId": "peer"}), count(2))
+	out, status = c.Messages(t.Context(), "chat", out["nextCursor"].(string), "", 3, false)
+	if status != 200 || out["nextCursor"] != nil || (*commands)[2].Lookup("filter", "$or", "1", "id", "$lt").StringValue() != other.ID {
+		t.Fatal(out, status)
 	}
 }
 

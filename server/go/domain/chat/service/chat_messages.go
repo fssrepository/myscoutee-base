@@ -62,6 +62,7 @@ func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit in
 	cutoff := snapshot.Viewer.ArchivedAtISO
 	limit = min(100, max(1, limit))
 	cursor, target = strings.TrimSpace(cursor), strings.TrimSpace(target)
+	anchor := readCursor(cursor)
 	start, err := strconv.ParseInt(cursor, 10, 32)
 	if err != nil || start < 0 {
 		start = 0
@@ -75,11 +76,11 @@ func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit in
 			return nil, 404
 		}
 		if cursor == "" {
-			newer, err := repository.MessagesAfter(ctx, c.DB, id, m.SentAtISO, m.ID, cutoff)
+			boundary, err := repository.TargetBoundary(ctx, c.DB, id, m, cutoff,limit)
 			if err != nil {
 				return nil, 503
 			}
-			start = newer / limit * limit
+			if boundary!=nil {anchor=chatCursor{ID:boundary.ID,At:boundary.SentAtISO}}
 		}
 	}
 	total, err := repository.MessageCount(ctx, c.DB, id, cutoff)
@@ -88,12 +89,20 @@ func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit in
 	}
 	result := bson.M{"items": bson.A{}, "total": total, "nextCursor": nil, "read": nil}
 	if start < total {
-		messages, err := repository.MessagePage(ctx, c.DB, id, start, limit, cutoff)
+		size := limit
+		if anchor.At != "" {
+			size++
+		}
+		messages, err := repository.MessagesBefore(ctx, c.DB, id, start, size, cutoff, anchor.At, anchor.ID)
 		if err != nil {
 			return nil, 503
 		}
+		hasMore := int64(len(messages)) > limit || (anchor.At == "" && start+int64(len(messages)) < total)
+		if int64(len(messages)) > limit {
+			messages = messages[:limit]
+		}
 		if markViewed && cutoff == "" {
-			read, err := c.markRead(ctx, snapshot, messages, target, start == 0 && target == "")
+			read, err := c.markRead(ctx, snapshot, messages, target, start == 0 && target == "" && anchor.At == "")
 			if err != nil {
 				return nil, 503
 			}
@@ -115,8 +124,9 @@ func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit in
 			items[i] = mapper.Message(&messages[i], viewer, profiles, c.SystemText, snapshot.Viewer.MemberIDs...)
 		}
 		result["items"] = items
-		if next := start + int64(len(messages)); next < total {
-			result["nextCursor"] = strconv.FormatInt(next, 10)
+		if hasMore && len(messages) > 0 {
+			last := messages[len(messages)-1]
+			result["nextCursor"] = chatCursor{ID: last.ID, At: last.SentAtISO}.encode()
 		}
 	}
 	unread, err := (notifications.Inbox{DB: c.DB, Recipient: viewer}).Unread(ctx)

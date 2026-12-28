@@ -38,7 +38,7 @@ type Presentation struct {
 	SystemText           map[string]string
 	ArchivedNotice       func(string) string
 	Channels             map[string]string
-	MemberPage           func(context.Context, *mongo.Database, *api.Chat, bson.M, string, int64, int64) (*MemberPage, error)
+	MemberPage           func(context.Context, *mongo.Database, *api.Chat, bson.M, string, PageQuery) (*MemberPage, error)
 	RefreshContactCounts func(context.Context, *mongo.Database, string, string) error
 	SavedContacts        func(context.Context, *mongo.Database, string, []string) (bool, error)
 	Counters             func(bson.M) bson.M

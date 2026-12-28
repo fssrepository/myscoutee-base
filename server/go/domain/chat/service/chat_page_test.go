@@ -167,11 +167,12 @@ func TestMemberPagesOnlyResolveSelectedProfiles(t *testing.T) {
 		state := "accepted"
 		if pending {
 			state = "pending"
-			c.MemberPage = func(_ context.Context, _ *mongo.Database, _ *api.Chat, _ bson.M, s string, offset, limit int64) (*MemberPage, error) {
+			c.MemberPage = func(_ context.Context, _ *mongo.Database, _ *api.Chat, _ bson.M, s string, q PageQuery) (*MemberPage, error) {
+				offset, limit := q.bounds()
 				if s != "pending" || offset != 0 || limit != 10 {
 					t.Fatal(s, offset, limit)
 				}
-				return &MemberPage{IDs: []string{"other", "missing"}, Total: 4}, nil
+				return &MemberPage{IDs: []string{"other", "missing"}, Total: 4, Next: "from-page"}, nil
 			}
 		}
 		out, status := c.Members(t.Context(), "chat", PageQuery{Pending: pending})
@@ -182,7 +183,7 @@ func TestMemberPagesOnlyResolveSelectedProfiles(t *testing.T) {
 		if len(rows) != 1 || rows[0]["id"] != "other" || rows[0]["status"] != state {
 			t.Fatal(rows)
 		}
-		if pending && out["nextCursor"] != "1" {
+		if pending && out["nextCursor"] != "from-page" {
 			t.Fatal(out)
 		}
 	}
@@ -260,5 +261,51 @@ func TestPersonalBlockHidesRoomProfilesBeforePaging(t *testing.T) {
 		if status != 200 || header["lastSenderId"] != nil || header["lastMessage"] != "hello" {
 			t.Fatal(header, status)
 		}
+	}
+}
+
+func TestChatCursorContinuesTiesAcrossInsertsAndPageSizes(t *testing.T) {
+	for _, order := range []string{"date", "relevance"} {
+		row := func(id string) bson.M { return bson.M{"id": id, "dateIso": "2026-03-01", "unread": 2} }
+		count := func(n int) bson.D { return chatRows("counts", bson.M{"n": n}) }
+		c, cmd := chatFixture(t, chatRows(api.ChatCollection, row("a"), row("b"), row("c")), count(6),
+			chatRows(api.ChatCollection, row("d"), row("e"), row("f")), count(7), chatRows(api.ChatCollection, row("f")), count(7))
+		q := PageQuery{Limit: 3, Sort: order}
+		for i, want := range []string{"c", "e", ""} {
+			page, status := c.Page(t.Context(), q)
+			if status != 200 || page["total"] != int64(min(6+i, 7)) {
+				t.Fatal(page, status)
+			}
+			if i > 0 {
+				filter := (*cmd)[i*2].Lookup("filter", "$and")
+				tie := filter.Array().Index(1).Document().Lookup("$or", "1").Document()
+				if tie.Lookup("id", "$gt").StringValue() != readCursor(q.Cursor).ID || (order == "relevance" && tie.Lookup("unread").AsInt64() != 2) {
+					t.Fatal(tie)
+				}
+			}
+			if want == "" {
+				if page["nextCursor"] != nil || len(page["items"].([]bson.M)) != 1 {
+					t.Fatal(page)
+				}
+				break
+			}
+			q.Cursor = page["nextCursor"].(string)
+			q.Limit = 2
+			if readCursor(q.Cursor).ID != want {
+				t.Fatal(q.Cursor)
+			}
+		}
+	}
+}
+
+func TestMemberPageUsesCurrentRosterAndLastScannedUser(t *testing.T) {
+	c, cmd := chatFixture(t, chatRows(api.ChatCollection, bson.M{"id": "chat", "ownerUserId": "me", "memberIds": bson.A{"me", "new"}}), chatRows("users", bson.M{"userId": "new"}), chatRows("counts", bson.M{"n": 2}))
+	out, status := c.Members(t.Context(), "chat", PageQuery{Cursor: chatCursor{ID: "left"}.encode(), Limit: 1})
+	if status != 200 || out["nextCursor"] != nil || out["total"] != int64(2) {
+		t.Fatal(out, status)
+	}
+	filter := (*cmd)[1].Lookup("filter", "$and").Array()
+	if filter.Index(0).Document().Lookup("userId", "$in", "1").StringValue() != "new" || filter.Index(1).Document().Lookup("userId", "$gt").StringValue() != "left" {
+		t.Fatal(filter)
 	}
 }

@@ -21,6 +21,22 @@ describe('selected native personal chat persistence',()=>{
  afterEach(()=>TestBed.resetTestingModule());
  function chat(actor=first){return repository.queryActivitiesChatPage(actor,{page:0,pageSize:20}).items[0];}
  function message(id='owned-message'):ChatMessageDto{return{id,clientId:id,sender:'Alex Morgan',senderAvatar:{id:first,initials:'AM',gender:'man'},text:'Saved message',time:'12:00',sentAtIso:'2026-10-11T10:00:00Z',mine:true,readBy:[]};}
+ it('pages upwards from the newest message without reversing the stored IDs',()=>{
+  const room = chat();
+  const original = repository.queryChatMessagesPage(room,{page:0,pageSize:20}).items.map(row=>row.id);
+  for (const id of ['one','two','three']) repository.appendChatMessage(room,message(id));
+  const history = ['three','two','one',...original];
+  const before = structuredClone(state.chatMessages.idsByChatKey);
+  const firstPage = repository.queryChatMessagesPage(room,{page:0,pageSize:3});
+  const last = repository.queryChatMessagesPage(room,{page:1,pageSize:4,cursor:firstPage.nextCursor});
+  expect(firstPage.nextCursor).toBe('3');
+  expect([...firstPage.items,...last.items].map(row=>row.id)).toEqual(history);
+  expect(last.nextCursor).toBeNull();
+  const targeted = repository.queryChatMessagesPage(room,{page:0,pageSize:2,filters:{targetMessageId:'one'}});
+  expect(targeted.items.map(row=>row.id)).toEqual(history.slice(2,4));
+  expect(repository.queryChatMessagesPage(room,{page:0,pageSize:2,cursor:'100'}).items).toEqual([]);
+  expect(state.chatMessages.idsByChatKey).toEqual(before);
+ });
  it('seeds identical participant histories once and keeps changed messages on re-entry',()=>{
   expect(repository.queryChatMessagesPage(chat(),{page:0,pageSize:50}).items).toHaveLength(2);
   repository.appendChatMessage(chat(),message());

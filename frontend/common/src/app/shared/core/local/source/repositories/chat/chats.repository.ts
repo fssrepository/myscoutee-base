@@ -291,16 +291,19 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
     let startIndex = this.resolveMessagePageStartIndex(query, pageSize);
     const targetMessageId = `${(query.filters as { targetMessageId?: string } | undefined)?.targetMessageId ?? ''}`.trim();
     if (targetMessageId && !query.cursor) {
-      const targetIndex = orderedIds.slice().reverse()
-        .findIndex(id => snapshot.byId[id]?.messageId === targetMessageId);
-      if (targetIndex < 0) return { items: [], total: 0, nextCursor: null };
+      let targetIndex = 0;
+      while (targetIndex < orderedIds.length
+        && snapshot.byId[orderedIds[orderedIds.length - 1 - targetIndex]]?.messageId !== targetMessageId) {
+        targetIndex++;
+      }
+      if (targetIndex === orderedIds.length) return { items: [], total: 0, nextCursor: null };
       startIndex = Math.floor(targetIndex / pageSize) * pageSize;
     }
     const endIndex = Math.min(orderedIds.length, startIndex + pageSize);
+    // Stored oldest first. The upward list requests offsets from the newest message.
     const pageRecords = orderedIds
-      .slice()
+      .slice(orderedIds.length - endIndex, Math.max(0, orderedIds.length - startIndex))
       .reverse()
-      .slice(startIndex, endIndex)
       .map(id => snapshot.byId[id])
       .filter((message): message is ChatMessageRecord => Boolean(message));
     const messages = this.messageMapper.toDtoList(pageRecords).map((message, index) => this.visibleMessage(record, message, pageRecords[index].subjectUserId));

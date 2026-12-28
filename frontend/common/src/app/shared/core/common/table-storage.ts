@@ -139,6 +139,7 @@ export abstract class TableStorage<State extends StoredTables> implements LocalD
         tx.onabort = () => resolve();
       });
     }
+    db.close();
   }
 
   async resetStorageOnce(): Promise<void> {
@@ -164,7 +165,9 @@ export abstract class TableStorage<State extends StoredTables> implements LocalD
     if (!db) {
       return null;
     }
-    return await this.readIndexedDbEntry(db, normalizedKey) as T | null;
+    const store = db.transaction(APP_TABLES_STORE, 'readonly').objectStore(APP_TABLES_STORE);
+    db.close();
+    return await this.readIndexedDbEntry(store, normalizedKey) as T | null;
   }
 
   async writeIndexedDbTableEntry(key: string, value: unknown): Promise<void> {
@@ -176,7 +179,7 @@ export abstract class TableStorage<State extends StoredTables> implements LocalD
     if (!db) {
       return;
     }
-    await this.putIndexedDbEntry(db, normalizedKey, this.indexedDbEntryForPersistence(normalizedKey, value));
+    await this.writeTables(db, store => store.put(this.indexedDbEntryForPersistence(normalizedKey, value), normalizedKey));
   }
 
   /** Atomic, small-entry update without serializing the application memory snapshot. */
@@ -185,6 +188,7 @@ export abstract class TableStorage<State extends StoredTables> implements LocalD
     if (!db) throw new Error('IndexedDB unavailable');
     return new Promise<T>((resolve, reject) => {
       const transaction = db.transaction(APP_TABLES_STORE, 'readwrite');
+      db.close();
       const table = transaction.objectStore(APP_TABLES_STORE);
       const request = table.get(key);
       let next: T;
@@ -207,13 +211,7 @@ export abstract class TableStorage<State extends StoredTables> implements LocalD
     if (!db) {
       return;
     }
-    await new Promise<void>(resolve => {
-      const tx = db.transaction(APP_TABLES_STORE, 'readwrite');
-      tx.objectStore(APP_TABLES_STORE).delete(normalizedKey);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    });
+    await this.writeTables(db, store => store.delete(normalizedKey));
   }
 
   private loadInitialState(): State {
@@ -327,21 +325,16 @@ export abstract class TableStorage<State extends StoredTables> implements LocalD
   }
 
   private async readFromIndexedDb(): Promise<State | null> {
-    const primaryDb = await this.openIndexedDb();
-    if (primaryDb) {
-      const primarySnapshot = await this.readStateFromIndexedDb(primaryDb);
-      if (primarySnapshot) {
-        return primarySnapshot;
-      }
+    const db = await this.openIndexedDb();
+    if (!db) {
+      return null;
     }
-    return null;
-  }
-
-  private async readStateFromIndexedDb(db: IDBDatabase): Promise<State | null> {
+    const store = db.transaction(APP_TABLES_STORE, 'readonly').objectStore(APP_TABLES_STORE);
+    db.close();
     const partialState: Record<string, unknown> = {};
     let hasStoredTable = false;
     await Promise.all(this.schemaKeys.map(async key => {
-      const entry = await this.readIndexedDbEntry(db, key);
+      const entry = await this.readIndexedDbEntry(store, key);
       if (entry === null) {
         return;
       }
@@ -361,12 +354,16 @@ export abstract class TableStorage<State extends StoredTables> implements LocalD
     if (!db) {
       return;
     }
-    await Promise.all(this.schemaKeys.map(key => {
-      const value = this.indexedDbEntryForPersistence(key, state[key]);
-      return this.shouldPersistIndexedDbTable(key, value)
-        ? this.putIndexedDbEntry(db, key, value)
-        : this.deleteIndexedDbEntry(db, key);
-    }));
+    await this.writeTables(db, store => {
+      for (const key of this.schemaKeys) {
+        const value = this.indexedDbEntryForPersistence(key, state[key]);
+        if (this.shouldPersistIndexedDbTable(key, value)) {
+          store.put(value, key);
+        } else {
+          store.delete(key);
+        }
+      }
+    });
   }
 
   protected indexedDbPlainValue(value: unknown): unknown {
@@ -416,33 +413,26 @@ export abstract class TableStorage<State extends StoredTables> implements LocalD
     return next;
   }
 
-  private readIndexedDbEntry(db: IDBDatabase, key: string): Promise<unknown | null> {
+  private readIndexedDbEntry(store: IDBObjectStore, key: string): Promise<unknown | null> {
     return new Promise<unknown | null>(resolve => {
-      const tx = db.transaction(APP_TABLES_STORE, 'readonly');
-      const store = tx.objectStore(APP_TABLES_STORE);
       const request = store.get(key);
       request.onsuccess = () => resolve(request.result ?? null);
       request.onerror = () => resolve(null);
     });
   }
 
-  private putIndexedDbEntry(db: IDBDatabase, key: string, value: unknown): Promise<void> {
-    return new Promise<void>(resolve => {
+  private writeTables(db: IDBDatabase, write: (store: IDBObjectStore) => void): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
       const tx = db.transaction(APP_TABLES_STORE, 'readwrite');
-      tx.objectStore(APP_TABLES_STORE).put(value, key);
+      db.close();
       tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
       tx.onabort = () => resolve();
-    });
-  }
-
-  private deleteIndexedDbEntry(db: IDBDatabase, key: string): Promise<void> {
-    return new Promise<void>(resolve => {
-      const tx = db.transaction(APP_TABLES_STORE, 'readwrite');
-      tx.objectStore(APP_TABLES_STORE).delete(key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
+      try {
+        write(tx.objectStore(APP_TABLES_STORE));
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
     });
   }
 
