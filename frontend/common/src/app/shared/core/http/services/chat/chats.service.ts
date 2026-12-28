@@ -49,6 +49,8 @@ export interface HttpChatDto {
   contextStartAtIso?: string | null;
   contextEndAtIso?: string | null;
   channelType?: ContractTypes.ChatChannelType;
+  contactGroup?: boolean;
+  invitedByUserId?: string;
   serviceContext?: 'event' | 'asset' | 'notification' | 'campaign' | 'case';
   caseOfferId?: string | null;
   ownerId?: string;
@@ -82,6 +84,7 @@ interface HttpChatSenderAvatarDto {
 export interface HttpChatMessageDto {
   id?: string | null;
   clientId?: string | null;
+  senderHidden?: boolean;
   senderId?: string | null;
   senderName?: string | null;
   senderInitials?: string | null;
@@ -253,6 +256,15 @@ export class HttpChatsService {
       { params: this.withUserId(new HttpParams(), userId) }).toPromise();
     if (!response) throw new Error('Chat unavailable');
     return this.cloneChatDTO(this.mapChatDTO(response, userId));
+  }
+
+  async leaveChat(chatId: string) {
+    const response = await this.http.post<Pick<ChatHeaderSyncResponseDTO, 'chats' | 'chatCounters'>>(
+      `${this.apiBaseUrl}/activities/chats/${encodeURIComponent(chatId)}/leave`, {},
+      { params: this.withUserId(new HttpParams(), this.activeUserId()) }
+    ).toPromise();
+    if (!response) throw new Error('Chat unavailable');
+    return { chats: response.chats, chatCounters: this.normalizeChatCounters(response.chatCounters) };
   }
 
   async queryChatById(chatId: string): Promise<ChatDTO | null> {
@@ -630,6 +642,8 @@ export class HttpChatsService {
       contextStartAtIso: this.normalizeHttpText(item.contextStartAtIso) || null,
       contextEndAtIso: this.normalizeHttpText(item.contextEndAtIso) || null,
       channelType: item.channelType,
+      contactGroup: item.contactGroup,
+      invitedByUserId: item.invitedByUserId,
       serviceContext: item.serviceContext,
       ownerId: this.normalizeHttpText(item.ownerId) || undefined,
       caseOfferId: this.normalizeHttpText(item.caseOfferId) || undefined,
@@ -789,8 +803,9 @@ export class HttpChatsService {
     }));
   }
 
-  private activitiesChatContextFilter(query: ListQuery<ChatFeedFilters>): ContractTypes.ActivitiesChatContextFilter {
+  private activitiesChatContextFilter(query: ListQuery<ChatFeedFilters>): string {
     const value = query.filters?.chatContextFilter;
+    if (Array.isArray(value)) return value.join(',');
     return value === 'event' || value === 'subEvent' || value === 'group' || value === 'service' || value === 'appSupport' || value === 'contacts' || value === 'groupSupport' || value === 'campaign' || value === 'cases'
       ? value
       : 'all';
@@ -845,8 +860,8 @@ export class HttpChatsService {
     return {
       id,
       clientId: this.normalizeHttpText(message.clientId) || undefined,
-      sender: senderName,
-      senderAvatar: {
+      sender: message.senderHidden ? '' : senderName,
+      senderAvatar: message.senderHidden ? { id: '', initials: '', gender: 'deleted' } : {
         id: senderId,
         initials: senderInitials,
         gender: senderGender,

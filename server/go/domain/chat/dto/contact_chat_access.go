@@ -1,0 +1,46 @@
+package dto
+
+import "go.mongodb.org/mongo-driver/v2/bson"
+
+type NavigatorContact struct {
+	ID           string                   `json:"id" bson:"id"`
+	UserID       string                   `json:"userId" bson:"userId"`
+	Name         string                   `json:"name" bson:"name"`
+	Initials     string                   `json:"initials" bson:"initials"`
+	Gender       string                   `json:"gender" bson:"gender"`
+	City         string                   `json:"city" bson:"city"`
+	AvatarURL    string                   `json:"avatarUrl" bson:"avatarUrl"`
+	Headline     string                   `json:"headline" bson:"headline"`
+	CreatedAtISO string                   `json:"createdAtIso" bson:"createdAtIso"`
+	UpdatedAtISO string                   `json:"updatedAtIso" bson:"updatedAtIso"`
+	Methods      []NavigatorContactMethod `json:"methods" bson:"methods"`
+}
+type NavigatorContactMethod struct {
+	ID    string `json:"id" bson:"id"`
+	Type  string `json:"type" bson:"type"`
+	Value string `json:"value" bson:"value"`
+}
+type ContactChatAccessCommand struct {
+	Message     string `json:"message,omitempty" bson:"message,omitempty"`
+	GroupChatID string `json:"groupChatId,omitempty" bson:"groupChatId,omitempty"`
+	Action      string `json:"action"`
+	Version     *int64 `json:"version"`
+}
+type ContactChatAccess struct {
+	Message        string           `json:"message,omitempty" bson:"message,omitempty"`
+	GroupChatID    string           `json:"groupChatId,omitempty" bson:"groupChatId,omitempty"`
+	ID             string           `json:"id"`
+	RequestedBy    string           `json:"requestedBy"`
+	Status         string           `json:"status"`
+	RequestedAtISO string           `json:"requestedAtIso"`
+	DecidedAtISO   *string          `json:"decidedAtIso"`
+	Version        *int64           `json:"version"`
+	Contact        NavigatorContact `json:"contact"`
+}
+type ContactChatAccessSnapshot struct {
+	Chat         bson.M              `json:"chat,omitempty"`
+	Records      []ContactChatAccess `json:"records"`
+	BlockedCount int                 `json:"blockedCount"`
+	PendingCount int                 `json:"pendingCount"`
+	Contacts     []NavigatorContact  `json:"contacts"`
+}

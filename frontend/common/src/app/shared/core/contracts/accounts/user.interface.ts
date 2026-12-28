@@ -133,6 +133,7 @@ export class AccountProfile {
 
   images?: string[];
 
+
   profileStatus: AppConstants.ProfileStatus='public';
 
   previousProfileStatus?: AppConstants.ProfileStatus|null;
@@ -152,7 +153,7 @@ export class UserDto extends AccountProfile {
   workspaceGroupId?: string | null;
   activities: UserMenuCountersDto = {};
 }
-export interface UserMenuCountersDto { chats?: number; notifications?: number; chat?: UserChatCountersDto; }
+export interface UserMenuCountersDto { chats?: number; contactRequestsPending?: number; blockedCount?: number; notifications?: number; chat?: UserChatCountersDto; }
 export interface UserRealtimeLongPollResponseDto {
  userId: string;
  profileStatus?: UserDto['profileStatus'] | null;

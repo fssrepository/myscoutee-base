@@ -54,7 +54,9 @@ func RegisterChats(parent context.Context, mux *http.ServeMux, a *auth.Auth, cli
 		var status int
 		list := r.URL.Path == "/activities/chats"
 		q := r.URL.Query()
-		if id := r.PathValue("chatId"); id != "" {
+		if id := r.PathValue("leaveId"); id != "" {
+			result, status = chats.LeaveChat(ctx, id)
+		} else if id := r.PathValue("chatId"); id != "" {
 			action := r.PathValue("action")
 			if r.PathValue("messageId") == "" {
 				action = "send"
@@ -138,6 +140,7 @@ func RegisterChats(parent context.Context, mux *http.ServeMux, a *auth.Auth, cli
 	})
 	mux.HandleFunc("GET /activities/chats", handler)
 	mux.HandleFunc("POST /activities/chats/contact", handler)
+	mux.HandleFunc("POST /activities/chats/{leaveId}/leave", handler)
 	mux.HandleFunc("POST /activities/chats/{chatId}/messages", handler)
 	mux.HandleFunc("POST /activities/chats/{chatId}/messages/{messageId}/{action}", handler)
 	// /by-id/{chatId} and /{chatId}/header-sync overlap under net/http ServeMux.

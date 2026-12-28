@@ -12,6 +12,10 @@ export const CHATS_TABLE_NAME = APP_INDEXED_DB_KEYS.chats;
 export const CHAT_MESSAGES_TABLE_NAME = APP_INDEXED_DB_KEYS.chatMessages;
 
 export interface ChatRecord {
+  lastSubjectUserId?: string;
+  contactGroup?: boolean;
+  pendingMemberIds?: string[];
+  archivedAtIso?: string;
   id: string;
   avatar: string;
   title: string;
@@ -37,6 +41,12 @@ export interface ChatRecord {
 }
 
 export interface ChatThreadRecord extends ChatRecord {
+  createdBy?: string;
+  createdAtIso?: string;
+  groupCreatedBy?: string;
+  groupCreatedAtIso?: string;
+  invitedByUserId?: string;
+  invitedAtIso?: string;
   supportBaseGroupId?: string | null;
   ownerUserId: string;
 }
@@ -80,6 +90,7 @@ export interface ChatMessageAttachmentRecord {
 }
 
 export interface ChatMessageRecord {
+  subjectUserId?: string;
   recordId: string;
   ownerUserId: string;
   chatId: string;

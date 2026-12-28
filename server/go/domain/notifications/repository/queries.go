@@ -31,7 +31,7 @@ func GroupOutboxCount(ctx context.Context, db *mongo.Database, group string, sta
 
 func RecipientNotification(ctx context.Context, db *mongo.Database, id string, recipient string) (*document.UserNotification, error) {
 	c := db.Collection(document.UserNotificationCollection)
-	filter := bson.M{"_id": mongostore.MongoID(id), "recipientUserId": recipient}
+	filter := bson.M{"_id": mongostore.MongoID(id), "recipientUserId": recipient, "hiddenByBlock": bson.M{"$ne": true}}
 	return mongostore.One[document.UserNotification](c.FindOne(ctx, filter))
 }
 

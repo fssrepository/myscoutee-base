@@ -5,6 +5,7 @@ import mongostore "github.com/fssrepository/myscoutee-base/server/go/common/mong
 const UserNotificationCollection = "userNotifications"
 
 type UserNotification struct {
+	HiddenByBlock   bool               `json:"-" bson:"hiddenByBlock,omitempty"`
 	ID              mongostore.MongoID `json:"id" bson:"_id"`
 	SyncKey         string             `json:"syncKey" bson:"syncKey,omitempty"`
 	AggregationKey  string             `json:"aggregationKey" bson:"aggregationKey,omitempty"`

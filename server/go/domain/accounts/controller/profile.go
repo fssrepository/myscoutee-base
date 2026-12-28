@@ -21,7 +21,7 @@ import (
 )
 
 type ProfileWriter interface {
-	Enrich(context.Context, *mongo.Database, bson.M, bson.M, bson.M) error
+	Enrich(context.Context, service.Accounts, *service.Principal, bson.M, bson.M) int
 	Saved(context.Context, service.Accounts, *service.Principal, bson.M, bson.M, bool, bool) error
 	JobGroup(context.Context, *mongo.Database, bson.M) (*string, error)
 }
@@ -48,6 +48,13 @@ func inputValue(v any) any {
 
 func profileFields(ctx context.Context, a service.Accounts, p *service.Principal, input bson.M) (bson.M, int) {
 	u := p.User
+	for _, key := range []string{"profileStatus", "previousProfileStatus"} {
+		switch input[key] {
+		case nil, "", "public", "friends only", "inactive", "blocked", "deleted", "onboarding":
+		default:
+			return nil, http.StatusBadRequest
+		}
+	}
 	fields := service.ProfileState(u, input)
 	for _, key := range []string{"name", "city", "initials", "gender", "headline", "about"} {
 		if input[key] == nil && (key == "headline" || key == "about") {
@@ -111,6 +118,7 @@ func (a *Auth) RegisterProfileWrites(mux *http.ServeMux, writer ProfileWriter) {
 		id, _ := input["id"].(string)
 		id = strings.TrimSpace(id)
 		if id == "" {
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		if code := editStatus(r, accounts, p, id); code != 0 {
@@ -124,8 +132,8 @@ func (a *Auth) RegisterProfileWrites(mux *http.ServeMux, writer ProfileWriter) {
 			return
 		}
 		if writer != nil {
-			if err := writer.Enrich(ctx, accounts.DB, p.User, input, fields); err != nil {
-				w.WriteHeader(503)
+			if code := writer.Enrich(ctx, accounts, p, input, fields); code != 0 {
+				w.WriteHeader(code)
 				return
 			}
 		}

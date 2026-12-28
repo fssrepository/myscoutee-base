@@ -2,7 +2,7 @@ package mapper
 
 import (
 	"encoding/json"
-	"fmt"
+	"slices"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -52,7 +52,7 @@ func Avatar(id, initials, gender string, u bson.M) bson.M {
 	return bson.M{"id": id, "initials": initials, "gender": gender, "imageUrl": image}
 }
 
-func pollVotes(attachment document.ChatMessageAttachmentRecord, visit func(string, map[string]any) bool) string {
+func pollOptions(attachment document.ChatMessageAttachmentRecord, visit func(map[string]any, []any) bool) string {
 	raw := strings.TrimSpace(attachment.Description)
 	if !strings.EqualFold(strings.TrimSpace(attachment.Type), "poll") {
 		return raw
@@ -66,14 +66,8 @@ func pollVotes(attachment document.ChatMessageAttachmentRecord, visit func(strin
 	for _, opt := range opts {
 		row, _ := opt.(map[string]any)
 		votes, _ := row["votes"].([]any)
-		for _, vote := range votes {
-			item, _ := vote.(map[string]any)
-			if item["userId"] == nil {
-				continue
-			}
-			if id := strings.TrimSpace(fmt.Sprint(item["userId"])); id != "" && visit(id, item) {
-				changed = true
-			}
+		if row != nil && visit(row, votes) {
+			changed = true
 		}
 	}
 	if changed {
@@ -84,11 +78,71 @@ func pollVotes(attachment document.ChatMessageAttachmentRecord, visit func(strin
 	return raw
 }
 
+func pollVotes(a document.ChatMessageAttachmentRecord, visit func(string, map[string]any) bool) string {
+	return pollOptions(a, func(_ map[string]any, votes []any) bool {
+		changed := false
+		for _, vote := range votes {
+			item, _ := vote.(map[string]any)
+			if id := Text(item, "userId"); id != "" && visit(id, item) {
+				changed = true
+			}
+		}
+		return changed
+	})
+}
+
+// The editor receives only visible voters. Replace the actor's vote in
+// the stored poll so a filtered or stale client cannot erase other votes.
+func ApplyPollVote(stored, submitted document.ChatMessageAttachmentRecord, actor string) document.ChatMessageAttachmentRecord {
+	var choice string
+	var selected map[string]any
+	pollOptions(submitted, func(option map[string]any, votes []any) bool {
+		for _, vote := range votes {
+			item, _ := vote.(map[string]any)
+			if Text(item, "userId") == actor {
+				choice, selected = Text(option, "id"), item
+			}
+		}
+		return false
+	})
+	stored.Description = pollOptions(stored, func(option map[string]any, votes []any) bool {
+		others := slices.DeleteFunc(votes, func(v any) bool {
+			item, _ := v.(map[string]any)
+			return Text(item, "userId") == actor
+		})
+		if choice != "" && Text(option, "id") == choice {
+			option["votes"] = append(others, selected)
+			return true
+		}
+		if len(others) == len(votes) {
+			return false
+		}
+		option["votes"] = others
+		return true
+	})
+	return stored
+}
+
 func ProfileIDs(messages []document.ChatMessage) []string {
 	ids := []string{}
 	for _, m := range messages {
+		if m.SubjectUserID != "" {
+			ids = append(ids, m.SubjectUserID)
+		}
+		if m.ReplyTo != nil && m.ReplyTo.SubjectUserID != "" {
+			ids = append(ids, m.ReplyTo.SubjectUserID)
+		}
 		if m.SenderAvatar != nil {
 			ids = append(ids, m.SenderAvatar.ID)
+		}
+		if m.PinnedByUserID != "" {
+			ids = append(ids, m.PinnedByUserID)
+		}
+		if m.DeletedByUserID != "" {
+			ids = append(ids, m.DeletedByUserID)
+		}
+		if m.ReplyTo != nil && m.ReplyTo.SenderID != "" {
+			ids = append(ids, m.ReplyTo.SenderID)
 		}
 		for _, r := range m.ReadBy {
 			ids = append(ids, r.ID)
@@ -97,25 +151,35 @@ func ProfileIDs(messages []document.ChatMessage) []string {
 			ids = append(ids, r.UserID)
 		}
 		for _, a := range m.Attachments {
+			if a.OwnerUserID != "" {
+				ids = append(ids, a.OwnerUserID)
+			}
 			pollVotes(a, func(id string, _ map[string]any) bool { ids = append(ids, id); return false })
 		}
 	}
 	return ids
 }
 
-func attachment(a document.ChatMessageAttachmentRecord, profiles map[string]bson.M) bson.M {
-	desc := pollVotes(a, func(id string, item map[string]any) bool {
-		if !missing(profiles[id], id) {
-			return false
+func attachment(a document.ChatMessageAttachmentRecord, profiles map[string]bson.M, hidden func(string) bool) bson.M {
+	desc := pollOptions(a, func(option map[string]any, votes []any) bool {
+		visible := slices.DeleteFunc(votes, func(v any) bool {
+			item, _ := v.(map[string]any)
+			return hidden(Text(item, "userId"))
+		})
+		changed := len(visible) != len(votes)
+		if changed {
+			option["votes"] = visible
 		}
-		if item["name"] == "Deleted user" && item["initials"] == "DU" && item["gender"] == "deleted" && item["imageUrl"] == "" {
-			return false
+		for _, v := range visible {
+			item, _ := v.(map[string]any)
+			id := Text(item, "userId")
+			if !missing(profiles[id], id) {
+				continue
+			}
+			item["name"], item["initials"], item["gender"], item["imageUrl"] = "Deleted user", "DU", "deleted", ""
+			changed = true
 		}
-		item["name"] = "Deleted user"
-		item["initials"] = "DU"
-		item["gender"] = "deleted"
-		item["imageUrl"] = ""
-		return true
+		return changed
 	})
 	trim := strings.TrimSpace
 	status := "available"
@@ -126,11 +190,33 @@ func attachment(a document.ChatMessageAttachmentRecord, profiles map[string]bson
 		"status": status, "unavailableReason": trim(a.UnavailableReason), "subtitle": trim(a.Subtitle), "description": desc, "url": trim(a.URL), "previewUrl": trim(a.PreviewURL), "mimeType": trim(a.MimeType), "sizeBytes": a.SizeBytes}
 }
 
-func Message(m *document.ChatMessage, viewer string, profiles map[string]bson.M, systemText map[string]string) bson.M {
+// A membership notice stores the action separately from the person it describes.
+// Resolve the name with the same profiles as messages and quoted replies.
+func NoticeText(action, subject string, viewer bson.M, profiles map[string]bson.M, members []string) string {
+	if subject == "" {
+		return action
+	}
+	user := profiles[subject]
+	name := Text(user, "name")
+	if name == "" || missing(user, subject) ||
+		(accounts.PersonalBlockBetween(viewer, user) &&
+			!(slices.Contains(members, subject) && slices.Contains(members, Text(viewer, "userId")))) {
+		name = "A member"
+	}
+	return name + " " + action
+}
+
+func Message(m *document.ChatMessage, viewer string, profiles map[string]bson.M, systemText map[string]string, activeMembers ...string) bson.M {
 	trim := strings.TrimSpace
 	avatar := m.SenderAvatar
 	if avatar == nil {
 		avatar = &document.ChatAvatarRecord{Initials: "CH"}
+	}
+	hidden := func(id string) bool {
+		return id != "" && id != viewer && accounts.PersonalBlockBetween(profiles[viewer], profiles[id])
+	}
+	shared := func(id string) bool {
+		return slices.Contains(activeMembers, viewer) && slices.Contains(activeMembers, id)
 	}
 	id := trim(avatar.ID)
 	a := Avatar(id, avatar.Initials, avatar.Gender, profiles[id])
@@ -141,27 +227,49 @@ func Message(m *document.ChatMessage, viewer string, profiles map[string]bson.M,
 	out := bson.M{"id": trim(m.ID), "clientId": trim(m.ClientID), "senderId": id, "senderName": name, "senderInitials": a["initials"], "senderGender": a["gender"], "senderImageUrl": a["imageUrl"],
 		"text": "", "sentAtIso": trim(m.SentAtISO), "mine": id == trim(viewer), "readBy": bson.A{}, "deletedAtIso": trim(m.DeletedAtISO), "deletedByUserId": trim(m.DeletedByUserID), "deletedByName": trim(m.DeletedByName),
 		"editedAtIso": "", "pinnedAtIso": "", "pinnedByUserId": "", "replyTo": nil, "reactions": bson.A{}, "attachments": bson.A{}}
+	if hidden(id) {
+		out["clientId"], out["senderId"] = "", ""
+		if !shared(id) {
+			out["senderHidden"] = true
+			out["senderName"], out["senderInitials"], out["senderGender"], out["senderImageUrl"] = "", "", "", ""
+		}
+	}
+	if hidden(m.DeletedByUserID) {
+		out["deletedByUserId"], out["deletedByName"] = "", ""
+	}
 	if trim(m.DeletedAtISO) != "" {
 		return out
 	}
-	out["text"] = trim(m.Text)
+	out["text"] = NoticeText(trim(m.Text), m.SubjectUserID, profiles[viewer], profiles, activeMembers)
 	if text, ok := systemText[trim(m.ID)]; ok {
 		out["text"] = text
 	}
 	out["editedAtIso"] = trim(m.EditedAtISO)
 	out["pinnedAtIso"] = trim(m.PinnedAtISO)
-	out["pinnedByUserId"] = trim(m.PinnedByUserID)
+	if !hidden(m.PinnedByUserID) {
+		out["pinnedByUserId"] = trim(m.PinnedByUserID)
+	}
 	if r := m.ReplyTo; r != nil && trim(r.ID) != "" {
-		out["replyTo"] = bson.M{"id": trim(r.ID), "sender": trim(r.Sender), "text": trim(r.Text)}
+		sender := trim(r.Sender)
+		if hidden(r.SenderID) && !shared(r.SenderID) {
+			sender = ""
+		}
+		out["replyTo"] = bson.M{"id": trim(r.ID), "sender": sender, "text": NoticeText(trim(r.Text), r.SubjectUserID, profiles[viewer], profiles, activeMembers)}
 	}
 	readers := bson.A{}
 	for _, r := range m.ReadBy {
+		if hidden(r.ID) {
+			continue
+		}
 		readers = append(readers, Avatar(r.ID, r.Initials, r.Gender, profiles[trim(r.ID)]))
 	}
 	out["readBy"] = readers
 	reactions := bson.A{}
 	for _, r := range m.Reactions {
 		id := trim(r.UserID)
+		if hidden(id) {
+			continue
+		}
 		name, initials, gender := trim(r.UserName), trim(r.UserInitials), Gender(r.UserGender)
 		if missing(profiles[id], id) {
 			name, initials, gender = "Deleted user", "DU", "deleted"
@@ -170,8 +278,12 @@ func Message(m *document.ChatMessage, viewer string, profiles map[string]bson.M,
 	}
 	out["reactions"] = reactions
 	attachments := bson.A{}
-	for _, a := range m.Attachments {
-		attachments = append(attachments, attachment(a, profiles))
+	if !hidden(id) {
+		for _, a := range m.Attachments {
+			if !hidden(a.OwnerUserID) {
+				attachments = append(attachments, attachment(a, profiles, hidden))
+			}
+		}
 	}
 	out["attachments"] = attachments
 	return out

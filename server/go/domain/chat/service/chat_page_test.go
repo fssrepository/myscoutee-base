@@ -23,6 +23,20 @@ func chatFixture(t *testing.T, replies ...bson.D) (Chats, *[]bson.Raw) {
 	return Chats{Directory: Directory{DB: fixture.DB}, Profile: bson.M{"userId": "me", "workspaceGroupId": "group"}}, &fixture.Commands
 }
 
+func TestChatPagingCombinedContexts(t *testing.T) {
+	c, commands := chatFixture(t, chatRows(api.ChatCollection))
+	c.Channels = map[string]string{"event": "mainEvent"}
+	_, status := c.Page(t.Context(), PageQuery{Filter: "contacts,appSupport", Limit: 5})
+	if status != 200 || len(*commands) != 1 {
+		t.Fatalf("status %d, commands %d", status, len(*commands))
+	}
+	channels, err := (*commands)[0].Lookup("filter", "channelType", "$in").Array().Values()
+	if err != nil || len(channels) != 3 || channels[0].StringValue() != "contact" ||
+		channels[1].StringValue() != "appSupport" || channels[2].StringValue() != "supportCase" {
+		t.Fatalf("channels %v, err %v", channels, err)
+	}
+}
+
 func TestChatPagingAndFilters(t *testing.T) {
 	for _, tc := range []struct{ name, filter, channel string }{
 		{"contact", "contacts", "contact"}, {"support", "appSupport", ""}, {"extension", "events", "event"},
@@ -37,7 +51,7 @@ func TestChatPagingAndFilters(t *testing.T) {
 				if len(rows) != 1 || rows[0].ChatID != "conversation" {
 					t.Error("wrong presentation input")
 				}
-				return map[string]PageDetails{"conversation": {Metrics: bson.M{"members": 12}}}, nil
+				return map[string]PageDetails{"conversation": {CanLeave: true, Metrics: bson.M{"members": 12}}}, nil
 			}
 			q := PageQuery{Cursor: " 2 ", Limit: 110, Sort: "relevance", Direction: "ASC", Filter: tc.filter, Start: " 2026-03-01 ", End: "2026-04-01"}
 			got, status := c.Page(t.Context(), q)
@@ -45,7 +59,7 @@ func TestChatPagingAndFilters(t *testing.T) {
 				t.Fatalf("page %v status %d", got, status)
 			}
 			item := got["items"].([]bson.M)[0]
-			if item["title"] != "Example" || item["metrics"].(bson.M)["members"] != 12 || item["members"].(bson.A)[0].(bson.M)["name"] != "Ada Example" {
+			if item["canLeave"] != true || item["title"] != "Example" || item["metrics"].(bson.M)["members"] != 12 || item["members"].(bson.A)[0].(bson.M)["name"] != "Ada Example" {
 				t.Fatal(item)
 			}
 			cmd := (*commands)[0]
@@ -153,7 +167,7 @@ func TestMemberPagesOnlyResolveSelectedProfiles(t *testing.T) {
 		state := "accepted"
 		if pending {
 			state = "pending"
-			c.MemberPage = func(_ context.Context, _ *mongo.Database, _ *api.Chat, s string, offset, limit int64) (*MemberPage, error) {
+			c.MemberPage = func(_ context.Context, _ *mongo.Database, _ *api.Chat, _ bson.M, s string, offset, limit int64) (*MemberPage, error) {
 				if s != "pending" || offset != 0 || limit != 10 {
 					t.Fatal(s, offset, limit)
 				}
@@ -209,6 +223,42 @@ func TestMessageValidationBeforePersistence(t *testing.T) {
 	} {
 		if _, status := c.WriteMessage(t.Context(), "chat", tc.key, tc.action, "", "", dto.MessageRequest{Text: tc.text}); status != tc.status {
 			t.Errorf("%s %d", tc.action, status)
+		}
+	}
+}
+
+func TestPersonalBlockHidesRoomProfilesBeforePaging(t *testing.T) {
+	room := bson.M{"id": "room", "ownerUserId": "me", "channelType": "contact", "contactGroup": true, "title": "Bob", "avatar": "B",
+		"memberIds": bson.A{"me", "bob", "claire"}, "lastSenderId": "bob", "lastMessage": "hello"}
+	for _, incoming := range []bool{false, true} {
+		bob := bson.M{"userId": "bob", "name": "Bob"}
+		if incoming {
+			bob["blockedUserIds"] = bson.A{"me"}
+		}
+		c, cmds := chatFixture(t, chatRows(api.ChatCollection, room), chatRows("users", bson.M{"userId": "me"}, bob, bson.M{"userId": "claire"}),
+			chatRows(api.ChatCollection, room), chatRows("users", bson.M{"userId": "me"}, bson.M{"userId": "claire"}), chatRows(api.ChatCollection, room), chatRows("users"))
+		if !incoming {
+			c.Profile["blockedUserIds"] = bson.A{"bob"}
+		}
+		out, status := c.Page(t.Context(), PageQuery{})
+		if status != 200 || len(*cmds) != 2 {
+			t.Fatal(status, *cmds)
+		}
+		item := out["items"].([]bson.M)[0]
+		if item["lastSenderId"] != "" || item["lastMessage"] != "hello" || item["title"] != "" || item["avatar"] != "" || len(item["members"].(bson.A)) != 2 || len(item["memberIds"].([]string)) != 2 {
+			t.Fatal(item)
+		}
+		page, status := c.Members(t.Context(), "room", PageQuery{})
+		filter := (*cmds)[3].Lookup("filter").Document()
+		if status != 200 || page["total"] != int64(2) || filter.Lookup("blockedUserIds", "$ne").StringValue() != "me" || filter.Lookup("userId", "$in").Array().Index(1).StringValue() != "bob" {
+			t.Fatal(page, filter)
+		}
+		if !incoming && filter.Lookup("userId", "$nin").Array().Index(0).StringValue() != "bob" {
+			t.Fatal(filter)
+		}
+		header, status := c.Header(t.Context(), "room", nil)
+		if status != 200 || header["lastSenderId"] != nil || header["lastMessage"] != "hello" {
+			t.Fatal(header, status)
 		}
 	}
 }

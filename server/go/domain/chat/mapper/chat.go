@@ -2,6 +2,7 @@ package mapper
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -72,17 +73,38 @@ func Unread(c *api.Chat) int32 {
 	return 0
 }
 
-func Chat(c *api.Chat, users map[string]bson.M, extended bool) bson.M {
+func Chat(c *api.Chat, users map[string]bson.M, viewer bson.M, extended bool) bson.M {
+	ids := make([]string, 0, len(c.MemberIDs))
+	title, avatar := strings.TrimSpace(c.Title), strings.TrimSpace(c.Avatar)
+	lastSender := strings.TrimSpace(c.LastSenderID)
+	if accounts.PersonalBlockBetween(viewer, users[lastSender]) {
+		lastSender = ""
+	}
 	members := bson.A{}
 	for _, id := range c.MemberIDs {
-		if u := users[strings.TrimSpace(id)]; u != nil {
+		u := users[strings.TrimSpace(id)]
+		if accounts.PersonalBlockBetween(viewer, u) {
+			// A contact room's label can contain a participant's name.
+			if c.ChannelType == "contact" {
+				title, avatar = "", ""
+			}
+			continue
+		}
+		ids = append(ids, id)
+		if u != nil {
 			members = append(members, Member(u, "accepted"))
 		}
 	}
-	out := bson.M{"id": strings.TrimSpace(c.ChatID), "avatar": strings.TrimSpace(c.Avatar), "title": strings.TrimSpace(c.Title), "lastMessage": strings.TrimSpace(c.LastMessage), "lastSenderId": strings.TrimSpace(c.LastSenderID),
-		"memberIds": append([]string{}, c.MemberIDs...), "members": members, "unread": Unread(c), "dateIso": Nullable(c.DateISO),
+	out := bson.M{"id": strings.TrimSpace(c.ChatID), "avatar": avatar, "title": title, "lastMessage": NoticeText(strings.TrimSpace(c.LastMessage), c.LastSubjectUserID, viewer, users, c.MemberIDs), "lastSenderId": lastSender,
+		"memberIds": ids, "members": members, "unread": Unread(c), "dateIso": Nullable(c.DateISO),
 		"contextStartAtIso": Nullable(c.ContextStartAtISO), "contextEndAtIso": Nullable(c.ContextEndAtISO), "channelType": Nullable(c.ChannelType), "ownerId": Nullable(c.OwnerID),
 		"distanceKm": c.DistanceKm, "distanceMetersExact": c.DistanceMetersExact, "supportCase": supportCase(c), "ownerStatus": Nullable(c.OwnerStatus), "revision": Revision(c)}
+	if c.ContactGroup {
+		out["contactGroup"] = true
+	}
+	if c.OwnerUserID == Text(viewer, "userId") && c.InvitedByUserID != "" && c.InvitedByUserID != c.OwnerUserID && slices.Contains(ids, c.InvitedByUserID) {
+		out["invitedByUserId"] = c.InvitedByUserID
+	}
 	if extended {
 		out["eventId"] = strings.TrimSpace(c.EventID)
 		out["subEventId"] = strings.TrimSpace(c.SubEventID)

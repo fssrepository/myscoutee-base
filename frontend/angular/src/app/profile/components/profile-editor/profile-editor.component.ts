@@ -1,5 +1,6 @@
 import { ProfileEditorBodyComponent } from './profile-editor-body.component';
-import { profileStatusMenu, type ProfileEditorMenuContext } from '@common/app/shared/ui/converters/profile/profile-status-menu';
+import type { ProfileEditorMenuContext } from '@common/app/shared/ui/converters/profile/profile-status-menu';
+import type { ProfileStatus } from '@common/app/shared/core/common/constants';
 import { ProfileHeaderCardConverter } from '@common/app/shared/ui/converters/profile/profile-header-card.converter';
 import { IntegrationSettingsPopupComponent } from '../integration-settings-popup/integration-settings-popup.component';
 import { Component, computed, inject, signal, ChangeDetectionStrategy } from '@angular/core';
@@ -22,11 +23,12 @@ export class ProfileEditorComponent {
   protected readonly editor = inject(ProfileEditorStore);
   protected readonly profiles = inject(UserProfileStore);
   private readonly i18n = inject(I18nService);
+  protected readonly compact = computed(() => this.profiles.activeUserIsAdmin() || this.profiles.activeUserIsOperator());
+  protected readonly visibility = computed(() => this.compact() ? null : this.editor.draft().profileStatus ?? 'public');
   protected readonly popup = computed<PopupModel<ProfileEditorMenuContext>>(() => ({
     title: this.editor.onboarding() ? 'profile.setup' : this.profiles.activeUserIsOperator() ? 'Operator profile' : this.profiles.activeUserIsAdmin() ? "admin.profile" : "profile", size: 'wide', height: 'full', bodyLayout: 'fill', errorMessage: this.editor.error(),
     closeOnBackdrop: !this.editor.busy(), showClose: !this.editor.busy(), onClose: () => this.editor.close(),
     headerControls: [
-      ...(!this.profiles.activeUserIsAdmin() && !this.profiles.activeUserIsOperator() ? [profileStatusMenu(this.editor.draft().profileStatus)] : []),
       { id: 'profile-actions', kind: 'menu', menuKind: 'inline', panelAlign: 'end', items: [{
       id: 'profile-save', context: { kind: 'profileSave' }, guideId: 'profile-save', icon: 'done', kind: 'action', palette: 'green',
       ariaLabel: "save.profile", disabled: !this.editor.valid() || this.editor.busy(),
@@ -35,11 +37,11 @@ export class ProfileEditorComponent {
     onMenuSelect: event => {
       const action = event.itemSelect.context;
       if (action?.kind === 'profileSave') void this.editor.save();
-      if (action?.kind === 'profileStatus') {
-        this.editor.draft.update(draft => ({ ...draft, profileStatus: action.status }));
-      }
     }
   }));
+  protected setStatus(profileStatus: ProfileStatus): void {
+    if (!this.editor.busy() && !this.compact()) this.editor.draft.update(draft => ({ ...draft, profileStatus }));
+  }
   protected readonly header = computed<HeaderCardModel>(() => {
     const user = this.profiles.activeUserProfile();
     if (!user) return {};

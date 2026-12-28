@@ -50,13 +50,20 @@ func TestMessageMutationsRespectOwnershipAndPreserveUnread(t *testing.T) {
 			m := messageRow(tc.owner)
 			m.Reactions = []document.ChatMessageReactionRecord{{UserID: "me", Emoji: "old"}, {UserID: "peer", Emoji: "keep"}}
 			m.ReadBy = []document.ChatReadAvatarRecord{{ID: "reader"}}
+			if tc.action == "delete" {
+				m.PreviousText = []document.ChatMessageText{{Text: "old private text"}}
+			}
 			m.ReplyTo = &document.ChatMessageReplyRecord{ID: "first", Text: "quote"}
 			if tc.deleted {
 				m.DeletedAtISO = m.SentAtISO
 			}
 			replies := append(chatAccess(), chatRows("messages", m))
 			if tc.status == 200 {
-				replies = append(replies, mt.Written(1), chatRows("messages", messageRow("peer")), mt.Written(1), chatRows("users", bson.M{"userId": tc.owner}))
+				replies = append(replies, mt.Written(1), chatRows("messages", messageRow("peer")), mt.Written(1))
+				if tc.action == "delete" {
+					replies = append(replies, mt.Written(1), mt.Written(1))
+				}
+				replies = append(replies, chatRows("users", bson.M{"userId": tc.owner}))
 			}
 			c, commands := messageChat(t, replies...)
 			out, status := c.WriteMessage(t.Context(), "chat", "m", tc.action, "", "", dto.MessageRequest{Text: " updated ", Emoji: "new", Pinned: true})
@@ -76,11 +83,20 @@ func TestMessageMutationsRespectOwnershipAndPreserveUnread(t *testing.T) {
 			}
 			switch tc.action {
 			case "edit":
-				if saved.Text != "updated" || saved.EditedAtISO == "" {
+				if saved.Text != "updated" || saved.EditedAtISO == "" || len(saved.PreviousText) != 1 || saved.PreviousText[0].Text != "original" {
 					t.Fatal(saved)
 				}
 			case "delete":
-				if saved.Text != "" || saved.DeletedByUserID != "me" || saved.ReplyTo != nil || len(saved.ReadBy)+len(saved.Reactions)+len(saved.Attachments) > 0 || saved.DeletedAtISO == "" {
+				quote := (*commands)[7].Lookup("updates", "0").Document()
+				preview := (*commands)[8].Lookup("updates", "0").Document()
+				if quote.Lookup("q", "replyTo.id", "$in", "0").StringValue() != "m" ||
+					quote.Lookup("u", "$set", "replyTo.text").StringValue() != unavailableQuote ||
+					preview.Lookup("q", "lastMessageId").StringValue() != "m" ||
+					preview.Lookup("q", "archivedAtIso", "$ne").Type != bson.TypeNull ||
+					preview.Lookup("u", "$set", "lastMessage").StringValue() != unavailableQuote {
+					t.Fatal(quote, preview)
+				}
+				if saved.Text != "" || len(saved.PreviousText) != 0 || saved.DeletedByUserID != "me" || saved.ReplyTo != nil || len(saved.ReadBy)+len(saved.Reactions)+len(saved.Attachments) > 0 || saved.DeletedAtISO == "" {
 					t.Fatal(saved)
 				}
 			case "pin":
@@ -92,6 +108,9 @@ func TestMessageMutationsRespectOwnershipAndPreserveUnread(t *testing.T) {
 					t.Fatal(saved.Reactions)
 				}
 			}
+			if (*commands)[6].Lookup("updates", "0", "q", "archivedAtIso").Type != bson.TypeNull {
+				t.Fatal("message mutation would overwrite the archived preview")
+			}
 			update := (*commands)[6].Lookup("updates", "0", "u").Document()
 			if update.Lookup("$set", "lastSenderId").StringValue() != "peer" || update.Lookup("$inc", "revision").AsInt64() != 1 || update.Lookup("$inc", "unread").Type != 0 || update.Lookup("$set", "unread").Type != 0 {
 				t.Fatal(update)
@@ -99,6 +118,33 @@ func TestMessageMutationsRespectOwnershipAndPreserveUnread(t *testing.T) {
 		})
 	}
 }
+func TestRequesterCanKeepWritingWhileInvitationsArePending(t *testing.T) {
+	for _, group := range []bool{false, true} {
+		mine := ownedChat()
+		mine.MemberIDs = []string{"me"}
+		mine.ContactGroup = group
+		mine.Unread = new(int32(0))
+		mine.LastMessage = "First"
+		var replies []bson.D
+		for range 2 {
+			access := chatAccess()
+			access[0] = chatRows(api.ChatCollection, mine)
+			replies = append(replies, access...)
+			replies = append(replies, mt.Written(1), mt.Written(1), chatRows("users", bson.M{"userId": "me"}))
+		}
+		c, commands := messageChat(t, replies...)
+		for _, text := range []string{"Second", "Third"} {
+			out, status := c.WriteMessage(t.Context(), "chat", "", "send", "", text, dto.MessageRequest{Text: text})
+			if status != 200 || out["text"] != text || out["mine"] != true {
+				t.Fatal(group, status, out, len(*commands))
+			}
+		}
+		if len(*commands) != len(replies) {
+			t.Fatal(len(*commands))
+		}
+	}
+}
+
 func TestStableSendRetryReturnsStoredMessageOnly(t *testing.T) {
 	m := messageRow("me")
 	m.ID = util.NameUUID("me\nclient")
@@ -113,10 +159,21 @@ func TestStableSendRetryReturnsStoredMessageOnly(t *testing.T) {
 		t.Fatal("non-stable client ID")
 	}
 }
+func TestQuoteUsesTheStoredSender(t *testing.T) {
+	source := bson.M{"_id": "source", "sender": "Pat", "senderAvatar": bson.M{"id": "peer"}}
+	c, commands := messageChat(t, mt.Written(1), chatRows("messages", source), mt.Written(1), mt.Written(1), mt.Written(1), chatRows("users", bson.M{"userId": "me"}))
+	m := messageRow("me")
+	m.ReplyTo = &document.ChatMessageReplyRecord{ID: "source", Sender: "wrong"}
+	_, status := c.InsertMessage(t.Context(), []api.Chat{ownedChat()}, &m, "me", true, "", "")
+	if status != 200 || m.ReplyTo.Sender != "Pat" || m.ReplyTo.SenderID != "peer" || (*commands)[1].Lookup("projection", "sender").AsInt64() != 1 {
+		t.Fatal(status, m.ReplyTo)
+	}
+}
+
 func TestNewMessageUnreadAndDeletedQuote(t *testing.T) {
 	mine := ownedChat()
 	peer := api.Chat{MongoID: "p", OwnerUserID: "peer", ChatID: "chat", ChannelType: "contact", Unread: new(int32(2))}
-	c, commands := messageChat(t, mt.Written(1), chatRows("messages", bson.M{"_id": "gone"}), mt.Written(1), mt.Written(2), mt.Written(2), chatRows("users", bson.M{"userId": "me"}))
+	c, commands := messageChat(t, mt.Written(1), chatRows("messages", bson.M{"_id": "gone", "deletedAtIso": "2026-03-01T10:00:00Z", "senderAvatar": bson.M{"gender": "deleted"}}), mt.Written(1), mt.Written(2), mt.Written(2), chatRows("users", bson.M{"userId": "me"}))
 	callSession(t, c.Sessions, "peer", false)
 	m := messageRow("me")
 	m.ReplyTo = &document.ChatMessageReplyRecord{ID: "gone", Sender: "name", Text: "sensitive"}
@@ -199,5 +256,78 @@ func TestMessagePageSeeksTargetAndBatchesProfiles(t *testing.T) {
 	}
 	if (*commands)[4].Lookup("skip").AsInt64() != 2 || (*commands)[5].Lookup("filter", "userId", "$in").Array().Index(0).StringValue() != "peer" {
 		t.Fatal("target page or profile filter")
+	}
+}
+
+func TestArchivedMessagePageUsesTheOwnerCutoffWithoutMarkingRead(t *testing.T) {
+	m := messageRow("peer")
+	first := "2026-01-02T03:04:06.100Z"
+	m.PreviousText = []document.ChatMessageText{{Text: m.Text}, {Text: "first edit", EditedAtISO: first}}
+	m.Text, m.EditedAtISO = "last edit", "2026-01-02T03:04:07Z"
+	for _, tc := range []struct{ at, want string }{
+		{m.SentAtISO, "original"}, {first, "first edit"}, {"2026-01-02T03:04:06.100000001Z", "first edit"}, {m.EditedAtISO, "last edit"},
+	} {
+		room := ownedChat()
+		room.ArchivedAtISO = tc.at
+		count := chatRows("counts", bson.M{"n": 1})
+		c, commands := messageChat(t, chatRows(api.ChatCollection), chatRows(api.ChatCollection, room), count, chatRows("messages", m), chatRows("users", bson.M{"userId": "peer"}), count)
+		out, status := c.Messages(t.Context(), "chat", "", "", 10, true)
+		if status != 200 || out["read"] != nil || len(*commands) != 6 || out["items"].([]bson.M)[0]["text"] != tc.want {
+			t.Fatal(tc, status, out, len(*commands))
+		}
+		if (*commands)[1].Lookup("filter", "ownerUserId").StringValue() != "me" || (*commands)[3].Lookup("filter", "sentAtIso", "$lte").StringValue() != tc.at {
+			t.Fatal("archive query is not scoped to the viewer and departure time")
+		}
+	}
+}
+
+func TestEditHistoryRejectsConcurrentWriteAndSkipsIdenticalRetry(t *testing.T) {
+	m := messageRow("me")
+	m.EditedAtISO = "2026-01-02T03:04:06Z"
+	replies := append(chatAccess(), chatRows("messages", m))
+	c, commands := messageChat(t, append(replies, mt.Written(0))...)
+	_, status := c.WriteMessage(t.Context(), "chat", "m", "edit", "", "", dto.MessageRequest{Text: "concurrent"})
+	if status != 409 || (*commands)[4].Lookup("updates", "0", "q", "editedAtIso").StringValue() != m.EditedAtISO {
+		t.Fatal("a stale edit must not replace a more recent version", status)
+	}
+	c, commands = messageChat(t, append(replies, chatRows("users", bson.M{"userId": "me"}))...)
+	_, status = c.WriteMessage(t.Context(), "chat", "m", "edit", "", "", dto.MessageRequest{Text: m.Text})
+	if status != 200 || len(*commands) != 5 || (*commands)[4].Lookup("update").Type != 0 {
+		t.Fatal("replaying an edit must not append another version", status)
+	}
+}
+
+func TestArchivedNoticeOnlyRedactsUnidentifiedSystemText(t *testing.T) {
+	c := Chats{Presentation: Presentation{ArchivedNotice: func(string) string { return "A member joined." }}}
+	m := messageRow("peer")
+	m.Sender = "System"
+	m.ReplyTo = &document.ChatMessageReplyRecord{ID: "first", Sender: "System", Text: "Ava joined."}
+	c.anonymizeOldNotice(&m)
+	if m.Text != "original" || m.ReplyTo.Text != "A member joined." {
+		t.Fatal(m)
+	}
+	m.SenderAvatar = &document.ChatAvatarRecord{Gender: "system"}
+	m.SubjectUserID = "peer"
+	c.anonymizeOldNotice(&m)
+	if m.Text != "original" {
+		t.Fatal("identified notice changed")
+	}
+	m.SubjectUserID = ""
+	c.anonymizeOldNotice(&m)
+	if m.Text != "A member joined." {
+		t.Fatal("unidentified system message exposed")
+	}
+}
+
+func TestArchivedPreviewGetsAnIDForLaterDeletion(t *testing.T) {
+	m := messageRow("peer")
+	room := ownedChat()
+	room.LastMessage = m.Text
+	c, commands := messageChat(t, chatRows(document.ChatMessageCollection, m), mt.Value(room), mt.Written(1))
+	if err := c.ArchiveMember(t.Context(), &room, "2026-02-01T10:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*commands) != 3 || (*commands)[1].Lookup("update", "$set", "lastMessageId").StringValue() != m.ID {
+		t.Fatal("missing archived message ID", *commands)
 	}
 }

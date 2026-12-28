@@ -49,7 +49,7 @@ async function workspace(role = 'member', withExtension = true, template: 'isola
     realtimePollIntervalMs: vi.fn(() => 0), pollUserRealtimeSnapshot: vi.fn(),
     deleteUser: vi.fn(), logoutUser: vi.fn()
   };
-  const setup = { isOpen: signal(false), privacyRequested: signal(false), privacyMissing: signal<boolean | null>(null), open: vi.fn(), close: vi.fn() };
+  const setup = { launcherPalette: () => 'violet', isOpen: signal(false), privacyRequested: signal(false), privacyMissing: signal<boolean | null>(null), open: vi.fn(), close: vi.fn() };
   const editor = { begin: vi.fn(), open: signal(false), saving: signal(false), error: signal(false) };
   const dialogs = { open: vi.fn(), openInfo: vi.fn() };
   const contexts = new Set<string>();
@@ -129,7 +129,7 @@ describe('Member page workspace', () => {
     panel.querySelector<HTMLButtonElement>(`[data-guide-item="${destination}"]`)!.click();
     tick();
     expect(router.navigate).toHaveBeenCalledExactlyOnceWith([], {
-      relativeTo: route, queryParamsHandling: 'merge', queryParams: { page: destination, chatId: null }
+      relativeTo: route, queryParamsHandling: 'merge', queryParams: { page: destination, chatId: null, chatRequests: null }
     });
     expect(panel.hasAttribute('inert')).toBe(true);
     expect(host.querySelector('.user-menu-backdrop')).toBeNull();
@@ -176,13 +176,13 @@ describe('Member page workspace', () => {
     page['changePage']('calendar');
     expect(menu()).toBe(false);
     expect(router.navigate).toHaveBeenCalledWith([], {
-      relativeTo: route, queryParamsHandling: 'merge', queryParams: { page: 'calendar', chatId: null }
+      relativeTo: route, queryParamsHandling: 'merge', queryParams: { page: 'calendar', chatId: null, chatRequests: null }
     });
     query({ page: 'calendar', view: 'month' });
     expect(page['pagePopup']().title).toBe('Calendar');
     expect(popup).toHaveBeenCalledWith(params.value, router, route);
     page['pagePopup']().onClose!(new Event('close'));
-    expect(router.navigate).toHaveBeenLastCalledWith([], expect.objectContaining({ queryParams: { page: null, chatId: null } }));
+    expect(router.navigate).toHaveBeenLastCalledWith([], expect.objectContaining({ queryParams: { page: null, chatId: null, chatRequests: null } }));
     user.set(null);
     expect(page['pages']().groups?.[0].items?.[1].counter).toBeNull();
   });
@@ -209,6 +209,8 @@ describe('Member page workspace', () => {
     const { query, router, page, route, menu, editor, user } = await workspace(role);
     const operator = role === 'operator';
     const settings = page['settings']().map(item => item.id);
+    expect(page['settings']().filter(item => item.surface === 'tinted').map(item => item.id))
+      .toEqual(role === 'member' ? ['app-setup'] : []);
     expect(settings).toEqual(role === 'member' ? ['app-setup', 'help', 'privacy', 'terms', 'delete-account', 'logout']
       : ['help', 'privacy', 'terms', 'logout']);
     expect(page['header']()).toMatchObject({ title: 'Alice', admin: role !== 'member', showEdit: true,
@@ -403,13 +405,13 @@ describe('Member page workspace', () => {
     const { tick, session, profiles, users, center, id } = await workspace();
     vi.useFakeTimers();
     users.realtimePollIntervalMs.mockReturnValue(1000);
-    const snapshot = { cursor: 'next', counters: { notifications: 5, chats: 7, chat: { unread: 2 } }, notificationDevices: [] };
+    const snapshot = { cursor: 'next', counters: { notifications: 5, chats: 7, contactRequestsPending: 0, chat: { unread: 2 } }, notificationDevices: [] };
     users.pollUserRealtimeSnapshot.mockResolvedValueOnce(snapshot).mockResolvedValue(null);
     session.set(auth);
     tick();
     await vi.advanceTimersByTimeAsync(0);
     expect(users.pollUserRealtimeSnapshot).toHaveBeenCalledWith('firebase-uid', null, expect.any(AbortSignal));
-    expect(profiles.patchUserActivityCounters).toHaveBeenCalledWith('firebase-uid', { chats: 7, chat: { unread: 2 } });
+    expect(profiles.patchUserActivityCounters).toHaveBeenCalledWith('firebase-uid', { chats: 7, contactRequestsPending: 0, chat: { unread: 2 } });
     expect(profiles.applyUserRealtimeNotificationDevices).toHaveBeenCalledWith('firebase-uid', []);
     expect(center.unreadCount()).toBe(5);
     let finish!: (value: typeof snapshot) => void;

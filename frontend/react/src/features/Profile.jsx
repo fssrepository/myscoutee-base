@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppMenu, FormFlow, HeaderCard, ImageCarousel, Popup } from '@fssrepository/myscoutee-components';
 import { AppUtils } from '@shared/core/base/app-utils';
 import { ProfileHeaderCardConverter } from '@shared/ui/converters/profile/profile-header-card.converter';
-import { profileStatusMenu } from '@shared/ui/converters/profile/profile-status-menu';
+import { profileStatusMenu, profileTypeMenu } from '@shared/ui/converters/profile/profile-status-menu';
 import { Integrations } from './Integrations';
 
 export function editedProfile(user, draft) {
@@ -10,6 +10,7 @@ export function editedProfile(user, draft) {
   if (!name || name.length > 80) return null;
   return {
     ...user, name, initials: AppUtils.initialsFromText(name), images: [...draft.images],
+    profileType: draft.profileType ?? user.profileType,
     profileStatus: draft.profileStatus ?? user.profileStatus,
     about: draft.about ?? user.about, headline: draft.headline ?? user.headline,
     ...(user.profileStatus === 'onboarding' ? { profileStatus: 'public', deletedAtIso: null } : {})
@@ -40,7 +41,7 @@ export function Profile(props) {
 function Editor(props) {
   const { services, identity, user, t, close, refreshUser } = props;
   const [draft, setDraft] = useState(() => ({
-    name: user.name, profileStatus: user.profileStatus, images: [...user.images ?? []],
+    name: user.name, profileType: user.profileType ?? 'standard', profileStatus: user.profileStatus, images: [...user.images ?? []],
     about: user.about, headline: user.headline
   }));
   const [section, setSection] = useState('profile');
@@ -59,6 +60,7 @@ function Editor(props) {
     admin, headline: operator ? draft.headline?.trim() || t('operator.workspace.title') : undefined,
     showEdit: true, editDisabled: busy, editAriaLabel: t('open.image.editor'), showRing: saving, ringState: 'loading'
   });
+  const type = profileTypeMenu(draft.profileType);
   const visibility = profileStatusMenu(draft.profileStatus);
   const update = patch => setDraft(previous => ({ ...previous, ...patch }));
 
@@ -68,7 +70,7 @@ function Editor(props) {
     if (busy || section !== 'profile' || current?.id !== user.id) return;
     // The other role's fields can change in the store while this editor is open.
     const profile = editedProfile(current, admin
-      ? { ...draft, profileStatus: current.profileStatus }
+      ? { ...draft, profileType: current.profileType, profileStatus: current.profileStatus }
       : { ...draft, about: current.about, headline: current.headline });
     if (!profile) return;
     const account = identity();
@@ -93,11 +95,17 @@ function Editor(props) {
       size: 'wide', height: 'full', headerTone: 'accent', closeOnBackdrop: !busy, showClose: !busy
     }}>
       <form className="stack" onSubmit={save} aria-busy={busy} inert={section !== 'profile'} data-guide-surface="profile">
-        <HeaderCard model={operator ? { ...header, badgeLabel: 'OPERATOR', metaIcon: 'settings_input_component' } : header}
-          editGuideField="profile-photo" onEdit={() => setSection('images')} />
+        <div className="profile-editor-header-card">
+          <HeaderCard model={operator ? { ...header, badgeLabel: 'OPERATOR', metaIcon: 'settings_input_component' } : header}
+            editGuideField="profile-photo" onEdit={() => setSection('images')} />
+          {!admin && <div className="profile-visibility" data-guide-field="profile-visibility" data-visibility={draft.profileStatus}>
+            <AppMenu {...visibility} kind={visibility.menuKind} disabled={busy}
+              onItemSelect={({ context }) => update({ profileStatus: context.status })} />
+          </div>}
+        </div>
         <div className="row" data-guide-field="profile-shortcuts">
-          {!admin && <AppMenu {...visibility} guideField="profile-status:trigger" kind={visibility.menuKind} disabled={busy}
-            onItemSelect={({ context }) => update({ profileStatus: context.status })} />}
+          {!admin && <AppMenu {...type} guideField="profile-type:trigger" kind={type.menuKind} disabled={busy}
+            onItemSelect={({ context }) => update({ profileType: context.profileType })} />}
           <button type="button" data-guide-field="profile-api-integration" disabled={busy} onClick={() => setSection('integrations')}>{t('integration.title')}</button>
         </div>
         <div data-guide-field="profile-form">

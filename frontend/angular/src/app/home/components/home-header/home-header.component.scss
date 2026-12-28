@@ -4,6 +4,7 @@
 
 .game-header {
   display: flex;
+  min-height: 40px;
   justify-content: flex-start;
   align-items: center;
   gap: 0.72rem;
@@ -40,6 +41,10 @@
 }
 
 @include ui.mobile {
-  .game-header { flex-direction: column; justify-content: space-between; align-items: flex-start; }
+  .game-header {
+    flex-direction: column;
+    align-items: flex-start;
+    min-height: calc(30px + 0.72rem + 36px);
+  }
   .game-actions { justify-content: flex-end; }
 }

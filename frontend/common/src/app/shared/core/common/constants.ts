@@ -4,10 +4,10 @@ export type AuthMode = typeof AUTH_MODES[number];
 
 export const CURRENT_PROFILE_FORM_VERSION = 2;
 
+
 export const PROFILE_STATUSES = [
   'public',
   'friends only',
-  'host only',
   'inactive',
   'blocked',
   'deleted',

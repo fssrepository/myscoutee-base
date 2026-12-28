@@ -82,6 +82,17 @@ func (r *SessionRegistry) Unregister(s *Session) {
 	}
 }
 
+// Cancelling the socket runs its normal Unregister and call leave path.
+func (r *SessionRegistry) disconnect(demo bool, chat, user string) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, session := range r.rooms[roomKey{demo, chat}] {
+		if session.User == user {
+			session.cancel()
+		}
+	}
+}
+
 func (r *SessionRegistry) Connected(demo bool, chat, user string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -125,8 +136,21 @@ func (r *SessionRegistry) broadcast(raw string, demo bool) {
 	key := roomKey{demo, mapper.Text(event, "chatId")}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	recipients, limited := event["recipientIds"].(map[string]any)
+	delete(event, "recipientIds")
+	views, _ := event["viewerMessages"].(map[string]any)
+	delete(event, "viewerMessages")
 	var cache [2][]byte
 	for _, s := range r.rooms[key] {
+		if limited && recipients[s.User] != true {
+			continue
+		}
+		if message, ok := views[s.User]; ok {
+			frame := SocketFrame("message", key.id)
+			frame["message"] = message
+			s.Send(frame)
+			continue
+		}
 		variant := 0
 		if mapper.Text(event, "senderId") == s.User {
 			variant = 1

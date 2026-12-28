@@ -29,3 +29,22 @@ func PurgeDeliveryData(ctx context.Context, db *mongo.Database, user string) err
 func AnonymizeRuleAuthors(ctx context.Context, db *mongo.Database, user string) error {
 	return mongostore.Anonymize(ctx, db, "notificationRuleConfigs", user, "createdUser", "updatedUser")
 }
+
+// Apply a personal block to existing alerts without losing their read state.
+func (i Inbox) SetSenderHidden(ctx context.Context, sender string, hidden bool) error {
+	filter := bson.M{"recipientUserId": i.Recipient, "senderUserId": sender}
+	update := bson.M{"$unset": bson.M{"hiddenByBlock": ""}}
+	if hidden {
+		update = bson.M{"$set": bson.M{"hiddenByBlock": true}}
+	}
+	result, err := i.collection().UpdateMany(ctx, filter, update)
+	if err != nil || result.MatchedCount == 0 {
+		return err
+	}
+	unread, err := i.Unread(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = i.DB.Collection("users").UpdateOne(ctx, bson.M{"userId": i.Recipient}, bson.M{"$set": bson.M{"activities.notifications": unread}})
+	return err
+}

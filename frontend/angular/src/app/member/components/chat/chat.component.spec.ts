@@ -7,6 +7,7 @@ import { ACTIVE_PROFILE } from '@common/app/shared/core/base/application-service
 import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
 import { ExplanationGuideService } from '@common/app/shared/core/base/services/help/explanation-guide.service';
 import { DialogStore, OverlayNavigationStore, PopupComponent, provideUiTranslations } from '@fssrepository/myscoutee-components';
+import { ContactsService } from '@common/app/shared/core/base/services/accounts/contacts.service';
 import { ChatsService } from '@common/app/shared/core/base/services/chat/chats.service';
 import { ChatCallService } from '@common/app/shared/core/base/services/chat/chat-call.service';
 import type { ChatDTO, ChatMessageDto, ChatReadReceipt } from '@common/app/shared/core/contracts/chat/chat.interface';
@@ -44,12 +45,12 @@ class ChatTestSurface {
 @Component({ selector: 'app-chat-call-popup', template: '' })
 class ChatTestCallSurface { @Input() zIndex = 0; }
 
-function chat(renderTemplate: boolean | 'full' = false) {
+async function chat(renderTemplate: boolean | 'full' = false) {
   const params = new BehaviorSubject(convertToParamMap({}));
   const route = { queryParamMap: params, snapshot: { queryParamMap: params.value } };
   const disconnect = vi.fn();
   const api = {
-    queryChatById: vi.fn(), watchChatEvents: vi.fn().mockResolvedValue(disconnect),
+    queryChatById: vi.fn(), leaveChat: vi.fn(), watchChatEvents: vi.fn().mockResolvedValue(disconnect),
     queryChatMessagesPage: vi.fn(), queryActivitiesChatPage: vi.fn(), markChatRead: vi.fn().mockResolvedValue(null),
     sendChatMessageWithAttachments: vi.fn(), updateChatMessage: vi.fn(), sendChatTyping: vi.fn().mockResolvedValue(undefined)
   };
@@ -58,18 +59,22 @@ function chat(renderTemplate: boolean | 'full' = false) {
     supported: signal(false), error: signal(''), open: signal(false),
     tiles: signal([]), activeSpeakers: signal(new Set()), setVisibleVideoPeers: vi.fn()
   };
+  const access = { blockedPage: vi.fn(), loadChatAccess: vi.fn(), changeChatAccess: vi.fn() };
+  const activeUserProfile = signal({ ...me, name: 'Alice', activities: { contactRequestsPending: 2 } });
   const notices = { captureUnreadSyncToken: () => 'token', applyRealtimeUnreadCount: vi.fn() };
   const dialog = signal(false);
   const available = signal(true);
   TestBed.configureTestingModule({ providers: [
+    { provide: ContactsService, useValue: access },
     { provide: ActivatedRoute, useValue: route }, { provide: ChatsService, useValue: api },
     { provide: AppRuntimeStore, useValue: { isDataSourceAvailable: available } },
     { provide: UserProfileStore, useValue: {
-      activeUserId: () => me.id, activeUserProfile: signal({ ...me, name: 'Alice' }),
+      activeUserId: () => me.id, activeUserProfile,
+      patchUserActivityCounters: vi.fn(),
       userProfilesByUserId: signal({ [bob.id]: { ...bob, name: 'Robert' } })
     } },
     { provide: NotificationCenterStore, useValue: notices }, { provide: ChatCallService, useValue: calls },
-    { provide: DialogStore, useValue: { dialog } },
+    { provide: DialogStore, useValue: { dialog, open: vi.fn() } },
     { provide: ACTIVE_PROFILE, useExisting: UserProfileStore },
     { provide: OverlayNavigationStore, useValue: { register: () => Symbol(), unregister: vi.fn() } },
     { provide: ExplanationGuideService, useValue: { popupOpen: signal(false), registerContext: () => () => {} } },
@@ -82,7 +87,7 @@ function chat(renderTemplate: boolean | 'full' = false) {
       add: { imports: [ChatTestSurface, ChatTestCallSurface] }
     });
     api.queryActivitiesChatPage.mockResolvedValue({
-      items: [{ ...room, dateIso: date }, { ...other, dateIso: '2026-10-10T09:00:00Z', lastSenderId: 'unknown' }], total: 2
+      items: [{ ...room, channelType: 'contact', dateIso: date }, { ...other, dateIso: '2026-10-10T09:00:00Z', lastSenderId: 'unknown' }], total: 2
     });
     api.queryChatMessagesPage.mockResolvedValue({
       items: [{ ...mine, replyTo: { id: incoming.id, sender: 'Bob', text: 'Hello' } },
@@ -92,6 +97,7 @@ function chat(renderTemplate: boolean | 'full' = false) {
     // Supply controllable list snapshots and watch events without starting list polling.
     TestBed.overrideComponent(ChatComponent, { set: { template: '', imports: [] } });
   }
+  await TestBed.compileComponents();
   const fixture = TestBed.createComponent(ChatComponent);
   const view = fixture.componentInstance;
   fixture.detectChanges();
@@ -100,7 +106,7 @@ function chat(renderTemplate: boolean | 'full' = false) {
     closeMenu: vi.fn(), patchVisibleItem: vi.fn(), reinsertVisibleItem: vi.fn(),
     replaceVisibleItems: vi.fn(), refreshVisibleItems: vi.fn()
   };
-  const channels = { patchVisibleItem: vi.fn() };
+  const channels = { patchVisibleItem: vi.fn(), removeVisibleItemByIdentity: vi.fn() };
   if (!renderTemplate) Object.assign(view, { thread, channels });
   const action = (message: ChatMessageDto, name: ChatMessageMenuContext['action']) => {
     const item = ChatMessageMenuConverter.items(message).find(entry => entry.context?.action === name)!;
@@ -110,10 +116,214 @@ function chat(renderTemplate: boolean | 'full' = false) {
     params.next(convertToParamMap({ chatId }));
     fixture.detectChanges();
   };
-  return { available, view, api, disconnect, calls, link, fixture, notices, thread, channels, dialog, action };
+  return { available, view, access, activeUserProfile, api, disconnect, calls, link, fixture, notices, thread, channels, dialog, action };
 }
 
 describe('Member chat', () => {
+  it('opens the incoming view directly from a notification and leaves it for a channel link', async () => {
+    const { view, api, fixture, link } = await chat();
+    const route = TestBed.inject(ActivatedRoute);
+    (route.queryParamMap as BehaviorSubject<ReturnType<typeof convertToParamMap>>)
+      .next(convertToParamMap({ page: 'chat', chatRequests: 'incoming' }));
+    fixture.detectChanges();
+    expect(view['requestsOpen']).toBe(true);
+    expect(api.queryActivitiesChatPage).not.toHaveBeenCalled();
+    api.queryChatById.mockResolvedValue(room);
+    link('first');
+    expect(view['requestsOpen']).toBe(false);
+  });
+
+  it('leaves the selected channel only after confirmation and preserves the other row', async () => {
+    const { api, access, fixture } = await chat('full');
+    const host: HTMLElement = fixture.nativeElement;
+    const channel = () => host.querySelector('[data-single-row-id="first"]');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(channel()?.querySelector('[data-guide-field="card-actions"]')).toBeTruthy();
+    });
+    channel()!.querySelector<HTMLButtonElement>('[data-guide-field="card-actions"]')!.click();
+    const leave = () => document.querySelector<HTMLButtonElement>('[data-guide-item="leaveResource"]');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(leave()?.textContent).toContain('leave.resource');
+    });
+    leave()!.click();
+    const confirm = vi.mocked(TestBed.inject(DialogStore).open).mock.calls[0][0];
+    expect(confirm).toMatchObject({ message: 'confirmation.leave.chat' });
+    expect(api.leaveChat).not.toHaveBeenCalled();
+    api.leaveChat.mockResolvedValue({ chats: 1, chatCounters: { contacts: 1, all: 1 } });
+    await confirm.onConfirm!('');
+    expect(api.leaveChat).toHaveBeenCalledExactlyOnceWith('first');
+    expect(access.changeChatAccess).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(channel()).toBeNull();
+      expect(host.querySelector('[data-single-row-id="second"]')).not.toBeNull();
+    });
+  });
+
+  it('blocks the direct peer by name and removes only that row after confirmation', async () => {
+    const { access, fixture } = await chat('full');
+    const host: HTMLElement = fixture.nativeElement;
+    const channel = () => host.querySelector('[data-single-row-id="first"]');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(channel()?.querySelector('[data-guide-field="card-actions"]')).toBeTruthy();
+    });
+    channel()!.querySelector<HTMLButtonElement>('[data-guide-field="card-actions"]')!.click();
+    const block = () => document.querySelector<HTMLButtonElement>('[data-guide-item="blockUser"]');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(block()?.textContent).toContain('contact.chat.block');
+    });
+    block()!.click();
+    const confirm = vi.mocked(TestBed.inject(DialogStore).open).mock.calls[0][0];
+    expect(confirm).toMatchObject({ title: 'Robert', message: 'contact.chat.block.message' });
+    expect(access.changeChatAccess).not.toHaveBeenCalled();
+    access.changeChatAccess.mockResolvedValue({ records: [], pendingCount: 2, blockedCount: 1 });
+    await confirm.onConfirm!('');
+    expect(access.changeChatAccess).toHaveBeenCalledWith('bob', 'block', undefined, undefined);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(channel()).toBeNull();
+      expect(host.querySelector('[data-single-row-id="second"]')).not.toBeNull();
+    });
+  });
+
+  it('blocks only the named inviter and keeps the shared group on screen', async () => {
+    const { view, access, channels } = await chat();
+    const refreshVisibleItems = vi.fn().mockResolvedValue(undefined);
+    Object.assign(channels, { refreshVisibleItems });
+    const card = { id: 'shared', blockTarget: { id: 'bob', name: 'Robert', inviter: true } };
+    view['onChannelAction']({ id: 'blockUser', context: { card }, item: { id: 'blockUser', label: 'Block' }, sourceEvent: new Event('click') });
+    const opened = vi.mocked(TestBed.inject(DialogStore).open).mock.calls;
+    expect(opened).toHaveLength(1);
+    expect(opened[0][0]).toMatchObject({ title: 'Robert', message: 'contact.chat.block.inviter.message' });
+    access.changeChatAccess.mockResolvedValue({ records: [], pendingCount: 0, blockedCount: 1 });
+    await opened[0][0].onConfirm!('');
+    expect(access.changeChatAccess).toHaveBeenCalledWith('bob', 'block', undefined, undefined);
+    expect(channels.removeVisibleItemByIdentity).not.toHaveBeenCalled();
+    expect(refreshVisibleItems).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the private blocked cards lazily with no profile or invite action', async () => {
+    const { access, activeUserProfile, fixture } = await chat('full');
+    const host: HTMLElement = fixture.nativeElement;
+    activeUserProfile.update(user => ({ ...user, activities: { ...user.activities, blockedCount: 1 } }));
+    const button = host.querySelector<HTMLButtonElement>('button[data-guide-control="chat-blocked"]')!;
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(button.textContent).toContain('1');
+    });
+    expect(access.blockedPage).not.toHaveBeenCalled();
+    access.blockedPage.mockResolvedValue({
+      items: [{ id: 'bob', name: 'Bob', city: 'Paris', initials: 'B' }], total: 1
+    });
+    button.click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelector('app-blocked-contacts-popup app-image-card')?.textContent).toContain('Bob');
+    });
+    const card = host.querySelector('app-blocked-contacts-popup app-image-card')!;
+    expect(card.textContent).toContain('Paris');
+    expect(card.textContent).not.toContain('visibility');
+    expect(card.textContent).not.toContain('add');
+    expect(card.querySelector('app-menu-trigger')).not.toBeNull();
+    card.querySelector<HTMLButtonElement>('app-menu-trigger button')!.click();
+    const unblock = () => document.querySelector<HTMLButtonElement>('[data-guide-item="unblock"]');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(unblock()?.textContent).toContain('contact.chat.unblock');
+    });
+    unblock()!.click();
+    const confirm = vi.mocked(TestBed.inject(DialogStore).open).mock.calls[0][0];
+    expect(confirm.message).toBe('Bob');
+    access.changeChatAccess.mockResolvedValue({ records: [], pendingCount: 2, blockedCount: 0 });
+    await confirm.onConfirm!('');
+    expect(access.changeChatAccess).toHaveBeenCalledWith('bob', 'unblock', undefined, undefined);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelector('app-blocked-contacts-popup app-image-card')).toBeNull();
+    });
+    expect(access.blockedPage).toHaveBeenCalledOnce();
+    expect(access.loadChatAccess).not.toHaveBeenCalled();
+  });
+
+  it('lazily opens requests above the existing channel list and returns without a second channel read', async () => {
+    const { api, access, fixture } = await chat('full');
+    const host: HTMLElement = fixture.nativeElement;
+    const channel = () => host.querySelector('[data-single-row-id="first"]');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(channel()).not.toBeNull();
+    });
+    const firstChannel = channel();
+    const reads = api.queryActivitiesChatPage.mock.calls.length;
+    const button = host.querySelector<HTMLButtonElement>('button[data-guide-control="chat-requests"]')!;
+    expect(button.textContent).toContain('contact.chat.requests');
+    expect(button.textContent).toContain('pending_actions');
+    expect(button.textContent).toContain('2');
+    expect(button.hasAttribute('aria-pressed')).toBe(false);
+    expect(access.loadChatAccess).not.toHaveBeenCalled();
+    access.loadChatAccess.mockResolvedValue({ records: [
+      { id: 'r1', requestedBy: 'bob', status: 'pending', contact: { userId: 'bob', name: 'Bob' } },
+      { id: 'r2', requestedBy: 'alice', status: 'pending', contact: { userId: 'claire' } }
+    ], contacts: [], pendingCount: 1 });
+    button.click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelector('app-chat-requests-popup [data-single-row-id="r1"]')?.textContent).toContain('Bob');
+    });
+    expect(host.querySelector('app-chat-requests-popup [data-single-row-id="r2"]')).toBeNull();
+    expect(access.loadChatAccess).toHaveBeenCalledOnce();
+    host.querySelector<HTMLButtonElement>('app-chat-requests-popup [data-guide-control="close"]')!.click();
+    fixture.detectChanges();
+    expect(host.querySelector('app-chat-requests-popup')).toBeNull();
+    expect(channel()).toBe(firstChannel);
+    expect(api.queryActivitiesChatPage).toHaveBeenCalledTimes(reads);
+  });
+
+  it.each(['approved', 'rejected'])('updates the visible channels only for a remotely approved request (%s)', async status => {
+    const { api, access, activeUserProfile, fixture } = await chat('full');
+    const host: HTMLElement = fixture.nativeElement;
+    const pending = (contactRequestsPending: number) => {
+      activeUserProfile.update(user => ({ ...user, activities: { contactRequestsPending } }));
+      fixture.detectChanges();
+    };
+    const row = () => host.querySelector('app-chat-requests-popup [data-single-row-id="r1"]');
+    pending(0);
+    access.loadChatAccess.mockResolvedValue({ records: [], contacts: [], pendingCount: 0 });
+    host.querySelector<HTMLButtonElement>('button[data-guide-control="chat-requests"]')!.click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelector('app-chat-requests-popup app-smart-list-empty-state')).not.toBeNull();
+      expect(access.loadChatAccess).toHaveBeenCalledOnce();
+    });
+    const reads = api.queryActivitiesChatPage.mock.calls.length;
+    const request = { id: 'r1', requestedBy: 'bob', status: 'pending', contact: { userId: 'bob', name: 'Bob' } };
+    access.loadChatAccess.mockResolvedValueOnce({ records: [request], contacts: [], pendingCount: 1 });
+    pending(1);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(access.loadChatAccess).toHaveBeenCalledTimes(2);
+      expect(row()?.textContent).toContain('Bob');
+    });
+    expect(api.queryActivitiesChatPage).toHaveBeenCalledTimes(reads);
+    access.loadChatAccess.mockResolvedValueOnce({ records: [{ ...request, status }], contacts: [], pendingCount: 0 });
+    api.queryActivitiesChatPage.mockResolvedValueOnce({
+      items: [{ ...room, id: 'joined', dateIso: date }, { ...room, dateIso: date }, { ...other, dateIso: date }], total: 3
+    });
+    pending(0);
+    await vi.waitFor(() => { fixture.detectChanges(); expect(row()).toBeNull(); });
+    expect(access.loadChatAccess).toHaveBeenCalledTimes(3);
+    const joined = () => host.querySelectorAll('[data-single-row-id="joined"]');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(joined()).toHaveLength(status === 'approved' ? 1 : 0);
+    });
+    expect(api.queryActivitiesChatPage).toHaveBeenCalledTimes(reads + Number(status === 'approved'));
+  });
+
   afterEach(() => {
     TestBed.resetTestingModule();
     vi.useRealTimers();
@@ -121,7 +331,7 @@ describe('Member chat', () => {
   });
 
   it('shows the channels in the standard popup while the call panel is idle', async () => {
-    const { fixture, api, calls } = chat('full');
+    const { fixture, api, calls } = await chat('full');
     const host: HTMLElement = fixture.nativeElement;
     await vi.waitFor(() => {
       fixture.detectChanges();
@@ -133,7 +343,7 @@ describe('Member chat', () => {
   });
 
   it('only opens the last requested chat, binds calls, and releases the subscription on destruction', async () => {
-    const { view, api, calls, fixture, disconnect, link } = chat();
+    const { view, api, calls, fixture, disconnect, link } = await chat();
     let finish!: (value: ChatDTO) => void;
     api.queryChatById.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(other);
     link(' first ');
@@ -152,7 +362,7 @@ describe('Member chat', () => {
   });
 
   it.each(['missing', 'failed'])('reports a %s chat link without starting a watch', async reason => {
-    const { view, api, link } = chat();
+    const { view, api, link } = await chat();
     if (reason === 'failed') api.queryChatById.mockRejectedValue(new Error('offline'));
     else api.queryChatById.mockResolvedValue(null);
     link('unknown');
@@ -161,7 +371,7 @@ describe('Member chat', () => {
   });
 
   it('disposes late connections without replacing the active watch or reporting stale errors', async () => {
-    const { view, api, disconnect } = chat();
+    const { view, api, disconnect } = await chat();
     let finish!: (stop: () => void) => void;
     const stale = vi.fn();
     api.watchChatEvents.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
@@ -180,7 +390,7 @@ describe('Member chat', () => {
   });
 
   it('pauses channel polling for a dialog or an open thread and forwards request cancellation', async () => {
-    const { view, api, dialog } = chat();
+    const { view, api, dialog } = await chat();
     const interval = view['listConfig'].pollIntervalMs;
     if (typeof interval !== 'function') throw new Error('Missing chat polling policy');
     expect(interval(first)).toBe(30000);
@@ -200,7 +410,7 @@ describe('Member chat', () => {
   });
 
   it('merges page read receipts and unread counters without duplicating readers', async () => {
-    const { view, api, notices, channels } = chat();
+    const { view, api, notices, channels } = await chat();
     await expect(firstValueFrom(view['loadMessages'](first))).rejects.toThrow('Chat unavailable');
     await view['open'](room);
     const read = { ...incoming, id: 'read', readBy: [me] };
@@ -217,7 +427,7 @@ describe('Member chat', () => {
   });
 
   it('reserves the thread load error for the first page and clears it on a successful retry', async () => {
-    const { view, api } = chat();
+    const { view, api } = await chat();
     await view['open'](room);
     api.queryChatMessagesPage.mockRejectedValue(new Error('offline'));
     await expect(firstValueFrom(view['loadMessages']({ ...first, page: 1 }))).rejects.toThrow('offline');
@@ -230,7 +440,7 @@ describe('Member chat', () => {
   });
 
   it('submits one reply at a time and reuses the same client ID on an unchanged retry', async () => {
-    const { view, api, action, thread } = chat();
+    const { view, api, action, thread } = await chat();
     await view['open'](room);
     action(incoming, 'reply');
     const reply = { id: incoming.id, sender: 'Bob', text: incoming.text };
@@ -255,7 +465,7 @@ describe('Member chat', () => {
   });
 
   it('does not apply an old send result to a different conversation or erase its draft', async () => {
-    const { view, api, thread } = chat();
+    const { view, api, thread } = await chat();
     await view['open'](room);
     let resolve!: (value: ChatMessageDto) => void;
     api.sendChatMessageWithAttachments.mockReturnValueOnce(new Promise(done => { resolve = done; }));
@@ -271,7 +481,7 @@ describe('Member chat', () => {
   });
 
   it('switches reply to edit only for owned messages, replacing the visible item and detail together', async () => {
-    const { view, api, action, thread } = chat();
+    const { view, api, action, thread } = await chat();
     await view['open'](room);
     view['selectMessage'](mine);
     expect(view['selectedMessageId']()).toBe(mine.id);
@@ -304,7 +514,7 @@ describe('Member chat', () => {
   });
 
   it('rejects stale menu actions and uses the latest pin and reaction state', async () => {
-    const { view, api, thread, action } = chat();
+    const { view, api, thread, action } = await chat();
     await view['open'](room);
     thread.itemsSnapshot.mockReturnValue([{ ...mine, deletedAtIso: date }]);
     action(mine, 'unsend');
@@ -335,7 +545,7 @@ describe('Member chat', () => {
   });
 
   it('resends a timed-out message using its original attachment and client ID', async () => {
-    const { view, api, thread, action } = chat();
+    const { view, api, thread, action } = await chat();
     await view['open'](room);
     const failed: ChatMessageDto = { ...mine, deliveryState: 'timed-out', clientId: 'original',
       attachments: [{ id: 'file', title: 'photo', type: 'image' }] };
@@ -348,7 +558,7 @@ describe('Member chat', () => {
   });
 
   it('debounces local typing and removes stale remote indicators on timeout or disconnect', async () => {
-    const { view, api, thread } = chat();
+    const { view, api, thread } = await chat();
     await view['open'](room);
     vi.useFakeTimers();
     const receive = api.watchChatEvents.mock.calls[0][1];
@@ -379,7 +589,7 @@ describe('Member chat', () => {
   });
 
   it('retains the open details after its row scrolls out of the loaded thread', async () => {
-    const { view, api } = chat();
+    const { view, api } = await chat();
     expect(view['listConfig'].groupBy!(room, first)).toBe('Date unavailable');
     await view['open'](room);
     const previous = { ...mine, id: 'outside-window' };
@@ -389,7 +599,7 @@ describe('Member chat', () => {
   });
 
   it('deduplicates in-flight visible reads and only acknowledges live unread messages from others', async () => {
-    const { view, api, channels, thread } = chat();
+    const { view, api, channels, thread } = await chat();
     await view['open'](room);
     const receive = api.watchChatEvents.mock.calls[0][1];
     api.markChatRead.mockResolvedValueOnce(receipt);
@@ -416,7 +626,7 @@ describe('Member chat', () => {
   });
 
   it('paginates members and pins in newest-first pin order while omitting deleted messages', async () => {
-    const { view, thread, calls } = chat();
+    const { view, thread, calls } = await chat();
     await view['open'](room);
     const members = await firstValueFrom(view['loadMembers']({ page: 1, pageSize: 1 }));
     expect(members).toMatchObject({ total: 2, items: [{ id: bob.id, row: { title: bob.name, avatarInitials: bob.initials } }] });
@@ -434,7 +644,7 @@ describe('Member chat', () => {
   });
 
   it('leaves shift-enter, composition and coarse pointer input alone, but sends on desktop enter', async () => {
-    const { view, api } = chat();
+    const { view, api } = await chat();
     await view['open'](room);
     let coarse = true;
     vi.stubGlobal('matchMedia', () => ({ matches: coarse }));
@@ -457,7 +667,7 @@ describe('Member chat', () => {
 
   it('renders the resolved channel sender, opens the conversation and follows reply links to the original bubble', async () => {
     vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
-    const { fixture, api, available } = chat(true);
+    const { fixture, api, available } = await chat(true);
     const host: HTMLElement = fixture.nativeElement;
     const find = (selector: string) => host.querySelector<HTMLElement>(selector)!;
     await vi.waitFor(() => {
@@ -489,7 +699,7 @@ describe('Member chat', () => {
   });
 
   it('expands the composer up to six lines and replaces only the trailing emoji token before sending', async () => {
-    const { fixture, view, api } = chat(true);
+    const { fixture, view, api } = await chat(true);
     await view['open'](room);
     fixture.detectChanges();
     await Promise.resolve();
@@ -529,7 +739,7 @@ describe('Member chat', () => {
   });
 
   it('dispatches the call, participant and pin toolbar actions and clears the panels on close', async () => {
-    const { view, calls } = chat();
+    const { view, calls } = await chat();
     expect(view['threadQuery']().filters.chatId).toBe('');
     expect(view['chatPopupModel']().title).toBe('');
     expect(await firstValueFrom(view['loadMembers'](first))).toEqual({ items: [], total: 0 });
@@ -564,7 +774,7 @@ describe('Member chat', () => {
   });
 
   it('does not retry a stale timeout and retains a failed resend until the next successful attempt', async () => {
-    const { view, api, action, thread } = chat();
+    const { view, api, action, thread } = await chat();
     await view['open'](room);
     const timedOut: ChatMessageDto = { ...mine, deliveryState: 'timed-out' };
     action(timedOut, 'resend');
@@ -582,7 +792,7 @@ describe('Member chat', () => {
   });
 
   it('ignores deleted messages and prevents an emoji menu from sending two mutations at once', async () => {
-    const { view, api } = chat();
+    const { view, api } = await chat();
     await view['open'](room);
     const removed = { ...incoming, deletedAtIso: date };
     view['selectMessage'](removed);
@@ -600,7 +810,7 @@ describe('Member chat', () => {
   });
 
   it('surfaces current transport failures and ignores rejected handshakes and read receipts after a room change', async () => {
-    const { api, view, thread } = chat();
+    const { api, view, thread } = await chat();
     let failWatch!: (error: Error) => void;
     api.watchChatEvents.mockReturnValueOnce(new Promise((_, reject) => { failWatch = reject; }));
     const opening = view['open'](room);
@@ -622,7 +832,7 @@ describe('Member chat', () => {
   });
 
   it.each(['resend', 'react'] as const)('discards a successful %s after the user switches channels', async operation => {
-    const { view, api, thread, action } = chat();
+    const { view, api, thread, action } = await chat();
     await view['open'](room);
     const stale: ChatMessageDto = { ...mine, deliveryState: 'timed-out' };
     thread.itemsSnapshot.mockReturnValue([stale]);
@@ -645,7 +855,7 @@ describe('Member chat', () => {
   });
 
   it('updates reader badges without opening details and leaves call events to call signaling', async () => {
-    const { view, api, thread } = chat();
+    const { view, api, thread } = await chat();
     await view['open'](room);
     const receive = api.watchChatEvents.mock.calls[0][1];
     receive({ type: 'call', chatId: room.id, call: { kind: 'availability', available: true } });
@@ -659,7 +869,7 @@ describe('Member chat', () => {
   });
 
   it('handles a reconnect before the message list mounts and a draft event after closing', async () => {
-    const { view, api, thread } = chat();
+    const { view, api, thread } = await chat();
     Object.assign(view, { thread: undefined });
     await view['open'](room);
     const receive = api.watchChatEvents.mock.calls[0][1];
@@ -675,7 +885,7 @@ describe('Member chat', () => {
   });
 
   it('reflects incoming read receipts in the open message details without duplicating a reader', async () => {
-    const { view, api, thread } = chat();
+    const { view, api, thread } = await chat();
     await view['open'](room);
     const receive = api.watchChatEvents.mock.calls[0][1];
     view['details'].set(incoming);
@@ -688,7 +898,7 @@ describe('Member chat', () => {
   });
 
   it('keeps inspected details when their message has scrolled beyond the current read receipt page', async () => {
-    const { view, api, thread } = chat();
+    const { view, api, thread } = await chat();
     await view['open'](room);
     const receive = api.watchChatEvents.mock.calls[0][1];
     view['details'].set(mine);
@@ -702,7 +912,7 @@ describe('Member chat', () => {
   });
 
   it.each(['send', 'resend', 'react'] as const)('leaves the next room intact after a rejected %s in the old room', async operation => {
-    const { view, api, thread, action } = chat();
+    const { view, api, thread, action } = await chat();
     await view['open'](room);
     const timedOut: ChatMessageDto = { ...mine, deliveryState: 'timed-out' };
     thread.itemsSnapshot.mockReturnValue([timedOut]);
@@ -732,7 +942,7 @@ describe('Member chat', () => {
   });
 
   it('ignores a rejected deep link after a different conversation has opened', async () => {
-    const { api, link, view } = chat();
+    const { api, link, view } = await chat();
     let fail!: (reason: Error) => void;
     api.queryChatById.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; })).mockResolvedValueOnce(other);
     link(room.id);
@@ -746,14 +956,14 @@ describe('Member chat', () => {
   });
 
   it('skips read requests for a page of owned, deleted or previously acknowledged messages', async () => {
-    const { api, view } = chat();
+    const { api, view } = await chat();
     await view['open'](room);
     view['visibleMessages']([mine, { ...incoming, deletedAtIso: date }, { ...incoming, id: 'read', readBy: [me] }]);
     expect(api.markChatRead).not.toHaveBeenCalled();
   });
 
   it('handles a read receipt and incoming message before the thread is mounted', async () => {
-    const { api, view } = chat(true);
+    const { api, view } = await chat(true);
     await view['open'](room);
     const receive = api.watchChatEvents.mock.calls[0][1];
     receive({ type: 'read', read: receipt });
@@ -763,7 +973,7 @@ describe('Member chat', () => {
   });
 
   it('renders reaction counts in first-seen order and shows the latest readers in the details panel', async () => {
-    const { api, fixture, view } = chat(true);
+    const { api, fixture, view } = await chat(true);
     const host: HTMLElement = fixture.nativeElement;
     const message = { ...incoming, editedAtIso: date, readBy: [me], reactions: [
       { userId: 'alice', userName: 'Alice', userGender: 'woman', userInitials: 'AL', emoji: '👍', reactedAtIso: date },
@@ -793,7 +1003,7 @@ describe('Member chat', () => {
   });
 
   it('removes the current reaction if its message scrolled beyond the loaded page', async () => {
-    const { view, api, thread } = chat();
+    const { view, api, thread } = await chat();
     await view['open'](room);
     const message = { ...incoming, reactions: [{
       userId: me.id, userName: 'Alice', userGender: me.gender, userInitials: me.initials, emoji: '👍', reactedAtIso: date

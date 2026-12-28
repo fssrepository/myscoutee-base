@@ -82,22 +82,23 @@ type RunHistoryEntry struct {
 }
 
 type RunState struct {
-	CurrentStatus            string `json:"currentStatus" bson:"currentStatus"`
-	ProgressPercent          *int32 `json:"progressPercent,omitempty" bson:"progressPercent,omitempty"`
-	ProgressDetail           string `json:"progressDetail" bson:"progressDetail"`
-	StartedAtISO             string `json:"startedAtIso" bson:"startedAtIso"`
-	FinishedAtISO            string `json:"finishedAtIso" bson:"finishedAtIso"`
-	DurationMillis           *int64 `json:"durationMillis,omitempty" bson:"durationMillis,omitempty"`
-	LastRunAtISO             string `json:"lastRunAtIso" bson:"lastRunAtIso"`
-	LastRunStatus            string `json:"lastRunStatus" bson:"lastRunStatus"`
-	LastRunDetail            string `json:"lastRunDetail" bson:"lastRunDetail"`
-	LastRunCount             *int32 `json:"lastRunCount,omitempty" bson:"lastRunCount,omitempty"`
-	LastRunUser              string `json:"lastRunUser" bson:"lastRunUser"`
-	PendingClaimStartedAtISO string `json:"pendingClaimStartedAtIso" bson:"pendingClaimStartedAtIso"`
-	PendingClaimedCount      *int32 `json:"pendingClaimedCount,omitempty" bson:"pendingClaimedCount,omitempty"`
-	PendingCount             *int32 `json:"pendingCount,omitempty" bson:"pendingCount,omitempty"`
-	PendingCountUnit         string `json:"pendingCountUnit" bson:"pendingCountUnit"`
-	PendingCountUpdatedAtISO string `json:"pendingCountUpdatedAtIso" bson:"pendingCountUpdatedAtIso"`
+	ScheduleStartsAtISO      *string `json:"-" bson:"scheduleStartsAtIso,omitempty"`
+	CurrentStatus            string  `json:"currentStatus" bson:"currentStatus"`
+	ProgressPercent          *int32  `json:"progressPercent,omitempty" bson:"progressPercent,omitempty"`
+	ProgressDetail           string  `json:"progressDetail" bson:"progressDetail"`
+	StartedAtISO             string  `json:"startedAtIso" bson:"startedAtIso"`
+	FinishedAtISO            string  `json:"finishedAtIso" bson:"finishedAtIso"`
+	DurationMillis           *int64  `json:"durationMillis,omitempty" bson:"durationMillis,omitempty"`
+	LastRunAtISO             string  `json:"lastRunAtIso" bson:"lastRunAtIso"`
+	LastRunStatus            string  `json:"lastRunStatus" bson:"lastRunStatus"`
+	LastRunDetail            string  `json:"lastRunDetail" bson:"lastRunDetail"`
+	LastRunCount             *int32  `json:"lastRunCount,omitempty" bson:"lastRunCount,omitempty"`
+	LastRunUser              string  `json:"lastRunUser" bson:"lastRunUser"`
+	PendingClaimStartedAtISO string  `json:"pendingClaimStartedAtIso" bson:"pendingClaimStartedAtIso"`
+	PendingClaimedCount      *int32  `json:"pendingClaimedCount,omitempty" bson:"pendingClaimedCount,omitempty"`
+	PendingCount             *int32  `json:"pendingCount,omitempty" bson:"pendingCount,omitempty"`
+	PendingCountUnit         string  `json:"pendingCountUnit" bson:"pendingCountUnit"`
+	PendingCountUpdatedAtISO string  `json:"pendingCountUpdatedAtIso" bson:"pendingCountUpdatedAtIso"`
 }
 
 type ScheduleSlot struct {

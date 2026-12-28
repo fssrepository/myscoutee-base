@@ -102,7 +102,9 @@ export class DemoBootstrapSelectorComponent {
   private readonly selectedMode = signal<DemoBootstrapSelectorMode>('member');
 
   @Input() open = false;
-  @Input() loading = false;
+  private readonly loadingState = signal(false);
+  @Input() set loading(value: boolean) { this.loadingState.set(value); }
+  get loading(): boolean { return this.loadingState(); }
   protected loadingPosition = 0;
   protected progress = 0;
   @Input() set loadingProgress(value: number) {
@@ -114,7 +116,9 @@ export class DemoBootstrapSelectorComponent {
   @Input() loadingStage: string = 'selector';
   protected loadingUserList = false;
   @Input() errorMessage = '';
-  @Input() submitting = false;
+  private readonly submittingState = signal(false);
+  @Input() set submitting(value: boolean) { this.submittingState.set(value); }
+  get submitting(): boolean { return this.submittingState(); }
   private rows: DemoUserRow[] = [];
   protected visibleUsers: DemoUserRow[] = [];
   protected selectedUser: DemoUserRow | null = null;

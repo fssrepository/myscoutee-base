@@ -22,7 +22,7 @@ func callEvent(t *testing.T, s *Session, kind string) map[string]any {
 	select {
 	case raw := <-s.Messages():
 		var event map[string]any
-		if err := json.Unmarshal(raw, &event); err != nil || event["chatId"] != "chat" || event["kind"] != kind || event["type"] != "call" {
+		if err := json.Unmarshal(raw, &event); err != nil || event["chatId"] != s.room.id || event["kind"] != kind || event["type"] != "call" {
 			t.Fatalf("expected %s, got %s", kind, raw)
 		}
 		return event

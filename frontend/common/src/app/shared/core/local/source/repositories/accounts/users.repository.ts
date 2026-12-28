@@ -100,7 +100,7 @@ export class LocalUsersRepository extends UsersRepository<UserRecord, UserDto, A
    const partitionKey = previous?.partitionKey || user.partitionKey;
    if (partitionKey) user = { ...user, partitionKey };
    return { ...state, [USERS_TABLE_NAME]: {
-    byId: { ...table.byId, [user.id]: { ...previous, ...user, ...this.integrationFields(previous, user), devices: previous?.devices } },
+    byId: { ...table.byId, [user.id]: { ...previous, ...user, ...this.integrationFields(previous, user), blockedUserIds: previous?.blockedUserIds, devices: previous?.devices } },
     ids: previous ? [...table.ids] : [...table.ids, user.id]
    } };
   });

@@ -10,7 +10,7 @@ describe('Profile header for the active account and its editor', () => {
 
   it.each([
     ['public', 'status-public'], ['friends only', 'status-friends'],
-    ['host only', 'status-host'], ['blocked', 'status-blocked']
+    ['blocked', 'status-blocked']
   ] as const)('shows the %s status selected in the editor without changing the saved account', (profileStatus, statusClass) => {
     const saved = ProfileHeaderCardConverter.convert(member);
     const preview = ProfileHeaderCardConverter.convert(member, {

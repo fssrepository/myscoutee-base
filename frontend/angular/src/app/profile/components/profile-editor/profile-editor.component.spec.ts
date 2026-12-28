@@ -79,9 +79,13 @@ describe('Profile editor', () => {
     expect(popup().title).toBe('profile');
     expect(header()).toMatchObject({ title: 'Ada', meta: 'Budapest', showEdit: true });
     expect(controls()).toMatchObject([{ bind: 'name', maxLength: 80 }]);
-    const [status, actions] = popup().headerControls;
-    popup().onMenuSelect({ itemSelect: status.items[1] });
-    expect(editor.draft().profileStatus).toBe('friends only');
+    const [actions] = popup().headerControls;
+    expect(popup().headerControls).toHaveLength(1);
+    const visibility = fixture.debugElement.query(By.css('[data-guide-field="profile-visibility"]'));
+    expect(visibility.componentInstance.items.map((item: { value: string }) => item.value))
+      .toEqual(['public', 'friends only', 'inactive']);
+    visibility.triggerEventHandler('itemSelect', visibility.componentInstance.items[1]);
+    expect(editor.draft()).toMatchObject({ profileStatus: 'friends only' });
     expect(editor.save).not.toHaveBeenCalled();
     popup().onMenuSelect({ itemSelect: actions.items[0] });
     expect(editor.save).toHaveBeenCalledOnce();
@@ -90,7 +94,7 @@ describe('Profile editor', () => {
     editor.busy.set(true);
     fixture.detectChanges();
     expect(popup()).toMatchObject({ title: 'profile.setup', showClose: false, closeOnBackdrop: false });
-    expect(popup().headerControls[1].items[0]).toMatchObject({ disabled: true, progress: { state: 'loading' } });
+    expect(popup().headerControls[0].items[0]).toMatchObject({ disabled: true, progress: { state: 'loading' } });
     expect(header()).toMatchObject({ editDisabled: true, showRing: true });
     editor.error.set('Conflict');
     editor.saving.set(false);
@@ -100,7 +104,7 @@ describe('Profile editor', () => {
     fixture.detectChanges();
     expect(header()).toEqual({});
     expect(popup().errorMessage).toBe('Conflict');
-    expect(popup().headerControls[1].items[0]).toMatchObject({ disabled: true, progress: { state: 'error' } });
+    expect(popup().headerControls[0].items[0]).toMatchObject({ disabled: true, progress: { state: 'error' } });
     popup().onClose();
     expect(editor.close).toHaveBeenCalledOnce();
   });

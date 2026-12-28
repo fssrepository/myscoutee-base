@@ -10,9 +10,28 @@ describe('Chat list sender and counts', () => {
     members: [{ id: 'b', name: 'Bo', initials: 'B', gender: 'woman', imageUrl: '/avatar' }]
   };
 
+  it('resolves an invitation independently of the last sender and skips missing inviters', () => {
+    const row = { ...chat, lastSenderId: 'a', memberIds: ['a', 'b', 'c'] };
+    const convert = (invitedByUserId?: string) =>
+      ActivityChatSingleRowConverter.convert({ ...row, invitedByUserId }, { activeUser }).blockTarget;
+    expect(convert('b')).toEqual({ id: 'b', name: 'Bo', inviter: true });
+    expect(convert()).toBeUndefined();
+    expect(convert('a')).toBeUndefined();
+    expect(convert('absent')).toBeUndefined();
+  });
+
+  it('targets the other member even for an own message and skips two-person groups', () => {
+    const direct: ChatDTO = { ...chat, channelType: 'contact', memberIds: ['a','b'], lastSenderId: 'a' };
+    expect(ActivityChatSingleRowConverter.convert(direct, { activeUser })).toMatchObject({
+      palette: 'purple', blockTarget: { id: 'b', name: 'Bo' }, menuActions: ['blockUser', 'leaveResource']
+    });
+    expect(ActivityChatSingleRowConverter.convert({ ...direct, contactGroup: true }, { activeUser })).toMatchObject({ palette: 'purple', menuActions: ['leaveResource'] });
+    expect(ActivityChatSingleRowConverter.convert({ ...direct, memberIds: ['a'] }, { activeUser }).menuActions).toEqual(['leaveResource']);
+  });
+
   it('uses the member summary and counts normalized IDs once', () => {
     expect(ActivityChatSingleRowConverter.convert(chat, { activeUser })).toMatchObject({
-      title: 'Bo', detail: 'Hello', avatarUrl: '/avatar', avatarToneClass: 'user-color-woman',
+      palette: null, title: 'Bo', detail: 'Hello', avatarUrl: '/avatar', avatarToneClass: 'user-color-woman',
       memberCount: 2, unread: 2, sortScore: 22
     });
   });

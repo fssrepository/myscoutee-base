@@ -12,6 +12,7 @@ import (
 
 	store "github.com/fssrepository/myscoutee-base/server/go/common/mongo"
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
+	accounts "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/service"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/mapper"
 )
@@ -101,13 +102,22 @@ func (c Chats) Page(ctx context.Context, q PageQuery) (bson.M, int) {
 		}
 		records, total, err = c.supportPage(ctx, q, owner, offset, limit)
 	} else {
-		match := bson.M{"ownerUserId": owner}
-		if filter == "contacts" {
-			match["channelType"] = "contact"
-		} else if filter == "appSupport" || filter == "service" && c.Channels == nil {
-			match["channelType"] = bson.M{"$in": bson.A{"appSupport", "supportCase"}}
-		} else if channel := c.Channels[filter]; channel != "" {
-			match["channelType"] = channel
+		match := bson.M{"ownerUserId": owner, "archivedAtIso": nil}
+		var channels bson.A
+		for key := range strings.SplitSeq(filter, ",") {
+			switch {
+			case key == "contacts":
+				channels = append(channels, "contact")
+			case key == "appSupport" || key == "service" && c.Channels == nil:
+				channels = append(channels, "appSupport", "supportCase")
+			case c.Channels[key] != "":
+				channels = append(channels, c.Channels[key])
+			}
+		}
+		if len(channels) == 1 {
+			match["channelType"] = channels[0]
+		} else if len(channels) > 1 {
+			match["channelType"] = bson.M{"$in": channels}
 		}
 		if dates := q.dates(false); len(dates) > 0 {
 			match["dateIso"] = dates
@@ -132,6 +142,7 @@ func (c Chats) Page(ctx context.Context, q PageQuery) (bson.M, int) {
 	var ids []string
 	for _, chat := range records {
 		ids = append(ids, chat.MemberIDs...)
+		ids = append(ids, chat.LastSenderID, chat.LastSubjectUserID)
 	}
 	profiles, err := c.Profiles(ctx, ids)
 	if err != nil {
@@ -139,9 +150,12 @@ func (c Chats) Page(ctx context.Context, q PageQuery) (bson.M, int) {
 	}
 	items := make([]bson.M, 0, len(records))
 	for i := range records {
-		item := mapper.Chat(&records[i], profiles, c.Counters != nil)
+		item := mapper.Chat(&records[i], profiles, c.Profile, c.Counters != nil)
 		if d, ok := details[records[i].ChatID]; ok {
 			item["metrics"], item["navigationContext"] = d.Metrics, d.NavigationContext
+			if d.CanLeave {
+				item["canLeave"] = true
+			}
 		}
 		items = append(items, item)
 	}
@@ -204,7 +218,7 @@ func (c Chats) Members(ctx context.Context, id string, q PageQuery) (bson.M, int
 	}
 	items := []bson.M{}
 	if c.MemberPage != nil {
-		selected, err := c.MemberPage(ctx, c.DB, snap.Viewer, state, offset, limit)
+		selected, err := c.MemberPage(ctx, c.DB, snap.Viewer, snap.Actor, state, offset, limit)
 		if err != nil {
 			return nil, 503
 		}
@@ -226,7 +240,12 @@ func (c Chats) Members(ctx context.Context, id string, q PageQuery) (bson.M, int
 		return page(items, 0, offset), 200
 	}
 	users := c.DB.Collection("users")
-	match := bson.M{"userId": bson.M{"$in": ids}}
+	match := accounts.VisiblePeerFilter(snap.Actor)
+	if allowed, ok := match["userId"].(bson.M); ok {
+		allowed["$in"] = ids
+	} else {
+		match["userId"] = bson.M{"$in": ids}
+	}
 	profiles, err := store.Find[bson.M](ctx, users, match, options.Find().SetProjection(bson.M{"userId": 1, "name": 1, "initials": 1, "gender": 1, "images": 1}).SetSort(bson.D{{Key: "userId", Value: 1}}).SetSkip(offset).SetLimit(limit))
 	if err != nil {
 		return nil, 503

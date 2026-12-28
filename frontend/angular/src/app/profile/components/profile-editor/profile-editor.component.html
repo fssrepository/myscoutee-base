@@ -1,6 +1,7 @@
 <app-popup [model]="popup()" guideContext="profile">
   <div class="profile-editor-popup-content" [attr.inert]="panel() !== 'profile' ? '' : null">
-    <div appProfileEditorBody [header]="header()" (edit)="panel.set('image')" (actionSelected)="openApi($event)">
+    <div appProfileEditorBody [header]="header()" (edit)="panel.set('image')" (actionSelected)="openApi($event)"
+      [profileStatus]="visibility()" [visibilityDisabled]="editor.busy()" (visibilityChange)="setStatus($event)">
       <app-form-flow class="profile-editor-flow" data-guide-field="profile-form"
         [model]="form()" [ngModel]="editor.draft()" (ngModelChange)="editor.draft.set($event)"
         [saving]="editor.saving()" [disabled]="editor.busy()" />

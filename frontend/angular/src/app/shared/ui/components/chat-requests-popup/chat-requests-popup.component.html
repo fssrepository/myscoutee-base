@@ -1,0 +1,7 @@
+<app-popup [model]="model" [zIndex]="2460">
+  <app-smart-list data-guide-field="chat-requests-list" [config]="config" [loadPage]="loadPage"
+    [itemTemplate]="requestRow" (menuItemSelect)="onMenuSelect($event)" />
+  <ng-template #requestRow let-row let-openMenu="openMenu">
+    <single-row [row]="row" (menuRequest)="openMenu($event)" />
+  </ng-template>
+</app-popup>

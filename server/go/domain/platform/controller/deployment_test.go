@@ -23,6 +23,25 @@ func deploymentRow() bson.M {
 	}
 }
 
+func TestPublicDeploymentInterfaceModeSwitch(t *testing.T) {
+	row := deploymentRow()
+	for _, payments := range []bool{false, true} {
+		for _, value := range []any{nil, "false", false, true} {
+			if value == nil {
+				delete(row, "interfaceModeSwitchEnabled")
+			} else {
+				row["interfaceModeSwitchEnabled"] = value
+			}
+			public, ok := publicDeployment(row, payments)
+			enabled, present := public["interfaceModeSwitchEnabled"]
+			want, configured := value.(bool)
+			if !ok || present != configured || configured && enabled != want {
+				t.Errorf("payments=%v, configured=%v: got %v, present=%v", payments, value, enabled, present)
+			}
+		}
+	}
+}
+
 func TestPublicDeploymentSchemaAndFirebase(t *testing.T) {
 	row := deploymentRow()
 	firebase := row["firebase"].(bson.M)

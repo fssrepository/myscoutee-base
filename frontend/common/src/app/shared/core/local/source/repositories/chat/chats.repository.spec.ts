@@ -61,6 +61,86 @@ describe('selected native personal chat persistence',()=>{
   return record;
  }
 
+ it('preserves the departed copy on edit but clears deleted messages, quotes and previews', () => {
+  const sender = chat(), receiver = chat(second);
+  const source = message('source');
+  repository.appendChatMessage(sender, source);
+  repository.appendChatMessage(sender, { ...message('quote'), text: 'Answer',
+   sentAtIso: '2026-10-11T10:01:00Z', replyTo: { id: source.id, sender: '', text: source.text } });
+  repository.leaveChat(second, receiver.id);
+  const stored = (id: string) => state.chatMessages.byId[LocalChatMessageMapper.recordKey(second, receiver.id, id)];
+  expect(stored('quote').replyTo?.senderName).toBe(source.sender);
+  const preview = () => state.chats.byId[LocalChatThreadMapper.buildRecordKey(second, receiver.id)];
+  repository.updateChatMessage(sender, source.id, { text: 'Edited later' });
+  expect(stored(source.id).bodyText).toBe(source.text);
+  const history = repository.queryChatItemById(second, receiver.id, true)!;
+  expect(repository.queryChatMessagesPage(history, page).items.find(row => row.id === source.id)?.text).toBe(source.text);
+  expect(repository.updateChatMessage(history, source.id, { text: 'Forbidden' })).toBeNull();
+  repository.updateChatMessage(sender, source.id, { deleted: true });
+  expect(stored(source.id)).toMatchObject({ bodyText: '', attachments: [], deletedAtIso: expect.any(String) });
+  expect(stored('quote').replyTo?.bodyText).toBe('Message unavailable');
+  expect(preview().lastMessage).toBe('Answer');
+  expect(repository.queryChatMessagesPage(sender, page).items.find(row => row.id === 'quote')?.replyTo?.text).toBe('Message unavailable');
+  repository.updateChatMessage(sender, 'quote', { deleted: true });
+  expect(preview()).toMatchObject({ archivedAtIso: expect.any(String), lastMessage: 'Message unavailable', unread: 0 });
+ });
+
+ it('leaves one private room, preserves the other member and never decrements unread twice', () => {
+  const id = 'private-leave';
+  const original = thread(id, { channelType: 'contact', unread: 2, lastMessage: 'Before' });
+  const peer = thread(id, { channelType: 'contact', ownerUserId: second, lastMessage: 'Before' });
+  state.users.byId[first].activities = { chats: 3, chat: { all: 3, contacts: 2 } };
+  expect(repository.leaveChat(first, id).chats).toBe(1);
+  expect(repository.leaveChat(first, id).chat?.contacts).toBe(0);
+  expect(repository.queryChatItemById(first, id)).toBeNull();
+  expect(repository.queryChatItemById(second, id)?.memberIds).toEqual([second]);
+  expect(repository.appendChatMessage(original, message())).toBeNull();
+  expect(repository.appendChatMessage(peer, { ...message(), senderAvatar: { id: second, initials: 'BC', gender: 'woman' } })).not.toBeNull();
+  expect(state.chats.byId[LocalChatThreadMapper.buildRecordKey(first, id)]).toMatchObject({
+    lastMessage: 'Before', unread: 0, archivedAtIso: expect.any(String)
+  });
+  expect(state.users.byId[first].blockedUserIds ?? []).toEqual([]);
+  repository.leaveChat(second, id);
+  expect(repository.queryChatItemById(second, id)).toBeNull();
+ });
+
+ it('keeps the initial creator when the recipient expands a direct room and a later member invites another', () => {
+  const people = { ...state.users, byId: { ...state.users.byId, c: state.users.byId[first], d: state.users.byId[second] } };
+  const request = { id: 'pair', requestedBy: first, leftUserId: first, rightUserId: second,
+    status: 'pending' as const, requestedAtIso: '2026-03-01', decidedAtIso: null, version: 1 };
+  const initial = LocalChatThreadMapper.ensureContactChat({ ids: [], byId: {} }, people, request);
+  const approved = { ...request, status: 'approved' as const, version: 2, decidedAtIso: '2026-03-02' };
+  const pair = LocalChatThreadMapper.ensureContactChat(initial.table, people, approved);
+  const expansion = { ...approved, groupChatId: initial.id, requestedBy: second, leftUserId: second,
+    rightUserId: 'c', requestedAtIso: '2026-03-03', decidedAtIso: '2026-03-04' };
+  const group = LocalChatThreadMapper.ensureContactChat(pair.table, people, expansion);
+  const next = LocalChatThreadMapper.ensureContactChat(group.table, people, {
+    ...expansion, leftUserId: 'c', requestedBy: 'c', rightUserId: 'd', requestedAtIso: '2026-03-05', decidedAtIso: '2026-03-06'
+  });
+  const copies = Object.values(next.table.byId);
+  expect(copies).toHaveLength(4);
+  for (const row of copies) {
+    expect(row).toMatchObject({ createdBy: first, createdAtIso: request.requestedAtIso,
+      groupCreatedBy: second, groupCreatedAtIso: expansion.decidedAtIso });
+  }
+  expect(next.table.byId['d:' + initial.id]).toMatchObject({ invitedByUserId: 'c', invitedAtIso: '2026-03-05' });
+  expect(next.table.byId['c:' + initial.id]).toMatchObject({ invitedByUserId: second, invitedAtIso: '2026-03-03' });
+ });
+
+ it('withdraws a pending group invitation on leave without touching a different room', () => {
+  const id = 'pending-leave';
+  thread(id, { channelType: 'contact', contactGroup: true, memberIds: [first], pendingMemberIds: [second] });
+  const pending = { id, groupChatId: id, requestedBy: first, requestedAtIso: '2026-03-10', decidedAtIso: null,
+    leftUserId: first, rightUserId: second, status: 'pending' as const, version: 0 };
+  state.contacts.chatAccessById = { [id]: pending, other: { ...pending, id: 'other', groupChatId: 'other' } };
+  state.users.byId[second].activities = { contactRequestsPending: 2 };
+  repository.leaveChat(first, id);
+  repository.leaveChat(first, id);
+  expect(state.contacts.chatAccessById?.[id].status).toBe('archived');
+  expect(state.contacts.chatAccessById?.['other'].status).toBe('pending');
+  expect(state.users.byId[second].activities.contactRequestsPending).toBe(1);
+ });
+
  it('paginates by cursor after relevance ranking, applies inclusive ranges and keeps owner copies independent', () => {
   const start = '2026-10-12T12:00:00Z', end = '2026-10-13T12:00:00Z';
   thread('early', { dateIso: start, unread: 3 });
@@ -100,6 +180,12 @@ describe('selected native personal chat persistence',()=>{
    expect(query(key).sort()).toEqual(expected.sort());
   }
   expect(query('contacts')).toHaveLength(1);
+  const combined = repository.queryActivitiesChatPage(first, {
+   ...page, pageSize: 2, filters: { chatContextFilter: ['contacts', 'appSupport'] }
+  });
+  expect(combined.total).toBe(3);
+  expect(combined.items).toHaveLength(2);
+  expect(combined.items.every(item => ['contact', 'appSupport', 'supportCase'].includes(item.channelType!))).toBe(true);
   expect(query('all')).toContain('general');
   expect(LocalChatThreadMapper.counterKey('general')).toBeNull();
  });

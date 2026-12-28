@@ -73,7 +73,7 @@ type NotificationRuleRegistry struct {
 func (r *NotificationRuleRegistry) Watch(changes *mongoconfig.Changes) {
 	invalidate := func() { r.generation.Add(1) }
 	changes.Watch(mongoconfig.Subscription{Name: "job-schedules", Collections: []string{document.NotificationRuleConfigCollection},
-		Fields:       []string{"baseGroupId", "ruleKey", "enabled", "triggerKind", "timing", "scheduleSlots", "runState.lastRunAtIso"},
+		Fields:       []string{"baseGroupId", "ruleKey", "enabled", "triggerKind", "timing", "scheduleSlots", "runState.scheduleStartsAtIso", "runState.lastRunAtIso"},
 		BeforeWakeup: invalidate, Disconnect: invalidate,
 		Run: func(ctx context.Context) (time.Time, error) { _, err := r.schedules(ctx); return time.Time{}, err }})
 }
@@ -134,6 +134,9 @@ func (r *NotificationRuleRegistry) SaveRules(ctx context.Context, group *string,
 			return false, nil
 		}
 		fields := editableFields(existing, src, manageable != nil && manageable(key))
+		if existing.RunState != nil && existing.RunState.ScheduleStartsAtISO != nil && existing.Enabled != nil && !*existing.Enabled && fields["enabled"] == true {
+			fields["runState.scheduleStartsAtIso"] = now
+		}
 		fields["updatedDate"], fields["updatedUser"] = now, util.FirstNonBlank(actor, "notification-registry")
 		filter := bson.M{"baseGroupId": group, "ruleKey": key}
 		saved, err := store.One[document.NotificationRuleConfig](r.collection().FindOneAndUpdate(ctx, filter,
@@ -156,7 +159,7 @@ func (r *NotificationRuleRegistry) schedules(ctx context.Context) ([]document.No
 		if r.snapshot != nil && r.revision == rev {
 			return r.snapshot, nil
 		}
-		items, err := store.Find[document.NotificationRuleConfig](ctx, r.collection(), bson.M{}, options.Find().SetProjection(bson.M{"ruleKey": 1, "baseGroupId": 1, "triggerKind": 1, "enabled": 1, "timing": 1, "scheduleSlots": 1, "runState.lastRunAtIso": 1}))
+		items, err := store.Find[document.NotificationRuleConfig](ctx, r.collection(), bson.M{}, options.Find().SetProjection(bson.M{"ruleKey": 1, "baseGroupId": 1, "triggerKind": 1, "enabled": 1, "timing": 1, "scheduleSlots": 1, "runState.scheduleStartsAtIso": 1, "runState.lastRunAtIso": 1}))
 		if err != nil {
 			return nil, err
 		}

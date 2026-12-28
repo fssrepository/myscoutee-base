@@ -18,7 +18,7 @@ func (p NotificationProfiles) Recipients(ctx context.Context, ids []string) ([]a
 	if len(ids) == 0 {
 		return []api.Recipient{}, nil
 	}
-	docs, err := store.Find[bson.M](ctx, p.DB.Collection("users"), bson.M{"userId": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"userId": 1, "accountUserId": 1, "workspaceGroupId": 1, "locationCoordinates": 1, "devices": 1}))
+	docs, err := store.Find[bson.M](ctx, p.DB.Collection("users"), bson.M{"userId": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"userId": 1, "accountUserId": 1, "workspaceGroupId": 1, "locationCoordinates": 1, "devices": 1, "blockedUserIds": 1}))
 	if err != nil {
 		return nil, err
 	}
@@ -32,6 +32,12 @@ func (p NotificationProfiles) Recipients(ctx context.Context, ids []string) ([]a
 func NotificationRecipient(u bson.M) api.Recipient {
 	var r api.Recipient
 	r.UserID, _ = u["userId"].(string)
+	blocked, _ := u["blockedUserIds"].(bson.A)
+	for _, v := range blocked {
+		if id, ok := v.(string); ok {
+			r.BlockedUserIDs = append(r.BlockedUserIDs, id)
+		}
+	}
 	r.AccountUserID, _ = u["accountUserId"].(string)
 	r.WorkspaceGroupID, _ = u["workspaceGroupId"].(string)
 	location, _ := u["locationCoordinates"].(bson.M)

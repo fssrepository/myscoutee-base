@@ -69,10 +69,12 @@ func (o Outbox) byGroup(ctx context.Context, operation *string, i api.Notificati
 		return nil, nil
 	}
 	ids := util.DistinctIDs(i.RecipientUserIDs)
-	profiles, err := o.recipients(ctx, ids)
-	if err != nil {
+	sender := util.FirstNonBlank(i.Payload["senderUserId"], i.Payload["actorUserId"], i.CreatedUser)
+	profiles, recipientsForSender, err := o.deliveryProfiles(ctx, ids, sender)
+	if err != nil || len(ids) > 0 && len(recipientsForSender) == 0 {
 		return nil, err
 	}
+	ids = recipientsForSender
 	var spaces map[string]Workspace
 	if o.Routing.Workspaces != nil {
 		var keys []string
@@ -157,6 +159,24 @@ func pushSettings(ctx context.Context, load OutboxParameters, db *mongo.Database
 		}
 		return n
 	}, nil
+}
+
+// Read the sender with the destinations so queuing and delivery enforce the same block lists.
+func (o Outbox) deliveryProfiles(ctx context.Context, ids []string, sender string) (map[string]accounts.Recipient, []string, error) {
+	lookup := ids
+	if sender != "" && len(ids) > 0 && !slices.Contains(ids, sender) {
+		lookup = append(slices.Clone(ids), sender)
+	}
+	profiles, err := o.recipients(ctx, lookup)
+	if err != nil {
+		return nil, nil, err
+	}
+	if sender != "" {
+		ids = slices.DeleteFunc(ids, func(id string) bool {
+			return slices.Contains(profiles[id].BlockedUserIDs, sender) || slices.Contains(profiles[sender].BlockedUserIDs, id)
+		})
+	}
+	return profiles, ids, nil
 }
 
 func (o Outbox) recipients(ctx context.Context, ids []string) (map[string]accounts.Recipient, error) {

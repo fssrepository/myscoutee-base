@@ -1,3 +1,5 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
 :host {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -17,7 +19,25 @@
   display: block;
 }
 
+.profile-visibility {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.72rem;
+  z-index: 3;
+}
+
+.profile-editor-header-card:has(.profile-visibility) > app-header-card {
+  --app-header-card-text-flex: 0 1 calc(100% - 9.5rem);
+  overflow-wrap: anywhere;
+
+  @include ui.mobile {
+    --app-header-card-text-flex: 1;
+    --app-header-card-text-padding-top: 2.5rem;
+  }
+}
+
 .profile-editor-scroll-area {
+  isolation: isolate;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;

@@ -75,11 +75,13 @@ describe('Profile', () => {
     await act(async () => root.render(<Profile services={services} t={t} user={user}
       identity={() => identity} onSaved={onSaved} />));
     expect(host.querySelector('input[name="headline"]')).toBeNull();
-    await act(async () => host.querySelector('[aria-label="profile.status.select.aria"]').click());
+    await act(async () => host.querySelector('[aria-label="profile.type.select.aria"]').click());
+    await act(async () => document.querySelector('[data-guide-item="profile-type-host only"]').click());
+    await act(async () => host.querySelector('[aria-label="profile.visibility.change.aria"]').click());
     await act(async () => document.querySelector('[data-guide-item="profile-status-friends only"]').click());
     await act(async () => host.querySelector('button[type="submit"]').click());
     expect(services.users.saveUserProfile).toHaveBeenCalledWith(expect.objectContaining({
-      name: user.name, profileStatus: 'friends only', activities: { notifications: 5 }
+      name: user.name, profileType: 'host only', profileStatus: 'friends only', activities: { notifications: 5 }
     }));
     expect(onSaved).not.toHaveBeenCalled();
   });
@@ -343,7 +345,7 @@ describe('Profile draft persistence', () => {
     expect(props.close).not.toHaveBeenCalled();
     current = { ...user, headline: 'New headline', about: 'New bio', activities: { notifications: 7 } };
     await click(submit);
-    expect(save).toHaveBeenLastCalledWith({ ...current, name: 'Alice Brown', initials: 'AB', images: [] });
+    expect(save).toHaveBeenLastCalledWith({ ...current, profileType: 'standard', name: 'Alice Brown', initials: 'AB', images: [] });
     expect(props.refreshUser).toHaveBeenCalledOnce();
     expect(props.close).toHaveBeenCalledOnce();
   });
@@ -352,13 +354,14 @@ describe('Profile draft persistence', () => {
     props.services.profiles.activeUserIsAdmin = () => role === 'admin';
     props.services.profiles.activeUserIsOperator = () => role === 'operator';
     await act(async () => root.render(<Profile {...props}/>));
-    expect(host.querySelector('[data-guide-field="profile-status:trigger"]')).toBeNull();
+    expect(host.querySelector('[data-guide-field="profile-visibility"]')).toBeNull();
+    expect(host.querySelector('[data-guide-field="profile-type:trigger"]')).toBeNull();
     edit('headline', 'Operations');
     edit('about', 'Support');
-    current = { ...user, profileStatus: 'friends only' };
+    current = { ...user, profileType: 'host only', profileStatus: 'friends only' };
     await click(submit);
     expect(save).toHaveBeenCalledWith(expect.objectContaining({
-      name: 'Alice', headline: 'Operations', about: 'Support', profileStatus: 'friends only'
+      name: 'Alice', headline: 'Operations', about: 'Support', profileType: 'host only', profileStatus: 'friends only'
     }));
   });
 

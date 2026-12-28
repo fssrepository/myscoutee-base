@@ -1,11 +1,17 @@
 <app-popup [model]="listPopupModel">
  <div class="activities-popup" data-guide-surface="chat">
-  <app-smart-list #channels data-guide-field="chat-list" [config]="listConfig" [loadPage]="loadChats" [itemTemplate]="chatTemplate" />
+  <app-smart-list #channels data-guide-field="chat-list" [config]="listConfig" [loadPage]="loadChats" [itemTemplate]="chatTemplate" (menuItemSelect)="onChannelAction($event)" />
  </div>
 </app-popup>
-<ng-template #chatTemplate let-chat let-groupLabel="groupLabel">
- <single-row [row]="chat | chatRow:groupLabel:profiles.activeUserProfile():profiles.userProfilesByUserId()" [clickable]="true" (rowClick)="open(chat)" />
+<ng-template #chatTemplate let-chat let-openMenu="openMenu" let-groupLabel="groupLabel">
+ <single-row [row]="chat | chatRow:groupLabel:profiles.activeUserProfile():profiles.userProfilesByUserId()" (menuRequest)="openMenu($event)" (rowClick)="open(chat)" />
 </ng-template>
+@defer (when requestsOpen) {
+ @if (requestsOpen) { <app-chat-requests-popup [access]="access" (approved)="onChatAvailable($event)" /> }
+}
+@defer (when blockedOpen) {
+ @if (blockedOpen) { <app-blocked-contacts-popup [access]="access" /> }
+}
 @if(selected();as chat){
  <app-popup class="event-chat-popup-shell" [model]="chatPopupModel()" [zIndex]="2360" [attr.data-chat-id]="chat.id">
   <div class="chat-popup-wrap" data-guide-surface="chat"><div class="chat-popup-box">
@@ -42,7 +48,7 @@
    <span class="chat-message-reply-label"><mat-icon>reply</mat-icon><span data-i18n-ignore>{{reply.sender}}</span></span><span class="chat-message-reply-quote"><span class="chat-message-reply-title" data-i18n-ignore>{{reply.text}}</span></span>
   </button>}
   <div class="chat-bubble" tabindex="0" role="button" [attr.aria-label]="'chat.message.actions.aria'|i18n" (click)="selectMessage(message)" (keydown.enter)="selectMessage(message);$event.stopPropagation()" (keydown.space)="selectMessage(message);$event.preventDefault();$event.stopPropagation()">
-   @if(!message.deletedAtIso){<span class="chat-sender-avatar" [class]="'user-color-'+message.senderAvatar.gender">
+   @if(!message.deletedAtIso && message.sender){<span class="chat-sender-avatar" [class]="'user-color-'+message.senderAvatar.gender">
     @if(message.senderAvatar.gender==='system'){<mat-icon>auto_awesome</mat-icon>}
     @else if(message.senderAvatar.imageUrl){<img [src]="message.senderAvatar.imageUrl" [alt]="message.sender" loading="lazy" decoding="async"/>}
     @else{<span data-i18n-ignore>{{message.senderAvatar.initials}}</span>}
@@ -79,7 +85,7 @@
 }
 <ng-template #pinTemplate let-message>
  <button type="button" class="chat-pinned-message" (click)="jumpTo(message.id)">
-  <span class="chat-sender-avatar" [class]="'user-color-'+message.senderAvatar.gender">@if(message.senderAvatar.imageUrl){<img [src]="message.senderAvatar.imageUrl" [alt]="message.sender"/>}@else{<span data-i18n-ignore>{{message.senderAvatar.initials}}</span>}</span>
+  @if(message.sender){<span class="chat-sender-avatar" [class]="'user-color-'+message.senderAvatar.gender">@if(message.senderAvatar.imageUrl){<img [src]="message.senderAvatar.imageUrl" [alt]="message.sender"/>}@else{<span data-i18n-ignore>{{message.senderAvatar.initials}}</span>}</span>}
   <span class="chat-pinned-message-content"><span class="chat-meta-row"><strong class="chat-sender-name" data-i18n-ignore>{{message.sender}}</strong><span class="chat-time-chip" data-i18n-ignore>{{message.time}}</span></span><span class="chat-line" data-i18n-ignore>{{message.text}}</span></span>
   <span class="chat-pin-badge chat-pinned-dialog-pin"><mat-icon>push_pin</mat-icon></span>
  </button>

@@ -21,8 +21,6 @@ func statusCode(profile, fallback string) string {
 		return "I"
 	case "friends only":
 		return "F"
-	case "host only":
-		return "H"
 	}
 	return cmp.Or(fallback, "A")
 }
@@ -31,6 +29,9 @@ func ProfileState(current, requested bson.M) bson.M {
 	next := field(requested, "profileStatus")
 	prior := field(current, "previousProfileStatus")
 	code := field(current, "status")
+	if next == "" {
+		next = ProfileStatus(code, field(current, "profileStatus"))
+	}
 	if next == "deleted" {
 		prior = cmp.Or(field(requested, "previousProfileStatus"), ProfileStatus(code, field(current, "profileStatus")))
 	} else if code == "D" {

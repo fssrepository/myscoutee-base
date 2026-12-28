@@ -24,9 +24,9 @@ func Realtime(w http.ResponseWriter, r *http.Request, _ service.Accounts, p *ser
 	out := service.RealtimeSnapshot(p.User)
 	menu := service.MenuCounters(p.User)
 	support := menu["chat"].(bson.M)["supportCases"].(bson.M)
-	// Kept byte-compatible with the Java record in existing client cursors.
-	out["cursor"] = fmt.Sprintf("%s:%d:%d:UserSupportCaseCountersDto[pending=%d, warned=%d, picked=%d, solved=%d, blocked=%d, all=%d]:%s",
-		strings.ReplaceAll(out["userId"].(string), ":", "%3A"), menu["chats"], menu["notifications"], support["pending"], support["warned"], support["picked"], support["solved"], support["blocked"], support["all"], out["profileStatus"])
+	// Keep the support record in its Java format and include pending direct requests.
+	out["cursor"] = fmt.Sprintf("%s:%d:%d:UserSupportCaseCountersDto[pending=%d, warned=%d, picked=%d, solved=%d, blocked=%d, all=%d]:%s:%d:%d",
+		strings.ReplaceAll(out["userId"].(string), ":", "%3A"), menu["chats"], menu["notifications"], support["pending"], support["warned"], support["picked"], support["solved"], support["blocked"], support["all"], out["profileStatus"], menu["contactRequestsPending"], menu["blockedCount"])
 	out["counters"] = menu
 	bootstrap.JSON(w, 200, out)
 }

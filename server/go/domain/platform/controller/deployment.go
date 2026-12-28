@@ -99,6 +99,9 @@ func publicDeployment(row bson.M, payments bool) (bson.M, bool) {
 		return nil, false
 	}
 	result := bson.M{"productName": name, "homeLabel": home, "logoCharacterIndex": index, "revision": integer(brand["revision"]), "logoUrl": str(brand, "logoUrl"), "firebaseMessagingConfigured": f["messagingCredentialEnvelope"] != nil, "socialLinks": items, "privacyContact": bson.M{"configured": owner != "", "dataControllerName": owner, "privacyContactEmail": mail}}
+	if enabled, configured := row["interfaceModeSwitchEnabled"].(bool); configured {
+		result["interfaceModeSwitchEnabled"] = enabled
+	}
 	if payments {
 		payment, _ := row["payment"].(bson.M)
 		id := str(payment, "providerId")

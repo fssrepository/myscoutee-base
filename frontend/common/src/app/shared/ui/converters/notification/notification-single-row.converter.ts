@@ -120,6 +120,8 @@ export class NotificationSingleRowConverter implements UiConverter<
   }
 
   targetActionId(notification: NotificationDto): string | null {
+    if (notification.kind === 'contact-chat-requested') return 'openNotificationChatRequests';
+    if (notification.kind === 'contact-chat-approved' || notification.kind === 'contact-chat-rejected') return 'openNotificationChats';
     if (this.roleTargetPath(notification)) return 'openNotificationRoleTarget';
     return notification.sourceType === 'chat' && notification.payload?.['chatId'] ? 'openNotificationChat' : null;
   }

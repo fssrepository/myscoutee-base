@@ -6,6 +6,7 @@ import type { DeviceRegistrationRecord } from './device-registration.entity';
 
 export const USERS_TABLE_NAME = APP_INDEXED_DB_KEYS.users;
 export interface UserRecord extends UserDto {
+  blockedUserIds?: string[];
   integrationTokens?: LocalIntegrationTokenRecord[];
   integrationAccess?: {
     revision: number;
@@ -14,6 +15,12 @@ export interface UserRecord extends UserDto {
   };
   devices?: DeviceRegistrationRecord[];
   status?: string;
+}
+
+type BlockProfile = Pick<UserRecord, 'id' | 'blockedUserIds'>;
+
+export function personalBlockBetween(a: BlockProfile, b: BlockProfile): boolean {
+  return !!(a.blockedUserIds?.includes(b.id) || b.blockedUserIds?.includes(a.id));
 }
 
 export interface UsersRecordCollection<T extends UserRecord = UserRecord> {

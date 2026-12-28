@@ -20,13 +20,46 @@ import (
 	notifications "github.com/fssrepository/myscoutee-base/server/go/domain/notifications/service"
 )
 
+func selectArchivedText(m *document.ChatMessage, cutoff string) {
+	if m.DeletedAtISO != "" || m.EditedAtISO == "" {
+		return
+	}
+	at, edited := util.ParseInstant(cutoff), util.ParseInstant(m.EditedAtISO)
+	if at != nil && edited != nil && !edited.After(*at) {
+		return
+	}
+	for i := len(m.PreviousText) - 1; i >= 0; i-- {
+		version := m.PreviousText[i]
+		start := util.ParseInstant(cmp.Or(version.EditedAtISO, m.SentAtISO))
+		if at != nil && start != nil && !start.After(*at) {
+			m.Text, m.EditedAtISO = version.Text, version.EditedAtISO
+			return
+		}
+	}
+	m.Text, m.EditedAtISO = unavailableQuote, ""
+}
+
+// Older system notices embedded a name without recording the subject ID.
+func (c Chats) anonymizeOldNotice(m *document.ChatMessage) {
+	if c.ArchivedNotice == nil {
+		return
+	}
+	if m.SubjectUserID == "" && m.SenderAvatar != nil && m.SenderAvatar.Gender == "system" && m.Sender == "System" {
+		m.Text = c.ArchivedNotice(m.Text)
+	}
+	if r := m.ReplyTo; r != nil && r.SubjectUserID == "" && r.SenderID == "" && r.Sender == "System" {
+		r.Text = c.ArchivedNotice(r.Text)
+	}
+}
+
 func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit int64, markViewed bool) (bson.M, int) {
-	snapshot, status := c.Require(ctx, id)
+	snapshot, status := c.require(ctx, id, true)
 	if status != 200 {
 		return nil, status
 	}
 	viewer := mapper.Text(snapshot.Actor, "userId")
 	id = snapshot.Viewer.ChatID
+	cutoff := snapshot.Viewer.ArchivedAtISO
 	limit = min(100, max(1, limit))
 	cursor, target = strings.TrimSpace(cursor), strings.TrimSpace(target)
 	start, err := strconv.ParseInt(cursor, 10, 32)
@@ -38,28 +71,28 @@ func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit in
 		if err != nil {
 			return nil, 503
 		}
-		if m == nil {
+		if m == nil || (cutoff != "" && m.SentAtISO > cutoff) {
 			return nil, 404
 		}
 		if cursor == "" {
-			newer, err := repository.MessagesAfter(ctx, c.DB, id, m.SentAtISO, m.ID)
+			newer, err := repository.MessagesAfter(ctx, c.DB, id, m.SentAtISO, m.ID, cutoff)
 			if err != nil {
 				return nil, 503
 			}
 			start = newer / limit * limit
 		}
 	}
-	total, err := repository.MessageCount(ctx, c.DB, id)
+	total, err := repository.MessageCount(ctx, c.DB, id, cutoff)
 	if err != nil {
 		return nil, 503
 	}
 	result := bson.M{"items": bson.A{}, "total": total, "nextCursor": nil, "read": nil}
 	if start < total {
-		messages, err := repository.MessagePage(ctx, c.DB, id, start, limit)
+		messages, err := repository.MessagePage(ctx, c.DB, id, start, limit, cutoff)
 		if err != nil {
 			return nil, 503
 		}
-		if markViewed {
+		if markViewed && cutoff == "" {
 			read, err := c.markRead(ctx, snapshot, messages, target, start == 0 && target == "")
 			if err != nil {
 				return nil, 503
@@ -72,9 +105,14 @@ func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit in
 		if err != nil {
 			return nil, 503
 		}
+		profiles[viewer] = snapshot.Actor
 		items := make([]bson.M, len(messages))
 		for i := range messages {
-			items[i] = mapper.Message(&messages[i], viewer, profiles, c.SystemText)
+			if cutoff != "" {
+				selectArchivedText(&messages[i], cutoff)
+				c.anonymizeOldNotice(&messages[i])
+			}
+			items[i] = mapper.Message(&messages[i], viewer, profiles, c.SystemText, snapshot.Viewer.MemberIDs...)
 		}
 		result["items"] = items
 		if next := start + int64(len(messages)); next < total {
@@ -117,6 +155,37 @@ func (c Chats) counterUpdate(chat *api.Chat, delta int32) bson.M {
 		inc["activities.chat."+field] = delta
 	}
 	return bson.M{"$inc": inc}
+}
+
+// Archive one owner copy. Only the transition from active to archived
+// removes unread messages from its counters. Other members keep their room.
+func (c Chats) ArchiveMember(ctx context.Context, row *api.Chat, at string) error {
+	filter := bson.M{"_id": row.MongoID, "id": row.ChatID, "ownerUserId": row.OwnerUserID, "archivedAtIso": nil}
+	fields := bson.M{"unread": 0, "archivedAtIso": at}
+	if row.LastMessageID == "" && row.LastMessage != "" {
+		// Older previews lack the ID needed to redact a later deletion.
+		page, err := repository.MessagePage(ctx, c.DB, row.ChatID, 0, 1, at)
+		if err != nil {
+			return err
+		}
+		if len(page) == 1 && mapper.Summary(&page[0]) == row.LastMessage {
+			fields["lastMessageId"] = page[0].ID
+			c.anonymizeOldNotice(&page[0])
+			fields["lastMessage"] = mapper.Summary(&page[0])
+		}
+	}
+	update := bson.M{"$set": fields, "$inc": bson.M{"revision": int64(1)}}
+	old, err := store.One[api.Chat](c.DB.Collection(api.ChatCollection).FindOneAndUpdate(ctx, filter, update))
+	if err != nil {
+		return err
+	}
+	if c.Sessions != nil {
+		c.Sessions.disconnect(c.Demo, row.ChatID, row.OwnerUserID)
+	}
+	if old == nil {
+		return nil
+	}
+	return c.AdjustCounters(ctx, old, -mapper.Unread(old))
 }
 
 // Use the previous stored count so concurrent readers cannot debit the same messages twice.
@@ -217,7 +286,7 @@ func (c Chats) markRead(ctx context.Context, snapshot Snapshot, messages []docum
 	}
 	avatar := mapper.Avatar(viewer, reader.Initials, reader.Gender, u)
 	if len(ids) > 0 {
-		c.publish(ctx, bson.M{"type": "read", "chatId": id, "senderId": viewer, "senderInitials": avatar["initials"], "senderGender": avatar["gender"], "senderImageUrl": avatar["imageUrl"], "messageIds": ids, "readAtIso": now, "unread": unread})
+		c.publish(ctx, bson.M{"type": "read", "chatId": id, "senderId": viewer, "senderInitials": avatar["initials"], "senderGender": avatar["gender"], "senderImageUrl": avatar["imageUrl"], "messageIds": ids, "readAtIso": now, "unread": unread}, snapshot.Records)
 	}
 	return bson.M{"userId": viewer, "userInitials": avatar["initials"], "userGender": avatar["gender"], "userImageUrl": avatar["imageUrl"], "messageIds": ids, "readAtIso": now, "unread": unread}, nil
 }

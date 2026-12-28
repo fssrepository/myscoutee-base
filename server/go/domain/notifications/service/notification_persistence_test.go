@@ -72,7 +72,7 @@ func TestInboxCursorAndSenderProjection(t *testing.T) {
 		t.Fatal(page, err)
 	}
 	filter := (*cmds)[5].Lookup("filter").Document()
-	if filter.Lookup("recipientUserId").StringValue() != "me" || filter.Lookup("$or").Array().Index(1).Document().Lookup("_id", "$lt").StringValue() != "n2" {
+	if filter.Lookup("hiddenByBlock", "$ne").Boolean() != true || filter.Lookup("recipientUserId").StringValue() != "me" || filter.Lookup("$or").Array().Index(1).Document().Lookup("_id", "$lt").StringValue() != "n2" {
 		t.Fatal(filter)
 	}
 }
@@ -230,5 +230,34 @@ func TestOutboxPolicyAndEarliestDue(t *testing.T) {
 	}
 	if err := w.checkpoint(t.Context(), &pushItem{ID: "n"}, []string{"device"}, 1, 0); err == nil {
 		t.Fatal("checkpoint accepted after lease expiry")
+	}
+}
+
+func TestOutboxFiltersBothBlockDirectionsBeforeDelivery(t *testing.T) {
+	profiles := &notificationAccounts{users: []accounts.Recipient{
+		{UserID: "a", BlockedUserIDs: []string{"b"}}, {UserID: "b"}, {UserID: "c", BlockedUserIDs: []string{"a"}},
+	}}
+	box := Outbox{Routing: Routing{InboxAccounts: func(bool) accounts.DeliveryAccounts { return profiles }}}
+	_, allowed, err := box.deliveryProfiles(t.Context(), []string{"b", "c", "unrelated"}, "a")
+	if err != nil || !slices.Equal(allowed, []string{"unrelated"}) {
+		t.Fatal(allowed, err)
+	}
+	got, err := box.Enqueue(t.Context(), api.NotificationIntent{Type: "event-invite", CreatedUser: "a", RecipientUserIDs: []string{"b", "c"}})
+	if err != nil || got != nil {
+		t.Fatal(got, err)
+	}
+}
+
+func TestInboxSenderVisibilityRecountsUnreadWithoutMarkingRead(t *testing.T) {
+	r, cmds := notificationFixture(t, notificationModified(2), notificationCount(3), notificationModified(1))
+	inbox := Inbox{DB: r.DB, Recipient: "me"}
+	if err := inbox.SetSenderHidden(t.Context(), "peer", true); err != nil {
+		t.Fatal(err)
+	}
+	change := (*cmds)[0].Lookup("updates", "0").Document()
+	if change.Lookup("q", "recipientUserId").StringValue() != "me" || change.Lookup("q", "senderUserId").StringValue() != "peer" ||
+		!change.Lookup("u", "$set", "hiddenByBlock").Boolean() || change.Lookup("u", "$set", "readAtIso").Type != 0 ||
+		(*cmds)[2].Lookup("updates", "0", "u", "$set", "activities.notifications").AsInt64() != 3 {
+		t.Fatal(*cmds)
 	}
 }

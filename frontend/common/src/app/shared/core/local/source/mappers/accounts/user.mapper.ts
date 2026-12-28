@@ -2,7 +2,7 @@ import type { UserDto, UserSelectorListItemDto } from '../../../../contracts/acc
 import type { UserRecord } from '../../entity/accounts/user.entity';
 export class LocalUsersMapper {
   static profileFields<T extends UserRecord>(record: T) {
-    const { devices, integrationTokens: _tokens, integrationAccess: _access, ...profile } = record;
+    const { devices, blockedUserIds: _blocks, integrationTokens: _tokens, integrationAccess: _access, ...profile } = record;
     return {
       ...profile,
       interfaceMode: profile.interfaceMode ?? 'lite',

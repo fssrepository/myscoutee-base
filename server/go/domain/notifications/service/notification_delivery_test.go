@@ -98,6 +98,7 @@ func TestInboxWindowScopesRecipientWorkspaceAndReadState(t *testing.T) {
 		{Window{Bucket: "new", Workspace: "team", Limit: new(70)}, 50, bson.M{"recipientUserId": "me", "payload.workspaceGroupId": "team", "readAtIso": nil}},
 		{Window{Bucket: "all", Workspace: "all"}, 20, bson.M{"recipientUserId": "me"}},
 	} {
+		tc.query["hiddenByBlock"] = bson.M{"$ne": true}
 		got, err := inbox.filter(tc.window)
 		if err != nil || !reflect.DeepEqual(got, tc.query) || tc.window.limit() != tc.limit {
 			t.Fatal(got, err)

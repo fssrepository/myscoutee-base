@@ -322,6 +322,14 @@ export class NotificationCenterPopupComponent implements OnDestroy {
     if (this.actions) {
       return this.actions.open(notification, actionId, () => this.markRead(notification));
     }
+    if (actionId === 'openNotificationChatRequests' || actionId === 'openNotificationChats') {
+      this.store.close();
+      const queryParams = actionId === 'openNotificationChatRequests'
+        ? { page: 'chat', chatRequests: 'incoming' } : { page: 'chat' };
+      await this.router.navigate(['/home'], { queryParams });
+      await this.markRead(notification);
+      return;
+    }
     const path = actionId === 'openNotificationRoleTarget' ? this.converter.roleTargetPath(notification) : null;
     const chatId = notification.sourceType === 'chat' ? notification.payload?.['chatId'] : null;
     if (chatId) {

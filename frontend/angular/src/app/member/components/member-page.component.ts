@@ -95,7 +95,7 @@ export class MemberPageComponent implements OnDestroy {
   { id: 'settings', label: "settings", icon: 'settings', ariaLabel: "open.settings.menu", items: this.settings() }
  ]);
  protected readonly settings = computed<readonly AppMenuItem[]>(() => [
-  ...(this.role === 'member' ? [{ id: 'app-setup', label: 'install.app', icon: 'install_desktop' }] : []),
+  ...(this.role === 'member' ? [{ id: 'app-setup', label: 'install.app', icon: 'install_desktop', palette: this.setup.launcherPalette(), surface: 'tinted' as const }] : []),
   { id: 'help', label: "help", icon: 'help_outline', ariaLabel: "open.help" },
   { id: 'privacy', label: "privacy", icon: 'policy' },
   { id: 'terms', label: "terms", icon: 'rule' },
@@ -157,7 +157,11 @@ export class MemberPageComponent implements OnDestroy {
    const snapshot = await this.users.pollUserRealtimeSnapshot(userId, this.realtimeCursor, signal);
    if (!snapshot || signal?.aborted || this.profiles.activeUserId() !== userId) return;
    this.realtimeCursor = snapshot.cursor;
-   this.profiles.patchUserActivityCounters(userId, { chats: snapshot.counters.chats, chat: snapshot.counters.chat });
+   const { chats, chat, contactRequestsPending, blockedCount } = snapshot.counters;
+   this.profiles.patchUserActivityCounters(userId, {
+    chats, chat, ...(contactRequestsPending == null ? {} : { contactRequestsPending }),
+    ...(blockedCount == null ? {} : { blockedCount })
+   });
    this.profiles.applyUserRealtimeNotificationDevices(userId, snapshot.notificationDevices);
    if (typeof snapshot.counters.notifications === 'number') this.notifications.applyRealtimeUnreadCount(token, snapshot.counters.notifications);
   }
@@ -293,7 +297,7 @@ export class MemberPageComponent implements OnDestroy {
  }
  protected changePage(page: string | null): void {
   this.menuOpen.set(false);
-  void this.router.navigate([], { relativeTo: this.route, queryParams: { page, chatId: null }, queryParamsHandling: 'merge' });
+  void this.router.navigate([], { relativeTo: this.route, queryParams: { page, chatId: null, chatRequests: null }, queryParamsHandling: 'merge' });
  }
  protected editProfile(): void { this.menuOpen.set(false); this.editor.begin(); }
  protected async selectSetting(id: string): Promise<void> {

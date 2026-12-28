@@ -13,6 +13,35 @@ import type { AppMemorySchema } from '../local/common/memory.schema';
 import { HELP_CENTER_TABLE_NAME } from '../local/source/entity/content/content.entity';
 
 describe('TableStorage hydration', () => {
+  it('migrates the stored users table before returning a version 3 connection', async () => {
+    const factory = new IDBFactory();
+    const open = (version: number) => new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open('profiles', version);
+      request.onupgradeneeded = event => createAppScopedObjectStores(request.result, request.transaction, event.oldVersion);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const old = await open(2);
+    old.transaction(APP_TABLES_STORE, 'readwrite').objectStore(APP_TABLES_STORE).put({ byId: {
+      host: { status: 'H', profileStatus: 'host only' },
+      member: { profileStatus: 'friends only' },
+      deleted: { status: 'D', profileStatus: 'deleted', previousProfileStatus: 'host only' }
+    } }, 'users');
+    old.close();
+    const db = await open(APP_SCOPED_INDEXED_DB_VERSION);
+    const read = db.transaction(APP_TABLES_STORE).objectStore(APP_TABLES_STORE).get('users');
+    await new Promise<void>((resolve, reject) => {
+      read.onsuccess = () => resolve();
+      read.onerror = () => reject(read.error);
+    });
+    expect(read.result.byId).toEqual({
+      host: { gameSettings: { enabled: false, newContacts: true, met: false }, profileStatus: 'public', status: 'A' },
+      member: { profileStatus: 'friends only' },
+      deleted: { gameSettings: { enabled: false, newContacts: true, met: false }, status: 'D', profileStatus: 'deleted', previousProfileStatus: 'public' }
+    });
+    db.close();
+  });
+
   afterEach(() => vi.restoreAllMocks());
 
   it('keeps consent and guide changes made while IndexedDB was loading', async () => {

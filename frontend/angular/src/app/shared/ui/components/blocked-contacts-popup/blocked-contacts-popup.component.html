@@ -1,0 +1,7 @@
+<app-popup [model]="model" [zIndex]="2460">
+  <app-smart-list data-guide-field="blocked-contacts-list" [config]="config" [loadPage]="loadPage"
+    [itemTemplate]="card" (menuItemSelect)="onMenuSelect($event)" />
+  <ng-template #card let-row>
+    <app-image-card [card]="row" />
+  </ng-template>
+</app-popup>

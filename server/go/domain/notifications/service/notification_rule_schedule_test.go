@@ -23,3 +23,24 @@ func TestScheduledRunBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestWeeklyScheduleActivation(t *testing.T) {
+	slot := &document.ScheduleSlot{Frequency: "weekly", DayOfWeek: new(int32(3)), Time: "03:00", Timezone: "UTC"}
+	rule := &document.NotificationRuleConfig{Enabled: new(true), TriggerKind: "scheduled_process", ScheduleSlots: []*document.ScheduleSlot{slot}, RunState: &document.RunState{ScheduleStartsAtISO: new("")}}
+	wednesday := time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+	if IsScheduledRuleDue(rule, wednesday) {
+		t.Fatal("import not finished")
+	}
+	rule.RunState.ScheduleStartsAtISO = new(util.ISO(wednesday.Add(-24 * time.Hour)))
+	if IsScheduledRuleDue(rule, wednesday.Add(-time.Second)) || !IsScheduledRuleDue(rule, wednesday) {
+		t.Fatal("unexpected first slot")
+	}
+	rule.RunState.LastRunAtISO = util.ISO(wednesday.Add(time.Second))
+	if IsScheduledRuleDue(rule, wednesday.Add(time.Hour)) || !IsScheduledRuleDue(rule, wednesday.AddDate(0, 0, 7)) {
+		t.Fatal("unexpected repeat")
+	}
+	rule.RunState.ScheduleStartsAtISO = new(util.ISO(wednesday.AddDate(0, 0, 8)))
+	if IsScheduledRuleDue(rule, wednesday.AddDate(0, 0, 9)) {
+		t.Fatal("backdated after reactivation")
+	}
+}

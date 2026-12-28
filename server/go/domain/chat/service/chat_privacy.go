@@ -10,6 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
+	store "github.com/fssrepository/myscoutee-base/server/go/common/mongo"
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/document"
@@ -22,6 +23,9 @@ func PurgeUserChatActivity(ctx context.Context, db *mongo.Database, storage medi
 	user = strings.TrimSpace(user)
 	if user == "" {
 		return nil
+	}
+	if err := store.DeleteByAnyField(ctx, db, repository.ContactOperations, user, "actor", "target"); err != nil {
+		return err
 	}
 	chats := db.Collection(api.ChatCollection)
 	messages := db.Collection(document.ChatMessageCollection)
@@ -47,18 +51,23 @@ func PurgeUserChatActivity(ctx context.Context, db *mongo.Database, storage medi
 		if _, err := chats.UpdateMany(ctx, bson.M{"id": id, "ownerUserId": user}, bson.M{"$set": bson.M{"ownerUserId": "deleted-user"}}); err != nil {
 			return err
 		}
-		latest, err := repository.MessagePage(ctx, db, id, 0, 1)
+		latest, err := repository.MessagePage(ctx, db, id, 0, 1, "")
 		if err != nil {
 			return err
 		}
-		fields := bson.M{"lastMessage": "", "lastSenderId": ""}
+		fields := bson.M{"lastMessageId": "", "lastMessage": "", "lastSenderId": "", "lastSubjectUserId": nil}
 		if len(latest) > 0 {
-			fields["lastMessage"] = mapper.Summary(&latest[0])
+			fields["lastMessageId"], fields["lastMessage"] = latest[0].ID, mapper.Summary(&latest[0])
+			fields["lastSubjectUserId"] = mapper.Nullable(latest[0].SubjectUserID)
 			if from := latest[0].SenderAvatar; from != nil {
 				fields["lastSenderId"] = strings.TrimSpace(from.ID)
 			}
 		}
-		if _, err = chats.UpdateMany(ctx, bson.M{"id": id}, bson.M{"$set": fields}); err != nil {
+		if _, err = chats.UpdateMany(ctx, bson.M{"id": id, "archivedAtIso": nil}, bson.M{"$set": fields}); err != nil {
+			return err
+		}
+		archived := bson.M{"id": id, "archivedAtIso": bson.M{"$ne": nil}, "$or": bson.A{bson.M{"lastSenderId": user}, bson.M{"lastSubjectUserId": user}}}
+		if _, err = chats.UpdateMany(ctx, archived, hiddenPreview()); err != nil {
 			return err
 		}
 	}
@@ -110,11 +119,23 @@ func purgeMessages(ctx context.Context, db *mongo.Database, storage media.Storag
 		after = page[len(page)-1].ID
 	}
 	for part := range slices.Chunk(sent, 4096) {
-		if _, err := rows.UpdateMany(ctx, bson.M{"chatId": id, "replyTo.id": bson.M{"$in": part}}, bson.M{"$set": bson.M{"replyTo.sender": deletedSender, "replyTo.text": unavailableQuote}}); err != nil {
+		if err := hideQuotes(ctx, rows, id, part); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func hiddenPreview() bson.M {
+	return bson.M{"$set": bson.M{"lastMessage": unavailableQuote, "lastSenderId": ""}, "$unset": bson.M{"lastSubjectUserId": ""}}
+}
+
+func hideQuotes(ctx context.Context, rows *mongo.Collection, chatID string, ids []string) error {
+	_, err := rows.UpdateMany(ctx, bson.M{"chatId": chatID, "replyTo.id": bson.M{"$in": ids}}, bson.M{
+		"$set":   bson.M{"replyTo.sender": deletedSender, "replyTo.text": unavailableQuote},
+		"$unset": bson.M{"replyTo.senderId": "", "replyTo.subjectUserId": ""},
+	})
+	return err
 }
 
 func scrubMessage(m *document.ChatMessage, user, now string) bool {
@@ -124,6 +145,7 @@ func scrubMessage(m *document.ChatMessage, user, now string) bool {
 		avatar.Initials = "DU"
 		avatar.Gender = "deleted"
 		m.Text = ""
+		m.PreviousText = nil
 		m.Attachments = []document.ChatMessageAttachmentRecord{}
 		m.ReadBy = []document.ChatReadAvatarRecord{}
 		m.Reactions = []document.ChatMessageReactionRecord{}

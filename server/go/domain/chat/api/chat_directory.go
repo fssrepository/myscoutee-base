@@ -9,14 +9,25 @@ import (
 const ChatCollection = "chats"
 
 type Chat struct {
+	CreatedBy           string                      `json:"-" bson:"createdBy,omitempty"`
+	CreatedAtISO        string                      `json:"-" bson:"createdAtIso,omitempty"`
+	GroupCreatedBy      string                      `json:"-" bson:"groupCreatedBy,omitempty"`
+	GroupCreatedAtISO   string                      `json:"-" bson:"groupCreatedAtIso,omitempty"`
+	InvitedByUserID     string                      `json:"-" bson:"invitedByUserId,omitempty"`
+	InvitedAtISO        string                      `json:"-" bson:"invitedAtIso,omitempty"`
+	ArchivedAtISO       string                      `json:"-" bson:"archivedAtIso,omitempty"`
+	ContactGroup        bool                        `json:"contactGroup,omitempty" bson:"contactGroup,omitempty"`
 	MongoID             string                      `json:"mongoId" bson:"_id"`
 	ChatID              string                      `json:"chatId" bson:"id"`
 	OwnerUserID         string                      `json:"ownerUserId" bson:"ownerUserId"`
 	SupportBaseGroupID  string                      `json:"supportBaseGroupId" bson:"supportBaseGroupId"`
 	Avatar              string                      `json:"avatar" bson:"avatar"`
 	Title               string                      `json:"title" bson:"title"`
+	LastSubjectUserID   string                      `json:"-" bson:"lastSubjectUserId,omitempty"`
+	LastMessageID       string                      `json:"-" bson:"lastMessageId,omitempty"`
 	LastMessage         string                      `json:"lastMessage" bson:"lastMessage"`
 	LastSenderID        string                      `json:"lastSenderId" bson:"lastSenderId"`
+	PendingMemberIDs    []string                    `json:"-" bson:"pendingMemberIds,omitempty"`
 	MemberIDs           []string                    `json:"memberIds" bson:"memberIds"`
 	Unread              *int32                      `json:"unread,omitempty" bson:"unread,omitempty"`
 	DateISO             string                      `json:"dateIso" bson:"dateIso"`

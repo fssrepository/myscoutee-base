@@ -9,7 +9,7 @@ import { BaseRouteModeService } from '../platform/base-route-mode.service';
 import { RouteDelayService } from '../platform/route-delay.service';
 
 type ChatOperations = Pick<HttpChatsService,
-  'queryChatById' | 'queryChatMessagesPage' | 'sendChatMessage' | 'sendChatMessageWithAttachments' |
+  'leaveChat' | 'queryChatById' | 'queryChatMessagesPage' | 'sendChatMessage' | 'sendChatMessageWithAttachments' |
   'updateChatMessage' | 'watchChatEvents' | 'sendChatTyping' | 'sendChatCall' | 'markChatRead'>;
 
 export abstract class ChatTransport extends BaseRouteModeService {
@@ -21,6 +21,10 @@ export abstract class ChatTransport extends BaseRouteModeService {
     return this.routeDelay.withRequestTimeout(
       ChatTransport.CHAT_ROUTE, this.chatsService.queryChatMessagesPage(chat, query)
     );
+  }
+
+  leaveChat(chatId: string) {
+    return this.chatsService.leaveChat(chatId);
   }
 
   async queryChatById(chatId: string): Promise<ChatDTO | null> {

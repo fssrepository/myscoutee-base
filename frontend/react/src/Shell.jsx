@@ -77,7 +77,7 @@ function Reactivation({ services, t, logout, user, resume }) {
       failureMessage: 'account.reactivate.error',
       onConfirm: async () => {
         const previous = user.previousProfileStatus;
-        const profileStatus = ['blocked', 'friends only', 'host only', 'inactive', 'public'].includes(previous) ? previous : 'public';
+        const profileStatus = ['blocked', 'friends only', 'inactive', 'public'].includes(previous) ? previous : 'public';
         const saved = await services.users.saveUserProfile({ ...user, profileStatus, previousProfileStatus: null, deletedAtIso: null });
         if (!saved) throw new Error('account.reactivate.error');
         resume();

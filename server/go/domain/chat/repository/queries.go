@@ -23,24 +23,37 @@ func PrivacyBatch(ctx context.Context, db *mongo.Database, chat, after string) (
 	return mongostore.Find[document.ChatMessage](ctx, c, bson.M{"chatId": chat, "id": bson.M{"$gt": after}}, options.Find().SetSort(bson.M{"id": 1}).SetLimit(100))
 }
 
-func MessagePage(ctx context.Context, db *mongo.Database, chat string, skip, limit int64) ([]document.ChatMessage, error) {
-	c := db.Collection(document.ChatMessageCollection)
+func messageFilter(chat, cutoff string) bson.M {
 	filter := bson.M{"chatId": chat}
-	return mongostore.Find[document.ChatMessage](ctx, c, filter, options.Find().SetSort(bson.D{{Key: "sentAtIso", Value: -1}, {Key: "id", Value: -1}}).SetSkip(skip).SetLimit(limit))
+	if cutoff != "" {
+		filter["sentAtIso"] = bson.M{"$lte": cutoff}
+	}
+	return filter
 }
 
-func MessageCount(ctx context.Context, db *mongo.Database, chat string) (int64, error) {
+func MessagePage(ctx context.Context, db *mongo.Database, chat string, skip, limit int64, cutoff string) ([]document.ChatMessage, error) {
 	c := db.Collection(document.ChatMessageCollection)
-	filter := bson.M{"chatId": chat}
+	filter := messageFilter(chat, cutoff)
+	opts := options.Find()
+	if cutoff == "" {
+		opts.SetProjection(bson.M{"previousText": 0})
+	}
+	return mongostore.Find[document.ChatMessage](ctx, c, filter, opts.SetSort(bson.D{{Key: "sentAtIso", Value: -1}, {Key: "id", Value: -1}}).SetSkip(skip).SetLimit(limit))
+}
+
+func MessageCount(ctx context.Context, db *mongo.Database, chat, cutoff string) (int64, error) {
+	c := db.Collection(document.ChatMessageCollection)
+	filter := messageFilter(chat, cutoff)
 	return c.CountDocuments(ctx, filter)
 }
 
-func MessagesAfter(ctx context.Context, db *mongo.Database, chat string, sinceISO, messageID string) (int64, error) {
+func MessagesAfter(ctx context.Context, db *mongo.Database, chat string, sinceISO, messageID, cutoff string) (int64, error) {
 	c := db.Collection(document.ChatMessageCollection)
-	filter := bson.M{"chatId": chat, "$or": bson.A{
+	filter := messageFilter(chat, cutoff)
+	filter["$or"] = bson.A{
 		bson.M{"sentAtIso": bson.M{"$gt": sinceISO}},
 		bson.M{"sentAtIso": sinceISO, "id": bson.M{"$gt": messageID}},
-	}}
+	}
 	return c.CountDocuments(ctx, filter)
 }
 

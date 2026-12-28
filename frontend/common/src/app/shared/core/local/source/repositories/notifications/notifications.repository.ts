@@ -9,7 +9,7 @@ import type {
 } from '../../../../contracts/notifications/notification.interface';
 import type { ListQuery } from '@fssrepository/myscoutee-components';
 import { LocalMemoryDb } from '../../../../common/app.db';
-import { USERS_TABLE_NAME } from '../../entity/accounts/user.entity';
+import { USERS_TABLE_NAME, personalBlockBetween } from '../../entity/accounts/user.entity';
 import {
   NOTIFICATIONS_TABLE_NAME,
   type NotificationRecord,
@@ -26,6 +26,8 @@ export type NotificationState = NotificationsMemorySchema & {
   [USERS_TABLE_NAME]: {
     ids: string[];
     byId: Record<string, {
+      id: string;
+      blockedUserIds?: string[];
       activities: { notifications?: number };
       notificationPreferences?: { muted?: boolean };
     }>;
@@ -50,6 +52,25 @@ export abstract class NotificationRepository<State extends NotificationState> {
     return state;
   }
 
+  private visible(record: NotificationRecord): boolean {
+    const sender = record.senderUserId || record.payload?.['senderUserId'] || record.payload?.['actorUserId'];
+    if (!sender) return true;
+    const users = this.memoryDb.read()[USERS_TABLE_NAME].byId;
+    const recipient = users[record.recipientUserId];
+    return !recipient || !users[sender] || !personalBlockBetween(recipient, users[sender]);
+  }
+
+  refreshCounts(actor: string, peer: string): void {
+    this.memoryDb.write(state => {
+      let users = state[USERS_TABLE_NAME];
+      for (const id of [actor, peer]) {
+        const owner = this.accountId(id);
+        users = this.withUserUnreadCount(users, owner, this.unreadCountFromTable(state[NOTIFICATIONS_TABLE_NAME], owner));
+      }
+      return { ...state, [USERS_TABLE_NAME]: users };
+    });
+  }
+
   append(records: readonly NotificationRecord[]): NotificationRecord[] {
     const currentTable = this.memoryDb.read()[NOTIFICATIONS_TABLE_NAME];
     const seenIds = new Set(Object.keys(currentTable.byId));
@@ -58,7 +79,7 @@ export abstract class NotificationRepository<State extends NotificationState> {
       .filter(record => {
         const id = record.id.trim();
         const recipientUserId = record.recipientUserId.trim();
-        if (!id || !recipientUserId || seenIds.has(id)) {
+        if (!id || !recipientUserId || seenIds.has(id) || !this.visible(record)) {
           return false;
         }
         seenIds.add(id);
@@ -106,6 +127,7 @@ export abstract class NotificationRepository<State extends NotificationState> {
   }
 
   appendAggregated(record: NotificationRecord): NotificationRecord | null {
+    if (!this.visible(record)) return null;
     const normalized = this.accountNotification(record);
     const recipientUserId = normalized.recipientUserId.trim();
     const aggregationGroup = `${normalized.payload?.['notification_aggregation_key'] ?? ''}`.trim();
@@ -169,7 +191,7 @@ export abstract class NotificationRepository<State extends NotificationState> {
     const table = this.memoryDb.read()[NOTIFICATIONS_TABLE_NAME];
     const records = (table.idsByRecipientUserId[normalizedUserId] ?? [])
       .map(id => table.byId[id])
-      .filter((record): record is NotificationRecord => Boolean(record))
+      .filter((record): record is NotificationRecord => !!record && this.visible(record))
       .filter(record => bucket === 'all' || !record.readAtIso)
       .filter(record => !workspace || workspace === 'all' || (workspace === 'main' ? !record.payload?.['workspaceGroupId'] : record.payload?.['workspaceGroupId'] === workspace))
       .sort((left, right) => this.compareRecords(left, right));
@@ -194,7 +216,7 @@ export abstract class NotificationRepository<State extends NotificationState> {
 
   isUnread(userId: string, notificationId: string): boolean {
     const record = this.memoryDb.read()[NOTIFICATIONS_TABLE_NAME].byId[notificationId];
-    return !!record && record.recipientUserId === this.accountId(userId) && !record.readAtIso;
+    return !!record && this.visible(record) && record.recipientUserId === this.accountId(userId) && !record.readAtIso;
   }
 
   markRead(userId: string, notificationId: string): NotificationRecord | null {
@@ -204,7 +226,7 @@ export abstract class NotificationRepository<State extends NotificationState> {
       return null;
     }
     const currentRecord = this.memoryDb.read()[NOTIFICATIONS_TABLE_NAME].byId[normalizedNotificationId];
-    if (!currentRecord || currentRecord.recipientUserId !== normalizedUserId) {
+    if (!currentRecord || currentRecord.recipientUserId !== normalizedUserId || !this.visible(currentRecord)) {
       return null;
     }
     if (currentRecord.readAtIso) {
@@ -259,6 +281,7 @@ export abstract class NotificationRepository<State extends NotificationState> {
       .filter(id => {
         const record = table.byId[id];
         return record
+          && this.visible(record)
           && !record.readAtIso
           && record.kind === normalizedKind
           && record.sourceType === normalizedSourceType
@@ -355,7 +378,7 @@ export abstract class NotificationRepository<State extends NotificationState> {
     const table = this.memoryDb.read()[NOTIFICATIONS_TABLE_NAME];
     const records = (table.idsByRecipientUserId[normalizedUserId] ?? [])
       .map(id => table.byId[id])
-      .filter((record): record is NotificationRecord => Boolean(record))
+      .filter((record): record is NotificationRecord => !!record && this.visible(record))
       .filter(record => bucket === 'all' || !record.readAtIso)
       .filter(record => !workspace || workspace === 'all' || (workspace === 'main' ? !record.payload?.['workspaceGroupId'] : record.payload?.['workspaceGroupId'] === workspace))
       .sort((left, right) => this.compareRecords(left, right));
@@ -409,7 +432,7 @@ export abstract class NotificationRepository<State extends NotificationState> {
   ): number {
     return (table.idsByRecipientUserId[userId] ?? [])
       .map(id => table.byId[id])
-      .filter(record => record && !record.readAtIso)
+      .filter(record => record && this.visible(record) && !record.readAtIso)
       .length;
   }
 

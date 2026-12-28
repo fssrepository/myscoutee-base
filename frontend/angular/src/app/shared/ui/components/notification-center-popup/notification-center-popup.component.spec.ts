@@ -269,6 +269,24 @@ describe('Notification center popup', () => {
     expect(router.navigateByUrl).not.toHaveBeenCalled();
   });
 
+  it('opens the incoming view for a chat request without a channel id', () => {
+    const { select, router, store } = popup();
+    select('openNotificationChatRequests', {
+      ...chat, sourceType: 'contact', kind: 'contact-chat-requested', payload: {}, readAtIso: chat.createdAtIso
+    });
+    expect(store.isOpen()).toBe(false);
+    expect(router.navigate).toHaveBeenCalledWith(['/home'], { queryParams: { page: 'chat', chatRequests: 'incoming' } });
+  });
+
+  it('opens the chat list for a request decision without an address book', () => {
+    const { select, router, store } = popup();
+    select('openNotificationChats', {
+      ...chat, sourceType: 'contact', kind: 'contact-chat-approved', payload: {}, readAtIso: chat.createdAtIso
+    });
+    expect(store.isOpen()).toBe(false);
+    expect(router.navigate).toHaveBeenCalledExactlyOnceWith(['/home'], { queryParams: { page: 'chat' } });
+  });
+
   it('navigates only to the matching chat and operator targets', () => {
     const { select, router, store } = popup();
     expect(select('openNotificationChat', null).defaultPrevented).toBe(false);

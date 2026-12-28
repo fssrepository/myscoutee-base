@@ -5,6 +5,7 @@ export const SHARED_ADAPTERS = {
   DEVICE_REGISTRATIONS: 'DeviceRegistrationsService',
   USERS: 'UsersService',
   CHATS: 'ChatsService',
+  CONTACTS: 'ContactsService',
   OPERATOR_EMAIL: 'OperatorEmailService',
   HELP_CENTER: 'HelpCenterService',
   INTEGRATION: 'IntegrationService',

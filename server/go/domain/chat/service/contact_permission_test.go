@@ -63,7 +63,11 @@ func TestContactReopenMatchesJavaWorkspaceAndUnreadRules(t *testing.T) {
 	}{
 		{"no permission", 403, []bson.D{mt.Rows(document.ContactChatAccessCollection)}},
 		{"different workspace", 404, []bson.D{approved, mt.Rows("users", bson.M{"userId": "viewer"}, bson.M{"userId": "sender", "workspaceGroupId": "different"})}},
-		{"reopen", 200, []bson.D{approved, profiles, mt.Written(0), mt.Written(0), mt.Rows(api.ChatCollection, api.Chat{OwnerUserID: "viewer", ChatID: id, ChannelType: "contact", Unread: new(int32(7)), MemberIDs: []string{"viewer", "sender"}}), profiles}},
+		{"blocked by viewer", 404, []bson.D{approved, mt.Rows("users", bson.M{"userId": "viewer", "blockedUserIds": bson.A{"sender"}}, bson.M{"userId": "sender"})}},
+		{"blocked by sender", 404, []bson.D{approved, mt.Rows("users", bson.M{"userId": "viewer"}, bson.M{"userId": "sender", "blockedUserIds": bson.A{"viewer"}})}},
+		{"reopen", 200, []bson.D{approved, profiles,
+			mt.Rows(api.ChatCollection, api.Chat{OwnerUserID: "viewer", ChatID: id}, api.Chat{OwnerUserID: "sender", ChatID: id}),
+			mt.Rows(api.ChatCollection, api.Chat{OwnerUserID: "viewer", ChatID: id, ChannelType: "contact", Unread: new(int32(7)), MemberIDs: []string{"viewer", "sender"}}), profiles}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, cmd := chatFixture(t, tc.replies...)
@@ -76,13 +80,28 @@ func TestContactReopenMatchesJavaWorkspaceAndUnreadRules(t *testing.T) {
 				if result["id"] != id || result["unread"] != int32(7) {
 					t.Fatal(result)
 				}
-				for _, update := range (*cmd)[2:4] {
-					fields := update.Lookup("updates", "0", "u").Document()
-					if fields.Lookup("$set").Type != 0 || fields.Lookup("$setOnInsert", "id").StringValue() != id {
-						t.Fatal(fields)
-					}
-				}
 			}
 		})
+	}
+}
+
+func TestPersonalBlockRevokesExistingDirectRoomAccessOnly(t *testing.T) {
+	room := api.Chat{OwnerUserID: "me", ChatID: "room", ChannelType: "contact", MemberIDs: []string{"me", "other"}}
+	profiles := mt.Rows("users", bson.M{"userId": "me"}, bson.M{"userId": "other", "blockedUserIds": bson.A{"me"}})
+	rows := mt.Rows(api.ChatCollection, room)
+	c, commands := chatFixture(t, rows, profiles, rows, profiles)
+	if _, status := c.Require(t.Context(), "room"); status != 404 {
+		t.Fatal(status)
+	}
+	if _, status := c.Header(t.Context(), "room", nil); status != 404 {
+		t.Fatal(status)
+	}
+	if len(*commands) != 4 {
+		t.Fatalf("commands %d", len(*commands))
+	}
+	room.ContactGroup = true
+	c, commands = chatFixture(t, mt.Rows(api.ChatCollection, room))
+	if _, status := c.Require(t.Context(), "room"); status != 200 || len(*commands) != 1 {
+		t.Fatal(status)
 	}
 }

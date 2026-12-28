@@ -17,6 +17,22 @@ describe('selected native notification mutations',()=>{
   repo=TestBed.inject(LocalNotificationsRepository);
  });
  afterEach(()=>TestBed.resetTestingModule());
+ it('removes blocked alerts from open lists and restores the unread state only after both unblock', () => {
+  repo.append([{...notification('one'),senderUserId:'bob'},notification('system')]);
+  const sync = () => repo.sync('alice',{bucket:'all',limit:2,knownItems:[{id:'one',revision:1}],loadedTail:null});
+  state.users.byId['bob'].blockedUserIds=['alice'];
+  repo.refreshCounts('bob','alice');
+  expect(state.users.byId['alice'].activities.notifications).toBe(1);
+  expect(sync()).toMatchObject({total:1,unreadCount:1,removedIds:['one']});
+  expect(repo.markRead('alice','one')).toBeNull();
+  expect(repo.append([{...notification('two'),senderUserId:'bob'}])).toEqual([]);
+  state.users.byId['alice'].blockedUserIds=['bob'];
+  state.users.byId['bob'].blockedUserIds=[];
+  expect(repo.queryPage('alice',{page:0,pageSize:1,filters:{bucket:'all'}}).records[0].id).toBe('system');
+  state.users.byId['alice'].blockedUserIds=[];
+  expect(repo.isUnread('alice','one')).toBe(true);
+  expect(sync()).toMatchObject({total:2,unreadCount:2,removedIds:[]});
+ });
  it('seeds an alert without an optional payload and keeps it detached from the source', () => {
   const alert = {...notification('welcome'), payload: undefined};
   const db = TestBed.inject(LocalMemoryDb);

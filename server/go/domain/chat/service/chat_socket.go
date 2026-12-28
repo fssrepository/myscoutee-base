@@ -62,7 +62,7 @@ func (c Chats) SocketRequest(ctx context.Context, s *Session, data []byte) {
 		} else {
 			u := snapshot.Actor
 			name := cmp.Or(mapper.Text(u, "name"), s.User)
-			c.publish(ctx, bson.M{"type": "typing", "chatId": id, "senderId": s.User, "senderName": name, "senderInitials": cmp.Or(mapper.Text(u, "initials"), mapper.MessageInitials(name)), "senderGender": mapper.Gender(mapper.Text(u, "gender")), "typing": request.Typing})
+			c.publish(ctx, bson.M{"type": "typing", "chatId": id, "senderId": s.User, "senderName": name, "senderInitials": cmp.Or(mapper.Text(u, "initials"), mapper.MessageInitials(name)), "senderGender": mapper.Gender(mapper.Text(u, "gender")), "typing": request.Typing}, snapshot.Records)
 		}
 		return
 	case "message", "":

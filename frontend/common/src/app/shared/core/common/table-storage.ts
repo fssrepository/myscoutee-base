@@ -452,9 +452,9 @@ export abstract class TableStorage<State extends StoredTables> implements LocalD
     }
     return new Promise<IDBDatabase | null>(resolve => {
       const request = indexedDB.open(this.indexedDbName, APP_SCOPED_INDEXED_DB_VERSION);
-      request.onupgradeneeded = () => {
+      request.onupgradeneeded = event => {
         const db = request.result;
-        createAppScopedObjectStores(db);
+        createAppScopedObjectStores(db, request.transaction, event.oldVersion);
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => resolve(null);

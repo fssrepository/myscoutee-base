@@ -9,6 +9,32 @@ import { DemoBootstrapSelectorComponent } from './demo-bootstrap-selector.compon
 describe('Demo selector rows', () => {
   afterEach(() => TestBed.resetTestingModule());
 
+  it('enables the red registration action when the first list arrives without a click', () => {
+    TestBed.configureTestingModule({ providers: [
+      { provide: DEMO_SELECTOR, useValue: { users: {}, isNewProfile: () => false } },
+      { provide: LANDING_EXPLANATION_GUIDE, useValue: { registerContext: () => () => {} } }
+    ] });
+    const fixture = TestBed.createComponent(DemoBootstrapSelectorComponent);
+    fixture.detectChanges();
+    const update = (key: string, value: unknown) => fixture.componentRef.setInput(key, value);
+    update('open', true);
+    update('loading', true);
+    fixture.detectChanges();
+    const button = (): HTMLButtonElement => fixture.nativeElement.querySelector('[data-guide-item="new-profile"]');
+    expect(button().disabled).toBe(true);
+    update('users', [member]);
+    update('loading', false);
+    fixture.detectChanges();
+    expect(button().classList).toContain('app-menu__palette--red');
+    expect(button().disabled).toBe(false);
+    update('submitting', true);
+    fixture.detectChanges();
+    expect(button().disabled).toBe(true);
+    update('submitting', false);
+    fixture.detectChanges();
+    expect(button().disabled).toBe(false);
+  });
+
   it('reuses unchanged rows and refreshes status and selection on a new list', () => {
     const isNewProfile = vi.fn(user => user.id === 'new');
     TestBed.configureTestingModule({ providers: [

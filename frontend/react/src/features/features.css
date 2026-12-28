@@ -1,3 +1,6 @@
+.profile-editor-header-card { position: relative; }
+.profile-editor-header-card:has(.profile-visibility) { --app-header-card-text-flex: 0 1 calc(100% - 9.5rem); }
+.profile-visibility { position: absolute; top: .6rem; right: .72rem; z-index: 3; }
 [data-guide-field="integration-settings"] { overflow-wrap: anywhere; }
 .call-room summary { cursor: pointer; padding: .5rem 0; font-weight: 600; }
 .chat-channels, .chat-list, .conversation, .notification-list {

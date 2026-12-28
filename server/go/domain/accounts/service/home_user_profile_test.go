@@ -9,7 +9,7 @@ import (
 )
 
 func TestProfileAndRealtimePrivacy(t *testing.T) {
-	u := bson.M{"userId": "alice", "name": "Alice", "email": "private-email", "admin": true, "operator": true, "firebaseUid": "private-identity",
+	u := bson.M{"userId": "alice", "contactRequestsPending": int32(2), "name": "Alice", "email": "private-email", "admin": true, "operator": true, "firebaseUid": "private-identity",
 		"notificationPreferences": bson.M{"muted": true, "token": "private-token"},
 		"locationCoordinates":     bson.M{"latitude": 1, "longitude": 2, "address": "private-address"},
 		"devices":                 bson.A{bson.M{"deviceId": "phone", "notificationsEnabled": true, "token": "private-push"}},
@@ -22,7 +22,7 @@ func TestProfileAndRealtimePrivacy(t *testing.T) {
 			t.Fatal("incorrect profile or privileges")
 		}
 		counters := profile["activities"].(bson.M)
-		if counters["chats"] != 3 || counters["notifications"] != 0 || counters["chat"].(bson.M)["supportCases"].(bson.M)["all"] != 2147483647 {
+		if counters["contactRequestsPending"] != 2 || profile["counterOverrides"].(bson.M)["contactRequestsPending"] != 2 || counters["chats"] != 3 || counters["notifications"] != 0 || counters["chat"].(bson.M)["supportCases"].(bson.M)["all"] != 2147483647 {
 			t.Fatalf("counters %v", counters)
 		}
 		snapshot := RealtimeSnapshot(u)
@@ -33,6 +33,22 @@ func TestProfileAndRealtimePrivacy(t *testing.T) {
 		data, err := json.Marshal([]bson.M{profile, snapshot})
 		if err != nil || strings.Contains(string(data), "private-") {
 			t.Fatal("private details leaked")
+		}
+	}
+}
+
+func TestProfileVisibilityRoundTrip(t *testing.T) {
+	for visibility, code := range map[string]string{"public": "A", "friends only": "F", "inactive": "I"} {
+		user := ProfileState(nil, bson.M{"profileStatus": visibility})
+		p := Principal{User: user}
+		for _, data := range []bson.M{p.Profile(""), RealtimeSnapshot(user), ProfileState(user, nil)} {
+			if _, exists := data["profileType"]; exists || data["profileStatus"] != visibility || user["status"] != code {
+				t.Fatal(data)
+			}
+		}
+		deleted := ProfileState(user, bson.M{"profileStatus": "deleted"})
+		if deleted["previousProfileStatus"] != visibility {
+			t.Fatal(deleted)
 		}
 	}
 }
@@ -53,7 +69,7 @@ func TestProfileFallbackAndVisibility(t *testing.T) {
 		t.Fatal("admin display name")
 	}
 	for _, tc := range []struct{ status, fallback, want string }{
-		{"A", "blocked", "blocked"}, {"H", "onboarding", "onboarding"}, {"H", "", "host only"}, {"D", "", "deleted"}, {"F", "", "friends only"}, {"I", "", "inactive"}, {"B", "", "blocked"}, {"A", "", "public"},
+		{"A", "blocked", "blocked"}, {"A", "onboarding", "onboarding"}, {"D", "", "deleted"}, {"F", "", "friends only"}, {"I", "", "inactive"}, {"B", "", "blocked"}, {"A", "", "public"},
 	} {
 		if status := ProfileStatus(tc.status, tc.fallback); status != tc.want {
 			t.Errorf("%+v got %s", tc, status)

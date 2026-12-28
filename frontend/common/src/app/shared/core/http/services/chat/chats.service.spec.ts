@@ -58,6 +58,16 @@ describe('Shared chat HTTP responses', () => {
 });
 
 describe('Chat feed, header and thread requests', () => {
+  it('sends combined chat contexts in one page request', async () => {
+    const { get, service } = setup();
+    get.mockReturnValue(of({ items: [], total: 0 }));
+    await service.queryActivitiesChatPage('me', {
+      page: 0, pageSize: 5, filters: { chatContextFilter: ['contacts', 'appSupport'] }
+    });
+    expect(get).toHaveBeenCalledOnce();
+    expect(get.mock.calls[0][1].params.get('contextFilter')).toBe('contacts,appSupport');
+  });
+
   it('passes page filters to the server and drops duplicate or empty chat identifiers', async () => {
     const { get, profile, service } = setup();
     profile.getUserProfile.mockImplementation((id: string) => id === 'me'
@@ -153,6 +163,21 @@ describe('Chat feed, header and thread requests', () => {
     expect(get.mock.calls[0][1].params.get('knownRevision')).toBe('1');
     expect(result).toMatchObject({ revision: 6, changed: true, unread: 0, lastSenderId: 'sam', lastMessage: 'New',
       dateIso: null, ownerStatus: 'A', chats: 5, chatCounters: { all: 6, contacts: 0 } });
+  });
+
+  it('keeps the active sender name and photo without an id for opening a profile', async () => {
+    const { service, get } = setup();
+    get.mockReturnValue(of({ items: [{ ...message, senderId: '', senderName: 'Sam', senderImageUrl: 'assets/avatar.png' }], total: 1 }));
+    const result = await service.queryChatMessagesPage(chat, { page: 0, pageSize: 10 });
+    expect(result.items[0]).toMatchObject({ sender: 'Sam', senderAvatar: { id: '', imageUrl: 'assets/avatar.png' } });
+  });
+
+  it('keeps hidden senders anonymous without losing the text or restoring a cached avatar', async () => {
+    const { service, get } = setup();
+    get.mockReturnValue(of({ items: [{ ...message, senderHidden: true, senderId: '', senderName: '', senderImageUrl: '' }], total: 1 }));
+    const result = await service.queryChatMessagesPage(chat, { page: 0, pageSize: 10 });
+    expect(result.items[0]).toMatchObject({ sender: '', text: 'Hello', senderAvatar: { id: '', initials: '' } });
+    expect(result.items[0].senderAvatar.imageUrl).toBeFalsy();
   });
 
   it('orders a thread newest first, resolves sender and read receipts and strips deleted content', async () => {

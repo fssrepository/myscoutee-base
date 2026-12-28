@@ -127,10 +127,10 @@ export class LocalUsersService extends LocalAccounts<UserByIdQueryResponse> impl
     const record = this.usersRepository.queryUserById(userId.trim());
     if (!record) return null;
     const user = LocalUsersMapper.toDto(record);
-    const counters = { ...user.activities, notifications: user.activities.notifications ?? 0 };
+    const counters = { ...user.activities, blockedCount: record.blockedUserIds?.length ?? 0, notifications: user.activities.notifications ?? 0 };
     return { userId: user.id, profileStatus: user.profileStatus, locationCoordinates: user.locationCoordinates,
       notificationDevices: user.notificationDevices, counters,
-      cursor: `${user.id.replace(/:/g, '%3A')}:${counters.chats ?? 0}:${counters.notifications}:${JSON.stringify(counters.chat?.supportCases ?? {})}:${user.profileStatus}`,
+      cursor: `${user.id.replace(/:/g, '%3A')}:${counters.chats ?? 0}:${counters.notifications}:${counters.contactRequestsPending ?? 0}:${counters.blockedCount}:${JSON.stringify(counters.chat?.supportCases ?? {})}:${user.profileStatus}`,
       serverTsIso: new Date().toISOString() };
   }
 
@@ -143,7 +143,10 @@ export class LocalUsersService extends LocalAccounts<UserByIdQueryResponse> impl
  }
  protected async readUserById(userId?: string): Promise<UserByIdQueryResponse> {
   const record = this.usersRepository.queryUserById(userId?.trim() ?? '');
-  return { user: record ? LocalUsersMapper.toDto(record) : null };
+  if (!record) return { user: null };
+  const user = LocalUsersMapper.toDto(record);
+  user.activities = { ...user.activities, blockedCount: record.blockedUserIds?.length ?? 0 };
+  return { user };
  }
  async saveUserProfile(user: UserDto): Promise<UserDto | null> {
    return this.withRouteDelay(LocalUsersService.USER_BY_ID_ROUTE, async (): Promise<UserDto | null> => {

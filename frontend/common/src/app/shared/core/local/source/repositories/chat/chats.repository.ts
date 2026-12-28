@@ -12,19 +12,20 @@ import {
   type ChatThreadRecord,
   type ChatMessageRecord
 } from '../../entity/chat/chat.entity';
-import { USERS_TABLE_NAME } from '../../entity/accounts/user.entity';
+import { USERS_TABLE_NAME, personalBlockBetween } from '../../entity/accounts/user.entity';
 import { LocalChatThreadMapper } from '../../mappers/chat/chat-thread.mapper';
 import { LocalChatMessageMapper, normalizeChatField } from '../../mappers/chat/chat-message.mapper';
+import { CONTACTS_TABLE_NAME, type ContactsMemorySchema, type ContactChatAccessRecord } from '../../entity/accounts/profile.entity';
 import { LocalContactsRepository } from '../accounts/contacts.repository';
 import type { LocalDatabase } from '../../../common/memory.schema';
 import type { ChatsMemorySchema } from '../../entity/chat/chat.entity';
 import type { UsersMemorySchema } from '../../entity/accounts/user.entity';
 import type { UserChatCountersDto } from '../../../../contracts/accounts/user.interface';
 
-export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemorySchema> {
+export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemorySchema & ContactsMemorySchema> {
   protected abstract readonly memoryDb: LocalDatabase<State>;
-  protected abstract readonly contacts: Pick<LocalContactsRepository, 'isChatApproved'>;
-  abstract queryChatItemById(userId: string, chatId: string): ChatThreadRecord | null;
+  protected abstract readonly contacts: Pick<LocalContactsRepository, 'isChatApproved' | 'refreshNotificationCounts'>;
+  abstract queryChatItemById(userId: string, chatId: string, includeArchived?: boolean): ChatThreadRecord | null;
   protected abstract resolveChatRecord(chat: ChatRecord, options?: { createServiceChat?: boolean }): ChatThreadRecord | null;
   protected abstract isSetupRequiredDemoProfile(userId: string): boolean;
   protected abstract isDemoAdminUser(userId: string): boolean;
@@ -43,6 +44,153 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
 
   async flushToIndexedDb(): Promise<void> {
     await this.memoryDb.flushToIndexedDb();
+  }
+
+  protected isHiddenChat(record: ChatRecord, includeArchived = false): boolean {
+    if (record.archivedAtIso) return !includeArchived;
+    if (record.channelType !== 'contact' || record.contactGroup || record.memberIds.length !== 2) return false;
+    return this.isHiddenPeer(record.memberIds[0], record.memberIds[1]);
+  }
+
+  isHiddenPeer(viewerId: string, peerId: string): boolean {
+    const users = this.memoryDb.read()[USERS_TABLE_NAME].byId;
+    return !!users[viewerId] && !!users[peerId] && personalBlockBetween(users[viewerId], users[peerId]);
+  }
+
+  private noticeText(record: ChatThreadRecord, subject: string, action: string): string {
+    const user = this.memoryDb.read()[USERS_TABLE_NAME].byId[subject];
+    const shared = !record.archivedAtIso && record.memberIds.includes(record.ownerUserId) && record.memberIds.includes(subject);
+    const name = !user || user.profileStatus === 'deleted' || (!shared && this.isHiddenPeer(record.ownerUserId, subject))
+      ? 'A member' : user.name.trim() || 'A member';
+    return name + ' ' + action;
+  }
+
+  protected archivedNotice(text: string): string { return text; }
+
+  protected visibleChat(record: ChatThreadRecord): ChatThreadRecord {
+    const chat = LocalChatThreadMapper.cloneRecord(record);
+    if (record.lastSubjectUserId) {
+      chat.lastMessage = this.noticeText(record, record.lastSubjectUserId, record.lastMessage);
+      delete chat.lastSubjectUserId;
+    } else if (record.archivedAtIso && record.lastSenderId === 'system') {
+      chat.lastMessage = this.archivedNotice(record.lastMessage);
+    }
+    const visible = (id: string) => !this.isHiddenPeer(record.ownerUserId, id);
+    chat.memberIds = chat.memberIds.filter(visible);
+    chat.members = chat.members?.filter(member => visible(member.id));
+    if (!visible(chat.lastSenderId)) chat.lastSenderId = '';
+    if (chat.channelType === 'contact' && chat.memberIds.length !== record.memberIds.length) {
+      chat.title = chat.avatar = '';
+    }
+    return chat;
+  }
+
+  private retireAccess(
+    row: ContactChatAccessRecord, access: Record<string, ContactChatAccessRecord>,
+    chats: State[typeof CHATS_TABLE_NAME], users: State[typeof USERS_TABLE_NAME], now: string
+  ) {
+    if (row.status === 'pending') {
+      const recipient = row.requestedBy === row.leftUserId ? row.rightUserId : row.leftUserId;
+      if (row.groupChatId) chats = LocalChatThreadMapper.updatePendingMember(chats, row.groupChatId, recipient, false);
+      const user = users.byId[recipient];
+      users.byId[recipient] = { ...user, activities: { ...user.activities,
+        contactRequestsPending: this.normalizeCounter((user.activities.contactRequestsPending ?? 0) - 1) } };
+    }
+    access[row.id] = { ...row, status: 'archived', decidedAtIso: now, version: row.version + 1 };
+    return chats;
+  }
+
+  leaveChat(actor: string, chatId: string) {
+    const key = LocalChatThreadMapper.buildRecordKey(actor, chatId);
+    this.memoryDb.write(state => {
+      let chats = state[CHATS_TABLE_NAME];
+      const room = chats.byId[key];
+      if (room?.channelType !== 'contact' || !room.memberIds.includes(actor)) throw new Error('Chat unavailable');
+      if (room.archivedAtIso) return state;
+      const now = new Date().toISOString();
+      const table = state[USERS_TABLE_NAME];
+      const users = { ...table, byId: { ...table.byId } };
+      const access = { ...state[CONTACTS_TABLE_NAME].chatAccessById };
+      for (const row of Object.values(access)) {
+        if (row.leftUserId !== actor && row.rightUserId !== actor) continue;
+        if (row.status !== 'approved' && !(row.status === 'pending' && row.requestedBy === actor)) continue;
+        if (LocalChatThreadMapper.contactRoomId(row) !== chatId) continue;
+        chats = this.retireAccess(row, access, chats, users, now);
+      }
+      return {
+        ...state,
+        [USERS_TABLE_NAME]: this.applyStoredChatCounterDelta(users, actor, 'contacts', -room.unread),
+        [CHATS_TABLE_NAME]: this.departMember(chats, room, now),
+        [CONTACTS_TABLE_NAME]: { ...state[CONTACTS_TABLE_NAME], chatAccessById: access }
+      };
+    });
+    return this.memoryDb.read()[USERS_TABLE_NAME].byId[actor].activities;
+  }
+
+  protected departMember(chats: State[typeof CHATS_TABLE_NAME], room: ChatThreadRecord, now: string) {
+    const { ownerUserId: actor, id: chatId } = room;
+    const key = LocalChatThreadMapper.buildRecordKey(actor, chatId);
+    const byId = { ...chats.byId };
+    for (const owner of room.memberIds) {
+      const ownerKey = LocalChatThreadMapper.buildRecordKey(owner, chatId);
+      const row = byId[ownerKey];
+      if (!row || row.archivedAtIso || owner === actor) continue;
+      byId[ownerKey] = {
+        ...row, memberIds: row.memberIds.filter(id => id !== actor),
+        members: row.members?.filter(member => member.id !== actor), revision: this.nextChatRevision(row.revision)
+      };
+    }
+    byId[key] = this.archiveMember(room, now);
+    return { ...chats, byId };
+  }
+
+  protected archiveMember(row: ChatThreadRecord, now: string): ChatThreadRecord {
+    return { ...row, archivedAtIso: now, unread: 0, revision: this.nextChatRevision(row.revision) };
+  }
+
+  setPersonalBlock(actor: string, target: string, block: boolean): void {
+    this.memoryDb.write(state => {
+      const table = state[USERS_TABLE_NAME];
+      const owner = table.byId[actor], peer = table.byId[target];
+      if (!owner || !target || actor === target) throw new Error('Contact unavailable.');
+      const ids = new Set(owner.blockedUserIds);
+      if (ids.has(target) === block) return state;
+      if (block && (!peer || owner.workspaceGroupId !== peer.workspaceGroupId)) throw new Error('Contact unavailable.');
+      if (block) ids.add(target);
+      else ids.delete(target);
+      let users = { ...table, byId: { ...table.byId, [actor]: { ...owner, blockedUserIds: [...ids] } } };
+      if (!block) return { ...state, [USERS_TABLE_NAME]: users };
+
+      const now = new Date().toISOString();
+      let chats = state[CHATS_TABLE_NAME];
+      const access = { ...state[CONTACTS_TABLE_NAME].chatAccessById };
+      const directRooms = new Set<string>();
+      for (const row of Object.values(access)) {
+        if (!(row.leftUserId === actor && row.rightUserId === target || row.leftUserId === target && row.rightUserId === actor)) continue;
+        if (row.status !== 'pending' && (row.status !== 'approved' || row.groupChatId)) continue;
+        if (!row.groupChatId) directRooms.add(LocalChatThreadMapper.contactRoomId(row));
+        chats = this.retireAccess(row, access, chats, users, now);
+      }
+
+      const byId = { ...chats.byId };
+      for (const key of chats.ids) {
+        const row = byId[key];
+        if (row.channelType !== 'contact' || row.contactGroup || row.archivedAtIso) continue;
+        if (row.ownerUserId !== actor && row.ownerUserId !== target) continue;
+        if (!directRooms.has(row.id) && !(row.memberIds.length === 2 && row.memberIds.includes(actor) && row.memberIds.includes(target))) continue;
+        if (row.ownerUserId === target) {
+          byId[key] = { ...row, memberIds: [target], members: row.members?.filter(member => member.id === target),
+            title: '', avatar: '', lastSenderId: row.lastSenderId === actor ? '' : row.lastSenderId,
+            revision: this.nextChatRevision(row.revision) };
+          continue;
+        }
+        users = this.applyStoredChatCounterDelta(users, row.ownerUserId, 'contacts', -row.unread);
+        byId[key] = this.archiveMember(row, now);
+      }
+      return { ...state, [USERS_TABLE_NAME]: users, [CHATS_TABLE_NAME]: { ...chats, byId },
+        [CONTACTS_TABLE_NAME]: { ...state[CONTACTS_TABLE_NAME], chatAccessById: access } };
+    });
+    this.contacts.refreshNotificationCounts(actor, target);
   }
 
   requireDirectChatConsent(actor: string, peer: string): void {
@@ -75,7 +223,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
     const source = (query.filters?.adminServiceOnly === true && this.activitiesChatContextFilter(query) === 'service'
       ? this.querySupportCaseRecordsForAdmin(normalizedUserId, this.activitiesSupportCaseFilter(query))
       : this.queryUserRecordsForPage(normalizedUserId, query))
-      .filter(record => this.matchesDateRange(record, rangeStartMs, rangeEndMs));
+      .filter(record => !this.isHiddenChat(record) && this.matchesDateRange(record, rangeStartMs, rangeEndMs));
     const sorted = this.sortChatPageRecords(source, query);
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 10));
     const startIndex = this.resolvePageStartIndex(query, pageSize);
@@ -83,7 +231,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
     return {
       items: sorted
         .slice(startIndex, endIndex)
-        .map(record => LocalChatThreadMapper.cloneRecord(record)),
+        .map(record => this.visibleChat(record)),
       total: sorted.length,
       nextCursor: endIndex < sorted.length ? String(endIndex) : null
     };
@@ -127,7 +275,10 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
     chat: ChatRecord,
     query: ListQuery
   ): { items: ContractTypes.ChatMessageDto[]; total: number; nextCursor: string | null } {
-    const record = this.resolveChatRecord(chat, { createServiceChat: false });
+    const owner = (chat as Partial<ChatThreadRecord>).ownerUserId;
+    const record = owner && chat.archivedAtIso
+      ? this.queryChatItemById(owner, chat.id, true)
+      : this.resolveChatRecord(chat, { createServiceChat: false });
     if (!record) {
       return { items: [], total: 0, nextCursor: null };
     }
@@ -150,10 +301,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
       .slice(startIndex, endIndex)
       .map(id => snapshot.byId[id])
       .filter((message): message is ChatMessageRecord => Boolean(message));
-    const messages = this.messageMapper.toDtoList(pageRecords).map(message => ({
-      ...message,
-      readBy: message.readBy.filter(reader => normalizeChatField(reader.id) !== normalizeChatField(message.senderAvatar.id))
-    }));
+    const messages = this.messageMapper.toDtoList(pageRecords).map((message, index) => this.visibleMessage(record, message, pageRecords[index].subjectUserId));
     return {
       items: messages,
       total: orderedIds.length,
@@ -161,10 +309,48 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
     };
   }
 
+  private visibleMessage(record: ChatThreadRecord, message: ContractTypes.ChatMessageDto, subject?: string): ContractTypes.ChatMessageDto {
+    if (subject && !message.deletedAtIso) message.text = this.noticeText(record, subject, message.text);
+    const hidden = (id: string) => this.isHiddenPeer(record.ownerUserId, id);
+    const shared = (id: string) => !record.archivedAtIso && record.memberIds.includes(record.ownerUserId) && record.memberIds.includes(id);
+    const sender = normalizeChatField(message.senderAvatar.id);
+    if (record.archivedAtIso && !subject && sender === 'system' && message.senderAvatar.gender === 'system') {
+      message.text = this.archivedNotice(message.text);
+    }
+    message.readBy = message.readBy.filter(reader => normalizeChatField(reader.id) !== sender && !hidden(reader.id));
+    message.reactions = message.reactions?.filter(reaction => !hidden(reaction.userId));
+    if (hidden(sender)) {
+      message.clientId = undefined;
+      message.attachments = [];
+      if (shared(sender)) {
+        message.senderAvatar = { ...message.senderAvatar, id: '' };
+      } else {
+        message.sender = '';
+        message.senderAvatar = { id: '', initials: '', gender: 'deleted' };
+      }
+    } else if (message.attachments?.length) {
+      message.attachments = this.messageMapper.visibleAttachments(message.attachments, hidden);
+    }
+    if (message.replyTo) {
+      const key = this.messageMapper.recordKey(record.ownerUserId, record.id, message.replyTo.id);
+      const source = this.memoryDb.read()[CHAT_MESSAGES_TABLE_NAME].byId[key];
+      const author = source?.senderAvatar?.userId ?? '';
+      if (source?.subjectUserId && !source.deletedAtIso) {
+        message.replyTo.text = this.noticeText(record, source.subjectUserId, source.bodyText);
+      } else if (record.archivedAtIso && author === 'system') {
+        message.replyTo.text = this.archivedNotice(message.replyTo.text);
+      }
+      if (hidden(author) && !shared(author)) message.replyTo.sender = '';
+    }
+    if (hidden(message.pinnedByUserId ?? '')) message.pinnedByUserId = null;
+    if (hidden(message.deletedByUserId ?? '')) message.deletedByUserId = message.deletedByName = null;
+    return message;
+  }
+
   appendChatMessage(chat: ChatRecord, message: ContractTypes.ChatMessageDto): ContractTypes.ChatMessageDto | null {
     const record = this.resolveChatRecord(chat, { createServiceChat: false });
     if (!record) return null;
-    if (record.channelType === 'contact' && record.memberIds.length === 2) {
+    if (record.channelType === 'contact' && !record.contactGroup && record.memberIds.length === 2) {
       for (const peer of record.memberIds) if (peer !== record.ownerUserId) this.requireDirectChatConsent(record.ownerUserId, peer);
     }
     let saved: ContractTypes.ChatMessageDto | null = null;
@@ -178,12 +364,19 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
       let users = state[USERS_TABLE_NAME];
       for (const key of table.ids) {
         const owner = table.byId[key];
-        if (owner.id !== record.id) continue;
+        if (owner.archivedAtIso || owner.id !== record.id) continue;
         const mine = owner.ownerUserId === record.ownerUserId;
         const copy = { ...stored, mine };
+        if (copy.replyTo) {
+          const source = this.findMessageRecord(messages, owner, copy.replyTo.id);
+          if (source?.deletedAtIso) copy.replyTo = { id: copy.replyTo.id, sender: 'Deleted user', text: 'Message unavailable' };
+          else if (source) copy.replyTo = {
+            ...copy.replyTo, sender: source.senderName, text: source.subjectUserId ? source.bodyText : copy.replyTo.text
+          };
+        }
         messages = this.messageMapper.upsertMessageRecord(messages, this.messageMapper.toRecord(owner.ownerUserId, owner.id, copy));
         byId[key] = { ...owner, lastMessage: stored.text || LocalChatMessageMapper.attachmentSummary(stored),
-          lastSenderId: stored.senderAvatar.id, dateIso: stored.sentAtIso,
+          lastSubjectUserId: undefined, lastSenderId: stored.senderAvatar.id, dateIso: stored.sentAtIso,
           unread: this.normalizeCounter(owner.unread) + (mine ? 0 : 1), revision: this.nextChatRevision(owner.revision) };
         const context = LocalChatThreadMapper.counterKey(owner.channelType);
         if (!mine && context) users = this.applyStoredChatCounterDelta(users, owner.ownerUserId, context, 1);
@@ -211,6 +404,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
     const actorGender: 'woman' | 'man' = actor?.gender === 'woman' ? 'woman' : 'man';
     const nowIso = new Date().toISOString();
     let updatedMessage: ContractTypes.ChatMessageDto | null = null;
+    let subjectUserId: string | undefined;
     const recordKey = LocalChatThreadMapper.buildRecordKey(record.ownerUserId, record.id);
     this.memoryDb.write(currentState => {
       const currentTable = currentState[CHATS_TABLE_NAME];
@@ -233,25 +427,44 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
         nowIso
       });
       updatedMessage = nextMessage;
+      subjectUserId = existingMessageRecord.subjectUserId;
       let nextMessagesTable = currentMessagesTable;
       const byId = { ...currentTable.byId };
       for (const key of currentTable.ids) {
         const owner = currentTable.byId[key];
-        if (owner.id !== existingRecord.id) continue;
+        if (owner.id !== existingRecord.id || (owner.archivedAtIso && !mutation.deleted)) continue;
         const previous = this.findMessageRecord(currentMessagesTable, owner, normalizedMessageId);
         if (!previous) continue;
         const copy = { ...nextMessage, mine: previous.mine };
-        nextMessagesTable = this.messageMapper.upsertMessageRecord(nextMessagesTable, this.messageMapper.toRecord(owner.ownerUserId, owner.id, copy));
+        const next = this.messageMapper.toRecord(owner.ownerUserId, owner.id, copy);
+        if (previous.subjectUserId) next.subjectUserId = previous.subjectUserId;
+        nextMessagesTable = this.messageMapper.upsertMessageRecord(nextMessagesTable, next);
         const latestRecord = this.latestChatMessageRecord(nextMessagesTable, owner);
+        if (mutation.deleted) {
+          const chatKey = this.messageMapper.chatKey(owner.ownerUserId, owner.id);
+          for (const id of nextMessagesTable.idsByChatKey[chatKey] ?? []) {
+            const row = nextMessagesTable.byId[id];
+            if (row?.replyTo?.messageId !== normalizedMessageId) continue;
+            nextMessagesTable.byId[id] = { ...row, replyTo: {
+              messageId: normalizedMessageId, senderName: 'Deleted user', bodyText: 'Message unavailable'
+            } };
+          }
+        }
+        if (owner.archivedAtIso) {
+          if (latestRecord?.messageId === normalizedMessageId) {
+            byId[key] = { ...owner, lastMessage: 'Message unavailable', lastSenderId: '', lastSubjectUserId: undefined };
+          }
+          continue;
+        }
         const latest = latestRecord ? this.messageMapper.toDto(latestRecord) : null;
         byId[key] = { ...owner,
           lastMessage: latest ? (latest.text || LocalChatMessageMapper.attachmentSummary(latest) || this.deletedMessageSummary(latest)) : owner.lastMessage,
-          lastSenderId: latest?.senderAvatar.id ?? owner.lastSenderId,
+          lastSubjectUserId: latestRecord?.subjectUserId, lastSenderId: latest?.senderAvatar.id ?? owner.lastSenderId,
           dateIso: latest?.sentAtIso ?? owner.dateIso, revision: this.nextChatRevision(owner.revision) };
       }
       return { ...currentState, [CHATS_TABLE_NAME]: { ...currentTable, byId }, [CHAT_MESSAGES_TABLE_NAME]: nextMessagesTable };
     });
-    return updatedMessage;
+    return updatedMessage ? this.visibleMessage(record, updatedMessage, subjectUserId) : null;
   }
 
   markChatRead(
@@ -321,7 +534,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
         changedIds.push(messageRecord.messageId);
         ownerCopies ??= currentTable.ids
           .map(id => currentTable.byId[id])
-          .filter(owner => owner?.id === existingRecord.id);
+          .filter(owner => owner?.id === existingRecord.id && !owner.archivedAtIso);
         nextMessageRecords ??= { ...currentMessagesTable.byId };
         for (const owner of ownerCopies) {
           const copyId = this.messageMapper.recordKey(owner.ownerUserId, owner.id, messageRecord.messageId);
@@ -435,19 +648,22 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
     query: ListQuery<ChatFeedFilters>
   ): ChatThreadRecord[] {
     const table = this.memoryDb.read()[CHATS_TABLE_NAME];
+    const filter = this.activitiesChatContextFilter(query);
     return table.ids
       .map(id => table.byId[id])
       .filter((record): record is ChatThreadRecord => Boolean(record))
       .filter(record => record.ownerUserId === userId)
-      .filter(record => this.matchesChatContextFilter(record, this.activitiesChatContextFilter(query)))
+      .filter(record => this.matchesChatContextFilter(record, filter))
       .filter(record => this.matchesSupportCaseFilter(record, this.activitiesSupportCaseFilter(query)));
   }
 
   protected matchesChatContextFilter(
     record: ChatRecord,
-    filter: ContractTypes.ActivitiesChatContextFilter
+    filter: NonNullable<ChatFeedFilters['chatContextFilter']>
   ): boolean {
-    return filter === 'all' || this.activityChatContextFilterKey(record) === filter;
+    if (filter === 'all') return true;
+    const context = this.activityChatContextFilterKey(record);
+    return Array.isArray(filter) ? filter.includes(context) : context === filter;
   }
 
   protected activityChatContextFilterKey(
@@ -480,8 +696,9 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
     return value === 'relevant' || value === 'past' ? value : 'recent';
   }
 
-  protected activitiesChatContextFilter(query: ListQuery<ChatFeedFilters>): ContractTypes.ActivitiesChatContextFilter {
+  protected activitiesChatContextFilter(query: ListQuery<ChatFeedFilters>): NonNullable<ChatFeedFilters['chatContextFilter']> {
     const value = query.filters?.chatContextFilter;
+    if (Array.isArray(value)) return value;
     return value === 'event' || value === 'subEvent' || value === 'group' || value === 'service' || value === 'appSupport' || value === 'contacts' || value === 'groupSupport' || value === 'campaign' || value === 'cases'
       ? value
       : 'all';
@@ -737,7 +954,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
     if (mutation.attachments) {
       return {
         ...message,
-        attachments: mutation.attachments.map(attachment => ({ ...attachment }))
+        attachments: this.messageMapper.updateAttachments(message.attachments ?? [], mutation.attachments, actor.actorId)
       };
     }
     return message;
@@ -753,13 +970,17 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
 export class LocalChatsRepository extends ChatHistory<AppMemorySchema> {
  protected readonly memoryDb = inject(LocalMemoryDb);
  protected readonly contacts = inject(LocalContactsRepository);
- queryChatItemById(userId:string,chatId:string):ChatThreadRecord|null {
-  const record=this.memoryDb.read().chats.byId[LocalChatThreadMapper.buildRecordKey(userId.trim(),chatId.trim())];
-  return record ? LocalChatThreadMapper.cloneRecord(record) : null;
+ queryChatItemById(userId:string,chatId:string,includeArchived = false):ChatThreadRecord|null {
+  const record = this.storedChat(userId, chatId, includeArchived);
+  return record ? this.visibleChat(record) : null;
+ }
+ private storedChat(userId: string, chatId: string, includeArchived = false): ChatThreadRecord | null {
+  const record = this.memoryDb.read().chats.byId[LocalChatThreadMapper.buildRecordKey(userId.trim(), chatId.trim())];
+  return record && !this.isHiddenChat(record, includeArchived) ? record : null;
  }
  protected resolveChatRecord(chat:ChatRecord,_options:{createServiceChat?:boolean}={}):ChatThreadRecord|null {
   const owner=(chat as Partial<ChatThreadRecord>).ownerUserId?.trim();
-  return owner ? this.queryChatItemById(owner,chat.id) : null;
+  return owner ? this.storedChat(owner, chat.id) : null;
  }
  protected isSetupRequiredDemoProfile(userId:string):boolean { return this.memoryDb.read().users.byId[userId]?.profileStatus === 'onboarding'; }
 

@@ -73,7 +73,7 @@ func (w Window) limit() int {
 }
 
 func (i Inbox) filter(w Window) (bson.M, error) {
-	f := bson.M{"recipientUserId": i.Recipient}
+	f := bson.M{"recipientUserId": i.Recipient, "hiddenByBlock": bson.M{"$ne": true}}
 	switch bucket(w.Bucket) {
 	case "new":
 		f["readAtIso"] = nil
@@ -92,7 +92,7 @@ func (i Inbox) filter(w Window) (bson.M, error) {
 }
 
 func (i Inbox) Unread(ctx context.Context) (int64, error) {
-	return i.collection().CountDocuments(ctx, bson.M{"recipientUserId": i.Recipient, "readAtIso": nil})
+	return i.collection().CountDocuments(ctx, bson.M{"recipientUserId": i.Recipient, "hiddenByBlock": bson.M{"$ne": true}, "readAtIso": nil})
 }
 
 func (i Inbox) summary(ctx context.Context, filter bson.M) (bson.M, error) {
@@ -176,7 +176,7 @@ func (i Inbox) Sync(ctx context.Context, w Window) (bson.M, error) {
 	}
 	cached := map[store.MongoID]notification{}
 	if len(ids) > 0 {
-		f := bson.M{"recipientUserId": i.Recipient, "_id": bson.M{"$in": ids}}
+		f := bson.M{"recipientUserId": i.Recipient, "hiddenByBlock": bson.M{"$ne": true}, "_id": bson.M{"$in": ids}}
 		rows, err := store.Find[notification](ctx, i.collection(), f)
 		if err != nil {
 			return nil, err
@@ -241,7 +241,7 @@ func (i Inbox) MarkChatRead(ctx context.Context, chat string, ids []string) erro
 	if i.Recipient == "" || chat == "" || (ids != nil && len(ids) == 0) {
 		return nil
 	}
-	f := bson.M{"recipientUserId": i.Recipient, "kind": "chat-message", "sourceType": "chat", "sourceId": chat, "readAtIso": nil}
+	f := bson.M{"recipientUserId": i.Recipient, "hiddenByBlock": bson.M{"$ne": true}, "kind": "chat-message", "sourceType": "chat", "sourceId": chat, "readAtIso": nil}
 	if ids != nil {
 		f["payload.messageId"] = bson.M{"$in": ids}
 	}
@@ -252,7 +252,7 @@ func (i Inbox) MarkEventInvitationResolved(ctx context.Context, id string) error
 	if i.Recipient == "" || id == "" {
 		return nil
 	}
-	return i.markUnreadBySource(ctx, bson.M{"recipientUserId": i.Recipient, "kind": "event-invite", "sourceType": "event", "sourceId": id, "readAtIso": nil})
+	return i.markUnreadBySource(ctx, bson.M{"recipientUserId": i.Recipient, "hiddenByBlock": bson.M{"$ne": true}, "kind": "event-invite", "sourceType": "event", "sourceId": id, "readAtIso": nil})
 }
 
 func (i Inbox) markUnreadBySource(ctx context.Context, f bson.M) error {
@@ -269,7 +269,7 @@ func (i Inbox) Read(ctx context.Context, id string) (bson.M, error) {
 		return nil, ErrWindow
 	}
 	now := util.ISO(time.Now())
-	filter := bson.M{"recipientUserId": i.Recipient, "_id": store.MongoID(id), "readAtIso": nil}
+	filter := bson.M{"recipientUserId": i.Recipient, "hiddenByBlock": bson.M{"$ne": true}, "_id": store.MongoID(id), "readAtIso": nil}
 	// Only the request that changes unread to read decrements the account counter.
 	update := i.readUpdate(now)
 	row, err := store.One[notification](i.collection().FindOneAndUpdate(ctx, filter, update, options.FindOneAndUpdate().SetReturnDocument(options.After)))
@@ -418,12 +418,12 @@ func (o Outbox) materialize(ctx context.Context, i *document.NotificationOutboxI
 		var increment bool
 		if group := strings.TrimSpace(p["notification_aggregation_key"]); group != "" {
 			filter := bson.M{"aggregationKey": recipient + ":" + group}
-			update := bson.M{"$setOnInsert": bson.M{"syncKey": key, "recipientUserId": recipient}, "$set": message, "$inc": bson.M{"occurrenceCount": 1, "revision": int64(1)}, "$unset": bson.M{"readAtIso": ""}}
+			update := bson.M{"$setOnInsert": bson.M{"syncKey": key, "recipientUserId": recipient}, "$set": message, "$inc": bson.M{"occurrenceCount": 1, "revision": int64(1)}, "$unset": bson.M{"readAtIso": "", "hiddenByBlock": ""}}
 			previous, err := store.One[notification](rows.FindOneAndUpdate(ctx, filter, update, options.FindOneAndUpdate().SetUpsert(true)))
 			if err != nil {
 				return err
 			}
-			increment = previous == nil || previous.ReadAtISO != ""
+			increment = previous == nil || previous.ReadAtISO != "" || previous.HiddenByBlock
 		} else {
 			message["recipientUserId"] = recipient
 			message["occurrenceCount"] = 1

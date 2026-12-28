@@ -72,11 +72,26 @@ describe('minimal local profile persistence', () => {
     expect(table.ids).toEqual([]);
   });
 
+  it('changes the realtime cursor for a request count change alone, including a return to zero', async () => {
+    const service = TestBed.inject(LocalUsersService);
+    const user = { ...new UserDto(), id: 'member' };
+    repository.upsertUser(user);
+    const initial = await service.queryUserRealtimeLongPoll(user.id);
+    repository.upsertUser({ ...user, activities: { contactRequestsPending: 1 } });
+    const requested = await service.queryUserRealtimeLongPoll(user.id, initial?.cursor);
+    expect(requested?.counters.contactRequestsPending).toBe(1);
+    expect(requested?.cursor).not.toBe(initial?.cursor);
+    repository.upsertUser({ ...user, activities: { contactRequestsPending: 0 } });
+    const decided = await service.queryUserRealtimeLongPoll(user.id, requested?.cursor);
+    expect(decided?.counters.contactRequestsPending).toBe(0);
+    expect(decided?.cursor).toBe(initial?.cursor);
+  });
+
   it('preserves the prior visibility across repeated deletion and includes the change in the realtime cursor', async () => {
     const service = TestBed.inject(LocalUsersService);
     repository.upsertUser({ ...new UserDto(), id: 'actor:demo', profileStatus: 'friends only', activities: {} });
     const before = await service.queryUserRealtimeLongPoll('actor:demo');
-    expect(before).toMatchObject({ counters: { notifications: 0 }, cursor: 'actor%3Ademo:0:0:{}:friends only' });
+    expect(before).toMatchObject({ counters: { notifications: 0 }, cursor: 'actor%3Ademo:0:0:0:{}:friends only:standard' });
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(await service.deleteUser({ userId: ' actor:demo ' })).toEqual({ submitted: true, message: null });
       expect(service.peekCachedUserById('actor:demo')).toMatchObject({
@@ -85,7 +100,7 @@ describe('minimal local profile persistence', () => {
     }
     expect(flush).toHaveBeenCalledTimes(2);
     expect(await service.queryUserRealtimeLongPoll('actor:demo', before?.cursor)).toMatchObject({
-      profileStatus: 'deleted', cursor: 'actor%3Ademo:0:0:{}:deleted'
+      profileStatus: 'deleted', cursor: 'actor%3Ademo:0:0:0:{}:deleted:standard'
     });
   });
 

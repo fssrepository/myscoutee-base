@@ -356,7 +356,7 @@ export class EntryPageComponent implements OnInit {
         onCancel: async () => { await this.cancelEntry(); resolve(null); },
         onConfirm: async () => {
           const previous = user.previousProfileStatus;
-          const profileStatus = previous && ['blocked', 'friends only', 'host only', 'inactive', 'public'].includes(previous) ? previous : 'public';
+          const profileStatus = previous && ['blocked', 'friends only', 'inactive', 'public'].includes(previous) ? previous : 'public';
           const saved = await (await this.loadUsersService()).saveUserProfile({ ...user, profileStatus, previousProfileStatus: null, deletedAtIso: null });
           if (!saved) throw new Error('Unable to reactivate account.');
           resolve(saved);

@@ -9,6 +9,7 @@ type Device struct {
 }
 
 type Recipient struct {
+	BlockedUserIDs      []string `json:"blockedUserIds,omitempty" bson:"blockedUserIds,omitempty"`
 	UserID              string   `json:"userId" bson:"userId"`
 	AccountUserID       string   `json:"accountUserId" bson:"accountUserId"`
 	WorkspaceGroupID    string   `json:"workspaceGroupId" bson:"workspaceGroupId"`

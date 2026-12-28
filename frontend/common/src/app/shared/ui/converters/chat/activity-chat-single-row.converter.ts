@@ -1,5 +1,6 @@
 import { type SingleRowData, type UiListConverter } from '@fssrepository/myscoutee-components';
 import type { ChatDTO, ChatMemberSummaryDto } from '../../../core/contracts/chat/chat.interface';
+import type { ContactChatAccess } from '../../../core/contracts/accounts/contact.interface';
 import type { AccountProfile } from '../../../core/contracts/accounts/user.interface';
 import { AppUtils } from '../../../core/base/app-utils';
 export interface ActivityChatSingleRowConverterOptions {
@@ -7,14 +8,44 @@ export interface ActivityChatSingleRowConverterOptions {
   resolveUserById?: (userId: string) => AccountProfile | null;
 }
 type ActivityChatPerson = Pick<AccountProfile, 'id' | 'name' | 'initials' | 'gender'> & { avatarUrl?: string | null; images?: readonly string[]; };
+export interface ChatChannelRow extends SingleRowData {
+  blockTarget?: { id: string; name: string; inviter?: boolean };
+}
+
+export interface IncomingChatRow extends SingleRowData {
+  request: ContactChatAccess;
+  smartListKey: string;
+  dateIso: string;
+  chatRevision: number;
+}
+
 export class ActivityChatSingleRowConverter {
-  static convert(dto: ChatDTO, options: ActivityChatSingleRowConverterOptions): SingleRowData {
+  static incoming(request: ContactChatAccess): IncomingChatRow {
+    const peer = request.contact;
+    return {
+      id: request.id, smartListKey: `chat-request:${request.id}`, request,
+      dateIso: request.requestedAtIso, chatRevision: request.version,
+      title: peer.name, subtitle: request.message || peer.city, avatarUrl: peer.avatarUrl,
+      avatarAriaLabel: peer.name, avatarInitials: peer.initials,
+      avatarToneClass: `user-color-${peer.gender}`, clickable: false,
+      menuActions: ['accept', 'remove']
+    };
+  }
+
+  static convert(dto: ChatDTO, options: ActivityChatSingleRowConverterOptions): ChatChannelRow {
     return this.chatRow(dto, options, this.resolveLastSender(dto, options));
   }
 
   protected static chatRow(
     dto: ChatDTO, options: ActivityChatSingleRowConverterOptions, lastSender: ActivityChatPerson | null
   ) {
+    const actor = options.activeUser.id;
+    const direct = dto.channelType === 'contact' && !dto.contactGroup &&
+      dto.memberIds?.length === 2 && dto.memberIds.includes(actor);
+    const target = direct ? dto.memberIds.find(id => id !== actor) : dto.invitedByUserId;
+    const peer = target && target !== actor && dto.memberIds.includes(target) ? this.resolveUserById(target, dto, options) : null;
+    const blockTarget = peer?.name && peer.name !== peer.id
+      ? { id: peer.id, name: peer.name, ...(direct ? {} : { inviter: true }) } : undefined;
     const unread = Math.max(0, Math.trunc(Number(dto.unread) || 0));
     const memberCount = this.resolveMemberCount(dto, options);
     return {
@@ -25,7 +56,11 @@ export class ActivityChatSingleRowConverter {
       avatarInitials: lastSender?.initials || AppUtils.initialsFromText(lastSender?.name ?? dto.title),
       avatarToneClass: lastSender ? `user-color-${lastSender.gender}` : null,
       avatarAriaLabel: lastSender?.name ?? dto.title,
-      memberCount, surfaceTone: 'default' as const, sideLabel: null, badges: [], menuActions: [], clickable: true
+      palette: dto.channelType === 'contact' ? 'purple' as const : null,
+      memberCount, surfaceTone: 'default' as const, sideLabel: null, badges: [], clickable: true,
+      blockTarget, menuActions: dto.channelType === 'contact' && dto.memberIds.includes(actor)
+        ? blockTarget ? ['blockUser', 'leaveResource'] : ['leaveResource']
+        : []
     };
   }
   static convertList(dtos: readonly ChatDTO[], options: ActivityChatSingleRowConverterOptions): SingleRowData[] {

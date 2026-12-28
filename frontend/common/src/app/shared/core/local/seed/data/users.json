@@ -2,6 +2,7 @@
   {
     "name": "Alex Morgan",
     "initials": "AM",
+    "profileType": "standard",
     "profileStatus": "public",
     "city": "Budapest",
     "locationCoordinates": {
@@ -27,6 +28,7 @@
   {
     "name": "Sam Taylor",
     "initials": "ST",
+    "profileType": "standard",
     "profileStatus": "public",
     "city": "Berlin",
     "locationCoordinates": {
@@ -52,6 +54,7 @@
   {
     "name": "Template Admin",
     "initials": "TA",
+    "profileType": "standard",
     "profileStatus": "public",
     "city": "Madrid",
     "locationCoordinates": {
@@ -79,6 +82,7 @@
   {
     "name": "Template Operator",
     "initials": "TO",
+    "profileType": "standard",
     "profileStatus": "public",
     "city": "London",
     "locationCoordinates": {

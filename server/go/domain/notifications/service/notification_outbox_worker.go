@@ -112,7 +112,8 @@ func (w outboxWorker) registrations(ctx context.Context, item *pushItem, ids []s
 	if len(ids) == 0 {
 		return groups, nil
 	}
-	profiles, err := w.outbox().recipients(ctx, ids)
+	sender := util.FirstNonBlank(item.Payload["senderUserId"], item.Payload["actorUserId"], item.CreatedUser)
+	profiles, ids, err := w.outbox().deliveryProfiles(ctx, ids, sender)
 	if err != nil {
 		return groups, err
 	}

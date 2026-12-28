@@ -147,6 +147,8 @@ export interface ChatDTO {
   distanceKm?: number;
   distanceMetersExact?: number;
   channelType?: ChatChannelType;
+  contactGroup?: boolean;
+  invitedByUserId?: string;
   serviceContext?: 'event' | 'asset' | 'notification' | 'campaign' | 'case';
   assetId?: string;
   ownerId?: string;
@@ -200,7 +202,7 @@ export interface ChatVoiceClip {
 /** Filters shared by the local and HTTP chat feeds; wire field names stay unchanged. */
 export interface ChatFeedFilters {
   secondaryFilter?: ActivitiesSecondaryFilter;
-  chatContextFilter?: ActivitiesChatContextFilter;
+  chatContextFilter?: ActivitiesChatContextFilter | ActivitiesChatContextFilter[];
   adminServiceOnly?: boolean;
   supportCaseFilter?: SupportCaseFilter;
 }

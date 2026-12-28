@@ -157,9 +157,9 @@ export class I18nBundleRepository {
     if (!this.indexedDbOpenPromise) {
       this.indexedDbOpenPromise = new Promise<IDBDatabase | null>(resolve => {
         const request = indexedDB.open(APP_SCOPED_INDEXED_DB_NAME, APP_SCOPED_INDEXED_DB_VERSION);
-        request.onupgradeneeded = () => {
+        request.onupgradeneeded = event => {
           const db = request.result;
-          createAppScopedObjectStores(db);
+          createAppScopedObjectStores(db, request.transaction, event.oldVersion);
         };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => resolve(null);

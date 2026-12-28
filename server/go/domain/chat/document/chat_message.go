@@ -16,7 +16,15 @@ type ChatAvatarRecord struct {
 
 const ChatMessageCollection = "chatMessages"
 
+// The original text is valid from sentAtIso. Later versions start at editedAtIso.
+type ChatMessageText struct {
+	Text        string `bson:"text"`
+	EditedAtISO string `bson:"editedAtIso,omitempty"`
+}
+
 type ChatMessage struct {
+	PreviousText           []ChatMessageText             `json:"-" bson:"previousText,omitempty"`
+	SubjectUserID          string                        `json:"-" bson:"subjectUserId,omitempty"`
 	MongoID                string                        `json:"mongoId" bson:"_id"`
 	ChatID                 string                        `json:"chatId" bson:"chatId"`
 	ID                     string                        `json:"id" bson:"id"`
@@ -72,9 +80,11 @@ type ChatMessageReactionRecord struct {
 }
 
 type ChatMessageReplyRecord struct {
-	ID     string `json:"id" bson:"id"`
-	Sender string `json:"sender" bson:"sender"`
-	Text   string `json:"text" bson:"text"`
+	SubjectUserID string `json:"-" bson:"subjectUserId,omitempty"`
+	SenderID      string `json:"-" bson:"senderId,omitempty"`
+	ID            string `json:"id" bson:"id"`
+	Sender        string `json:"sender" bson:"sender"`
+	Text          string `json:"text" bson:"text"`
 }
 
 type ChatReadAvatarRecord struct {

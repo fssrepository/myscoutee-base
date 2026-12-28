@@ -11,24 +11,21 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
+	accounts "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/service"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/mapper"
 	notify "github.com/fssrepository/myscoutee-base/server/go/domain/notifications/api"
 	notifications "github.com/fssrepository/myscoutee-base/server/go/domain/notifications/service"
 )
 
-func (c Chats) notifyRecipients(ctx context.Context, records []api.Chat, id string, dto bson.M) error {
+func (c Chats) notifyRecipients(ctx context.Context, records []api.Chat, id string, dto bson.M, profiles map[string]bson.M, members []string) error {
 	if len(records) == 0 || strings.EqualFold(mapper.Text(dto, "senderGender"), "system") {
 		return nil
 	}
 	sender, name, text, key := mapper.Text(dto, "senderId"), mapper.Text(dto, "senderName"), mapper.Text(dto, "text"), mapper.Text(dto, "id")
-	var members, recipients []string
-	for _, chat := range records {
-		members = append(members, chat.OwnerUserID)
-		members = append(members, chat.MemberIDs...)
-	}
-	for _, member := range util.DistinctIDs(members) {
-		if member != sender && !c.Sessions.Connected(c.Demo, id, member) {
+	var recipients []string
+	for _, member := range members {
+		if member != sender && !accounts.PersonalBlockBetween(profiles[sender], profiles[member]) && !c.Sessions.Connected(c.Demo, id, member) {
 			recipients = append(recipients, member)
 		}
 	}

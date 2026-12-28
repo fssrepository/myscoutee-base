@@ -53,8 +53,6 @@ export class ProfileHeaderCardConverter {
         return 'status-public';
       case 'friends only':
         return 'status-friends';
-      case 'host only':
-        return 'status-host';
       case 'blocked':
         return 'status-blocked';
       default:

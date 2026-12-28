@@ -26,60 +26,81 @@
   ],
   "chat": [
     {
+      "id": "chat-requests",
+      "screenKey": "chat",
+      "group": "controls",
+      "i18nKey": "guide.chats.requests",
+      "order": 0
+    },
+    {
+      "id": "chat-requests-list",
+      "screenKey": "chat",
+      "group": "card",
+      "i18nKey": "guide.chats.request.actions",
+      "order": 1
+    },
+    {
+      "id": "chat-blocked",
+      "screenKey": "chat",
+      "group": "controls",
+      "i18nKey": "guide.chats.blocked",
+      "order": 2
+    },
+    {
       "id": "chat-list",
       "screenKey": "chat",
       "group": "controls",
       "i18nKey": "guide.template.chat.chat-list",
-      "order": 0
+      "order": 3
     },
     {
       "id": "chat-compose",
       "screenKey": "chat",
       "group": "card",
       "i18nKey": "guide.chats.chat-compose",
-      "order": 1
+      "order": 4
     },
     {
       "id": "chat-send",
       "screenKey": "chat",
       "group": "card",
       "i18nKey": "guide.chats.chat-send",
-      "order": 2
+      "order": 5
     },
     {
       "id": "chat-message-actions",
       "screenKey": "chat",
       "group": "card",
       "i18nKey": "guide.chats.chat-actions",
-      "order": 3
+      "order": 6
     },
     {
       "id": "chat-call",
       "screenKey": "chat",
       "group": "menus",
       "i18nKey": "guide.chats.chat-call",
-      "order": 4
+      "order": 7
     },
     {
       "id": "chat-header-members",
       "screenKey": "chat",
       "group": "menus",
       "i18nKey": "guide.event.chat.chat-members",
-      "order": 5
+      "order": 8
     },
     {
       "id": "chat-header-pins",
       "screenKey": "chat",
       "group": "controls",
       "i18nKey": "guide.template.chat.chat-pins",
-      "order": 6
+      "order": 9
     },
     {
       "id": "close",
       "screenKey": "chat",
       "group": "popup",
       "i18nKey": "guide.common.close",
-      "order": 7
+      "order": 10
     }
   ],
   "profile": [
@@ -119,9 +140,9 @@
       "order": 4
     },
     {
-      "id": "profile-status:trigger",
+      "id": "profile-visibility",
       "screenKey": "profile",
-      "group": "menus",
+      "group": "controls",
       "i18nKey": "guide.profile.editor.profile-status.trigger",
       "order": 5
     },

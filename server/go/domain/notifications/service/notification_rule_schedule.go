@@ -52,7 +52,7 @@ func scheduleNumber(n *int32, fallback int) int {
 	return int(*n)
 }
 
-func slotOccurrence(slot *document.ScheduleSlot, now time.Time) time.Time {
+func SlotOccurrence(slot *document.ScheduleSlot, now time.Time) time.Time {
 	if slot.Enabled != nil && !*slot.Enabled {
 		return time.Time{}
 	}
@@ -221,8 +221,17 @@ func IsScheduledRuleDue(rule *document.NotificationRuleConfig, now time.Time) bo
 	}
 	slots := scheduleSlots(rule, t)
 	if len(slots) > 0 {
+		// An imported schedule may opt out of occurrences before installation.
+		var start *time.Time
+		if rule.RunState != nil && rule.RunState.ScheduleStartsAtISO != nil {
+			start = util.ParseExactInstant(*rule.RunState.ScheduleStartsAtISO)
+			if start == nil {
+				return false
+			}
+		}
 		for _, slot := range slots {
-			if due(slotOccurrence(slot, now)) {
+			occurrence := SlotOccurrence(slot, now)
+			if due(occurrence) && (start == nil || !occurrence.Before(*start)) {
 				return true
 			}
 		}

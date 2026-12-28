@@ -1,3 +1,4 @@
+import { chatCounters } from '../../../../common/chat-counters';
 import type { ChatCallRequest } from '../../../../contracts/chat/chat-call.interface';
 import { Injectable, inject } from '@platform/runtime';
 import { UiDateUtils, type ListQuery } from '@fssrepository/myscoutee-components';
@@ -114,6 +115,12 @@ export class LocalChatsService extends LocalConversation {
   const page=this.chatsRepository.queryActivitiesChatPage(actor,query);
   return {...LocalChatThreadMapper.toDtoPage(page),items:this.chatDtosWithMembers(page.items)};
  }
+ async leaveChat(chatId: string) {
+  const actor = await this.ready();
+  const activities = this.chatsRepository.leaveChat(actor, chatId);
+  await this.chatsRepository.flushToIndexedDb();
+  return { chats: activities.chats ?? 0, chatCounters: chatCounters(activities.chat) };
+ }
  async queryChatById(chatId:string):Promise<ChatDTO|null> {
   const actor=await this.ready(), record=this.chatsRepository.queryChatItemById(actor,chatId);
   return record ? this.chatDtosWithMembers([record])[0] : null;
@@ -131,9 +138,10 @@ export class LocalChatsService extends LocalConversation {
   }));
  }
  async queryChatMessagesPage(chat:ChatDTO,query:ListQuery) {
-  const actor=await this.ready(),record=this.chatsRepository.queryChatItemById(actor,chat.id);
+  const actor=await this.ready(),record=this.chatsRepository.queryChatItemById(actor,chat.id,true);
   if(!record) throw new Error('Chat unavailable');
   const page=this.chatsRepository.queryChatMessagesPage(record,query);
+  if(record.archivedAtIso) return {...page,readReceipt:null,notificationUnread:this.notifications.unreadCount(actor)};
   const unread=page.items.filter(message=>!message.mine&&!message.readBy.some(reader=>reader.id===actor)).map(message=>message.id);
   const readReceipt=await this.markReadInRepository(record,actor,unread,!query.cursor&&query.page===0);
   return {...page,readReceipt,notificationUnread:this.notifications.unreadCount(actor)};

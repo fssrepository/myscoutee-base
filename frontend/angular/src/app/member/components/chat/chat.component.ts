@@ -1,5 +1,8 @@
+import { BlockedContactsPopupComponent } from '../../../shared/ui/components/blocked-contacts-popup/blocked-contacts-popup.component';
+import { ChatRequestsPopupComponent } from '../../../shared/ui/components/chat-requests-popup/chat-requests-popup.component';
 import { listDayLabel } from '@common/app/shared/ui/converters/list-day-label';
 import { MatIconModule } from '@angular/material/icon';
+import { ContactChatAccessStore } from '@common/app/shared/ui/context/stores/chat/contact-chat-access.store';
 import { ActivityChatSingleRowConverter } from '@common/app/shared/ui/converters/chat/activity-chat-single-row.converter';
 import { AppRuntimeStore } from '@common/app/shared/ui/context/stores/app/app-runtime.store';
 import { Component, Pipe, type PipeTransform, computed, effect, inject, ElementRef, EventEmitter, Output, OnDestroy, signal, untracked, ViewChild, ChangeDetectionStrategy } from '@angular/core';
@@ -36,14 +39,25 @@ class ChatRowPipe implements PipeTransform {
   }
 }
 
-@Component({selector:'app-template-chat',standalone:true,imports:[ChatActionsPipe,ChatRowPipe,ChatReactionSummaryPipe,MatIconModule,FormsModule,SmartListComponent,SingleRowComponent,I18nPipe,AppMenuComponent,AppMenuTriggerComponent,PopupComponent,ChatCallPopupComponent],templateUrl:'./chat.component.html',changeDetection: ChangeDetectionStrategy.Eager,
+@Component({selector:'app-template-chat',standalone:true,imports:[BlockedContactsPopupComponent, ChatRequestsPopupComponent,ChatActionsPipe,ChatRowPipe,ChatReactionSummaryPipe,MatIconModule,FormsModule,SmartListComponent,SingleRowComponent,I18nPipe,AppMenuComponent,AppMenuTriggerComponent,PopupComponent,ChatCallPopupComponent],templateUrl:'./chat.component.html',changeDetection: ChangeDetectionStrategy.Eager,
 styleUrl:'./chat.component.scss'})
 export class ChatComponent implements OnDestroy {
  @Output() readonly closed = new EventEmitter<void>();
  private readonly runtime = inject(AppRuntimeStore);
  private readonly dialogs = inject(DialogStore);
  protected readonly membersOpen = signal(false);
- protected readonly listPopupModel: PopupModel = { title: "chats", size: 'wide', height: 'full', bodyLayout: 'fill', headerTone: 'accent', onClose: () => this.closed.emit() };
+ protected readonly access = inject(ContactChatAccessStore);
+ protected blockedOpen = false;
+ protected requestsOpen = false;
+ protected listPopupModel: PopupModel = {
+  title: 'chats', size: 'wide', height: 'full', bodyLayout: 'fill', headerTone: 'accent',
+  headerControls: [this.access.incomingControl(), this.access.blockedControl()],
+  onAction: event => {
+   if (event.action.id === 'chat-requests') this.access.requestsOpen.set(true);
+   if (event.action.id === 'chat-blocked') this.access.blockedOpen.set(true);
+  },
+  onClose: () => this.closed.emit()
+ };
  protected readonly chatPopupModel = computed<PopupModel>(() => {
   const chat = this.selected();
   return { title: chat?.title ?? '', translateTitle: false, size: 'wide', height: 'full', bodyLayout: 'fill', headerTone: 'accent',
@@ -118,6 +132,18 @@ export class ChatComponent implements OnDestroy {
  private generation=0;
  private destroyed=false;
  constructor(){
+  effect(() => {
+   const params = this.params();
+   if (params.get('chatRequests') === 'incoming') this.access.requestsOpen.set(true);
+   else if (params.get('chatId')) this.access.requestsOpen.set(false);
+  });
+  effect(() => {
+   this.listPopupModel = { ...this.listPopupModel, headerControls: [this.access.incomingControl(), this.access.blockedControl()] };
+  });
+  effect(() => {
+   this.requestsOpen = this.access.requestsOpen();
+   this.blockedOpen = this.access.blockedOpen();
+  });
   effect(()=>{const chat=this.selected();untracked(()=>void this.calls.bindChat(chat).catch(()=>this.calls.error.set('chat.call.error.signaling')));});
   effect(onCleanup=>{
    const id=this.params().get('chatId')?.trim();
@@ -130,6 +156,15 @@ export class ChatComponent implements OnDestroy {
    }).catch(()=>{if(!cancelled&&!this.destroyed)this.error.set('chat.unavailable');}));
   });
  }
+ protected onChannelAction(event: AppMenuItemSelectEvent<string, unknown>): void {
+  this.access.confirmChannelAction(event, this.dialogs, this.chats, (row, counters) => {
+   if (counters) this.profiles.patchUserActivityCounters(this.profiles.activeUserId(), {
+    chats: counters.chats, chat: counters.chatCounters
+   });
+   this.channels?.removeVisibleItemByIdentity(row.id);
+  }, () => { void this.channels?.refreshVisibleItems().catch(() => undefined); });
+ }
+
  protected readonly listConfig:SmartListConfig<ChatDTO>={
   pageSize:10, initialPageSize:20, defaultView:'day', listLayout:'card-grid', desktopColumns:1, mobileColumns:1,
   scrollPaddingTop:'2.6rem',
@@ -143,7 +178,13 @@ export class ChatComponent implements OnDestroy {
   trackBy:(_i,message)=>message.id,emptyLabel:'chat.messages.empty',headerProgress:{enabled:true,tone:'chat',state:()=>this.runtime.isDataSourceAvailable()?'active':'inactive'}
  };
  protected readonly threadQuery = computed(() => ({ filters: { chatId: this.selected()?.id ?? '' } }));
- protected readonly loadChats:SmartListLoadPage<ChatDTO>=(query,context)=>defer(()=>from(this.chats.queryActivitiesChatPage(this.profiles.activeUserId(),query,context?.signal)));
+ protected onChatAvailable(chat: ChatDTO | undefined): void {
+  if (chat) this.channels?.reinsertVisibleItem(chat);
+  else void this.channels?.refreshVisibleItems().catch(() => undefined);
+ }
+ protected readonly loadChats:SmartListLoadPage<ChatDTO>=(query,context)=>defer(() => {
+  return from(this.chats.queryActivitiesChatPage(this.profiles.activeUserId(), query, context?.signal));
+ });
  protected readonly loadMessages:SmartListLoadPage<ChatMessageDto>=(query)=>defer(()=>{
   const chat=this.selected();
   if(!chat) throw new Error('Chat unavailable');
@@ -317,6 +358,6 @@ export class ChatComponent implements OnDestroy {
   if(!chat||receipt.userId!==this.profiles.activeUserId()||typeof unread!=='number')return;
   this.channels?.patchVisibleItem(item=>item.id===chat.id,item=>({...item,unread}));
  }
- ngOnDestroy():void{this.destroyed=true;this.close();void this.calls.bindChat(null);}
+ ngOnDestroy():void{this.destroyed=true;this.access.blockedOpen.set(false);this.access.requestsOpen.set(false);this.close();void this.calls.bindChat(null);}
 
 }

@@ -22,7 +22,65 @@ export function normalizeChatField(value: string | null | undefined): string {
   return chatText(value).trim();
 }
 
+interface PollOption {
+  id: string;
+  votes: { userId: string }[];
+}
+
+function readPoll(attachment: ChatMessageAttachment): { options: PollOption[] } | null {
+  if (attachment.type !== 'poll' || !attachment.description) return null;
+  try {
+    const poll = JSON.parse(attachment.description);
+    return Array.isArray(poll?.options) && poll.options.every((option: PollOption) => Array.isArray(option?.votes))
+      ? poll : null;
+  } catch {
+    return null;
+  }
+}
+
 export class LocalChatMessageMapper {
+  static copyHistory(table: ChatMessageRecordCollection, from: string, to: string, chatId: string): ChatMessageRecordCollection {
+    const history = table.idsByChatKey[this.chatKey(from, chatId)] ?? [];
+    for (const key of history) {
+      const original = table.byId[key];
+      if (!original) continue;
+      const message = this.toDto(original);
+      const copy = this.toRecord(to, chatId, { ...message, mine: message.senderAvatar.id === to });
+      if (original.subjectUserId) copy.subjectUserId = original.subjectUserId;
+      table = this.upsertMessageRecord(table, copy);
+    }
+    return table;
+  }
+
+  static visibleAttachments(attachments: readonly ChatMessageAttachment[], hidden: (id: string) => boolean): ChatMessageAttachment[] {
+    return attachments.filter(item => !hidden(item.ownerUserId ?? '')).map(item => {
+      const poll = readPoll(item);
+      if (!poll) return item;
+      for (const option of poll.options) {
+        option.votes = option.votes.filter(vote => !hidden(vote.userId));
+      }
+      return { ...item, description: JSON.stringify(poll) };
+    });
+  }
+
+  static updateAttachments(stored: readonly ChatMessageAttachment[], submitted: readonly ChatMessageAttachment[], actor: string): ChatMessageAttachment[] {
+    const polls = submitted.filter(item => item.type === 'poll');
+    if (!polls.length) return submitted.map(item => ({ ...item }));
+    return stored.map(item => {
+      const change = polls.find(poll => poll.id === item.id);
+      if (!change) return item;
+      const poll = readPoll(item);
+      const selection = readPoll(change);
+      if (!poll || !selection) return item;
+      for (const option of poll.options) {
+        option.votes = option.votes.filter(vote => vote.userId !== actor);
+        const selected = selection.options.find(next => next.id === option.id)?.votes.find(vote => vote.userId === actor);
+        if (selected) option.votes.push(selected);
+      }
+      return { ...item, description: JSON.stringify(poll) };
+    });
+  }
+
   static attachmentSummary(message: ChatMessageDto): string {
     const firstAttachment = message.attachments?.[0];
     if (!firstAttachment) {

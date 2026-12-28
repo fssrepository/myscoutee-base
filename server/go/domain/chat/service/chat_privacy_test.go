@@ -1,16 +1,19 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"testing"
 
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/document"
+	media "github.com/fssrepository/myscoutee-base/server/go/domain/media/service"
+	mt "github.com/fssrepository/myscoutee-base/server/go/internal/mongotest"
 )
 
 func TestScrubSentMessageAndPreserveDeletionTime(t *testing.T) {
 	m := document.ChatMessage{
-		ID: "message", Sender: "Alice", Text: "private",
+		ID: "message", Sender: "Alice", Text: "private", PreviousText: []document.ChatMessageText{{Text: "earlier"}},
 		SenderAvatar:   &document.ChatAvatarRecord{ID: "alice", Initials: "AL", Gender: "female"},
 		Attachments:    []document.ChatMessageAttachmentRecord{{Type: "image", URL: "photo"}},
 		ReadBy:         []document.ChatReadAvatarRecord{{ID: "bob"}},
@@ -20,7 +23,7 @@ func TestScrubSentMessageAndPreserveDeletionTime(t *testing.T) {
 	if !scrubMessage(&m, "alice", "first") {
 		t.Fatal("sent message was left unchanged")
 	}
-	if m.ID != "message" || m.Sender != "Deleted user" || m.SenderAvatar.Initials != "DU" || m.SenderAvatar.Gender != "deleted" || m.Text != "" {
+	if m.ID != "message" || m.Sender != "Deleted user" || m.SenderAvatar.Initials != "DU" || m.SenderAvatar.Gender != "deleted" || m.Text != "" || len(m.PreviousText) != 0 {
 		t.Fatal("message identity or redaction did not match the deleted sender")
 	}
 	if len(m.Attachments)+len(m.ReadBy)+len(m.Reactions) != 0 || m.PinnedByUserID != "" || m.PinnedAtISO != "" || m.EditedAtISO != "" {
@@ -58,5 +61,45 @@ func TestScrubOtherMessageRemovesOnlyDepartingMemberActivity(t *testing.T) {
 	}
 	if scrubMessage(&m, "alice", "retry") {
 		t.Fatal("repeated cleanup modified another member's message")
+	}
+}
+
+type purgeStore struct {
+	media.ObjectStore
+	deleted []string
+}
+
+func (s *purgeStore) Delete(_ context.Context, key string) error {
+	s.deleted = append(s.deleted, key)
+	return nil
+}
+
+func TestPurgeMessagesRemovesMediaAndRedactsQuotesInTheSameRoom(t *testing.T) {
+	sent := document.ChatMessage{MongoID: "original", ID: "sent", ChatID: "room",
+		SenderAvatar: &document.ChatAvatarRecord{ID: "alice"},
+		Attachments: []document.ChatMessageAttachmentRecord{
+			{Type: "image", URL: "/api/media/private?key=photo", PreviewURL: "/api/media/private?key=preview"},
+			{Type: "voice", URL: "/api/media/private?key=voice"},
+		}}
+	other := document.ChatMessage{MongoID: "other", ID: "other", ChatID: "room",
+		SenderAvatar: &document.ChatAvatarRecord{ID: "bob"},
+		Attachments:  []document.ChatMessageAttachmentRecord{{Type: "image", URL: "/api/media/private?key=keep"}}}
+	c, commands := chatFixture(t, chatRows(document.ChatMessageCollection, sent, other), mt.Written(1), mt.Written(2))
+	store := &purgeStore{}
+	if err := purgeMessages(t.Context(), c.DB, media.Storage{Store: store}, "room", "alice", "now"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(store.deleted, []string{"photo", "preview", "voice"}) || len(*commands) != 3 {
+		t.Fatalf("unexpected media or writes: %v, %v", store.deleted, *commands)
+	}
+	update := (*commands)[2].Lookup("updates", "0").Document()
+	ids := update.Lookup("q", "replyTo.id", "$in").Array()
+	_, extra := ids.IndexErr(1)
+	if update.Lookup("q", "chatId").StringValue() != "room" || ids.Index(0).StringValue() != "sent" ||
+		extra == nil || !update.Lookup("multi").Boolean() ||
+		update.Lookup("u", "$set", "replyTo.text").StringValue() != unavailableQuote ||
+		update.Lookup("u", "$set", "replyTo.sender").StringValue() != deletedSender ||
+		update.Lookup("u", "$unset", "replyTo.senderId").Type == 0 {
+		t.Fatalf("unexpected quote redaction: %v", update)
 	}
 }

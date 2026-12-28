@@ -28,11 +28,11 @@ func (d Directory) UnreadVersion(ctx context.Context, owner string) (string, err
 }
 
 func (d Directory) FindByOwnerUserIDAndChatID(ctx context.Context, owner, id string) (*api.Chat, error) {
-	return store.One[api.Chat](d.DB.Collection(api.ChatCollection).FindOne(ctx, bson.M{"ownerUserId": owner, "id": id}))
+	return store.One[api.Chat](d.DB.Collection(api.ChatCollection).FindOne(ctx, bson.M{"ownerUserId": owner, "id": id, "archivedAtIso": nil}))
 }
 
 func (d Directory) FindByChatID(ctx context.Context, id string) ([]api.Chat, error) {
-	return store.Find[api.Chat](ctx, d.DB.Collection(api.ChatCollection), bson.M{"id": id})
+	return store.Find[api.Chat](ctx, d.DB.Collection(api.ChatCollection), bson.M{"id": id, "archivedAtIso": nil})
 }
 
 func (d Directory) SupportCaseCounts(ctx context.Context, group string) (map[string]int32, error) {

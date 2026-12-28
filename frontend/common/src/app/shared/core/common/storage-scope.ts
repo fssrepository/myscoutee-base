@@ -11,7 +11,7 @@ export const APP_SCOPED_INDEXED_DB_NAME = APP_STORAGE_SCOPE === 'demo'
   ? `${application.storagePrefix}_demo_db`
   : `${application.storagePrefix}_http_db`;
 
-export const APP_SCOPED_INDEXED_DB_VERSION = 2;
+export const APP_SCOPED_INDEXED_DB_VERSION = 3;
 export const APP_INDEXED_DB_KEYS = {
   tablesStore: 'tables',
   i18nBundlesStore: 'i18nBundles',
@@ -118,9 +118,28 @@ export function removeScopedStorageEntries(storage: Storage | undefined, scope: 
   }
 }
 
-export function createAppScopedObjectStores(db: IDBDatabase): void {
+export function createAppScopedObjectStores(db: IDBDatabase, upgrade?: IDBTransaction | null, oldVersion = 0): void {
   if (!db.objectStoreNames.contains(APP_TABLES_STORE)) {
     db.createObjectStore(APP_TABLES_STORE);
+  } else if (upgrade && oldVersion < 3) {
+    // Migrate the stored table once, in the version-change transaction.
+    const table = upgrade.objectStore(APP_TABLES_STORE);
+    const users = table.get(APP_INDEXED_DB_KEYS.users);
+    users.onsuccess = () => {
+      if (!users.result?.byId) return;
+      const codes: Record<string, string> = { blocked: 'B', deleted: 'D', inactive: 'I', 'friends only': 'F' };
+      type StoredProfile = { status?: string; gameSettings?: { enabled: boolean; newContacts: boolean; met: boolean }; profileStatus?: string; previousProfileStatus?: string };
+      for (const user of Object.values<StoredProfile>(users.result.byId)) {
+        const host = user.status === 'H' || user.profileStatus === 'host only' || user.previousProfileStatus === 'host only';
+        if (host) user.gameSettings = { enabled: false, newContacts: true, met: false };
+        if (user.profileStatus === 'host only' || !user.profileStatus) {
+          user.profileStatus = Object.keys(codes).find(key => codes[key] === user.status) ?? 'public';
+        }
+        if (user.previousProfileStatus === 'host only') user.previousProfileStatus = 'public';
+        if (user.status === 'H') user.status = codes[user.profileStatus] ?? 'A';
+      }
+      table.put(users.result, APP_INDEXED_DB_KEYS.users);
+    };
   }
   if (!db.objectStoreNames.contains(APP_I18N_BUNDLES_STORE)) {
     db.createObjectStore(APP_I18N_BUNDLES_STORE);

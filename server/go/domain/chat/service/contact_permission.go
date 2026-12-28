@@ -19,10 +19,19 @@ import (
 )
 
 // Java compares and measures UTF-16 code units, even for supplementary characters.
-func PairID(first, second string) string {
+func orderedPair(first, second string) (string, string) {
 	if slices.Compare(utf16.Encode([]rune(first)), utf16.Encode([]rune(second))) > 0 {
 		first, second = second, first
 	}
+	return first, second
+}
+
+func PairID(first, second string) string {
+	first, second = orderedPair(first, second)
+	return pairKey(first, second)
+}
+
+func pairKey(first, second string) string {
 	return strconv.Itoa(util.Length(first)) + ":" + first + second
 }
 
@@ -52,7 +61,7 @@ func (p Permissions) Save(ctx context.Context, v api.Change) (*document.ContactC
 		}
 		next = *v.Version + 1
 	}
-	doc := document.ContactChatAccess{ID: mongostore.MongoID(v.ID), LeftUserID: v.LeftUserID, RightUserID: v.RightUserID, RequestedBy: v.RequestedBy, Status: v.Status, RequestedAtISO: v.RequestedAtISO, DecidedAtISO: v.DecidedAtISO, Version: &next}
+	doc := document.ContactChatAccess{Message: v.Message, GroupChatID: v.GroupChatID, ID: mongostore.MongoID(v.ID), LeftUserID: v.LeftUserID, RightUserID: v.RightUserID, RequestedBy: v.RequestedBy, Status: v.Status, RequestedAtISO: v.RequestedAtISO, DecidedAtISO: v.DecidedAtISO, Version: &next}
 	var err error
 	if v.Version == nil {
 		_, err = c.InsertOne(ctx, doc)

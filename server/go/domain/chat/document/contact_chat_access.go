@@ -5,6 +5,8 @@ import mongostore "github.com/fssrepository/myscoutee-base/server/go/common/mong
 const ContactChatAccessCollection = "contactChatAccess"
 
 type ContactChatAccess struct {
+	Message        string             `json:"message,omitempty" bson:"message,omitempty"`
+	GroupChatID    string             `json:"groupChatId,omitempty" bson:"groupChatId,omitempty"`
 	ID             mongostore.MongoID `json:"id" bson:"_id"`
 	LeftUserID     string             `json:"leftUserId" bson:"leftUserId"`
 	RightUserID    string             `json:"rightUserId" bson:"rightUserId"`

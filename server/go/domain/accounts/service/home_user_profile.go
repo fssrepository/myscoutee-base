@@ -24,8 +24,6 @@ func ProfileStatus(status, fallback string) string {
 		return "inactive"
 	case "F":
 		return "friends only"
-	case "H":
-		return "host only"
 	case "A":
 		return "public"
 	}
@@ -70,6 +68,8 @@ func MenuCounters(user bson.M) bson.M {
 	c, _ := a["chat"].(bson.M)
 	s, _ := c["supportCases"].(bson.M)
 	out := Counters(a, "chats notifications")
+	out["contactRequestsPending"] = Count(user["contactRequestsPending"])
+	out["blockedCount"] = len(ProfileStrings(user["blockedUserIds"]))
 	chat := Counters(c, "all appSupport contacts")
 	chat["supportCases"] = Counters(s, "pending warned picked solved blocked all")
 	out["chat"] = chat
@@ -93,9 +93,10 @@ func (p *Principal) Profile(requested string) bson.M {
 		u = bson.M{"userId": p.UserID, "name": name, "initials": accountInitials(name), "gender": "man"}
 	}
 	result := bson.M{"id": field(u, "userId"), "admin": p.Admin, "operator": p.Operator, "completion": Count(u["completion"]), "interfaceMode": "lite", "locationCoordinates": nil, "images": ProfileStrings(u["images"]), "profileStatus": ProfileStatus(field(u, "status"), field(u, "profileStatus"))}
-	for _, k := range strings.Fields("name city initials gender partitionKey previousProfileStatus deletedAtIso headline about") {
+	for _, k := range strings.Fields("name city initials gender partitionKey deletedAtIso headline about") {
 		result[k] = field(u, k)
 	}
+	result["previousProfileStatus"] = field(u, "previousProfileStatus")
 	if u["interfaceMode"] == "advanced" {
 		result["interfaceMode"] = "advanced"
 	}
@@ -122,5 +123,5 @@ func RealtimeSnapshot(u bson.M) bson.M {
 			selected = append(selected, bson.M{"deviceId": d["deviceId"], "notificationsEnabled": d["notificationsEnabled"] == true})
 		}
 	}
-	return bson.M{"userId": field(u, "userId"), "profileStatus": field(u, "profileStatus"), "locationCoordinates": point, "notificationDevices": selected, "serverTsIso": util.ISO(time.Now())}
+	return bson.M{"userId": field(u, "userId"), "profileStatus": ProfileStatus(field(u, "status"), field(u, "profileStatus")), "locationCoordinates": point, "notificationDevices": selected, "serverTsIso": util.ISO(time.Now())}
 }
