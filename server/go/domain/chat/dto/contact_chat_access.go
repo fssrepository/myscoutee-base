@@ -27,6 +27,7 @@ type ContactChatAccessCommand struct {
 	Version     *int64 `json:"version"`
 }
 type ContactChatAccess struct {
+	EventID        string           `json:"eventId,omitempty" bson:"eventId,omitempty"`
 	Message        string           `json:"message,omitempty" bson:"message,omitempty"`
 	GroupChatID    string           `json:"groupChatId,omitempty" bson:"groupChatId,omitempty"`
 	ID             string           `json:"id"`

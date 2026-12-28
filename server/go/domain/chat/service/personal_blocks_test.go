@@ -18,7 +18,7 @@ func TestPersonalBlockArchivesOnlyDirectRoomOfBlocker(t *testing.T) {
 	direct := bson.M{"_id": pair, "leftUserId": "a", "rightUserId": "b", "requestedBy": "a", "status": "approved", "version": int64(1)}
 	group := bson.M{"_id": "group:" + pair, "leftUserId": "a", "rightUserId": "b", "groupChatId": "group", "requestedBy": "a", "status": "approved", "version": int64(1)}
 	db := mt.New(t, mt.Rows("users", bson.M{"userId": "a"}, bson.M{"userId": "b"}), mt.Written(1),
-		mt.Rows(document.ContactChatAccessCollection, direct, group), mt.Rows(api.ChatCollection, bson.M{"_id": "b:direct", "id": "direct", "ownerUserId": "b"}), mt.Written(1), mt.Value(bson.M{"id": "direct", "ownerUserId": "b"}), mt.Written(1), mt.Written(0), mt.Written(0))
+		mt.Rows(document.ChatAccessCollection, direct, group), mt.Rows(api.ChatCollection, bson.M{"_id": "b:direct", "id": "direct", "ownerUserId": "b"}), mt.Written(1), mt.Value(bson.M{"id": "direct", "ownerUserId": "b"}), mt.Written(1), mt.Written(0), mt.Written(0))
 	sessions := &SessionRegistry{rooms: map[roomKey]map[string]*Session{}, calls: map[roomKey]*callRoom{}}
 	cancelled, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -63,7 +63,7 @@ func TestPersonalBlockArchivesOnlyDirectRoomOfBlocker(t *testing.T) {
 
 func TestPersonalBlockUnblockPreservesReverseBlockAndHistory(t *testing.T) {
 	profiles := mt.Rows("users", bson.M{"userId": "a", "blockedUserIds": bson.A{"b"}}, bson.M{"userId": "b", "blockedUserIds": bson.A{"a"}})
-	db := mt.New(t, profiles, mt.Rows(document.ContactChatAccessCollection), mt.Written(1), mt.Written(0), mt.Written(0))
+	db := mt.New(t, profiles, mt.Rows(document.ChatAccessCollection), mt.Written(1), mt.Written(0), mt.Written(0))
 	var refreshed bool
 	chats := Chats{Directory: Directory{DB: db.DB}}
 	chats.RefreshContactCounts = func(_ context.Context, _ *mongo.Database, actor, peer string) error {
@@ -88,9 +88,9 @@ func TestPersonalBlockUnblockPreservesReverseBlockAndHistory(t *testing.T) {
 
 func TestPersonalBlockCancelsPendingGroupInviteWithoutClosingTheGroup(t *testing.T) {
 	pending := bson.M{"_id": "group:" + PairID("a", "b"), "leftUserId": "a", "rightUserId": "b", "groupChatId": "group", "requestedBy": "a", "status": "pending", "version": int64(0)}
-	db := mt.New(t, mt.Rows("users", bson.M{"userId": "a"}, bson.M{"userId": "b"}), mt.Written(1), mt.Rows(document.ContactChatAccessCollection, pending), mt.Written(1), mt.Written(1), mt.Written(1), mt.Written(0), mt.Written(0))
+	db := mt.New(t, mt.Rows("users", bson.M{"userId": "a"}, bson.M{"userId": "b"}), mt.Written(1), mt.Rows(document.ChatAccessCollection, pending), mt.Written(1), mt.Written(1), mt.Written(1), mt.Written(0), mt.Written(0))
 	status := (Chats{Directory: Directory{DB: db.DB}}).ChangeChatAccess(t.Context(), "b", "a", dto.ContactChatAccessCommand{Action: "block"})
-	if status != 200 || len(db.Commands) != 8 || db.Commands[3].Lookup("updates").Array().Index(0).Document().Lookup("u", "$pull", "pendingMemberIds").StringValue() != "b" || db.Commands[4].Lookup("update").StringValue() != "users" || db.Commands[5].Lookup("update").StringValue() != document.ContactChatAccessCollection {
+	if status != 200 || len(db.Commands) != 8 || db.Commands[3].Lookup("updates").Array().Index(0).Document().Lookup("u", "$pull", "pendingMemberIds").StringValue() != "b" || db.Commands[4].Lookup("update").StringValue() != "users" || db.Commands[5].Lookup("update").StringValue() != document.ChatAccessCollection {
 		t.Fatalf("%d: %v", status, db.Commands)
 	}
 }

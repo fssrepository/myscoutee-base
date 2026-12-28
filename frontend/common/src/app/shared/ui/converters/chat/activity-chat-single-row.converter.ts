@@ -1,4 +1,4 @@
-import { type SingleRowData, type UiListConverter } from '@fssrepository/myscoutee-components';
+import { UiDateUtils, type SingleRowData, type UiListConverter } from '@fssrepository/myscoutee-components';
 import type { ChatDTO, ChatMemberSummaryDto } from '../../../core/contracts/chat/chat.interface';
 import type { ContactChatAccess } from '../../../core/contracts/accounts/contact.interface';
 import type { AccountProfile } from '../../../core/contracts/accounts/user.interface';
@@ -20,11 +20,20 @@ export interface IncomingChatRow extends SingleRowData {
 }
 
 export class ActivityChatSingleRowConverter {
+  private static readonly sentDate = new Intl.DateTimeFormat(UiDateUtils.browserLocale(), {
+    dateStyle: 'short', timeStyle: 'short'
+  });
+
+  private static timestamp(iso?: string | null): string | null {
+    const date = UiDateUtils.parseDate(iso);
+    return date ? this.sentDate.format(date) : null;
+  }
+
   static incoming(request: ContactChatAccess): IncomingChatRow {
     const peer = request.contact;
     return {
       id: request.id, smartListKey: `chat-request:${request.id}`, request,
-      dateIso: request.requestedAtIso, chatRevision: request.version,
+      dateIso: request.requestedAtIso, timestampLabel: this.timestamp(request.requestedAtIso), chatRevision: request.version,
       title: peer.name, subtitle: request.message || peer.city, avatarUrl: peer.avatarUrl,
       avatarAriaLabel: peer.name, avatarInitials: peer.initials,
       avatarToneClass: `user-color-${peer.gender}`, clickable: false,
@@ -50,7 +59,7 @@ export class ActivityChatSingleRowConverter {
     const memberCount = this.resolveMemberCount(dto, options);
     return {
       id: dto.id, smartListKey: `chats:${dto.channelType ?? 'general'}:${dto.id}`,
-      status: dto.channelType, dateIso: dto.dateIso, badgeCount: unread, sortScore: unread * 10 + memberCount,
+      status: dto.channelType, dateIso: dto.dateIso, timestampLabel: this.timestamp(dto.dateIso), badgeCount: unread, sortScore: unread * 10 + memberCount,
       title: lastSender?.name ?? dto.title, subtitle: dto.title, detail: dto.lastMessage?.trim() || '',
       unread, avatarUrl: this.personAvatarUrl(lastSender),
       avatarInitials: lastSender?.initials || AppUtils.initialsFromText(lastSender?.name ?? dto.title),

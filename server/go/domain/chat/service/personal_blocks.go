@@ -50,8 +50,8 @@ func (c Chats) setPersonalBlock(ctx context.Context, owner, peer bson.M, target 
 func (c Chats) retirePairAccess(ctx context.Context, actor, target string) error {
 	db := c.DB
 	left, right := orderedPair(actor, target)
-	records, err := store.Find[document.ContactChatAccess](ctx, db.Collection(document.ContactChatAccessCollection),
-		bson.M{"leftUserId": left, "rightUserId": right, "status": bson.M{"$in": bson.A{"pending", "approved"}}})
+	records, err := store.Find[document.ContactChatAccess](ctx, db.Collection(document.ChatAccessCollection),
+		bson.M{"leftUserId": left, "rightUserId": right, "eventId": bson.M{"$exists": false}, "status": bson.M{"$in": bson.A{"pending", "approved"}}})
 	if err != nil {
 		return err
 	}

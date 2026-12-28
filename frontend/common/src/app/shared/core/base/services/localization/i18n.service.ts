@@ -1,4 +1,5 @@
 import { application } from '@platform/options';
+import { landingPagePath } from '../../../common/demo-failover';
 import { AppUtils } from '../../app-utils';
 import { ErrorHandler } from '@platform/runtime';
 import { DOCUMENT } from '@platform/document';
@@ -82,6 +83,7 @@ export class I18nService implements UiTranslations {
   private readonly zone = inject(NgZone);
   private readonly bundleRepository = inject(I18nBundleRepository);
   private readonly sessionService = inject(SessionService);
+  private landingLanguage = application.landingLanguage?.(landingPagePath());
   private readonly currentLanguageSignal = signal(this.localizedBrowserCandidates()[0]);
   private readonly messagesSignal = signal<Record<string, string>>({});
   private readonly sourceMessagesSignal = signal<Record<string, string>>({});
@@ -147,6 +149,14 @@ export class I18nService implements UiTranslations {
       return this.translateRaw(fallbackText);
     }
     return translated;
+  }
+
+  async useLandingLanguage(language: string): Promise<void> {
+    if (this.landingLanguage === language) return;
+    this.landingLanguage = language;
+    if (this.currentLanguage() !== language) {
+      await this.startLanguageLoad(this.resolveBundleScope());
+    }
   }
 
   async ensureLanguageLoaded(language: string): Promise<void> {
@@ -625,6 +635,7 @@ export class I18nService implements UiTranslations {
   }
 
   private browserLanguages(): string[] {
+    if (this.landingLanguage) return [this.landingLanguage];
     if (typeof navigator === 'undefined') {
       return [];
     }

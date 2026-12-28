@@ -2,7 +2,7 @@
   "project": "myscoutee-base",
   "type": "java-base",
   "frontend_snapshots": {
-    "components": "9208eeca4cc63b151ad6c26d405890d360cb5e64"
+    "components": "867e00a5d8ec1e0a6c5c0efc29957a852a45c8da"
   },
   "depends_on": [
     "myscoutee-components"

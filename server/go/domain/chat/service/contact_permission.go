@@ -38,11 +38,11 @@ func pairKey(first, second string) string {
 type Permissions struct{ DB *mongo.Database }
 
 func (p Permissions) ForUser(ctx context.Context, user string) ([]document.ContactChatAccess, error) {
-	return mongostore.Find[document.ContactChatAccess](ctx, p.DB.Collection(document.ContactChatAccessCollection), bson.M{"$or": bson.A{bson.M{"leftUserId": user}, bson.M{"rightUserId": user}}})
+	return mongostore.Find[document.ContactChatAccess](ctx, p.DB.Collection(document.ChatAccessCollection), bson.M{"$or": bson.A{bson.M{"leftUserId": user}, bson.M{"rightUserId": user}}})
 }
 
 func (p Permissions) ByID(ctx context.Context, id string) (*document.ContactChatAccess, error) {
-	return mongostore.One[document.ContactChatAccess](p.DB.Collection(document.ContactChatAccessCollection).FindOne(ctx, bson.M{"_id": mongostore.MongoID(id)}))
+	return mongostore.One[document.ContactChatAccess](p.DB.Collection(document.ChatAccessCollection).FindOne(ctx, bson.M{"_id": mongostore.MongoID(id)}))
 }
 
 func (p Permissions) Approved(ctx context.Context, first, second string) (bool, error) {
@@ -53,7 +53,7 @@ func (p Permissions) Approved(ctx context.Context, first, second string) (bool, 
 var ErrConflict = errors.New("contact permission was modified concurrently")
 
 func (p Permissions) Save(ctx context.Context, v api.Change) (*document.ContactChatAccess, error) {
-	c := p.DB.Collection(document.ContactChatAccessCollection)
+	c := p.DB.Collection(document.ChatAccessCollection)
 	var next int64
 	if v.Version != nil {
 		if *v.Version == math.MaxInt64 {

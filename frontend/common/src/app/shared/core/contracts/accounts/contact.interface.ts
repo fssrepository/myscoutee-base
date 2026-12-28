@@ -48,6 +48,7 @@ export interface ChatRequestDetails {
   message?: string;
 }
 export interface ContactChatAccess extends ChatRequestDetails {
+  eventId?: string;
   id: string;
   requestedBy: string;
   status: ContactChatAccessStatus;

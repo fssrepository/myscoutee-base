@@ -23,7 +23,7 @@ func TestChatAccessSnapshotWithAndWithoutAddressBook(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			auth, db := accounttest.New(t,
-				mt.Rows(document.ContactChatAccessCollection,
+				mt.Rows(document.ChatAccessCollection,
 					bson.M{"_id": "6:memberpeer", "leftUserId": "member", "rightUserId": "peer", "requestedBy": "peer", "status": "pending", "version": 1},
 					bson.M{"_id": "6:memberother", "leftUserId": "member", "rightUserId": "other", "requestedBy": "other", "status": "pending"}),
 				mt.Rows("users", bson.M{"userId": "member", "contactRequestsPending": 1},
@@ -40,7 +40,7 @@ func TestChatAccessSnapshotWithAndWithoutAddressBook(t *testing.T) {
 			mux := http.NewServeMux()
 			ChatState{}.RegisterChatAccess(mux, auth, contacts)
 			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, accounttest.Member("GET", "/navigator/contacts/chat-access?userId=peer", ""))
+			mux.ServeHTTP(w, accounttest.Member("GET", "/navigator/chat-access?userId=peer", ""))
 			var snapshot dto.ContactChatAccessSnapshot
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &snapshot) != nil || snapshot.PendingCount != 1 || len(snapshot.Records) != 1 {
 				t.Fatalf("got %d %s", w.Code, w.Body.String())
@@ -64,8 +64,26 @@ func TestChatAccessInvalidRequestDoesNotReadData(t *testing.T) {
 	mux := http.NewServeMux()
 	ChatState{}.RegisterChatAccess(mux, auth, nil)
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, accounttest.Member("PUT", "/navigator/contacts/peer/chat-access", "{"))
+	mux.ServeHTTP(w, accounttest.Member("PUT", "/navigator/chat-access/peer", "{"))
 	if w.Code != 400 || len(db.Commands) != 1 {
 		t.Fatalf("status %d, commands %d", w.Code, len(db.Commands))
+	}
+}
+
+func TestEventRequestsAreOnlyVisibleToPendingRecipients(t *testing.T) {
+	rows := []any{}
+	for _, status := range []string{"pending", "rejected", "approved"} {
+		rows = append(rows, bson.M{"_id": status, "eventId": "e", "leftUserId": "peer", "rightUserId": "member", "requestedBy": "peer", "message": "Dinner", "status": status})
+	}
+	rows = append(rows, bson.M{"_id": "sent", "eventId": "out", "leftUserId": "member", "rightUserId": "peer", "requestedBy": "member", "status": "pending"},
+		bson.M{"_id": "expired", "eventId": "old", "leftUserId": "peer", "rightUserId": "member", "requestedBy": "peer", "status": "pending", "expiresAtIso": "2000-01-01T00:00:00Z"})
+	auth, _ := accounttest.New(t, mt.Rows(document.ChatAccessCollection, rows...), mt.Rows("users", bson.M{"userId": "member"}, bson.M{"userId": "peer", "name": "Sam"}))
+	mux := http.NewServeMux()
+	ChatState{}.RegisterChatAccess(mux, auth, nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, accounttest.Member("GET", "/navigator/chat-access", ""))
+	var data dto.ContactChatAccessSnapshot
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil || len(data.Records) != 1 || data.Records[0].EventID != "e" || data.Records[0].Message != "Dinner" || data.Records[0].Contact.Name != "Sam" || data.PendingCount != 0 {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }

@@ -20,6 +20,7 @@ export interface ApplicationOptions {
   tables?: Record<string, (stored: unknown, fallback: unknown) => unknown>;
   seed?: (injector: Injector) => Promise<void>;
   locales?: Record<string, string>;
+  landingLanguage?: (path: string) => string | undefined;
   demo?: {
     homePath: string;
     userIds: () => Promise<Map<string, string>>;

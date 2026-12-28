@@ -31,7 +31,10 @@ export abstract class ContactChatAccessRepository<State extends ContactsMemorySc
   queryChatAccess(actor: string): ContactChatAccess[] {
     const state = this.memoryDb.read();
     const owner = state[USERS_TABLE_NAME].byId[actor];
+    const now = Date.now();
     return Object.values(state[CONTACTS_TABLE_NAME].chatAccessById ?? {})
+      .filter(value => !value.eventId || (value.status === 'pending' && value.rightUserId === actor
+        && (!value.expiresAtIso || Date.parse(value.expiresAtIso) > now)))
       .filter(value => value.status !== 'archived' && (value.leftUserId === actor || value.rightUserId === actor))
       .filter(value => {
         const peer = state[USERS_TABLE_NAME].byId[value.leftUserId === actor ? value.rightUserId : value.leftUserId];
@@ -150,7 +153,7 @@ export abstract class ContactChatAccessRepository<State extends ContactsMemorySc
   private chatAccessDto(value: ContactChatAccessRecord, actor: string): ContactChatAccess {
     const peerId = value.leftUserId === actor ? value.rightUserId : value.leftUserId;
     const peer = this.memoryDb.read()[USERS_TABLE_NAME].byId[peerId];
-    return { id: value.id, groupChatId: value.groupChatId, message: value.message, requestedBy: value.requestedBy, status: value.status,
+    return { id: value.id, ...(value.eventId ? { eventId: value.eventId } : {}), groupChatId: value.groupChatId, message: value.message, requestedBy: value.requestedBy, status: value.status,
       requestedAtIso: value.requestedAtIso, decidedAtIso: value.decidedAtIso, version: value.version,
       contact: { id: peerId, userId: peerId, name: peer.name, initials: peer.initials, gender: peer.gender,
         city: peer.city, avatarUrl: AppUtils.firstImageUrl(peer.images), headline: '', methods: [],

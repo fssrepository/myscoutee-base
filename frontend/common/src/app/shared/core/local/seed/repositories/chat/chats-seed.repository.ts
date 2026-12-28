@@ -7,7 +7,7 @@ import { LocalChatThreadMapper } from '../../../source/mappers/chat/chat-thread.
 import { LocalChatMessageMapper } from '../../../source/mappers/chat/chat-message.mapper';
 import chats from '../../data/chats.json';
 import messages from '../../data/chatMessages.json';
-import access from '../../data/contactChatAccess.json';
+import access from '../../data/chatAccess.json';
 import { storedPortraitUrl } from '../accounts/seed-users';
 
 @Injectable({ providedIn: 'root' })

@@ -52,7 +52,7 @@ func TestFirstFirebaseLoginCreatesAnOnboardingProfile(t *testing.T) {
 			replies = append(replies, bson.D{{Key: "ok", Value: 1}, {Key: "n", Value: 1}})
 			a, writes := loginFixture(t, cred, replies...)
 			p, status, err := firebaseLogin(a)
-			if status != 200 || err != nil || p == nil || !p.Verified || !p.AccountCredential || p.Provider != tc.provider {
+			if status != 200 || err != nil || p == nil || !p.NewAccount || !p.Verified || !p.AccountCredential || p.Provider != tc.provider {
 				t.Fatalf("login: %d %v", status, err)
 			}
 			if p.Admin || p.Operator || p.AlertPath() != "/game" || !slices.Equal(p.Authorities, []string{"U"}) {
@@ -81,7 +81,7 @@ func TestFirebaseAccountLookupAndConflict(t *testing.T) {
 	row := bson.M{"_id": "saved", "userId": "member", "email": cred.Email, "firebaseUid": cred.UID, "profileStatus": "public", "name": "Éva", "images": bson.A{"", "portrait"}}
 	a, writes := loginFixture(t, cred, loginRows(row), loginRows(row))
 	p, status, err := firebaseLogin(a)
-	if err != nil || status != 200 || p.UserID != "member" || p.User["profileStatus"] != "public" || len(*writes) != 0 {
+	if err != nil || status != 200 || p.NewAccount || p.UserID != "member" || p.User["profileStatus"] != "public" || len(*writes) != 0 {
 		t.Fatal(status, err)
 	}
 	profile := p.SessionProfile()
@@ -187,7 +187,7 @@ func TestFirebaseLoginReconcilesConcurrentRegistration(t *testing.T) {
 				t.Fatalf("status %d, writes %d, %v", code, len(*writes), err)
 			}
 			if code == 200 {
-				if p == nil || p.User["_id"] != "saved" || p.User["profileStatus"] != "onboarding" {
+				if p == nil || p.NewAccount || p.User["_id"] != "saved" || p.User["profileStatus"] != "onboarding" {
 					t.Error("did not return existing onboarding account")
 				}
 			} else if p != nil {

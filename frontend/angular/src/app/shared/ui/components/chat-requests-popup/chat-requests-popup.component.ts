@@ -7,6 +7,7 @@ import {
 } from '@fssrepository/myscoutee-components';
 import { AppRuntimeStore } from '@common/app/shared/ui/context/stores/app/app-runtime.store';
 import type { ContactChatAccessState } from '@common/app/shared/ui/context/stores/chat/contact-chat-access.store';
+import { listDayLabel } from '@common/app/shared/ui/converters/list-day-label';
 import type { IncomingChatRow } from '@common/app/shared/ui/converters/chat/activity-chat-single-row.converter';
 
 @Component({
@@ -18,6 +19,7 @@ import type { IncomingChatRow } from '@common/app/shared/ui/converters/chat/acti
 })
 export class ChatRequestsPopupComponent {
   @Input({ required: true }) access!: ContactChatAccessState;
+  @Output() readonly invitationDecision = new EventEmitter<{ eventId: string; title: string; accept: boolean }>();
   @Output() readonly approved = new EventEmitter<ChatDTO | undefined>();
   @ViewChild(SmartListComponent) private list?: SmartListComponent<IncomingChatRow>;
   private readonly runtime = inject(AppRuntimeStore);
@@ -31,6 +33,7 @@ export class ChatRequestsPopupComponent {
   protected readonly config: SmartListConfig<IncomingChatRow> = {
     pageSize: 20, defaultView: 'list', emptyLabel: 'contact.chat.requests.empty',
     trackBy: (_index, row) => row.smartListKey,
+    groupBy: row => listDayLabel(row.dateIso),
     headerProgress: { enabled: true, state: () => this.runtime.isDataSourceAvailable() ? 'active' : 'inactive' }
   };
 
@@ -57,6 +60,13 @@ export class ChatRequestsPopupComponent {
   }
 
   protected onMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
+    const request = (event.context as { card?: IncomingChatRow } | undefined)?.card?.request;
+    if (request?.eventId) {
+      if (event.id === 'accept' || event.id === 'remove') {
+        this.invitationDecision.emit({ eventId: request.eventId, title: request.message ?? '', accept: event.id === 'accept' });
+      }
+      return;
+    }
     this.access.confirmDecision(event, this.dialogs, (id, chat) => {
       this.list?.removeVisibleItemByIdentity(id);
       if (chat) this.approved.emit(chat);

@@ -95,6 +95,18 @@ describe('I18nService', () => {
     expect(service.translate('install.prompt.description')).toContain('Install server');
   });
 
+  it('uses the public route language before startup requests without reloading it', async () => {
+    application.landingLanguage = () => 'hu';
+    try {
+      const service = TestBed.inject(I18nService);
+      expect(service.currentLanguage()).toBe('hu');
+      await service.useLandingLanguage('hu');
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      delete application.landingLanguage;
+    }
+  });
+
   it('filters absent browser locales and uses the default endpoint before deployment settings arrive', async () => {
     const original = environment.apiBaseUrl;
     Reflect.deleteProperty(environment, 'apiBaseUrl');

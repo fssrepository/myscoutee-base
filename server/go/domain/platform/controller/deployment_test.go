@@ -23,6 +23,21 @@ func deploymentRow() bson.M {
 	}
 }
 
+func TestPublicDeploymentWorkspaceTypes(t *testing.T) {
+	row := deploymentRow()
+	row["enabledWorkspaceTypes"] = bson.A{"work"}
+	public, ok := publicDeployment(row, true)
+	if !ok || public["enabledWorkspaceTypes"].([]string)[0] != "work" {
+		t.Fatal(public)
+	}
+	for _, invalid := range []bson.A{{}, {bson.M{"private": true}}} {
+		row["enabledWorkspaceTypes"] = invalid
+		if _, ok := publicDeployment(row, true); ok {
+			t.Fatal(invalid)
+		}
+	}
+}
+
 func TestPublicDeploymentInterfaceModeSwitch(t *testing.T) {
 	row := deploymentRow()
 	for _, payments := range []bool{false, true} {

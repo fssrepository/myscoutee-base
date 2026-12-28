@@ -19,10 +19,10 @@ export class HttpContactsService {
   }
 
   async loadChatAccess(): Promise<ContactChatAccessSnapshot> {
-    return (await this.http.get<ContactChatAccessSnapshot>(`${this.apiBaseUrl}/navigator/contacts/chat-access`).toPromise())!;
+    return (await this.http.get<ContactChatAccessSnapshot>(`${this.apiBaseUrl}/navigator/chat-access`).toPromise())!;
   }
 
   async changeChatAccess(userId: string, action: ContactChatAccessAction, version?: number, details?: ChatRequestDetails): Promise<ContactChatAccessSnapshot> {
-    return (await this.http.put<ContactChatAccessSnapshot>(`${this.apiBaseUrl}/navigator/contacts/${encodeURIComponent(userId)}/chat-access`, { action, version, ...details }).toPromise())!;
+    return (await this.http.put<ContactChatAccessSnapshot>(`${this.apiBaseUrl}/navigator/chat-access/${encodeURIComponent(userId)}`, { action, version, ...details }).toPromise())!;
   }
 }

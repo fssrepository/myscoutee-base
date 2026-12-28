@@ -97,6 +97,9 @@ func (c Config) list(ctx context.Context, db *mongo.Database, role string, limit
 			continue
 		}
 		users = append(users, u)
+		if c.Memberships != nil {
+			profiles[ProfileKey{Account: u.ID}] = true
+		}
 		if role == "member" && gated() && u.Location.valid() && !seen[u.Location.point()] {
 			seen[u.Location.point()] = true
 			points = append(points, u.Location.point())
@@ -123,7 +126,7 @@ func (c Config) list(ctx context.Context, db *mongo.Database, role string, limit
 		gender := trim(u.Gender)
 		item := map[string]any{"id": trim(u.ID), "name": u.Name, "city": u.City, "initials": u.Initials, "gender": gender, "locationCoordinates": u.Location, "locationRequired": required, "avatarUrl": u.avatar(), "statusText": u.Text, "completion": max(0, u.Completion), "profileFormVersion": max(0, u.Version), "status": trim(u.Status), "profileStatus": trim(u.Profile), "deletedAtIso": u.Deleted}
 		if c.Memberships != nil {
-			item["baseGroupTypes"] = append([]string{"dating"}, groups[u.ID]...)
+			item["baseGroupTypes"] = append([]string{}, groups[u.ID]...)
 			item["gender"] = "woman"
 			if strings.EqualFold(gender, "man") {
 				item["gender"] = "man"

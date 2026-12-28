@@ -57,7 +57,7 @@ func TestDemoListFiltersRoleAndFindsMembershipAfterLimit(t *testing.T) {
 		t.Run(tc.role, func(t *testing.T) {
 			f := mt.New(t, users, mt.Rows("countryPartitions", bson.M{"index": 0, "partitionKey": "hu"}))
 			cfg := Config{Memberships: func(_ context.Context, _ *mongo.Database, keys map[ProfileKey]bool) (map[string][]string, error) {
-				if !keys[ProfileKey{Workspace: "team", Account: "member"}] {
+				if !keys[ProfileKey{Account: tc.id}] || !keys[ProfileKey{Workspace: "team", Account: "member"}] {
 					t.Fatal("workspace missed after limit")
 				}
 				return map[string][]string{"member": {"work"}}, nil
@@ -75,7 +75,7 @@ func TestDemoListFiltersRoleAndFindsMembershipAfterLimit(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || len(got) != 1 || got[0].ID != tc.id || got[0].LocationRequired {
 				t.Fatal(w.Code, got, err)
 			}
-			if tc.role == "member" && (got[0].AvatarURL != "avatar/small.webp" || !slices.Equal(got[0].BaseGroupTypes, []string{"dating", "work"})) {
+			if tc.role == "member" && (got[0].AvatarURL != "avatar/small.webp" || !slices.Equal(got[0].BaseGroupTypes, []string{"work"})) {
 				t.Fatal(got)
 			}
 			if entryRequest(mux, "GET", "/auth/demo-users?limit=x", "", nil).Code != 400 {

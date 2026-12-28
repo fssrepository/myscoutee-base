@@ -168,7 +168,7 @@ select {
   }
 }
 
-$popup-close-wave-selector: ':where(button[class*="close" i], button[class*="back" i], button[aria-label*="close" i], button[aria-label*="back" i], button[aria-label*="cancel" i], button[aria-label*="dismiss" i], button[aria-label*="bezár" i], button[aria-label*="vissza" i], button[title*="close" i], button[title*="cancel" i], button[data-close-action="true"])';
+$popup-close-wave-selector: ':where(button[class*="close" i], button[class*="back" i], button[aria-label*="close" i], button[aria-label*="back" i], button[aria-label*="cancel" i], button[aria-label*="dismiss" i], button[aria-label*="bezár" i], button[aria-label*="vissza" i], button[title*="close" i], button[title*="cancel" i], button[data-close-action="true"]):where(:not([aria-haspopup]))';
 
 #{$popup-close-wave-selector} {
   --popup-close-wave-color: rgba(255, 255, 255, 0.34);

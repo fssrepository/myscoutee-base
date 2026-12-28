@@ -16,7 +16,7 @@ import (
 func TestDirectChatRequestMessageLimit(t *testing.T) {
 	for _, size := range []int{160, 161} {
 		db := mt.New(t, mt.Rows("users", bson.M{"userId": "a"}, bson.M{"userId": "b"}),
-			mt.Rows(repo.ContactOperations), mt.Rows(document.ContactChatAccessCollection),
+			mt.Rows(repo.ContactOperations), mt.Rows(document.ChatAccessCollection),
 			mt.Value(bson.M{"actor": "a", "target": "b", "state": "complete", "change": bson.M{"requestedBy": "a", "status": "pending"}}))
 		status := (Chats{Directory: Directory{DB: db.DB}}).ChangeChatAccess(t.Context(), "a", "b", dto.ContactChatAccessCommand{Action: "request", Message: strings.Repeat("á", size)})
 		if size == 160 && status != 200 || size == 161 && (status != 400 || len(db.Commands) != 3) {
@@ -30,7 +30,7 @@ func TestDirectChatRequestWithoutSavedContact(t *testing.T) {
 	id := PairID("a", "b")
 	// Return a completed operation to exercise scheduling independently of delivery.
 	done := bson.M{"actor": "a", "target": "b", "state": "complete", "change": bson.M{"requestedBy": "a", "status": "pending"}}
-	db := mt.New(t, users, mt.Rows("contactAccessOperations"), mt.Rows(document.ContactChatAccessCollection),
+	db := mt.New(t, users, mt.Rows("contactAccessOperations"), mt.Rows(document.ChatAccessCollection),
 		mt.Value(done))
 	status := (Chats{Directory: Directory{DB: db.DB}}).ChangeChatAccess(t.Context(), "a", "b", dto.ContactChatAccessCommand{Action: "request"})
 	if status != 200 || len(db.Commands) != 4 {
@@ -48,7 +48,7 @@ func TestDirectChatDecisionCapturesPendingStateForReplay(t *testing.T) {
 	current := bson.M{"requestedBy": "a", "status": "pending", "version": int64(2)}
 	done := bson.M{"actor": "b", "target": "a", "state": "complete",
 		"change": bson.M{"requestedBy": "a", "status": "approved", "version": int64(2)}}
-	db := mt.New(t, users, mt.Rows(repo.ContactOperations), mt.Rows(document.ContactChatAccessCollection, current), mt.Value(done))
+	db := mt.New(t, users, mt.Rows(repo.ContactOperations), mt.Rows(document.ChatAccessCollection, current), mt.Value(done))
 	status := (Chats{Directory: Directory{DB: db.DB}}).ChangeChatAccess(t.Context(), "b", "a", dto.ContactChatAccessCommand{Action: "approve", Version: new(int64(2))})
 	if status != 200 || len(db.Commands) != 4 {
 		t.Fatalf("approval status %d, commands %d", status, len(db.Commands))
@@ -73,7 +73,7 @@ func TestDirectChatRequestRetryAndDecisionGuards(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := mt.New(t, mt.Rows("users", bson.M{"userId": "a"}, bson.M{"userId": "b"}),
-				mt.Rows("contactAccessOperations"), mt.Rows(document.ContactChatAccessCollection,
+				mt.Rows("contactAccessOperations"), mt.Rows(document.ChatAccessCollection,
 					bson.M{"requestedBy": "a", "status": "pending", "version": int64(2)}))
 			status := (Chats{Directory: Directory{DB: db.DB}}).ChangeChatAccess(t.Context(), tc.actor, tc.target, dto.ContactChatAccessCommand{Action: tc.action, Version: new(int64(1))})
 			if status != tc.want || len(db.Commands) != 3 {
@@ -161,7 +161,7 @@ func TestDirectChatInvitationKeepsOneRoomBeforeAndAfterAcceptance(t *testing.T) 
 func TestInviteChatMembersSharesOneRoomAcrossIndependentRequests(t *testing.T) {
 	replies := []bson.D{mt.Rows("users", bson.M{"userId": "a"}, bson.M{"userId": "b"}, bson.M{"userId": "c"})}
 	for _, id := range []string{"b", "c"} {
-		replies = append(replies, mt.Rows(repo.ContactOperations), mt.Rows(document.ContactChatAccessCollection),
+		replies = append(replies, mt.Rows(repo.ContactOperations), mt.Rows(document.ChatAccessCollection),
 			mt.Value(bson.M{"actor": "a", "target": id, "state": "complete", "change": bson.M{"requestedBy": "a", "status": "pending"}}))
 	}
 	db := mt.New(t, append(replies, mt.Rows(api.ChatCollection, api.Chat{ChatID: "group", OwnerUserID: "a", MemberIDs: []string{"a"}}))...)
@@ -209,7 +209,7 @@ func TestGroupChatJoiningPreservesAcceptedMembers(t *testing.T) {
 }
 
 func TestChatAccessSnapshotReturnsOnlyTheApprovedRoomToTheRecipient(t *testing.T) {
-	approved := mt.Rows(document.ContactChatAccessCollection, bson.M{"_id": "1:ab", "leftUserId": "a", "rightUserId": "b", "status": "approved", "requestedBy": "a"})
+	approved := mt.Rows(document.ChatAccessCollection, bson.M{"_id": "1:ab", "leftUserId": "a", "rightUserId": "b", "status": "approved", "requestedBy": "a"})
 	users := mt.Rows("users", bson.M{"userId": "a", "name": "Alice"}, bson.M{"userId": "b", "name": "Bob"})
 	db := mt.New(t, approved, users)
 	if snapshot, status := ChatAccessSnapshot(t.Context(), db.DB, "b", "", ""); status != 200 || snapshot.Chat != nil || len(db.Commands) != 2 {
@@ -225,7 +225,7 @@ func TestChatAccessSnapshotReturnsOnlyTheApprovedRoomToTheRecipient(t *testing.T
 }
 
 func TestChatAccessSnapshotPendingRoomIsOnlyForTheRequester(t *testing.T) {
-	request := mt.Rows(document.ContactChatAccessCollection, bson.M{"_id": "1:ab", "leftUserId": "a", "rightUserId": "b", "requestedBy": "a", "version": int64(0), "message": "First", "status": "pending"})
+	request := mt.Rows(document.ChatAccessCollection, bson.M{"_id": "1:ab", "leftUserId": "a", "rightUserId": "b", "requestedBy": "a", "version": int64(0), "message": "First", "status": "pending"})
 	users := mt.Rows("users", bson.M{"userId": "a"}, bson.M{"userId": "b"})
 	db := mt.New(t, request, users, mt.Rows(api.ChatCollection, api.Chat{ChatID: "c-contact-YQpi.1", OwnerUserID: "a", MemberIDs: []string{"a"}}))
 	snapshot, status := ChatAccessSnapshot(t.Context(), db.DB, "a", "b", "")

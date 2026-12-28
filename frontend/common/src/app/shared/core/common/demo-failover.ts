@@ -99,10 +99,15 @@ function initialBackendReady(): boolean {
   return ready;
 }
 
-export function isLandingPage(): boolean {
+export function landingPagePath(): string {
   const base = new URL(document.baseURI).pathname.replace(/\/$/, '');
   const path = location.pathname.replace(/\/$/, '');
-  return path === base || path === `${base}/entry`;
+  return path === base ? '/' : path.startsWith(`${base}/`) ? path.slice(base.length) : path;
+}
+
+export function isLandingPage(): boolean {
+  const path = landingPagePath();
+  return path === '/' || path === '/entry' || !!application.landingLanguage?.(path);
 }
 
 export function anonymousLanding(): boolean {

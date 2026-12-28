@@ -2,9 +2,11 @@ package document
 
 import mongostore "github.com/fssrepository/myscoutee-base/server/go/common/mongo"
 
-const ContactChatAccessCollection = "contactChatAccess"
+const ChatAccessCollection = "chatAccess"
 
 type ContactChatAccess struct {
+	EventID        string             `json:"eventId,omitempty" bson:"eventId,omitempty"`
+	ExpiresAtISO   string             `json:"-" bson:"expiresAtIso,omitempty"`
 	Message        string             `json:"message,omitempty" bson:"message,omitempty"`
 	GroupChatID    string             `json:"groupChatId,omitempty" bson:"groupChatId,omitempty"`
 	ID             mongostore.MongoID `json:"id" bson:"_id"`

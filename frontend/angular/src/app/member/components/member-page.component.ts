@@ -313,7 +313,7 @@ export class MemberPageComponent implements OnDestroy {
      if (userId) {
       const result = await this.users.logoutUser(userId);
       if (!result.submitted) {
-       this.dialogs.openInfo(result.message ?? 'account.logout.error', {
+       this.dialogs.openInfo('account.logout.error', {
         title: "logout", confirmLabel: 'ok', confirmTone: 'neutral'
        });
        return;

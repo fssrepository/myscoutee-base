@@ -10,7 +10,7 @@ import (
 func TestLeaveChatOnlyChangesTheAuthenticatedMember(t *testing.T) {
 	room := bson.M{"_id": "a:room", "id": "room", "ownerUserId": "a", "memberIds": bson.A{"a", "b"}, "channelType": "contact"}
 	user := mt.Rows("users", bson.M{"userId": "a", "activities": bson.M{"chats": 0}})
-	db := mt.New(t, mt.Rows("chats", room), mt.Rows("contactChatAccess"), mt.Written(1), mt.Value(room), user)
+	db := mt.New(t, mt.Rows("chats", room), mt.Rows("chatAccess"), mt.Written(1), mt.Value(room), user)
 	c := Chats{Directory: Directory{DB: db.DB}, Profile: bson.M{"userId": "a"}}
 	if _, code := c.LeaveChat(t.Context(), "room"); code != 200 {
 		t.Fatalf("%d: %v", code, db.Commands)

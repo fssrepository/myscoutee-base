@@ -85,6 +85,13 @@ func (a *Auth) forDatabase(db *mongo.Database, demo bool) service.Accounts {
 	return service.Accounts{Notifications: a.Notifications, Sessions: service.Sessions{DB: db, Demo: demo, Limit: a.limit}, Config: a.config, Passwords: a.passwords, VerifyToken: a.verifyToken, Settings: a.settings[db]}
 }
 
+// AccountEvent sends only fixed outcomes to the gateway. Never include a user or campaign identifier.
+func AccountEvent(w http.ResponseWriter, event string) {
+	if os.Getenv("MYSCOUTEE_CAMPAIGN_MEASUREMENT") == "true" {
+		w.Header().Set("X-MyScoutee-Account-Event", event)
+	}
+}
+
 func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	var request service.LoginRequest
 	id := r.Header.Get(api.SessionHeader)
@@ -131,6 +138,15 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	if !result.Accepted {
 		result.Message = a.RequestMessage(accounts.DB, r, "account.login.session.limit")
 		status = 409
+	} else if !p.Admin && !p.Operator {
+		switch {
+		case accounts.Demo:
+			AccountEvent(w, "demo")
+		case p.NewAccount:
+			AccountEvent(w, "new")
+		default:
+			AccountEvent(w, "returning")
+		}
 	}
 	bootstrap.JSON(w, status, result)
 }

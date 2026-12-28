@@ -39,7 +39,7 @@ func TestContactPermissionsRetryAndOptimisticVersioning(t *testing.T) {
 	if err != nil || approved == nil || *approved.Version != 1 || f.Commands[1].Lookup("updates", "0", "q", "version").AsInt64() != 0 {
 		t.Fatal(approved, err)
 	}
-	f = mt.New(t, mt.Written(0), mt.Rows("contactChatAccess", approved), mt.Written(0), mt.Rows("contactChatAccess", first))
+	f = mt.New(t, mt.Written(0), mt.Rows("chatAccess", approved), mt.Written(0), mt.Rows("chatAccess", first))
 	p.DB = f.DB
 	if got, err := p.Save(t.Context(), change); err != nil || got.Status != "approved" {
 		t.Fatal(got, err)
@@ -54,14 +54,14 @@ func TestContactPermissionsRetryAndOptimisticVersioning(t *testing.T) {
 }
 func TestContactReopenMatchesJavaWorkspaceAndUnreadRules(t *testing.T) {
 	const id = "c-contact-c2VuZGVyCnZpZXdlcg"
-	approved := mt.Rows(document.ContactChatAccessCollection, bson.M{"status": "approved"})
+	approved := mt.Rows(document.ChatAccessCollection, bson.M{"status": "approved"})
 	profiles := mt.Rows("users", bson.M{"userId": "viewer"}, bson.M{"userId": "sender"})
 	for _, tc := range []struct {
 		name    string
 		status  int
 		replies []bson.D
 	}{
-		{"no permission", 403, []bson.D{mt.Rows(document.ContactChatAccessCollection)}},
+		{"no permission", 403, []bson.D{mt.Rows(document.ChatAccessCollection)}},
 		{"different workspace", 404, []bson.D{approved, mt.Rows("users", bson.M{"userId": "viewer"}, bson.M{"userId": "sender", "workspaceGroupId": "different"})}},
 		{"blocked by viewer", 404, []bson.D{approved, mt.Rows("users", bson.M{"userId": "viewer", "blockedUserIds": bson.A{"sender"}}, bson.M{"userId": "sender"})}},
 		{"blocked by sender", 404, []bson.D{approved, mt.Rows("users", bson.M{"userId": "viewer"}, bson.M{"userId": "sender", "blockedUserIds": bson.A{"viewer"}})}},

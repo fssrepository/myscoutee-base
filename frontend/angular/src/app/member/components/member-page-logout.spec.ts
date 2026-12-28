@@ -74,10 +74,10 @@ describe('logout confirmation uses the native user action before clearing the se
 
   it('retains the session and reports a rejected logout instead of navigating', async () => {
     environment.activitiesDataSource = 'http';
-    httpLogout.mockResolvedValue({ submitted: false, message: 'Try again' });
+    httpLogout.mockResolvedValue({ submitted: false, message: 'Http failure response for https://example.test/api/auth/me/logout: 502' });
     await component.selectSetting('logout');
     await component.dialogs.open.mock.calls[0][0].onConfirm();
-    expect(component.dialogs.openInfo).toHaveBeenCalledWith('Try again', expect.any(Object));
+    expect(component.dialogs.openInfo).toHaveBeenCalledWith('account.logout.error', expect.any(Object));
     expect(component.session.logout).not.toHaveBeenCalled();
     expect(component.router.navigateByUrl).not.toHaveBeenCalled();
   });

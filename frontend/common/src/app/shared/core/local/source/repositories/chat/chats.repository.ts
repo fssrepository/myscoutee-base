@@ -112,6 +112,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
       const users = { ...table, byId: { ...table.byId } };
       const access = { ...state[CONTACTS_TABLE_NAME].chatAccessById };
       for (const row of Object.values(access)) {
+        if (row.eventId) continue;
         if (row.leftUserId !== actor && row.rightUserId !== actor) continue;
         if (row.status !== 'approved' && !(row.status === 'pending' && row.requestedBy === actor)) continue;
         if (LocalChatThreadMapper.contactRoomId(row) !== chatId) continue;
@@ -166,6 +167,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
       const access = { ...state[CONTACTS_TABLE_NAME].chatAccessById };
       const directRooms = new Set<string>();
       for (const row of Object.values(access)) {
+        if (row.eventId) continue;
         if (!(row.leftUserId === actor && row.rightUserId === target || row.leftUserId === target && row.rightUserId === actor)) continue;
         if (row.status !== 'pending' && (row.status !== 'approved' || row.groupChatId)) continue;
         if (!row.groupChatId) directRooms.add(LocalChatThreadMapper.contactRoomId(row));

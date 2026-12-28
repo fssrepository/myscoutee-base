@@ -144,6 +144,9 @@ func changeChatAccess(ctx context.Context, box jobs.Outbox, actor, target string
 	if err != nil {
 		return 503
 	}
+	if current != nil && current.EventID != "" {
+		return 409
+	}
 	draft := api.Change{GroupChatID: cmd.GroupChatID, ID: id, LeftUserID: left, RightUserID: right}
 	previousStatus := ""
 	if current != nil {

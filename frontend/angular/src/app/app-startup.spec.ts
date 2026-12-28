@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { NavigationCancel, NavigationCancellationCode, NavigationEnd, NavigationError, NavigationStart, RouteConfigLoadStart, Router } from '@angular/router';
 import { Subject, type Subscription } from 'rxjs';
+import { application } from '../application';
 import { App, SHELL_EXTENSIONS } from './app';
 import { DEFAULT_DEPLOYMENT_BRANDING } from '@common/app/shared/core/contracts/platform/deployment-configuration.interface';
 import { HomeHeaderComponent } from './home/components/home-header/home-header.component';
@@ -73,6 +74,16 @@ describe('application startup loading handoff', () => {
     fixture.detectChanges();
     return fixture;
   }
+
+  it('keeps the member menu off localized public routes', () => {
+    application.landingLanguage = path => path === '/hu/work' ? 'hu' : undefined;
+    try {
+      const fixture = create('/hu/work?affiliate=abc', true);
+      expect(fixture.nativeElement.querySelector('main.main-public router-outlet')).not.toBeNull();
+    } finally {
+      delete application.landingLanguage;
+    }
+  });
 
   it('mounts the public entry in the application outlet alongside the global dialog', () => {
     const fixture = create('/entry', true);

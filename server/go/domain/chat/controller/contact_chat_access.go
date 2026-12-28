@@ -61,6 +61,6 @@ func (state ChatState) RegisterChatAccess(mux *http.ServeMux, authn *auth.Auth, 
 		}
 		bootstrap.JSON(w, 200, result)
 	}))
-	mux.HandleFunc("GET /navigator/contacts/chat-access", handler)
-	mux.HandleFunc("PUT /navigator/contacts/{userId}/chat-access", handler)
+	mux.HandleFunc("GET /navigator/chat-access", handler)
+	mux.HandleFunc("PUT /navigator/chat-access/{userId}", handler)
 }

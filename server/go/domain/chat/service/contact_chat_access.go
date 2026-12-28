@@ -5,11 +5,13 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	store "github.com/fssrepository/myscoutee-base/server/go/common/mongo"
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
 	accounts "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/service"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/api"
+	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/document"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/dto"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/mapper"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -56,6 +58,11 @@ func ChatAccessSnapshot(ctx context.Context, db *mongo.Database, id, peerID, gro
 	if err != nil {
 		return result, 503
 	}
+	now := time.Now().UnixMilli()
+	records = slices.DeleteFunc(records, func(r document.ContactChatAccess) bool {
+		return r.Status == "archived" || r.EventID != "" && (r.RightUserID != id || r.Status != "pending" ||
+			r.ExpiresAtISO != "" && util.SortableDate(r.ExpiresAtISO) <= now)
+	})
 	ids := []string{id}
 	for _, r := range records {
 		ids = append(ids, r.LeftUserID, r.RightUserID)
@@ -70,10 +77,10 @@ func ChatAccessSnapshot(ctx context.Context, db *mongo.Database, id, peerID, gro
 		if r.LeftUserID == id {
 			peer = users[r.RightUserID]
 		}
-		if r.Status == "archived" || !availablePeer(owner, peer) {
+		if !availablePeer(owner, peer) {
 			continue
 		}
-		if peerID != "" && mapper.Text(peer, "userId") == peerID && r.GroupChatID == groupChatID && api.ContactBucket(r.Status, r.RequestedBy, id) == "chats" {
+		if r.EventID == "" && peerID != "" && mapper.Text(peer, "userId") == peerID && r.GroupChatID == groupChatID && api.ContactBucket(r.Status, r.RequestedBy, id) == "chats" {
 			var chat *api.Chat
 			directory := Directory{DB: db}
 			roomID := groupChatID
@@ -92,7 +99,7 @@ func ChatAccessSnapshot(ctx context.Context, db *mongo.Database, id, peerID, gro
 				result.Chat = mapper.Chat(chat, users, users[id], true)
 			}
 		}
-		result.Records = append(result.Records, dto.ContactChatAccess{Message: r.Message, GroupChatID: r.GroupChatID, ID: string(r.ID), RequestedBy: r.RequestedBy, Status: r.Status, RequestedAtISO: r.RequestedAtISO, DecidedAtISO: r.DecidedAtISO, Version: r.Version, Contact: chatContact(peer, r.RequestedAtISO, r.DecidedAtISO)})
+		result.Records = append(result.Records, dto.ContactChatAccess{EventID: r.EventID, Message: r.Message, GroupChatID: r.GroupChatID, ID: string(r.ID), RequestedBy: r.RequestedBy, Status: r.Status, RequestedAtISO: r.RequestedAtISO, DecidedAtISO: r.DecidedAtISO, Version: r.Version, Contact: chatContact(peer, r.RequestedAtISO, r.DecidedAtISO)})
 	}
 	slices.SortStableFunc(result.Records, func(a, b dto.ContactChatAccess) int { return strings.Compare(b.RequestedAtISO, a.RequestedAtISO) })
 	result.PendingCount = accounts.Count(owner["contactRequestsPending"])

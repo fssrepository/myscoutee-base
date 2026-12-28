@@ -80,7 +80,7 @@ func (c Chats) retireRoomAccess(ctx context.Context, room *api.Chat, now string)
 	if len(ids) == 0 {
 		return nil
 	}
-	records, err := store.Find[document.ContactChatAccess](ctx, c.DB.Collection(document.ContactChatAccessCollection),
+	records, err := store.Find[document.ContactChatAccess](ctx, c.DB.Collection(document.ChatAccessCollection),
 		bson.M{"_id": bson.M{"$in": ids}, "status": bson.M{"$in": bson.A{"approved", "pending"}}})
 	if err != nil {
 		return err

@@ -187,6 +187,12 @@ func (a *Auth) RegisterProfileWrites(mux *http.ServeMux, writer ProfileWriter) {
 				return
 			}
 		}
+		if completingRegistration && !accounts.Demo && !p.Operator {
+			switch p.User["profileStatus"] {
+			case "public", "friends only":
+				AccountEvent(w, "completed")
+			}
+		}
 		bootstrap.JSON(w, 200, result)
 	})
 	mux.HandleFunc("POST /auth/me/profile", save)

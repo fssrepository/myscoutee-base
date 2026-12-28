@@ -16,6 +16,9 @@ import { NotificationCenterStore } from '@common/app/shared/ui/context/stores/no
 import { UserProfileStore } from '@common/app/shared/ui/context/stores/profile/user-profile.store';
 import { ChatMessageMenuConverter, type ChatMessageMenuContext } from '@common/app/shared/ui/converters/chat/chat-message-menu';
 import { ChatCallPopupComponent } from '../../../shared/ui/components/chat-call-popup/chat-call-popup.component';
+import { listDayLabel } from '@common/app/shared/ui/converters/list-day-label';
+import { ChatRequestsPopupComponent } from '../../../shared/ui/components/chat-requests-popup/chat-requests-popup.component';
+import { By } from '@angular/platform-browser';
 import { ChatComponent } from './chat.component';
 
 const me = { id: 'alice', initials: 'AC', gender: 'woman' as const };
@@ -266,7 +269,7 @@ describe('Member chat', () => {
     expect(button.hasAttribute('aria-pressed')).toBe(false);
     expect(access.loadChatAccess).not.toHaveBeenCalled();
     access.loadChatAccess.mockResolvedValue({ records: [
-      { id: 'r1', requestedBy: 'bob', status: 'pending', contact: { userId: 'bob', name: 'Bob' } },
+      { id: 'r1', requestedAtIso: date, requestedBy: 'bob', status: 'pending', contact: { userId: 'bob', name: 'Bob' } },
       { id: 'r2', requestedBy: 'alice', status: 'pending', contact: { userId: 'claire' } }
     ], contacts: [], pendingCount: 1 });
     button.click();
@@ -274,6 +277,10 @@ describe('Member chat', () => {
       fixture.detectChanges();
       expect(host.querySelector('app-chat-requests-popup [data-single-row-id="r1"]')?.textContent).toContain('Bob');
     });
+    const sent = host.querySelector('app-chat-requests-popup [data-single-row-id="r1"] time');
+    expect(sent?.getAttribute('datetime')).toBe(date);
+    expect(sent?.textContent?.trim()).toBeTruthy();
+    expect(host.querySelector('app-chat-requests-popup')?.textContent).toContain(listDayLabel(date));
     expect(host.querySelector('app-chat-requests-popup [data-single-row-id="r2"]')).toBeNull();
     expect(access.loadChatAccess).toHaveBeenCalledOnce();
     host.querySelector<HTMLButtonElement>('app-chat-requests-popup [data-guide-control="close"]')!.click();
@@ -281,6 +288,27 @@ describe('Member chat', () => {
     expect(host.querySelector('app-chat-requests-popup')).toBeNull();
     expect(channel()).toBe(firstChannel);
     expect(api.queryActivitiesChatPage).toHaveBeenCalledTimes(reads);
+  });
+
+  it('passes invitation decisions to the event owner without changing private access', async () => {
+    const { access, fixture } = await chat('full');
+    const host: HTMLElement = fixture.nativeElement;
+    const request = { id: 'r1', eventId: 'dinner', message: 'Dinner club', requestedBy: 'bob',
+      status: 'pending', contact: { userId: 'bob', name: 'Bob' } };
+    access.loadChatAccess.mockResolvedValue({ records: [request], contacts: [], pendingCount: 1 });
+    host.querySelector<HTMLButtonElement>('button[data-guide-control="chat-requests"]')!.click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelector('[data-single-row-id="r1"]')?.textContent).toContain('Dinner club');
+    });
+    const popup: ChatRequestsPopupComponent = fixture.debugElement.query(By.directive(ChatRequestsPopupComponent)).componentInstance;
+    const decision = vi.fn();
+    popup.invitationDecision.subscribe(decision);
+    for (const id of ['accept', 'remove']) {
+      popup['onMenuSelect']({ id, context: { card: { request } } } as Parameters<typeof popup['onMenuSelect']>[0]);
+      expect(decision).toHaveBeenLastCalledWith({ eventId: 'dinner', title: 'Dinner club', accept: id === 'accept' });
+    }
+    expect(access.changeChatAccess).not.toHaveBeenCalled();
   });
 
   it.each(['approved', 'rejected'])('updates the visible channels only for a remotely approved request (%s)', async status => {

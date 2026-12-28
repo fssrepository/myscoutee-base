@@ -21,6 +21,7 @@ export class DeploymentConfigurationService
 
   private readonly documentRef = inject(DOCUMENT);
   private readonly router = inject(Router);
+  private pagePath = this.documentRef.querySelector<HTMLLinkElement>('link[rel="canonical"][data-page]')?.dataset['page'];
   private readonly localService = this.transportAdapters.reference('LocalDeploymentConfigurationService');
   private readonly httpService = this.transportAdapters.reference('HttpDeploymentConfigurationService');
   private readonly brandingRef = signal<DeploymentBrandingDto>(
@@ -45,7 +46,7 @@ export class DeploymentConfigurationService
 
   constructor() {
     super();
-    this.applyDocumentUrl(this.router.url);
+    if (!this.pagePath) this.applyDocumentUrl(this.router.url);
     this.router.events.pipe(takeUntilDestroyed()).subscribe(event => {
       if (event instanceof NavigationEnd) {
         this.applyDocumentUrl(event.urlAfterRedirects);
@@ -181,27 +182,12 @@ export class DeploymentConfigurationService
   private applyDocumentBranding(branding: DeploymentBrandingDto): void {
     const documentElement = this.documentRef.documentElement;
     delete documentElement.dataset['deploymentTheme'];
-    this.documentRef.title = branding.productName;
-    this.setMetaContent('meta[name="description"]', branding.homeLabel);
-    this.setMetaContent('meta[property="og:title"]', branding.productName);
-    this.setMetaContent('meta[property="og:site_name"]', branding.productName);
-    this.setMetaContent('meta[property="og:description"]', branding.homeLabel);
-    this.applyDocumentUrl(this.router.url);
+    if (!this.pagePath) {
+      this.applyDefaultMetadata(branding);
+      this.applyDocumentUrl(this.router.url);
+    }
     const metadataLogoUrl = this.absoluteLogoUrl(branding.logoUrl);
     const logoMediaType = this.logoMediaType(branding.logoUrl);
-    this.setMetaContent('meta[property="og:image"]', metadataLogoUrl);
-    this.setMetaContent(
-      'meta[property="og:image:secure_url"]',
-      metadataLogoUrl.startsWith('https://') ? metadataLogoUrl : ''
-    );
-    this.setMetaContent(
-      'meta[property="og:image:type"]',
-      logoMediaType
-    );
-    this.setMetaContent(
-      'meta[property="og:image:alt"]',
-      metadataLogoUrl ? `${branding.productName} logo` : ''
-    );
     this.setLinkHref('link[rel~="icon"]', branding.logoUrl);
     this.setLinkType('link[rel~="icon"]', logoMediaType);
     this.setLinkHref('link[rel="apple-touch-icon"]',
@@ -367,8 +353,41 @@ export class DeploymentConfigurationService
     }
   }
 
+  applyPageMetadata(title: string, description: string, image: string, article: boolean): void {
+    const url = new URL(this.router.url, this.documentRef.baseURI);
+    if (this.pagePath === url.pathname) return;
+    this.applyDocumentUrl(this.router.url);
+    this.pagePath = url.pathname;
+    this.applyMetadata(title, description, image, title, article);
+  }
+
+  private applyDefaultMetadata(branding: DeploymentBrandingDto): void {
+    this.setMetaContent('meta[property="og:site_name"]', branding.productName);
+    this.applyMetadata(branding.productName, branding.homeLabel, branding.logoUrl,
+      branding.logoUrl ? `${branding.productName} logo` : '', false);
+  }
+
+  private applyMetadata(title: string, description: string, image: string, alt: string, article: boolean): void {
+    const imageUrl = this.absoluteLogoUrl(image);
+    this.documentRef.title = title;
+    this.setMetaContent('meta[name="description"]', description);
+    this.setMetaContent('meta[property="og:type"]', article ? 'article' : 'website');
+    this.setMetaContent('meta[property="og:title"]', title);
+    this.setMetaContent('meta[property="og:description"]', description);
+    this.setMetaContent('meta[property="og:image"]', imageUrl);
+    this.setMetaContent('meta[property="og:image:secure_url"]', imageUrl.startsWith('https://') ? imageUrl : '');
+    this.setMetaContent('meta[property="og:image:type"]', this.logoMediaType(image));
+    this.setMetaContent('meta[property="og:image:alt"]', alt);
+  }
+
   private applyDocumentUrl(routeUrl: string): void {
     const url = new URL(routeUrl.replace(/^\//, ''), this.documentRef.baseURI);
+    if (this.pagePath) {
+      if (this.pagePath === url.pathname.replace(/\/$/, '')) return;
+      this.pagePath = undefined;
+      this.documentRef.head.querySelectorAll('link[hreflang][data-page],script[data-page][type="application/ld+json"]').forEach(node => node.remove());
+      this.applyDefaultMetadata(this.brandingRef());
+    }
     url.search = '';
     url.hash = '';
     this.setMetaContent('meta[property="og:url"]', url.href);

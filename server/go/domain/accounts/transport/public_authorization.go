@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -26,10 +27,15 @@ import (
 
 func publicEntry(r *http.Request) bool {
 	switch r.URL.Path {
-	case "/landing/content", "/landing/articles", "/help/active", "/privacy/active", "/terms/active", "/explanation/active", "/media/public", "/i18n/bundle":
+	case "/landing/content", "/landing/articles", "/landing/sitemap.xml", "/landing/robots.txt", "/help/active", "/privacy/active", "/terms/active", "/explanation/active", "/media/public", "/i18n/bundle":
 		return r.Method == "GET" || r.Method == "HEAD"
 	case "/public/email/unsubscribe", "/public/email/unsubscribe/status", "/payment-methods/registrations/callback", "/payment/webhooks/stripe", "/payment/webhooks/barion":
 		return true
+	}
+	if (r.Method == "GET" || r.Method == "HEAD") && strings.HasPrefix(r.URL.Path, "/landing/pages/") {
+		home, _ := path.Match("/landing/pages/*/*", r.URL.Path)
+		article, _ := path.Match("/landing/pages/*/*/articles/*", r.URL.Path)
+		return home || article
 	}
 	return false
 }

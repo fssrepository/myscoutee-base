@@ -35,6 +35,7 @@ type Principal struct {
 	User                      bson.M
 	SessionID, Provider       string
 	Admin, Operator, Verified bool
+	NewAccount                bool
 }
 
 func (p Principal) SessionProfile() SessionProfile {
@@ -359,7 +360,9 @@ func (a Accounts) verifiedUser(ctx context.Context, email string, c *firebase.Fi
 		}
 		_, err = a.DB.Collection("users").InsertOne(ctx, user)
 		if err == nil {
-			return a.principal(user, id, email), nil
+			principal := a.principal(user, id, email)
+			principal.NewAccount = true
+			return principal, nil
 		}
 		if !mongo.IsDuplicateKeyError(err) {
 			return nil, err

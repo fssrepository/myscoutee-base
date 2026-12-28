@@ -99,6 +99,20 @@ func publicDeployment(row bson.M, payments bool) (bson.M, bool) {
 		return nil, false
 	}
 	result := bson.M{"productName": name, "homeLabel": home, "logoCharacterIndex": index, "revision": integer(brand["revision"]), "logoUrl": str(brand, "logoUrl"), "firebaseMessagingConfigured": f["messagingCredentialEnvelope"] != nil, "socialLinks": items, "privacyContact": bson.M{"configured": owner != "", "dataControllerName": owner, "privacyContactEmail": mail}}
+	if types, configured := row["enabledWorkspaceTypes"].(bson.A); configured {
+		names := []string{}
+		for _, entry := range types {
+			name, ok := entry.(string)
+			if !ok || name == "" {
+				return nil, false
+			}
+			names = append(names, name)
+		}
+		if len(names) == 0 {
+			return nil, false
+		}
+		result["enabledWorkspaceTypes"] = names
+	}
 	if enabled, configured := row["interfaceModeSwitchEnabled"].(bool); configured {
 		result["interfaceModeSwitchEnabled"] = enabled
 	}

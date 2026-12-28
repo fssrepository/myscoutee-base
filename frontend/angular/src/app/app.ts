@@ -1,3 +1,4 @@
+import { application } from '../application';
 import { NgComponentOutlet } from '@angular/common';
 import { RouterOutlet } from '@angular/router';
 import { HomeHeaderComponent } from './home/components/home-header/home-header.component';
@@ -233,8 +234,9 @@ export class App implements OnInit, OnDestroy {
   }
 
   private shouldShowSideMenu(url: string): boolean {
-    const normalizedPath = (url || '/').split('?')[0].trim() || '/';
+    const normalizedPath = (url || '/').split(/[?#]/)[0].trim() || '/';
     return normalizedPath !== '/'
+      && !application.landingLanguage?.(normalizedPath)
       && !normalizedPath.startsWith('/entry')
       && !normalizedPath.startsWith('/admin/help');
   }

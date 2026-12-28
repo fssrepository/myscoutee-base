@@ -97,6 +97,27 @@ describe('DeploymentConfigurationService', () => {
     });
   });
 
+  it('keeps the public page through branding and drops article metadata on exit', () => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]')!;
+    link.dataset['page'] = '/hu/work/articles/test';
+    link.href = 'https://example.test/hu/work/articles/test';
+    document.title = 'Cikk';
+    const service = TestBed.inject(DeploymentConfigurationService);
+    routerStub.url = '/hu/work/articles/test?token=redacted';
+    routerEvents.next(new NavigationEnd(1, '/', routerStub.url));
+    service.applyBranding(DEFAULT_DEPLOYMENT_BRANDING);
+    expect(document.title).toBe('Cikk');
+    expect(link.href).toBe('https://example.test/hu/work/articles/test');
+    routerStub.url = '/hu/work/articles/next';
+    routerEvents.next(new NavigationEnd(2, '/', routerStub.url));
+    service.applyPageMetadata('Next', 'Intro', '/image.webp', true);
+    service.applyBranding(DEFAULT_DEPLOYMENT_BRANDING);
+    expect(document.title).toBe('Next');
+    expect(metaContent('meta[property="og:description"]')).toBe('Intro');
+    routerEvents.next(new NavigationEnd(3, '/', '/home'));
+    expect(document.title).toBe(DEFAULT_DEPLOYMENT_BRANDING.productName);
+  });
+
   it('uses the current page at startup without query parameters or fragments', () => {
     routerStub.url = '/entry?redirect=%2Fgame#top';
     TestBed.inject(DeploymentConfigurationService);

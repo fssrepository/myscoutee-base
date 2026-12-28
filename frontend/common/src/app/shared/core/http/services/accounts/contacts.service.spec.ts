@@ -13,8 +13,8 @@ describe('chat access transport', () => {
     const service = TestBed.inject(HttpContactsService);
     expect(await service.loadChatAccess()).toBe(snapshot);
     expect(await service.changeChatAccess('peer/a', 'approve', 4)).toBe(snapshot);
-    expect(http.get).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/navigator\/contacts\/chat-access$/));
+    expect(http.get).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/navigator\/chat-access$/));
     expect(http.put).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/\/navigator\/contacts\/peer%2Fa\/chat-access$/), { action: 'approve', version: 4 });
+      expect.stringMatching(/\/navigator\/chat-access\/peer%2Fa$/), { action: 'approve', version: 4 });
   });
 });
