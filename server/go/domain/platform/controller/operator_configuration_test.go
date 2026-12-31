@@ -37,6 +37,30 @@ func configuredDeployment(t *testing.T) bson.M {
 	return row
 }
 
+func TestDeploymentLandingEntry(t *testing.T) {
+	for _, tc := range []struct {
+		header   string
+		selected bool
+	}{
+		{"", false}, {"{", false}, {`{"defaultWorkspaceType":"work","availableWorkspaceTypes":["dating"]}`, false},
+		{`{"defaultWorkspaceType":"work","availableWorkspaceTypes":["work"],"apps":{"private":{}}}`, true},
+	} {
+		db := mt.New(t, mt.Rows("deploymentConfigurations", deploymentRow()))
+		mux := http.NewServeMux()
+		if err := (Config{}).Register(t.Context(), mux, bootstrap.Databases{Real: db.DB}); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("GET", "/deployment/configuration", nil)
+		req.Header.Set("X-MyScoutee-Landing", tc.header)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		body := w.Body.String()
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Vary") != "User-Agent" || strings.Contains(body, "private") || strings.Contains(body, `"defaultWorkspaceType":"work"`) != tc.selected || strings.Contains(body, `"availableWorkspaceTypes":["work"]`) != tc.selected {
+			t.Fatal(tc, w.Code, body)
+		}
+	}
+}
+
 func TestDeploymentHTTPSeparatesDemoAndRealConfiguration(t *testing.T) {
 	row := configuredDeployment(t)
 	row["payment"] = bson.M{"providerId": "live"}
@@ -135,6 +159,7 @@ func TestOperatorFirebaseActivationAndProof(t *testing.T) {
 		code                     int
 		write                    bool
 	}{
+		{"extra check", "POST", "/tests", `{"kind":"FIREBASE_AUTHENTICATION"} {}`, true, row, 400, false},
 		{"invalid update", "PUT", "", "{}", false, row, 400, false},
 		{"invalid check", "POST", "/tests", `{"kind":"unknown"}`, false, row, 400, false},
 		{"demo check", "POST", "/tests", `{"kind":"FIREBASE_AUTHENTICATION"}`, true, row, 200, false},
@@ -167,5 +192,57 @@ func TestOperatorFirebaseActivationAndProof(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOperatorConfigurationRefusesIncompleteOrConflictingState(t *testing.T) {
+	row := configuredDeployment(t)
+	inactive := configuredDeployment(t)
+	inactive["firebase"].(bson.M)["active"] = false
+	inactive["firebase"].(bson.M)["messagingTestedRevision"] = 0
+	missing := deploymentRow()
+	delete(missing, "socialLinks")
+	for _, tc := range []struct {
+		name, method, path, body string
+		row                      bson.M
+		status                   int
+		conflict                 bool
+	}{
+		{"no links", "GET", "", "", missing, 503, false},
+		{"invalid product", "PUT", "", `{"adminEmails":[],"socialLinks":[],"branding":{"productName":" ","logoUrl":""}}`, row, 400, false},
+		{"stale revision", "POST", "/firebase/activate", "", inactive, 409, false},
+		{"proof conflict", "POST", "/tests", `{"kind":"FIREBASE_MESSAGING"}`, row, 409, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := mt.New(t, mt.Rows("deploymentConfigurations", tc.row), mt.Written(0))
+			a := account.Accounts{Sessions: account.Sessions{DB: fixture.DB}}
+			result, status := (&operatorConfiguration{}).handle(httptest.NewRequest(tc.method, operatorPath+tc.path, strings.NewReader(tc.body)), a)
+			if result != nil || status != tc.status || (len(fixture.Commands) == 2) != tc.conflict {
+				t.Fatal(status, len(fixture.Commands))
+			}
+		})
+	}
+}
+
+func TestDemoDeploymentProviderAvailability(t *testing.T) {
+	row := deploymentRow()
+	row["payment"] = bson.M{"providerId": "stripe", "credentialEnvelope": bson.M{}, "credentialMask": "***", "publicBaseUrl": "https://example.org"}
+	for _, tc := range []struct {
+		row    bson.M
+		config Config
+		code   int
+	}{
+		{row, Config{}, 200}, {bson.M{}, Config{}, 503}, {row, Config{DemoProvider: func(context.Context) (any, int) { return nil, 502 }}, 502},
+	} {
+		f := mt.New(t, mt.Rows("deploymentConfigurations", tc.row))
+		mux := http.NewServeMux()
+		if err := tc.config.Register(t.Context(), mux, bootstrap.Databases{Demo: f.DB}); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", "/deployment/configuration?sessionKind=demo", nil))
+		if w.Code != tc.code || strings.Contains(w.Body.String(), "stripe") {
+			t.Fatal(w.Code, w.Body)
+		}
 	}
 }

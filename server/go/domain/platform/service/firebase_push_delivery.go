@@ -32,7 +32,7 @@ var errFirebase = errors.New("Firebase capability request failed")
 type Firebase struct {
 	Project      string
 	email, keyID string
-	key          *rsa.PrivateKey
+	key          crypto.Signer
 	client       *http.Client
 	mu           sync.Mutex
 	token        string
@@ -97,12 +97,17 @@ func (f *Firebase) access(ctx context.Context) (string, error) {
 	now := time.Now().Unix()
 	message := encode(record{"alg": "RS256", "typ": "JWT", "kid": f.keyID}) + "." + encode(record{"iss": f.email, "scope": "https://www.googleapis.com/auth/cloud-platform", "aud": oauthEndpoint, "iat": now, "exp": now + 3600})
 	digest := sha256.Sum256([]byte(message))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, f.key, crypto.SHA256, digest[:])
+	sig, err := f.key.Sign(rand.Reader, digest[:], crypto.SHA256)
 	if err != nil {
 		return "", errFirebase
 	}
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {message + "." + base64.RawURLEncoding.EncodeToString(sig)}}
-	req, err := http.NewRequestWithContext(ctx, "POST", oauthEndpoint, strings.NewReader(form.Encode()))
+	return f.exchangeToken(ctx, oauthEndpoint, form)
+}
+
+// The caller holds f.mu until the token and expiry are updated together.
+func (f *Firebase) exchangeToken(ctx context.Context, endpoint string, form url.Values) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", errFirebase
 	}

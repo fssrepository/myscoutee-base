@@ -16,13 +16,18 @@
   @if (error()) { <p class="entry-error" role="alert">{{ error() | i18n }}</p> }
   @if (pwa.appVersionLabel()) { <span class="version" data-i18n-ignore>{{ pwa.appVersionLabel() }}</span> }
 </main>
-@if (!frontendOffline()) {
+@if (consentBanner() && privacy.activeRevision(); as policy) {
+  <app-entry-consent [revision]="policy" [version]="privacy.activeVersionLabel()"
+    [updated]="consentBanner() === 'updated'" [covered]="consentOpen()" [error]="error()"
+    (optionsRequested)="consentOpen.set(true)" (acceptAll)="consentAction('entry-privacy-accept')"
+    (rejectAll)="consentAction('entry-privacy-reject')" />
+} @else if (!frontendOffline()) {
   <app-explanation-launcher [introduce]="!busy()"/>
 }
 @if (consentOpen()) {
   <ng-container #privacyDocumentHost />
   @if (!documentViewerComponent()) {
-    <app-popup [model]="{ title: 'privacy.document.title', size: 'wide', height: 'full', headerLayout: 'document', closeOnBackdrop: false }" (close)="closeConsent()">
+    <app-popup [model]="{ title: 'privacy.document.title', size: 'wide', height: 'full', headerLayout: 'document', closeOnBackdrop: false }" (closeRequested)="closeConsent()">
       <div class="entry-consent-loading" role="status" [attr.aria-label]="'privacy.document.loading' | i18n">
         <app-indicator kind="load-ring" state="loading" />
       </div>
@@ -31,7 +36,7 @@
 }
 <ng-container #authPopupHost />
 @if (authOpen() && !authPopupComponent()) {
-  <app-popup [model]="{ title: 'login', size: 'small', height: 'auto' }" (close)="authOpen.set(false)">
+  <app-popup [model]="{ title: 'login', size: 'small', height: 'auto' }" (closeRequested)="authOpen.set(false)">
     <app-indicator kind="load-ring" state="loading" />
   </app-popup>
 }

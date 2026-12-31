@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"slices"
 	"testing"
@@ -10,19 +11,22 @@ import (
 	store "github.com/fssrepository/myscoutee-base/server/go/common/mongo"
 	accounts "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/notifications/api"
+	mt "github.com/fssrepository/myscoutee-base/server/go/internal/mongotest"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 type notificationAccounts struct {
 	accounts.DeliveryAccounts
-	muted  bool
-	deltas []int32
-	users  []accounts.Recipient
-	err    error
+	lookups [][]string
+	muted   bool
+	deltas  []int32
+	users   []accounts.Recipient
+	err     error
 }
 
-func (a *notificationAccounts) Recipients(context.Context, []string) ([]accounts.Recipient, error) {
+func (a *notificationAccounts) Recipients(_ context.Context, ids []string) ([]accounts.Recipient, error) {
+	a.lookups = append(a.lookups, slices.Clone(ids))
 	return a.users, a.err
 }
 func (a *notificationAccounts) Senders(context.Context, []string) ([]accounts.Sender, error) {
@@ -161,6 +165,9 @@ func TestOutboxResolvesWorkspaceBeforeParentAndSnapshotsPayload(t *testing.T) {
 	if err != nil || result == nil || result.ID != "saved" || !slices.Equal(profiles.deltas, []int32{1}) {
 		t.Fatal(result, profiles.deltas, err)
 	}
+	if len(profiles.lookups) != 1 || !slices.Equal(profiles.lookups[0], []string{"child"}) {
+		t.Fatal("reloaded an account already returned with the profile", profiles.lookups)
+	}
 	insert := (*commands)[1]
 	if insert.Lookup("query", "_id").StringValue() != "operation:"+digest("base:operation") {
 		t.Fatal("incorrect operation scope")
@@ -259,5 +266,166 @@ func TestInboxSenderVisibilityRecountsUnreadWithoutMarkingRead(t *testing.T) {
 		!change.Lookup("u", "$set", "hiddenByBlock").Boolean() || change.Lookup("u", "$set", "readAtIso").Type != 0 ||
 		(*cmds)[2].Lookup("updates", "0", "u", "$set", "activities.notifications").AsInt64() != 3 {
 		t.Fatal(*cmds)
+	}
+}
+
+func TestInboxRejectsInvalidWindowsBeforeStorage(t *testing.T) {
+	ctx := t.Context()
+	i := Inbox{Recipient: "me"}
+	bad := Window{Bucket: "other"}
+	if _, err := i.Page(ctx, bad, ""); err != ErrWindow {
+		t.Fatal(err)
+	}
+	if _, err := i.Sync(ctx, bad); err != ErrWindow {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"new", "new\nbad\nid", "new\n2026-03-01T10:00:00Z\n ", "new\n2026-03-01T10:00:00Z\nid\nother"} {
+		cursor := base64.RawURLEncoding.EncodeToString([]byte(raw))
+		if _, err := i.Page(ctx, Window{}, cursor); err != ErrWindow {
+			t.Fatal(raw, err)
+		}
+	}
+	if _, err := i.Page(ctx, Window{}, "%"); err != ErrWindow {
+		t.Fatal(err)
+	}
+	if _, err := i.Read(ctx, " "); err != ErrWindow {
+		t.Fatal(err)
+	}
+	for _, inbox := range []Inbox{{}, i} {
+		if err := inbox.MarkChatRead(ctx, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := inbox.MarkEventInvitationResolved(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestInboxWindowStopsOnStorageFailure(t *testing.T) {
+	for _, sync := range []bool{false, true} {
+		replies := []bson.D{notificationCount(1), notificationCount(1), notificationRows()}
+		if sync {
+			replies = []bson.D{notificationRows(), notificationRows(), notificationCount(1), notificationCount(1)}
+		}
+		for failed := range replies {
+			fixture := mt.New(t, append(slices.Clone(replies[:failed]), mt.Failure())...)
+			i := Inbox{DB: fixture.DB, Recipient: "me"}
+			var result bson.M
+			var err error
+			if sync {
+				result, err = i.Sync(t.Context(), Window{Known: []KnownItem{{ID: "saved"}}})
+			} else {
+				result, err = i.Page(t.Context(), Window{}, "")
+			}
+			if err == nil || result != nil || len(fixture.Commands) != failed+1 {
+				t.Fatalf("sync=%v failed command %d: %v, %v", sync, failed, result, err)
+			}
+		}
+	}
+}
+
+func TestInboxReadDoesNotRepeatCounterOnLookupOrFailure(t *testing.T) {
+	row := bson.M{"_id": "alert", "senderUserId": "sender", "readAtIso": "now"}
+	for _, tc := range []struct {
+		name         string
+		replies      []bson.D
+		accountError bool
+		delta        bool
+	}{
+		{"update", []bson.D{mt.Failure()}, false, false},
+		{"counter", []bson.D{mt.Value(row)}, true, true},
+		{"lookup", []bson.D{mt.Value(nil), mt.Failure()}, false, false},
+		{"missing", []bson.D{mt.Value(nil), notificationRows()}, false, false},
+		{"count", []bson.D{mt.Value(row), mt.Failure()}, false, true},
+		{"sender", []bson.D{mt.Value(nil), notificationRows(row), notificationCount(0)}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &notificationAccounts{}
+			if tc.accountError {
+				a.err = errors.New("account unavailable")
+			}
+			fixture := mt.New(t, tc.replies...)
+			i := Inbox{DB: fixture.DB, Recipient: "me", Accounts: a}
+			got, err := i.Read(t.Context(), "alert")
+			if err == nil || got != nil || len(fixture.Commands) != len(tc.replies) || (tc.name == "missing") != errors.Is(err, mongo.ErrNoDocuments) {
+				t.Fatal(got, err, len(fixture.Commands))
+			}
+			if tc.delta && !slices.Equal(a.deltas, []int32{-1}) || !tc.delta && len(a.deltas) != 0 {
+				t.Fatal(a.deltas)
+			}
+		})
+	}
+}
+
+func TestInboxSyncIncludesTailAndRemovesMovedMainWorkspaceAlerts(t *testing.T) {
+	const date = "2026-03-01T10:00:00Z"
+	row := bson.M{"_id": "alert", "revision": 2, "occurrenceCount": 3, "readAtIso": date}
+	moved := bson.M{"_id": "moved", "payload": bson.M{"workspaceGroupId": "g"}}
+	r, cmds := notificationFixture(t, notificationRows(row, moved), notificationRows(row), notificationCount(1), notificationCount(0))
+	i := Inbox{DB: r.DB, Recipient: "me", Muted: true}
+	window := Window{Bucket: "all", Workspace: "main", Known: []KnownItem{{"alert", 1}, {"moved", 1}}, Tail: Boundary{ID: "alert", Created: date}}
+	got, err := i.Sync(t.Context(), window)
+	if err != nil || !slices.Equal(got["removedIds"].([]store.MongoID), []store.MongoID{"moved"}) || got["muted"] != true {
+		t.Fatal(got, err)
+	}
+	upserts := got["upserts"].([]bson.M)
+	if len(upserts) != 1 || upserts[0]["occurrenceCount"] != int32(3) || upserts[0]["readAtIso"] != date {
+		t.Fatal(upserts)
+	}
+	filter := (*cmds)[1].Lookup("filter").Document()
+	if filter.Lookup("$or", "0", "createdDate", "$gt").StringValue() != date || filter.Lookup("$or", "1", "_id", "$gte").StringValue() != "alert" || filter.Lookup("payload.workspaceGroupId").Type != bson.TypeNull {
+		t.Fatal(filter)
+	}
+}
+
+func TestPushPolicyUsesBoundedEnvironmentAndGroupSettings(t *testing.T) {
+	t.Setenv("NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_START_HOUR", "-1")
+	t.Setenv("NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_END_HOUR", "25")
+	t.Setenv("MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_START_HOUR", "-2")
+	t.Setenv("MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_END_HOUR", "25")
+	t.Setenv("MYSCOUTEE_NOTIFICATIONS_MAX_WORKERS", "64")
+	t.Setenv("MYSCOUTEE_NOTIFICATIONS_MAX_RETRIES", "0")
+	w := outboxWorker{registry: &NotificationRuleRegistry{}}
+	p, err := w.policy(t.Context())
+	if err != nil || p.start != 0 || p.end != 24 || p.workers != 64 || p.retries != 0 {
+		t.Fatal(p, err)
+	}
+	w.routing.Parameters = func(context.Context, *mongo.Database, *string) (bson.M, error) {
+		return bson.M{"maxWorkers": int32(65), "firebaseWindowStartHour": int64(-1), "firebaseWindowEndHour": int32(24)}, nil
+	}
+	p, err = w.policy(t.Context())
+	if err != nil || p.start != 0 || p.end != 24 || p.workers != 1 {
+		t.Fatal(p, err)
+	}
+}
+
+func TestInboxLocalAccountAndFirstSyncScope(t *testing.T) {
+	f := mt.New(t, mt.Written(1), notificationRows(), notificationCount(0), notificationCount(0), mt.Failure())
+	i := Inbox{DB: f.DB, Recipient: "me"}
+	if _, err := i.SetMuted(t.Context(), true); err != nil || f.Commands[0].Lookup("updates", "0", "q", "userId").StringValue() != "me" {
+		t.Fatal(err)
+	}
+	got, err := i.Sync(t.Context(), Window{Tail: Boundary{Created: "2026-03-01T10:00:00Z"}})
+	if err != nil || len(got["upserts"].([]bson.M)) != 0 || f.Commands[1].Lookup("filter", "$or").Type != 0 {
+		t.Fatal(got, err)
+	}
+	if err := i.MarkChatRead(t.Context(), "chat", nil); err == nil || len(f.Commands) != 5 {
+		t.Fatal("failed write changed counter", err)
+	}
+}
+
+func TestReadOnlyDecrementsCommunityForMemberAttention(t *testing.T) {
+	for _, tc := range []struct {
+		community         bool
+		source, attention string
+	}{
+		{false, "community", "members"}, {true, "chat", "members"}, {true, "community", "posts"},
+	} {
+		f := mt.New(t, mt.Value(bson.M{"_id": "n", "sourceType": tc.source, "payload": bson.M{"communityAttention": tc.attention}}), notificationCount(0))
+		i := Inbox{DB: f.DB, Recipient: "me", Community: tc.community, Accounts: &notificationAccounts{}}
+		got, err := i.Read(t.Context(), "n")
+		if delta, ok := got["communityActivityDelta"]; err != nil || ok != tc.community || ok && delta != 0 {
+			t.Fatal(tc, got, err)
+		}
 	}
 }

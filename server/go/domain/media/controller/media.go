@@ -2,10 +2,10 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"strings"
 
@@ -154,7 +154,7 @@ func (m Media) upload(w http.ResponseWriter, r *http.Request, a accounts.Account
 			Entity string `json:"entityId"`
 			URL    string `json:"imageUrl"`
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil {
+		if bootstrap.DecodeJSON(r.Body, &req) != nil {
 			w.WriteHeader(400)
 			return
 		}
@@ -189,6 +189,10 @@ func (m Media) upload(w http.ResponseWriter, r *http.Request, a accounts.Account
 		return
 	}
 	defer part.Close()
+	storeUpload(ctx, w, store, path, owner, entity, h, part)
+}
+
+func storeUpload(ctx context.Context, w http.ResponseWriter, store service.Storage, path, owner, entity string, h *multipart.FileHeader, part io.Reader) {
 	data, err := io.ReadAll(part)
 	if err != nil {
 		w.WriteHeader(400)
@@ -197,11 +201,7 @@ func (m Media) upload(w http.ResponseWriter, r *http.Request, a accounts.Account
 	file := service.Upload{Name: h.Filename, ContentType: h.Header.Get("Content-Type"), Data: data}
 	if path == "images" {
 		set, err := store.StoreImageSet(ctx, owner, entity, file, false)
-		if err != nil || set == nil || set.ImageURL == "" {
-			w.WriteHeader(503)
-			return
-		}
-		bootstrap.JSON(w, 200, imageResponse(set))
+		writeImageUpload(w, set, err)
 		return
 	}
 	ref, err := store.StoreFile(ctx, path, owner, entity, file)
@@ -214,6 +214,14 @@ func (m Media) upload(w http.ResponseWriter, r *http.Request, a accounts.Account
 		return
 	}
 	bootstrap.JSON(w, 200, bson.M{"uploaded": true, "url": ref})
+}
+
+func writeImageUpload(w http.ResponseWriter, set *api.StoredImageSet, err error) {
+	if err != nil || set == nil || set.ImageURL == "" {
+		w.WriteHeader(503)
+		return
+	}
+	bootstrap.JSON(w, 200, imageResponse(set))
 }
 
 func imageResponse(s *api.StoredImageSet) bson.M {

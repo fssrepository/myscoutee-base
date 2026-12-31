@@ -2,8 +2,6 @@ package transport
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -61,14 +59,13 @@ type Receipt struct {
 
 func Command[T any](db bootstrap.Databases, limit int64, unavailable string, fn func(context.Context, *mongo.Database, T) (any, error)) http.HandlerFunc {
 	return Endpoint(func(r *http.Request) (any, error) {
-		p, ok := Verified(r.Context())
+		p, _ := Verified(r.Context())
 		contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if !ok || !p.Mode.Valid() || contentType != "application/json" {
+		if contentType != "application/json" {
 			return nil, ErrInvalid
 		}
 		var input T
-		decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, limit))
-		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
+		if bootstrap.DecodeJSON(http.MaxBytesReader(nil, r.Body, limit), &input) != nil {
 			return nil, ErrInvalid
 		}
 		selected := db.Real

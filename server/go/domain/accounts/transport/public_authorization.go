@@ -143,6 +143,10 @@ func Consumer(ctx context.Context, name string, next http.Handler) (http.Handler
 		return nil, err
 	}
 	context.AfterFunc(ctx, client.Close)
+	return consumerHandler(name, next, client, verifier), nil
+}
+
+func consumerHandler(name string, next http.Handler, client *support.Client, verifier *Verifier) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/_internal/") {
 			next.ServeHTTP(w, r)
@@ -200,5 +204,5 @@ func Consumer(ctx context.Context, name string, next http.Handler) (http.Handler
 			return
 		}
 		next.ServeHTTP(w, r)
-	}), nil
+	})
 }

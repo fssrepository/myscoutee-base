@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -84,7 +83,7 @@ func registerUnsubscribe(mux *http.ServeMux, db bootstrap.Databases, labels map[
 		var request struct {
 			Token string `json:"token"`
 		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&request) != nil {
+		if bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 16384), &request) != nil {
 			w.WriteHeader(400)
 			return
 		}

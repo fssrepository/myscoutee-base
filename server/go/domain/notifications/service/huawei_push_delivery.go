@@ -123,6 +123,10 @@ func (h *HuaweiPushDelivery) Send(ctx context.Context, tokens []string, title, b
 		return nil, err
 	}
 	notification := map[string]any{"title": title, "body": body, "click_action": map[string]int{"type": 3}, "foreground_show": false}
+	return h.sendNotification(ctx, access, tokens, notification)
+}
+
+func (h *HuaweiPushDelivery) sendNotification(ctx context.Context, access string, tokens []string, notification map[string]any) (map[string]bool, error) {
 	data, err := json.Marshal(map[string]any{"validate_only": false, "message": map[string]any{"token": tokens, "android": map[string]any{"notification": notification}}})
 	if err != nil {
 		return nil, errHuawei

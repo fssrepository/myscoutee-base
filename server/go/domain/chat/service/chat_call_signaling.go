@@ -69,18 +69,24 @@ func callNodes(host string) []bson.M {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	endpoint := "stun:" + net.JoinHostPort(strings.Trim(host, "[]"), cmp.Or(os.Getenv("CHAT_CALL_STUN_PORT"), "3478"))
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return nil
+	}
+	endpoint := "stun:" + net.JoinHostPort(host, cmp.Or(os.Getenv("CHAT_CALL_STUN_PORT"), "3478"))
 	if !stunURL.MatchString(endpoint) {
 		return nil
 	}
 	return []bson.M{{"id": "owned-0", "label": "MyScoutee", "urls": []string{endpoint}}}
 }
 
-func stunAvailable(ctx context.Context) bool {
+type stunDialer func(context.Context, string, string) (net.Conn, error)
+
+func stunAvailable(ctx context.Context, dial stunDialer) bool {
 	timeout, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
 	target := net.JoinHostPort(cmp.Or(os.Getenv("CHAT_CALL_STUN_HEALTH_HOST"), "stun"), "3478")
-	conn, err := (&net.Dialer{}).DialContext(timeout, "udp", target)
+	conn, err := dial(timeout, "udp", target)
 	if err != nil {
 		return false
 	}
@@ -97,9 +103,9 @@ func stunAvailable(ctx context.Context) bool {
 	return err == nil && n >= 20 && binary.BigEndian.Uint16(response[:2]) == 0x101 && int(binary.BigEndian.Uint16(response[2:4])) <= n-20 && bytes.Equal(response[4:20], request[4:])
 }
 
-func (r *SessionRegistry) probeCalls(ctx context.Context) {
+func (r *SessionRegistry) probeCalls(ctx context.Context, dial stunDialer) {
 	for ctx.Err() == nil {
-		available := stunAvailable(ctx)
+		available := stunAvailable(ctx, dial)
 		r.mu.Lock()
 		if r.available != available {
 			r.available = available

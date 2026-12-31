@@ -50,10 +50,8 @@ var Localization = support.Binding{Name: "localization", Credential: "READ_TOKEN
 
 func Register(mux *http.ServeMux, db bootstrap.Databases, caches map[*mongo.Database]*service.Cache) error {
 	handler, err := Localization.Protect(Endpoint(func(ctx context.Context, lang, accept, version string) (dto.I18nBundleResponseDTO, error) {
-		principal, ok := support.Verified(ctx)
-		if !ok || !principal.Mode.Valid() {
-			return dto.I18nBundleResponseDTO{}, support.ErrInvalid
-		}
+		principal, _ := support.Verified(ctx)
+
 		database := db.Real
 		if principal.Mode == support.Demo {
 			database = db.Demo

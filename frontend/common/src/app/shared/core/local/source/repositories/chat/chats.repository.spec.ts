@@ -77,6 +77,112 @@ describe('selected native personal chat persistence',()=>{
   return record;
  }
 
+ it('limits blocked sender details to current shared membership and redacts archived quotes', () => {
+  const author = thread('shared', { channelType: 'contact', contactGroup: true });
+  const reader = thread('shared', { ownerUserId: second, channelType: 'contact', contactGroup: true });
+  repository.appendChatMessage(author, { ...message('original'), pinnedByUserId: first, deletedByUserId: first,
+   attachments: [{ id: 'photo', type: 'image', title: 'Image' }] });
+  repository.appendChatMessage(author, { ...message('reply'), replyTo: { id: 'original', sender: 'Alex', text: 'Saved' } });
+  state.users.byId[second].blockedUserIds = [first];
+  expect(repository.queryChatItemById(second, reader.id)).toMatchObject({
+   title: '', avatar: '', memberIds: [second], lastSenderId: ''
+  });
+  const history = (record: ChatThreadRecord) => repository.queryChatMessagesPage(record, page).items;
+  const original = history(reader).find(row => row.id === 'original')!;
+  expect(original).toMatchObject({ sender: 'Alex Morgan', senderAvatar: { id: '' }, attachments: [], pinnedByUserId: null });
+  expect(original.clientId).toBeUndefined();
+  expect(history(reader).find(row => row.id === 'reply')?.replyTo?.sender).toBe('Alex Morgan');
+  const archived = { ...reader, archivedAtIso: '2026-10-15' };
+  state.chats.byId[second + ':shared'] = archived;
+  expect(history(archived).find(row => row.id === 'original')).toMatchObject({
+   sender: '', senderAvatar: { id: '', gender: 'deleted' }
+  });
+  expect(history(archived).find(row => row.id === 'reply')?.replyTo?.sender).toBe('');
+ });
+
+ it('resolves system notices and their quotes for current members without restoring hidden or deleted names', () => {
+  const room = thread('notice', { lastSenderId: 'system', lastSubjectUserId: second, lastMessage: 'joined.' });
+  const preview = () => repository.queryChatItemById(first, room.id, true)?.lastMessage;
+  const name = state.users.byId[second].name;
+  expect(preview()).toBe(name + ' joined.');
+  repository.appendChatMessage(room, { ...message('system'), text: 'joined.',
+   senderAvatar: { id: 'system', gender: 'system', initials: 'S' } });
+  const key = LocalChatMessageMapper.recordKey(first, room.id, 'system');
+  state.chatMessages.byId[key].subjectUserId = second;
+  const quote = { ...message('quoted'), replyTo: { id: 'system', sender: 'System', text: 'stale' } };
+  repository.appendChatMessage(room, quote);
+  const items = (record = room) => repository.queryChatMessagesPage(record, page).items;
+  expect(items().find(row => row.id === 'quoted')?.replyTo?.text).toBe(name + ' joined.');
+  expect(items().find(row => row.id === 'system')?.text).toBe(name + ' joined.');
+  repository.updateChatMessage(room, 'system', { pinned: true });
+  expect(state.chatMessages.byId[key].subjectUserId).toBe(second);
+  state.users.byId[first].blockedUserIds = [second];
+  const archived = { ...room, archivedAtIso: '2026-10-18' };
+  state.chats.byId[first + ':notice'] = archived;
+  expect(preview()).toBe('A member joined.');
+  expect(items(archived).find(row => row.id === 'quoted')?.replyTo?.text).toBe('A member joined.');
+  state.users.byId[first].blockedUserIds = [];
+  expect(preview()).toBe(name + ' joined.');
+  state.users.byId[second].name = ' ';
+  expect(preview()).toBe('A member joined.');
+  state.users.byId[second].profileStatus = 'deleted';
+  expect(preview()).toBe('A member joined.');
+  archived.lastSubjectUserId = 'unknown';
+  expect(preview()).toBe('A member joined.');
+  delete archived.lastSubjectUserId;
+  delete state.chatMessages.byId[key].subjectUserId;
+  expect(preview()).toBe('joined.');
+  expect(items(archived).find(row => row.id === 'quoted')?.replyTo?.text).toBe('joined.');
+ });
+
+ it('retires direct access in either direction, leaving event access and unrelated contacts alone', () => {
+  const request = { id: 'pending', leftUserId: first, rightUserId: second, requestedBy: second,
+   status: 'pending' as const, requestedAtIso: '2026-03-10', decidedAtIso: null, version: 1 };
+  state.contacts.chatAccessById = { pending: request, event: { ...request, id: 'event', eventId: 'trip' },
+   denied: { ...request, id: 'denied', status: 'rejected' } };
+  delete state.users.byId[first].activities.contactRequestsPending;
+  const members = [first, second].map(id => ({ id, gender: 'man' as const, initials: 'A' }));
+  thread('pair', { channelType: 'contact', members });
+  thread('pair', { channelType: 'contact', ownerUserId: second, lastSenderId: second, members });
+  thread('unrelated', { channelType: 'contact', ownerUserId: 'other' });
+  thread('solo', { channelType: 'contact', memberIds: [first] });
+  thread('other', { channelType: 'contact', memberIds: [first, 'other'] });
+  expect(() => repository.setPersonalBlock(first, first, true)).toThrow('Contact unavailable');
+  expect(() => repository.setPersonalBlock(first, 'unknown', true)).toThrow('Contact unavailable');
+  expect(() => repository.leaveChat(first, 'missing')).toThrow('Chat unavailable');
+  repository.setPersonalBlock(first, second, true);
+  expect(state.contacts.chatAccessById?.['pending'].status).toBe('archived');
+  expect(state.contacts.chatAccessById?.['event'].status).toBe('pending');
+  expect(state.users.byId[first].activities.contactRequestsPending).toBe(0);
+  expect(state.chats.byId[first + ':pair'].archivedAtIso).toBeTruthy();
+  expect(state.chats.byId[second + ':pair']).toMatchObject({ lastSenderId: second, members: [members[1]] });
+  expect(repository.queryChatItemById(first, 'other')).not.toBeNull();
+  repository.leaveChat(first, 'other');
+  expect(state.contacts.chatAccessById?.['event'].status).toBe('pending');
+ });
+
+ it('removes departed members from the peer summaries as well as IDs', () => {
+  const members = [first, second].map(id => ({ id, initials: 'A', gender: 'man' as const }));
+  thread('members', { channelType: 'contact', members });
+  thread('members', { channelType: 'contact', members, ownerUserId: second });
+  repository.leaveChat(first, 'members');
+  expect(repository.queryChatItemById(second, 'members')).toMatchObject({ members: [members[1]], memberIds: [second] });
+ });
+
+ it('redacts a new quote of a deleted message and tolerates a missing source or history index', () => {
+  const room = thread('missing-quote');
+  const replyTo = { id: 'source', sender: 'Alice', text: 'Old' };
+  repository.appendChatMessage(room, { ...message('unresolved'), replyTo });
+  const messages = () => repository.queryChatMessagesPage(room, page).items;
+  expect(messages()[0].replyTo).toEqual(replyTo);
+  repository.appendChatMessage(room, message('source'));
+  delete state.chatMessages.idsByChatKey[first + ':missing-quote'];
+  repository.updateChatMessage(room, 'source', { deleted: true });
+  expect(state.chatMessages.idsByChatKey[first + ':missing-quote']).toEqual([first + ':missing-quote:source']);
+  repository.appendChatMessage(room, { ...message('late'), replyTo });
+  expect(messages().find(row => row.id === 'late')?.replyTo).toMatchObject({ sender: 'Deleted user', text: 'Message unavailable' });
+ });
+
  it('preserves the departed copy on edit but clears deleted messages, quotes and previews', () => {
   const sender = chat(), receiver = chat(second);
   const source = message('source');
@@ -343,6 +449,7 @@ describe('selected native personal chat persistence',()=>{
    static override toDto(record: ChatMessageRecord): ChatMessageDto {
     const dto = super.toDto(record);
     if (!record.reactions) delete dto.reactions;
+    if (!record.attachments) delete dto.attachments;
     return dto;
    }
   }
@@ -357,9 +464,13 @@ describe('selected native personal chat persistence',()=>{
    Reflect.deleteProperty(state.chatMessages.byId[key], 'reactions');
   }
   expect(history.queryChatMessagesPage(recipient, page).items[0].reactions).toBeUndefined();
+  history.appendChatMessage(sender, message('second'));
+  const sparse = state.chatMessages.byId[first + ':sparse:second'];
+  Reflect.deleteProperty(sparse, 'attachments');
+  expect(history.updateChatMessage(sender, 'second', {attachments: []})?.attachments).toEqual([]);
   history.updateChatMessage(recipient, 'first', {reactionEmoji: '👍'});
   for (const copy of [sender, recipient]) {
-   expect(history.queryChatMessagesPage(copy, page).items[0].reactions)
+   expect(history.queryChatMessagesPage(copy, page).items.find(row => row.id === 'first')?.reactions)
     .toMatchObject([{userId: second, emoji: '👍'}]);
   }
  });
@@ -370,11 +481,14 @@ describe('selected native personal chat persistence',()=>{
   repository.appendChatMessage(room, message('one'));
   repository.appendChatMessage(room, message('two'));
   expect(repository.markChatRead(room, first, ['one'])).toBeNull();
+  const supportCases = { all: 3, pending: 2, picked: 1 };
+  state.users.byId[second].activities.chat!.supportCases = supportCases;
   const partial = repository.markChatRead(peer, second, ['one', 'one', 'missing', ' ']);
   expect(partial).toMatchObject({ messageIds: ['one'], unread: 1, reader: { id: second } });
   expect(repository.markChatRead(peer, second, ['one'])).toBeNull();
   const all = repository.markChatRead({ ...peer, id: '' }, second, [], true);
   expect(all).toMatchObject({ messageIds: ['two'], unread: 0 });
+  expect(state.users.byId[second].activities.chat?.supportCases).toEqual(supportCases);
   expect(repository.markChatRead(peer, second, [], true)).toBeNull();
   expect(repository.queryChatMessagesPage(room, page).items.map(item => item.readBy.map(reader => reader.id)))
    .toEqual([[second], [second]]);

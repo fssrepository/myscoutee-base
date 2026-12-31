@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/fssrepository/myscoutee-base/server/go/domain/access/document"
+	mt "github.com/fssrepository/myscoutee-base/server/go/internal/mongotest"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 func TestAccessGrantPrecedence(t *testing.T) {
@@ -55,5 +57,28 @@ func TestPolicyRequiresSubjectAndKnownConditions(t *testing.T) {
 				t.Fatalf("allowed = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestIncompleteAndDisabledPoliciesNeverQueryGrants(t *testing.T) {
+	ctx := t.Context()
+	for _, args := range [][3]string{{"", "s", "r"}, {"key", "", "r"}, {"key", "s", ""}} {
+		if ok, err := Allows(ctx, nil, args[0], "actor", args[1], args[2], nil); ok || err != nil {
+			t.Fatal(args, err)
+		}
+	}
+	for _, policy := range []bson.M{{}, {"resourceType": "team"}, {"resourceType": "team", "permission": "edit", "status": " D "}} {
+		f := mt.New(t, mt.Rows("accessPolicyDefinitions", policy))
+		if ok, err := Allows(ctx, f.DB, "edit", "actor", "subject", "resource", nil); ok || err != nil || len(f.Commands) != 1 {
+			t.Fatal(policy, err)
+		}
+	}
+	for _, rule := range []string{"actorDiffersFromSubject", "unknown"} {
+		p := document.AccessPolicyDefinition{Required: []string{rule}}
+		for _, actor := range []string{"", "s", "a"} {
+			if evaluatePolicy(&p, nil, actor, "s", nil, time.Now()) != (rule == "actorDiffersFromSubject" && actor == "a") {
+				t.Fatal(rule, actor)
+			}
+		}
 	}
 }

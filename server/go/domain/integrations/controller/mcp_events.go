@@ -2,13 +2,12 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"strconv"
 
+	"github.com/fssrepository/myscoutee-base/server/go/common/bootstrap"
 	account "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/service"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/mapper"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/integrations/api"
@@ -22,7 +21,9 @@ func (c Config) eventAudience(client *config.Client) service.EventAudience {
 	return service.EventAudience{Product: c.EventOwnership != nil, Admin: client.Admin, Operator: client.Operator, Group: mapper.Text(client.Profile, "workspaceGroupId") != ""}
 }
 
-var callbacks = func() *service.Callbacks {
+var callbacks = configuredCallbacks()
+
+func configuredCallbacks() *service.Callbacks {
 	read := func(name string, fallback int) int {
 		n, err := strconv.Atoi(os.Getenv("INTEGRATION_EVENTS_" + name))
 		if err != nil {
@@ -31,7 +32,7 @@ var callbacks = func() *service.Callbacks {
 		return n
 	}
 	return service.NewCallbacks(read("REQUESTS_PER_SECOND", 4), read("BURST", 4), read("MAX_CONCURRENT", 8))
-}()
+}
 
 func (c Config) eventAccess(ctx context.Context, a account.Accounts, client *api.IntegrationClientIdentity) (service.EventAudience, int) {
 	endpoint, err := service.ResolveEndpoint(ctx, a.DB)
@@ -68,8 +69,7 @@ func (c Config) registerEvents(bind func(string, bool, ClientHandler)) {
 				return bson.M{"result": audience.Catalog(client.AccessMode)}, 200
 			}
 			var input dto.Request
-			decoder := json.NewDecoder(io.LimitReader(r.Body, 65537))
-			if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || decoder.InputOffset() > 65536 {
+			if bootstrap.DecodeJSON(http.MaxBytesReader(nil, r.Body, 65536), &input) != nil {
 				return nil, 400
 			}
 			a := client.Accounts

@@ -34,21 +34,27 @@ func StartDeletionWorkers(ctx context.Context, registries []*jobs.NotificationRu
 	if err != nil || delay <= 0 {
 		delay = 10000
 	}
-	go func() {
-		for ctx.Err() == nil {
-			for _, w := range workers {
-				if err := w.tick(ctx); err != nil && ctx.Err() == nil {
-					log.Print("media deletion tick failed: ", err)
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Duration(delay) * time.Millisecond):
+	ticks := make([]func(context.Context) error, 0, len(workers))
+	for _, worker := range workers {
+		ticks = append(ticks, worker.tick)
+	}
+	go runDeletionChecks(ctx, ticks, time.Duration(delay)*time.Millisecond)
+	return workers, nil
+}
+
+func runDeletionChecks(ctx context.Context, ticks []func(context.Context) error, delay time.Duration) {
+	for ctx.Err() == nil {
+		for _, tick := range ticks {
+			if err := tick(ctx); err != nil && ctx.Err() == nil {
+				log.Print("media deletion tick failed: ", err)
 			}
 		}
-	}()
-	return workers, nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
 }
 
 func (w MediaDeletionWorker) tick(ctx context.Context) error {

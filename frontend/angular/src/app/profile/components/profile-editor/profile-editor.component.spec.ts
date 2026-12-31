@@ -23,7 +23,7 @@ class IntegrationPanel {
 function render(role: 'member' | 'admin' | 'operator' = 'member') {
   const active = signal<{ name: string; city: string } | null>({ name: 'Initial', city: 'Budapest' });
   const editor = {
-    draft: signal({ name: 'Ada', headline: '', profileStatus: 'public', images: [] as string[] }),
+    draft: signal({ name: 'Ada', headline: '', profileStatus: 'public' as string | undefined, images: [] as string[] }),
     onboarding: signal(false), saving: signal(false), busy: signal(false), valid: signal(true),
     uploading: signal(false), error: signal(''), save: vi.fn(), close: vi.fn()
   };
@@ -79,6 +79,12 @@ describe('Profile editor', () => {
     expect(popup().title).toBe('profile');
     expect(header()).toMatchObject({ title: 'Ada', meta: 'Budapest', showEdit: true });
     expect(controls()).toMatchObject([{ bind: 'name', maxLength: 80 }]);
+    editor.draft.update(d => ({ ...d, profileStatus: undefined }));
+    expect(fixture.componentInstance['visibility']()).toBe('public');
+    editor.busy.set(true);
+    fixture.componentInstance['setStatus']('inactive');
+    expect(editor.draft().profileStatus).toBeUndefined();
+    editor.busy.set(false);
     const [actions] = popup().headerControls;
     expect(popup().headerControls).toHaveLength(1);
     const visibility = fixture.debugElement.query(By.css('[data-guide-field="profile-visibility"]'));
@@ -86,6 +92,7 @@ describe('Profile editor', () => {
       .toEqual(['public', 'friends only', 'inactive']);
     visibility.triggerEventHandler('itemSelect', visibility.componentInstance.items[1]);
     expect(editor.draft()).toMatchObject({ profileStatus: 'friends only' });
+    popup().onMenuSelect({ itemSelect: {} });
     expect(editor.save).not.toHaveBeenCalled();
     popup().onMenuSelect({ itemSelect: actions.items[0] });
     expect(editor.save).toHaveBeenCalledOnce();

@@ -405,13 +405,13 @@ describe('Member page workspace', () => {
     const { tick, session, profiles, users, center, id } = await workspace();
     vi.useFakeTimers();
     users.realtimePollIntervalMs.mockReturnValue(1000);
-    const snapshot = { cursor: 'next', counters: { notifications: 5, chats: 7, contactRequestsPending: 0, chat: { unread: 2 } }, notificationDevices: [] };
+    const snapshot = { cursor: 'next', counters: { notifications: 5, chats: 7, contactRequestsPending: 0, blockedCount: 0, chat: { unread: 2 } }, notificationDevices: [] };
     users.pollUserRealtimeSnapshot.mockResolvedValueOnce(snapshot).mockResolvedValue(null);
     session.set(auth);
     tick();
     await vi.advanceTimersByTimeAsync(0);
     expect(users.pollUserRealtimeSnapshot).toHaveBeenCalledWith('firebase-uid', null, expect.any(AbortSignal));
-    expect(profiles.patchUserActivityCounters).toHaveBeenCalledWith('firebase-uid', { chats: 7, contactRequestsPending: 0, chat: { unread: 2 } });
+    expect(profiles.patchUserActivityCounters).toHaveBeenCalledWith('firebase-uid', { chats: 7, contactRequestsPending: 0, blockedCount: 0, chat: { unread: 2 } });
     expect(profiles.applyUserRealtimeNotificationDevices).toHaveBeenCalledWith('firebase-uid', []);
     expect(center.unreadCount()).toBe(5);
     let finish!: (value: typeof snapshot) => void;

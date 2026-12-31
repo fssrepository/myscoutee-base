@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/fssrepository/myscoutee-base/server/go/internal/testutil"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -39,13 +40,9 @@ func Capture(t testing.TB, names []string, replies ...bson.D) *Fixture {
 	opts.SetBSONOptions(&options.BSONOptions{DefaultDocumentM: true, ObjectIDAsHexString: true})
 	opts.Deployment = drivertest.NewMockDeployment(replies...)
 	client, err := mongo.Connect(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.Require(t, err)
 	t.Cleanup(func() {
-		if err := client.Disconnect(context.Background()); err != nil {
-			t.Error(err)
-		}
+		testutil.Close(t, client.Disconnect(context.Background()))
 	})
 	f.DB = client.Database("test")
 	return f

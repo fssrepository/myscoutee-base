@@ -297,7 +297,11 @@ func applyContact(ctx context.Context, box jobs.Outbox, op *repo.ContactOperatio
 }
 
 func WatchContactAccess(stream *changes.Changes, box jobs.Outbox) {
-	stream.Watch(changes.Subscription{Name: "contact-access", Collections: []string{repo.ContactOperations}, Fields: []string{"state", "nextAttemptAt", "leaseUntil"}, Run: func(ctx context.Context) (time.Time, error) {
+	stream.Watch(contactSubscription(box))
+}
+
+func contactSubscription(box jobs.Outbox) changes.Subscription {
+	return changes.Subscription{Name: "contact-access", Collections: []string{repo.ContactOperations}, Fields: []string{"state", "nextAttemptAt", "leaseUntil"}, Run: func(ctx context.Context) (time.Time, error) {
 		ops, err := repo.PendingContacts(ctx, box.DB, "")
 		if err != nil {
 			return time.Time{}, err
@@ -306,5 +310,5 @@ func WatchContactAccess(stream *changes.Changes, box jobs.Outbox) {
 			processContact(ctx, box, op)
 		}
 		return repo.NextContact(ctx, box.DB)
-	}})
+	}}
 }

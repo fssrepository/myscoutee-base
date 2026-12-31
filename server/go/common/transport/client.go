@@ -66,6 +66,16 @@ func NewClientWithLimit(origin, token string, allowHTTP bool, connect, request, 
 	return &Client{origin: strings.TrimSuffix(origin, "/"), token: token, slots: make(chan struct{}, 8), http: &http.Client{Transport: transport, Timeout: request, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
+// WithTransport keeps the configured origin, credentials, timeouts and concurrency
+// budget while letting a caller supply its HTTP transport.
+func (c *Client) WithTransport(rt http.RoundTripper) *Client {
+	clone := *c
+	h := *c.http
+	h.Transport = rt
+	clone.http = &h
+	return &clone
+}
+
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 
 type Call struct {
@@ -294,7 +304,7 @@ func Endpoint(owner func(*http.Request) (any, error), unavailable string) http.H
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		if _, ok := Verified(r.Context()); !ok {
+		if principal, ok := Verified(r.Context()); !ok || !principal.Mode.Valid() {
 			fail(w, 401, "UNAUTHORIZED")
 			return
 		}

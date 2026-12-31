@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -24,7 +23,7 @@ func Register(mux *http.ServeMux, auth *accounts.Auth, db bootstrap.Databases, l
 		var err error
 		if r.Method == http.MethodPut {
 			var q service.Save
-			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&q) != nil {
+			if bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 65536), &q) != nil {
 				w.WriteHeader(400)
 				return
 			}

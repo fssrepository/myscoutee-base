@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/document"
@@ -67,11 +69,12 @@ func TestScrubOtherMessageRemovesOnlyDepartingMemberActivity(t *testing.T) {
 type purgeStore struct {
 	media.ObjectStore
 	deleted []string
+	failure error
 }
 
 func (s *purgeStore) Delete(_ context.Context, key string) error {
 	s.deleted = append(s.deleted, key)
-	return nil
+	return s.failure
 }
 
 func TestPurgeMessagesRemovesMediaAndRedactsQuotesInTheSameRoom(t *testing.T) {
@@ -101,5 +104,87 @@ func TestPurgeMessagesRemovesMediaAndRedactsQuotesInTheSameRoom(t *testing.T) {
 		update.Lookup("u", "$set", "replyTo.sender").StringValue() != deletedSender ||
 		update.Lookup("u", "$unset", "replyTo.senderId").Type == 0 {
 		t.Fatalf("unexpected quote redaction: %v", update)
+	}
+}
+
+func TestPurgeUserChatActivityHandlesEachRoomOnce(t *testing.T) {
+	distinct := func(ids ...string) bson.D { return bson.D{{Key: "ok", Value: 1}, {Key: "values", Value: ids}} }
+	storage := media.Storage{}
+	if err := PurgeUserChatActivity(t.Context(), nil, storage, " "); err != nil {
+		t.Fatal(err)
+	}
+	latest := messageRow("peer")
+	replies := []bson.D{mt.Written(1), distinct("chat"), distinct("chat", "other")}
+	for _, page := range []bson.D{mt.Rows("messages", latest), mt.Rows("messages")} {
+		replies = append(replies, mt.Rows("messages"), mt.Written(1), mt.Written(1), page, mt.Written(1), mt.Written(1))
+	}
+	for i := range replies[:9] {
+		db := mt.New(t, append(slices.Clone(replies[:i]), mt.Failure())...)
+		if err := PurgeUserChatActivity(t.Context(), db.DB, storage, "me"); err == nil || len(db.Commands) != i+1 {
+			t.Fatalf("failure at %d: %v, %d commands", i, err, len(db.Commands))
+		}
+	}
+	db := mt.New(t, replies...)
+	if err := PurgeUserChatActivity(t.Context(), db.DB, storage, " me "); err != nil || len(db.Commands) != len(replies) {
+		t.Fatal(err, db.Commands)
+	}
+	for i, id := range []string{"chat", "other"} {
+		offset := 3 + 6*i
+		if db.Commands[offset].Lookup("filter", "chatId").StringValue() != id {
+			t.Fatal(db.Commands[offset])
+		}
+		pull := db.Commands[offset+1].Lookup("updates", "0", "u", "$pull", "memberIds")
+		owner := db.Commands[offset+2].Lookup("updates", "0", "u", "$set", "ownerUserId")
+		if pull.StringValue() != "me" || owner.StringValue() != "deleted-user" {
+			t.Fatal(pull, owner)
+		}
+		preview := db.Commands[offset+4].Lookup("updates", "0", "u", "$set").Document()
+		if preview.Lookup("lastSenderId").StringValue() != []string{"peer", ""}[i] || preview.Lookup("lastMessageId").StringValue() != []string{"m", ""}[i] {
+			t.Fatal(preview)
+		}
+		archived := db.Commands[offset+5].Lookup("updates", "0").Document()
+		if archived.Lookup("q", "archivedAtIso", "$ne").Type != bson.TypeNull || archived.Lookup("u", "$set", "lastMessage").StringValue() != unavailableQuote {
+			t.Fatal(archived)
+		}
+	}
+}
+
+func TestPurgePageContinuationAndMissingSender(t *testing.T) {
+	page := make([]any, 100)
+	for i := range page {
+		page[i] = document.ChatMessage{ID: strconv.Itoa(i + 100)}
+	}
+	f := mt.New(t, mt.Rows("messages", page...), mt.Rows("messages"))
+	if err := purgeMessages(t.Context(), f.DB, media.Storage{}, "chat", "user", "now"); err != nil || f.Commands[1].Lookup("filter", "id", "$gt").StringValue() != "199" {
+		t.Fatal(err)
+	}
+	ids := bson.D{{Key: "ok", Value: 1}, {Key: "values", Value: bson.A{"chat"}}}
+	f = mt.New(t, mt.Written(1), ids, ids, mt.Rows("messages"), mt.Written(1), mt.Written(1), mt.Rows("messages", bson.M{"id": "system"}), mt.Written(1), mt.Written(1))
+	if err := PurgeUserChatActivity(t.Context(), f.DB, media.Storage{}, "user"); err != nil || f.Commands[7].Lookup("updates", "0", "u", "$set", "lastSenderId").StringValue() != "" {
+		t.Fatal(err)
+	}
+}
+
+func TestPurgeStopsOnMediaBulkAndQuoteErrors(t *testing.T) {
+	m := messageRow("user")
+	m.Attachments = []document.ChatMessageAttachmentRecord{{Type: "image", URL: "/api/media/private?key=photo"}}
+	batch := mt.Rows("messages", m)
+	for i, replies := range [][]bson.D{{batch}, {batch, mt.Failure()}, {batch, mt.Written(1), mt.Failure()}} {
+		store := &purgeStore{}
+		if i == 0 {
+			store.failure = context.Canceled
+		}
+		f := mt.New(t, replies...)
+		if err := purgeMessages(t.Context(), f.DB, media.Storage{Store: store}, "chat", "user", "now"); err == nil || len(f.Commands) != len(replies) {
+			t.Fatal(i, err, len(f.Commands))
+		}
+	}
+	a := document.ChatMessageAttachmentRecord{Description: "{user"}
+	if removeVotes(&a, "other") || removeVotes(&a, "user") {
+		t.Fatal("changed invalid poll")
+	}
+	poll := map[string]any{"invalid": make(chan int), "options": []any{map[string]any{"votes": []any{map[string]any{"userId": "user"}}}}}
+	if removePollVotes(&a, poll, "user") || a.Description != "{user" {
+		t.Fatal("lost poll after encoding error")
 	}
 }

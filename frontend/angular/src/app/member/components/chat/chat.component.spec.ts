@@ -17,6 +17,7 @@ import { UserProfileStore } from '@common/app/shared/ui/context/stores/profile/u
 import { ChatMessageMenuConverter, type ChatMessageMenuContext } from '@common/app/shared/ui/converters/chat/chat-message-menu';
 import { ChatCallPopupComponent } from '../../../shared/ui/components/chat-call-popup/chat-call-popup.component';
 import { listDayLabel } from '@common/app/shared/ui/converters/list-day-label';
+import { BlockedContactsPopupComponent } from '../../../shared/ui/components/blocked-contacts-popup/blocked-contacts-popup.component';
 import { ChatRequestsPopupComponent } from '../../../shared/ui/components/chat-requests-popup/chat-requests-popup.component';
 import { By } from '@angular/platform-browser';
 import { ChatComponent } from './chat.component';
@@ -123,6 +124,30 @@ async function chat(renderTemplate: boolean | 'full' = false) {
 }
 
 describe('Member chat', () => {
+  // Exercise the compiled component before the isolated tests override its template.
+  it('renders the typing user name or their initials for a member without a display name', async () => {
+    const { view, api, fixture } = await chat('full');
+    await view['open'](room);
+    const receive = api.watchChatEvents.mock.calls[0][1];
+    receive({ type: 'typing', typing: { userId: 'bob', typing: true, userName: 'Bob', userInitials: 'B' } });
+    receive({ type: 'typing', typing: { userId: 'eve', typing: true, userName: '', userInitials: 'EV' } });
+    fixture.detectChanges();
+    const names = fixture.nativeElement.querySelector('.chat-typing-indicator-users').textContent;
+    expect(names).toContain('Bob');
+    expect(names).toContain('EV');
+  });
+
+  it('reinserts only the approved channel and forwards the list close action', async () => {
+    const { view, channels } = await chat();
+    const reinsertVisibleItem = vi.fn(), closed = vi.fn();
+    Object.assign(channels, { reinsertVisibleItem });
+    view.closed.subscribe(closed);
+    view['onChatAvailable'](room);
+    expect(reinsertVisibleItem).toHaveBeenCalledExactlyOnceWith(room);
+    view['listPopupModel'].onClose!(new Event('close'));
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
   it('opens the incoming view directly from a notification and leaves it for a channel link', async () => {
     const { view, api, fixture, link } = await chat();
     const route = TestBed.inject(ActivatedRoute);
@@ -210,7 +235,7 @@ describe('Member chat', () => {
   });
 
   it('opens the private blocked cards lazily with no profile or invite action', async () => {
-    const { access, activeUserProfile, fixture } = await chat('full');
+    const { access, activeUserProfile, fixture, available } = await chat('full');
     const host: HTMLElement = fixture.nativeElement;
     activeUserProfile.update(user => ({ ...user, activities: { ...user.activities, blockedCount: 1 } }));
     const button = host.querySelector<HTMLButtonElement>('button[data-guide-control="chat-blocked"]')!;
@@ -248,7 +273,34 @@ describe('Member chat', () => {
       fixture.detectChanges();
       expect(host.querySelector('app-blocked-contacts-popup app-image-card')).toBeNull();
     });
-    expect(access.blockedPage).toHaveBeenCalledOnce();
+    const popup: BlockedContactsPopupComponent = fixture.debugElement.query(By.directive(BlockedContactsPopupComponent)).componentInstance;
+    available.set(false);
+    expect((popup['config'].headerProgress!.state as () => string)()).toBe('inactive');
+    access.blockedPage.mockResolvedValue({ items: [{ id: 'unknown' }], total: 1 });
+    const result = await firstValueFrom(popup['loadPage'](first));
+    expect(result.items[0].title).toBe('');
+    const open = vi.mocked(TestBed.inject(DialogStore).open);
+    const select = () => popup['onMenuSelect']({ id: 'unblock', context: { id: 'unknown' } } as Parameters<typeof popup['onMenuSelect']>[0]);
+    popup.access.busy.set(true);
+    select();
+    expect(open).toHaveBeenCalledOnce();
+    popup.access.busy.set(false);
+    select();
+    const pending = open.mock.calls.at(-1)![0];
+    expect(pending.message).toBe('');
+    const identity = vi.spyOn(popup.access, 'accountUserId').mockReturnValue('other');
+    await pending.onConfirm!('');
+    expect(access.changeChatAccess).toHaveBeenCalledOnce();
+    identity.mockReturnValue(me.id);
+    const remove = vi.spyOn(popup['list']!, 'removeVisibleItemByIdentity');
+    const changing = pending.onConfirm!('');
+    identity.mockReturnValue('other');
+    await changing;
+    expect(remove).not.toHaveBeenCalled();
+    identity.mockRestore();
+    popup['model'].onClose!(new Event('close'));
+    expect(popup.access.blockedOpen()).toBe(false);
+    expect(access.blockedPage).toHaveBeenCalledTimes(2);
     expect(access.loadChatAccess).not.toHaveBeenCalled();
   });
 
@@ -290,6 +342,31 @@ describe('Member chat', () => {
     expect(api.queryActivitiesChatPage).toHaveBeenCalledTimes(reads);
   });
 
+  it.each(['accept', 'remove'])('applies %s to a private request and removes its row', async id => {
+    const { access, fixture, available } = await chat('full');
+    const host: HTMLElement = fixture.nativeElement;
+    const request = { id: 'r1', requestedBy: 'bob', status: 'pending', contact: { userId: 'bob', name: 'Bob' } };
+    access.loadChatAccess.mockResolvedValue({ records: [request], contacts: [], pendingCount: 1 });
+    host.querySelector<HTMLButtonElement>('button[data-guide-control="chat-requests"]')!.click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelector('app-chat-requests-popup [data-single-row-id="r1"]')).not.toBeNull();
+    });
+    const popup: ChatRequestsPopupComponent = fixture.debugElement.query(By.directive(ChatRequestsPopupComponent)).componentInstance;
+    const approved = vi.fn();
+    popup.approved.subscribe(approved);
+    available.set(false);
+    expect((popup['config'].headerProgress!.state as () => string)()).toBe('inactive');
+    const card = { request, smartListKey: 'chat-request:r1' };
+    popup['onMenuSelect']({ id, context: { card } } as Parameters<typeof popup['onMenuSelect']>[0]);
+    const confirm = vi.mocked(TestBed.inject(DialogStore).open).mock.calls[0][0];
+    access.changeChatAccess.mockResolvedValue({ records: [], pendingCount: 0, chat: id === 'accept' ? room : undefined });
+    await confirm.onConfirm!('');
+    expect(approved).toHaveBeenCalledTimes(id === 'accept' ? 1 : 0);
+    fixture.detectChanges();
+    expect(host.querySelector('app-chat-requests-popup [data-single-row-id="r1"]')).toBeNull();
+  });
+
   it('passes invitation decisions to the event owner without changing private access', async () => {
     const { access, fixture } = await chat('full');
     const host: HTMLElement = fixture.nativeElement;
@@ -308,6 +385,10 @@ describe('Member chat', () => {
       popup['onMenuSelect']({ id, context: { card: { request } } } as Parameters<typeof popup['onMenuSelect']>[0]);
       expect(decision).toHaveBeenLastCalledWith({ eventId: 'dinner', title: 'Dinner club', accept: id === 'accept' });
     }
+    popup['onMenuSelect']({ id: 'more', context: { card: { request } } } as Parameters<typeof popup['onMenuSelect']>[0]);
+    expect(decision).toHaveBeenCalledTimes(2);
+    popup['onMenuSelect']({ id: 'remove', context: { card: { request: { eventId: 'other' } } } } as Parameters<typeof popup['onMenuSelect']>[0]);
+    expect(decision).toHaveBeenLastCalledWith({ eventId: 'other', title: '', accept: false });
     expect(access.changeChatAccess).not.toHaveBeenCalled();
   });
 
@@ -716,6 +797,13 @@ describe('Member chat', () => {
     find('[data-chat-message-id="msg-1"] .chat-bubble').click();
     fixture.detectChanges();
     expect(find('.chat-message-action-trigger')).not.toBeNull();
+    const reactions = find('.chat-message-tools button:nth-child(2)');
+    reactions.click();
+    fixture.detectChanges();
+    expect(find('.chat-quick-reactions')).not.toBeNull();
+    reactions.click();
+    fixture.detectChanges();
+    expect(find('.chat-quick-reactions')).toBeNull();
     find('.chat-message-tools button').click();
     fixture.detectChanges();
     expect(find('.chat-reply-draft').textContent).toContain('Hello');

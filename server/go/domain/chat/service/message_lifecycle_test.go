@@ -6,6 +6,7 @@ import (
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/redis"
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
+	accounts "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/document"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/dto"
@@ -334,5 +335,102 @@ func TestArchivedPreviewGetsAnIDForLaterDeletion(t *testing.T) {
 	}
 	if len(*commands) != 3 || (*commands)[1].Lookup("update", "$set", "lastMessageId").StringValue() != m.ID {
 		t.Fatal("missing archived message ID", *commands)
+	}
+}
+
+func TestClearMessageFlagsPreservesSubject(t *testing.T) {
+	for _, action := range []string{"pin", "reaction"} {
+		m := messageRow("peer")
+		m.PinnedByUserID = "me"
+		m.PinnedAtISO = m.SentAtISO
+		m.Reactions = []document.ChatMessageReactionRecord{{UserID: "me", Emoji: "old"}}
+		if action == "pin" {
+			m.DeletedAtISO = m.SentAtISO
+		}
+		latest := messageRow("peer")
+		latest.SubjectUserID = "subject"
+		c, cmd := messageChat(t, append(chatAccess(), mt.Rows("messages", m), mt.Written(1), mt.Rows("messages", latest), mt.Written(1), mt.Rows("users"))...)
+		if _, status := c.WriteMessage(t.Context(), "chat", "m", action, "", "", dto.MessageRequest{}); status != 200 {
+			t.Fatal(action, status)
+		}
+		var saved document.ChatMessage
+		if err := bson.Unmarshal((*cmd)[4].Lookup("updates", "0", "u").Document(), &saved); err != nil || action == "pin" && saved.PinnedAtISO != "" || action == "reaction" && len(saved.Reactions) != 0 {
+			t.Fatal(action, err)
+		}
+		update := (*cmd)[6].Lookup("updates", "0", "u").Document()
+		if update.Lookup("$set", "lastSubjectUserId").StringValue() != "subject" || update.Lookup("$unset").Type != 0 {
+			t.Fatal(update)
+		}
+	}
+}
+func TestStandaloneReplyAndSystemNotice(t *testing.T) {
+	ctx := t.Context()
+	m := messageRow("me")
+	m.ReplyTo = &document.ChatMessageReplyRecord{ID: " "}
+	c, cmd := messageChat(t, mt.Failure(), mt.Rows("users"))
+	if _, status := c.InsertMessage(ctx, nil, &m, "me", false, "", ""); status != 503 || m.ReplyTo != nil {
+		t.Fatal(status, m.ReplyTo)
+	}
+	if got, status := c.MessageDTO(ctx, &m, "me", false); status != 200 || got["replyTo"] != nil || len(*cmd) != 2 {
+		t.Fatal(status, got)
+	}
+	m.SenderAvatar = nil
+	m.SubjectUserID = "subject"
+	m.Text = "left"
+	c, cmd = messageChat(t, mt.Written(2), mt.Written(1), mt.Rows("users", bson.M{"userId": "me"}), mt.Failure())
+	rooms := []api.Chat{{}, ownedChat(), {MongoID: "orphan"}}
+	if err := c.applyNewMessage(ctx, rooms, &m, ""); err != nil {
+		t.Fatal(err)
+	}
+	fields := (*cmd)[0].Lookup("updates", "0", "u", "$set").Document()
+	if fields.Lookup("unread").AsInt64() != 5 || fields.Lookup("lastSenderId").StringValue() != "" || fields.Lookup("lastSubjectUserId").StringValue() != "subject" {
+		t.Fatal(fields)
+	}
+	if _, status := c.deliverMessage(ctx, &m, "", rooms, true); status != 503 || len(*cmd) != 4 {
+		t.Fatal(status, len(*cmd))
+	}
+	m.DeletedAtISO = m.SentAtISO
+	if summaryFields(&m)["lastSubjectUserId"] != nil {
+		t.Fatal("deleted subject visible")
+	}
+}
+
+func TestEventAttachmentAndArchivedTarget(t *testing.T) {
+	ctx := t.Context()
+	room := ownedChat()
+	room.ChannelType = "event"
+	access := chatAccess()
+	access[0] = mt.Rows("chats", room)
+	c, cmd := messageChat(t, append(access, mt.Failure())...)
+	req := dto.MessageRequest{Attachments: []document.ChatMessageAttachmentRecord{{Type: "image", URL: "photo"}}}
+	if _, status := c.WriteMessage(ctx, "chat", "", "send", "", "", req); status != 503 || len(*cmd) != 4 || (*cmd)[3].Lookup("insert").Type == 0 {
+		t.Fatal(status, len(*cmd))
+	}
+	m := messageRow("peer")
+	room.ArchivedAtISO = m.SentAtISO
+	room.LastMessageID = m.ID
+	count := mt.Rows("counts", bson.M{"n": 1})
+	c, cmd = messageChat(t, mt.Rows("chats"), mt.Rows("chats", room), mt.Rows("messages", m), count, mt.Rows("messages", m), mt.Rows("users"), count, mt.Value(nil))
+	if got, status := c.Messages(ctx, "chat", "0", m.ID, 1, true); status != 200 || got["items"].([]bson.M)[0]["text"] != m.Text {
+		t.Fatal(got, status)
+	}
+	if err := c.ArchiveMember(ctx, &room, m.SentAtISO); err != nil || len(*cmd) != 8 {
+		t.Fatal(err, len(*cmd))
+	}
+	c.Channels = map[string]string{"custom": "another"}
+	if inc := c.counterUpdate(&room, 1)["$inc"].(bson.M); len(inc) != 2 {
+		t.Fatal(inc)
+	}
+}
+func TestOwnMessageDoesNotEmitReadEvent(t *testing.T) {
+	room := ownedChat()
+	room.Unread = nil
+	count := mt.Rows("counts", bson.M{"n": 1})
+	c, cmd := messageChat(t, mt.Rows("chats", room), mt.Rows("messages", messageRow("me")), count, mt.Rows("messages", messageRow("me")), mt.Rows("users"), count)
+	selected := false
+	c.Notifications.InboxAccounts = func(demo bool) accounts.DeliveryAccounts { selected = !demo; return nil }
+	got, status := c.Messages(t.Context(), "chat", "0", "m", 10, true)
+	if status != 200 || got["read"] != nil || !selected || len(*cmd) != 6 {
+		t.Fatal(status, got, selected, len(*cmd))
 	}
 }

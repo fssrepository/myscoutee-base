@@ -60,14 +60,15 @@ func PublicKey(data []byte) (ed25519.PublicKey, error) {
 	}
 	parsed, err := x509.ParsePKIXPublicKey(data)
 	key, ok := parsed.(ed25519.PublicKey)
-	if err != nil || !ok {
-		return nil, invalid
-	}
-	encoded, err := x509.MarshalPKIXPublicKey(key)
-	if err != nil || !bytes.Equal(encoded, data) {
+	if err != nil || !ok || !matchesSPKI(key, data) {
 		return nil, invalid
 	}
 	return key, nil
+}
+
+func matchesSPKI(key any, data []byte) bool {
+	encoded, err := x509.MarshalPKIXPublicKey(key)
+	return err == nil && bytes.Equal(encoded, data)
 }
 
 func VerifyBase64(key ed25519.PublicKey, message []byte, signature string) (bool, error) {

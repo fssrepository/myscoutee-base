@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -36,10 +35,8 @@ func RegisterConfiguration(mux *http.ServeMux, auth *accounts.Auth, providers Pa
 			bootstrap.Reject(w, r, code)
 			return
 		}
-		if r.URL.Path == operatorPath+"/tests" {
-			if key, ok := result["message"].(string); ok {
-				result["message"] = auth.RequestMessage(a.DB, r, key)
-			}
+		if key, ok := result["message"].(string); ok {
+			result["message"] = auth.RequestMessage(a.DB, r, key)
 		}
 		bootstrap.JSON(w, 200, result)
 	})
@@ -56,7 +53,7 @@ func (c *operatorConfiguration) handle(r *http.Request, a account.Accounts) (bso
 	var admins []string
 	var links bson.A
 	if put {
-		if json.NewDecoder(http.MaxBytesReader(nil, r.Body, 2<<20)).Decode(&update) != nil {
+		if bootstrap.DecodeJSON(http.MaxBytesReader(nil, r.Body, 2<<20), &update) != nil {
 			return nil, 400
 		}
 		var valid bool
@@ -69,7 +66,7 @@ func (c *operatorConfiguration) handle(r *http.Request, a account.Accounts) (bso
 	activate := r.URL.Path == operatorPath+"/firebase/activate"
 	var request service.ConfigurationTest
 	if test {
-		if json.NewDecoder(http.MaxBytesReader(nil, r.Body, 2<<20)).Decode(&request) != nil || !request.Valid() {
+		if bootstrap.DecodeJSON(http.MaxBytesReader(nil, r.Body, 2<<20), &request) != nil || !request.Valid() {
 			return nil, 400
 		}
 		if a.Demo {
@@ -92,7 +89,7 @@ func (c *operatorConfiguration) handle(r *http.Request, a account.Accounts) (bso
 		return nil, 503
 	}
 	public, ok := publicDeployment(row, c.providers != nil)
-	if !ok || row["socialLinks"] == nil {
+	if !ok {
 		return nil, 503
 	}
 	f := row["firebase"].(bson.M)

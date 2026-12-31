@@ -21,6 +21,7 @@ func TestCivilTimeResolvesSpringGapAndAutumnOverlap(t *testing.T) {
 		{"spring gap", "2026-03-29T02:30:00Z", nil, "2026-03-29T03:30:00+02:00"},
 		{"after gap", "2026-03-29T04:30:00Z", nil, "2026-03-29T04:30:00+02:00"},
 		{"first occurrence", "2026-10-25T02:30:00Z", nil, "2026-10-25T02:30:00+02:00"},
+		{"preferred early offset", "2026-10-25T02:30:00Z", new(7200), "2026-10-25T02:30:00+02:00"},
 		{"second occurrence", "2026-10-25T02:30:00Z", new(3600), "2026-10-25T02:30:00+01:00"},
 		{"after overlap", "2026-10-25T05:30:00Z", nil, "2026-10-25T05:30:00+01:00"},
 	} {

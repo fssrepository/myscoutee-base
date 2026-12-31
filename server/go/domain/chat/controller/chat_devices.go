@@ -1,10 +1,10 @@
 package controller
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
+	"github.com/fssrepository/myscoutee-base/server/go/common/bootstrap"
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/api"
 	auth "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/controller"
@@ -30,7 +30,7 @@ func RegisterDevicesWithOwner(mux *http.ServeMux, authn *auth.Auth, owner func(s
 		if remove && r.ContentLength == 0 {
 			input.DeviceID = r.URL.Query().Get("deviceId")
 			input.Firebase = r.URL.Query().Get("firebaseToken")
-		} else if json.NewDecoder(r.Body).Decode(&input) != nil {
+		} else if bootstrap.DecodeJSON(r.Body, &input) != nil {
 			w.WriteHeader(400)
 			return
 		}

@@ -1,0 +1,96 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+:host { display: contents; }
+
+.entry-consent {
+  position: sticky;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  z-index: 21;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  box-sizing: border-box;
+  width: min(1160px, 100% - 2rem);
+  margin: 0 auto 1rem;
+  max-height: 85dvh;
+  overflow: auto;
+  padding: 1rem 4.5rem 1rem 1.25rem;
+  border: 1px solid var(--deployment-line);
+  border-radius: 1rem;
+  background: white;
+  box-shadow: 0 6px 32px rgb(22 46 92 / 20%);
+  color: var(--deployment-text-main);
+  font: 0.94rem/1.45 var(--deployment-font-family);
+
+  h2 { margin: 0; font-size: 1.06rem; }
+  p { margin: 0.2rem 0 0; color: var(--deployment-text-muted); }
+}
+
+.entry-consent-version {
+  position: absolute;
+  top: 0.65rem;
+  right: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.88rem;
+  padding: 0 0.72rem;
+  border-radius: 999px;
+  // The landing page renders before the document popup loads its palette.
+  background: #b66a15;
+  &[data-palette="blue"] { background: #2f6fae; }
+  &[data-palette="green"] { background: #1f7a49; }
+  &[data-palette="rose"] { background: #b94462; }
+  &[data-palette="violet"] { background: #6b50af; }
+  &[data-palette="slate"] { background: #40566f; }
+  color: white;
+  font: 900 0.78rem/1 var(--deployment-font-family);
+}
+
+.entry-consent, .setup-consent {
+  [role="alert"] { color: #b31b39; }
+}
+
+.setup-consent p { margin: 0 0 1rem; }
+
+.entry-consent-copy { flex: 1 1 21rem; }
+
+.entry-consent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-left: auto;
+
+  button {
+    flex: 1 0 auto;
+    border-radius: 2rem;
+    padding: 0.55rem 1rem;
+    min-height: 2.75rem;
+    border: 1px solid var(--deployment-line);
+    color: var(--deployment-text-main);
+    background: white;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    &:hover { text-decoration: underline; }
+  }
+
+  .options { border-color: transparent; text-decoration: underline; text-underline-offset: 0.2em; }
+  .accept { border-color: transparent; background: var(--deployment-hero-background); color: var(--deployment-hero-text); }
+}
+
+@include ui.mobile {
+  .entry-consent {
+    width: calc(100% - 1rem);
+    bottom: calc(0.5rem + env(safe-area-inset-bottom));
+    padding: 0.875rem;
+    h2 { padding-right: 3.5rem; }
+  }
+  .entry-consent-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    button { padding: 0.4rem; }
+    .options { grid-column: 1 / -1; grid-row: 2; }
+  }
+}

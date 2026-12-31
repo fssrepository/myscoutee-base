@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -40,16 +39,16 @@ func serveTLS(w http.ResponseWriter, r *http.Request, tls service.TLSService, ac
 	case http.MethodPost, http.MethodPut:
 		action := "APPLY"
 		var update dto.TLSConfigurationUpdateDTO
-		body := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+		body := http.MaxBytesReader(w, r.Body, 2<<20)
 		if r.Method == http.MethodPost {
 			var test dto.TLSTestRequestDTO
-			if body.Decode(&test) != nil || test.Configuration == nil || test.Kind != dto.TLSTestKindDomain && test.Kind != dto.TLSTestKindCertificate {
+			if bootstrap.DecodeJSON(body, &test) != nil || test.Configuration == nil || test.Kind != dto.TLSTestKindDomain && test.Kind != dto.TLSTestKindCertificate {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			update = *test.Configuration
 			action = "TEST_" + string(test.Kind)
-		} else if body.Decode(&update) != nil {
+		} else if bootstrap.DecodeJSON(body, &update) != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

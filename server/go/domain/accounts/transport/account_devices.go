@@ -89,14 +89,22 @@ func (d RemoteDevices) Register(ctx context.Context, user, id, token, platform s
 func (d RemoteDevices) Remove(ctx context.Context, user, id, token string) error {
 	return d.send(ctx, Remove, Device{UserID: user, DeviceID: id, FirebaseToken: token})
 }
+func devicePayload(value any, limit int) ([]byte, error) {
+	data, err := json.Marshal(value)
+	if err != nil || len(data) > limit {
+		return nil, support.ErrInvalid
+	}
+	return data, nil
+}
+
 func (d RemoteDevices) send(ctx context.Context, path string, q Device) error {
 	proof, ok := ctx.Value(deviceKey{}).(parentProof)
-	body, err := json.Marshal(q)
-	if err != nil || !ok || !q.Valid() || util.Length(q.Platform) > 512 || len(body) > MaxDeviceRequest {
+	body, err := devicePayload(q, MaxDeviceRequest)
+	if err != nil || !ok || !q.Valid() || util.Length(q.Platform) > 512 {
 		return support.ErrInvalid
 	}
-	data, err := json.Marshal(DelegationRequest{Parent: &proof.token, Operation: deviceOperation(path), BodyDigest: bodyDigest(body)})
-	if err != nil || len(data) > MaxRequest {
+	data, err := devicePayload(DelegationRequest{Parent: &proof.token, Operation: deviceOperation(path), BodyDigest: bodyDigest(body)}, MaxRequest)
+	if err != nil {
 		return support.ErrInvalid
 	}
 	var grant derived

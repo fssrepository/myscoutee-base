@@ -209,6 +209,10 @@ func (s Storage) storeVariants(ctx context.Context, group string, image Upload, 
 		return err
 	}
 	defer os.RemoveAll(dir)
+	return s.storeVariantsIn(ctx, dir, group, image, mime)
+}
+
+func (s Storage) storeVariantsIn(ctx context.Context, dir, group string, image Upload, mime string) error {
 	ext := extension(image.Name, mime)
 	if !safeExt.MatchString(ext) {
 		ext = ".img"

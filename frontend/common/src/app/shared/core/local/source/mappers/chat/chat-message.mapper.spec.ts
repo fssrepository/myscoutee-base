@@ -10,6 +10,26 @@ const message: ChatMessageDto = {
 };
 
 describe('Local chat snapshots', () => {
+  it('copies a history with a removed item without dropping the remaining subject', () => {
+    const entry = { ...messages.toRecord('alice', 'room', message), subjectUserId: 'claire' };
+    const table = { ids: [entry.recordId], byId: { [entry.recordId]: entry },
+      idsByChatKey: { [messages.chatKey('alice', 'room')]: ['missing', entry.recordId] } };
+    expect(messages.copyHistory(table, 'alice', 'bob', 'room').byId['bob:room:m'].subjectUserId).toBe('claire');
+  });
+
+  it('merges only the actor’s vote and tolerates malformed stored polls', () => {
+    const poll = (userId: string) => ({ id: 'poll', title: 'Choose', type: 'poll' as const,
+      description: JSON.stringify({ options: [{ id: 'yes', votes: [{ userId }] }] }) });
+    const [updated] = messages.updateAttachments([poll('alice')], [poll('bob')], 'bob');
+    expect(JSON.parse(updated.description!).options[0].votes).toEqual([{ userId: 'alice' }, { userId: 'bob' }]);
+    const [withdrawn] = messages.updateAttachments([updated], [poll('alice')], 'bob');
+    expect(JSON.parse(withdrawn.description!).options[0].votes).toEqual([{ userId: 'alice' }]);
+    const malformed = { ...updated, description: JSON.stringify({ options: [{}] }) };
+    expect(messages.updateAttachments([updated], [malformed], 'alice')).toEqual([updated]);
+    const invalid = { ...poll('alice'), description: '{' };
+    expect(messages.visibleAttachments([invalid], () => false)).toEqual([invalid]);
+  });
+
   it('round-trips replies, sender and reader portraits, reactions, metadata and delivery state without sharing arrays', () => {
     const source: ChatMessageDto = {
       ...message, id: ' m ', clientId: 'draft', deliveryState: 'timed-out',

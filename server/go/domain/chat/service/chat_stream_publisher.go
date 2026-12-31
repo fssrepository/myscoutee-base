@@ -94,12 +94,21 @@ func (c Chats) publish(ctx context.Context, event bson.M, rooms []api.Chat) {
 	} else if len(rooms) > 0 && rooms[0].ChannelType == "contact" {
 		event["recipientIds"] = roomRecipients(rooms)
 	}
+	publishEvent(ctx, c.Redis, event, c.Demo)
+}
+
+type streamWriter interface {
+	AppendSessionPayload(context.Context, string, string, bool) error
+	TrimByAge(context.Context, string, time.Duration) error
+}
+
+func publishEvent(ctx context.Context, stream streamWriter, event bson.M, demo bool) {
 	raw, err := json.Marshal(event)
 	if err == nil {
-		err = c.Redis.AppendSessionPayload(ctx, chatStream, string(raw), c.Demo)
+		err = stream.AppendSessionPayload(ctx, chatStream, string(raw), demo)
 	}
 	if err == nil {
-		err = c.Redis.TrimByAge(ctx, chatStream, 30*24*time.Hour)
+		err = stream.TrimByAge(ctx, chatStream, 30*24*time.Hour)
 	}
 	if err != nil {
 		log.Printf("Unable to publish chat stream event for chat %s.", event["chatId"])

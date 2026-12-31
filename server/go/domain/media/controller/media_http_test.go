@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/http/httptest"
 	"net/textproto"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/service"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/media/api"
@@ -122,5 +124,60 @@ func TestDemoAudioUploadValidation(t *testing.T) {
 				t.Fatal("invalid upload saved")
 			}
 		})
+	}
+}
+
+func TestMediaImportBody(t *testing.T) {
+	const input = `{"ownerId":"user","imageUrl":"http://localhost/photo"}`
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"invalid", "{", 400}, {"multiple", input + " {}", 400}, {"padding", input + strings.Repeat(" ", maxUpload), 400}, {"blocked", input, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := new(simpleStore)
+			w := httptest.NewRecorder()
+			(Media{store: store}).upload(w, httptest.NewRequest("POST", "/media/images/import", strings.NewReader(tc.body)), service.Accounts{Sessions: service.Sessions{Demo: true}}, &service.Principal{User: bson.M{"userId": "user"}})
+			if w.Code != tc.status || store.file != nil || w.Code == 200 && !strings.Contains(w.Body.String(), `"uploaded":false`) {
+				t.Fatal(w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestMediaReadAndUploadFailures(t *testing.T) {
+	const key = "private/audio/user/item/clip"
+	store := &simpleStore{key: key, file: &api.StoredMediaObject{ContentType: "audio/??"}}
+	m := Media{store: store}
+	w := httptest.NewRecorder()
+	m.load(t.Context(), w, key, false)
+	if w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+	store.file.Bytes = []byte("clip")
+	w = httptest.NewRecorder()
+	m.load(t.Context(), w, key, false)
+	if w.Code != 200 || w.Header().Get("Content-Type") != "application/octet-stream" {
+		t.Fatal(w.Code, w.Header())
+	}
+	w = httptest.NewRecorder()
+	storeUpload(t.Context(), w, media.Storage{}, "audio", "u", "", nil, iotest.ErrReader(io.ErrUnexpectedEOF))
+	if w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	w = httptest.NewRecorder()
+	writeImageUpload(w, &api.StoredImageSet{}, nil)
+	if w.Code != 503 {
+		t.Fatal(w.Code)
+	}
+	for path, mime := range map[string]string{"images": "image/png", "audio": "audio/ogg"} {
+		store.err = io.ErrClosedPipe
+		w = httptest.NewRecorder()
+		h := &multipart.FileHeader{Filename: "source", Header: textproto.MIMEHeader{"Content-Type": {mime}}}
+		storeUpload(t.Context(), w, media.Storage{Store: store}, path, "u", "entity", h, strings.NewReader("bytes"))
+		if w.Code != 503 {
+			t.Fatal(path, w.Code)
+		}
 	}
 }

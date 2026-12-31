@@ -19,22 +19,34 @@ import (
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/security/crypto"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/api"
+	"github.com/fssrepository/myscoutee-base/server/go/internal/testhttp"
 )
 
 func releaseFixture(t *testing.T, artifact string) UpdateConfig {
 	t.Helper()
+	return releaseCatalogFixture(t, artifact, nil, nil)
+}
+
+func releaseCatalogFixture(t *testing.T, artifact string, editManifest func(*api.UpdateManifest), editCatalog func(*publishedRelease)) UpdateConfig {
+	t.Helper()
 	mux := http.NewServeMux()
-	srv := httptest.NewTLSServer(mux)
-	t.Cleanup(srv.Close)
+	const origin = "https://updates.example.test"
 	cfg := DefaultUpdateConfig()
+	cfg.transport = testhttp.Transport(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		res := w.Result()
+		res.Request = req
+		return res, nil
+	})
 	cfg.Enabled = true
 	cfg.MonitorEnabled = true
 	cfg.SoftwareVersion = "1.6.1"
 	cfg.StateDir = t.TempDir()
 	cfg.StagingSafetyReserveBytes = 0
-	cfg.ReleaseAPIOrigin = srv.URL
-	cfg.ReleaseDownloadOrigin = srv.URL
-	cfg.TLSCA = filepath.Join(cfg.StateDir, "ca.der")
+	cfg.ReleaseAPIOrigin = origin
+	cfg.ReleaseDownloadOrigin = origin
+
 	cfg.ReleasePublicKeyPath = filepath.Join(cfg.StateDir, "signer.der")
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -44,17 +56,15 @@ func releaseFixture(t *testing.T, artifact string) UpdateConfig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string][]byte{cfg.TLSCA: srv.Certificate().Raw, cfg.ReleasePublicKeyPath: der} {
-		if err := os.WriteFile(name, data, 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(cfg.ReleasePublicKeyPath, der, 0600); err != nil {
+		t.Fatal(err)
 	}
 	const file = "myscoutee_1.6.2-go_amd64.deb"
 	prefix := "/" + cfg.GitHubRepository + "/releases/download/v1.6.2/"
 	expected := []byte("test package")
 	manifest := api.UpdateManifest{ManifestVersion: api.ManifestVersion, ReleaseVersion: "1.6.2", Channel: "stable",
 		PublishedAt: "2026-01-02T03:04:05Z", MinimumCompatibleVersion: "1.5.0", MaximumCompatibleVersion: "1.6.1",
-		ArtifactURL: srv.URL + prefix + file, ArtifactSizeBytes: new(int64(len(expected))), ArtifactSha256: crypto.SHA256(expected),
+		ArtifactURL: origin + prefix + file, ArtifactSizeBytes: new(int64(len(expected))), ArtifactSha256: crypto.SHA256(expected),
 		PackageSigningKeyID: api.SigningKeyID(der), BackupRequired: new(false), ExpectedDowntimeSeconds: new(int64(0)), Status: "AVAILABLE"}
 	payload, err := manifest.ReleasePackage()
 	if err != nil {
@@ -62,21 +72,28 @@ func releaseFixture(t *testing.T, artifact string) UpdateConfig {
 	}
 	sign := func(data []byte) string { return base64.StdEncoding.EncodeToString(ed25519.Sign(key, data)) }
 	manifest.PackageSignature = sign(payload)
+	if editManifest != nil {
+		editManifest(&manifest)
+	}
 	raw, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	envelope := map[string]any{"schemaVersion": 1, "manifestBase64": base64.StdEncoding.EncodeToString(raw), "signature": sign(append([]byte("myscoutee-update-catalog-v1\n"), raw...))}
+	row := publishedRelease{Tag: "v1.6.2", Assets: []releaseAsset{
+		{Name: file, URL: manifest.ArtifactURL, Size: int64(len(expected))},
+		{Name: catalogAsset, URL: origin + prefix + catalogAsset},
+	}}
+	if editCatalog != nil {
+		editCatalog(&row)
+	}
 	mux.HandleFunc("/repos/"+cfg.GitHubRepository+"/releases", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("per_page") != "100" {
 			t.Error("wrong page size")
 		}
-		json.NewEncoder(w).Encode([]publishedRelease{{Tag: "v1.6.2", Assets: []releaseAsset{
-			{Name: file, URL: manifest.ArtifactURL, Size: *manifest.ArtifactSizeBytes},
-			{Name: catalogAsset, URL: srv.URL + prefix + catalogAsset},
-		}}})
+		json.NewEncoder(w).Encode([]publishedRelease{row})
 	})
-	mux.HandleFunc(prefix+catalogAsset, func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(envelope) })
+	mux.HandleFunc("/"+cfg.GitHubRepository+"/releases/download/"+row.Tag+"/"+catalogAsset, func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(envelope) })
 	mux.HandleFunc(prefix+file, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/package", http.StatusTemporaryRedirect)
 	})
@@ -162,6 +179,10 @@ func TestOperatorApprovalPublishesOnlyVerifiedDownloads(t *testing.T) {
 			if job, err := cfg.UpdateStatus(id); err != nil || job.Phase != "REJECTED" || job.Percent != 100 {
 				t.Fatal("rejection missing", err)
 			}
+			overview, err := cfg.Overview(false)
+			if err != nil || overview.LatestJob == nil || overview.LatestJob.JobID != id || overview.LatestJob.Phase != "REJECTED" || overview.LatestJob.Percent != 100 || overview.LatestJob.MonitorToken != nil {
+				t.Fatal("restart lost the rejection", overview.LatestJob, err)
+			}
 		})
 	}
 }
@@ -245,5 +266,17 @@ func TestOperatorUpdateEnvironment(t *testing.T) {
 				t.Fatalf("invalid setting: %v", err)
 			}
 		})
+	}
+}
+
+func TestEmptyUpdateLimitsUseDefaults(t *testing.T) {
+	t.Setenv("OPERATOR_UPDATE_STAGING_SAFETY_RESERVE_BYTES", "")
+	t.Setenv("OPERATOR_UPDATE_MAX_ARTIFACT_BYTES", "")
+	t.Setenv("OPERATOR_UPDATE_DOWNLOAD_CONNECT_TIMEOUT", "")
+	t.Setenv("OPERATOR_UPDATE_DOWNLOAD_TIMEOUT", "")
+	c, err := UpdateProperties("myscoutee")
+	d := DefaultUpdateConfig()
+	if err != nil || c.MaxArtifactBytes != d.MaxArtifactBytes || c.StagingSafetyReserveBytes != d.StagingSafetyReserveBytes || c.ConnectTimeout != d.ConnectTimeout || c.DownloadTimeout != d.DownloadTimeout {
+		t.Fatal(err)
 	}
 }

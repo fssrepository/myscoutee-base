@@ -3,6 +3,7 @@ package config
 import (
 	"net/http/httptest"
 	"os"
+	"slices"
 	"testing"
 )
 
@@ -42,5 +43,16 @@ func TestRuntimeMemberFallbackTracksDeploymentFirebase(t *testing.T) {
 	c.SetDeploymentFirebase(false)
 	if !c.MemberFallback() || c.FirebaseEnabled() {
 		t.Error("runtime settings were not restored")
+	}
+}
+
+func TestOperatorNotificationRecipients(t *testing.T) {
+	c := Runtime{OperatorUser: " user1, user2;user1 ; ", BootstrapEmail: "bootstrap@example.org"}
+	got := c.OperatorNotificationRecipients()
+	if !slices.Equal(got.Users, []string{"user1", "user2"}) || got.BootstrapEmail != c.BootstrapEmail {
+		t.Fatal(got)
+	}
+	if !c.IsOperator(" USER2 ") || c.IsOperator("") || c.IsOperator(c.BootstrapEmail) {
+		t.Fatal("unexpected operator access")
 	}
 }

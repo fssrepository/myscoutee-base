@@ -22,6 +22,24 @@ func TestDeliveryUsesAccountOwner(t *testing.T) {
 		mode := r.Header.Get(transport.ModeHeader)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case notificationRoot + "muted":
+			if cmd.ID != mode {
+				w.WriteHeader(400)
+				return
+			}
+			w.Write([]byte(`{"value":true}`))
+		case notificationRoot + "set-muted":
+			if cmd.AccountID != mode || cmd.Muted == nil || *cmd.Muted {
+				w.WriteHeader(400)
+				return
+			}
+			w.Write([]byte(`{"completed":true}`))
+		case notificationRoot + "senders":
+			if len(cmd.IDs) != 1 || cmd.IDs[0] != mode {
+				w.WriteHeader(400)
+				return
+			}
+			w.Write([]byte(`{"values":[{"userId":"fixture","avatarUrl":"photo"}]}`))
 		case notificationRoot + "recipients":
 			if len(cmd.IDs) != 1 || cmd.IDs[0] != mode {
 				w.WriteHeader(400)
@@ -53,6 +71,15 @@ func TestDeliveryUsesAccountOwner(t *testing.T) {
 	ctx := context.Background()
 	for _, mode := range []string{"REAL", "DEMO"} {
 		r := RemoteNotifications{c.For(mode == "DEMO")}
+		if muted, err := r.Muted(ctx, mode); err != nil || !muted {
+			t.Fatal(muted, err)
+		}
+		if err := r.SetMuted(ctx, mode, false); err != nil {
+			t.Fatal(err)
+		}
+		if senders, err := r.Senders(ctx, []string{mode}); err != nil || len(senders) != 1 || senders[0].AvatarURL != "photo" {
+			t.Fatal(senders, err)
+		}
 		rows, err := r.Recipients(ctx, []string{mode})
 		if err != nil || len(rows) != 1 || !rows[0].HasDeliveryLocation || len(rows[0].Devices) != 1 || rows[0].Devices[0].Token != "ios:old" {
 			t.Fatal("device lookup", err)

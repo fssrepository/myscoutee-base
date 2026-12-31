@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppMenu, FormFlow, HeaderCard, ImageCarousel, Popup } from '@fssrepository/myscoutee-components';
 import { AppUtils } from '@shared/core/base/app-utils';
 import { ProfileHeaderCardConverter } from '@shared/ui/converters/profile/profile-header-card.converter';
-import { profileStatusMenu, profileTypeMenu } from '@shared/ui/converters/profile/profile-status-menu';
+import { profileStatusMenu } from '@shared/ui/converters/profile/profile-status-menu';
 import { Integrations } from './Integrations';
 
 export function editedProfile(user, draft) {
@@ -10,7 +10,6 @@ export function editedProfile(user, draft) {
   if (!name || name.length > 80) return null;
   return {
     ...user, name, initials: AppUtils.initialsFromText(name), images: [...draft.images],
-    profileType: draft.profileType ?? user.profileType,
     profileStatus: draft.profileStatus ?? user.profileStatus,
     about: draft.about ?? user.about, headline: draft.headline ?? user.headline,
     ...(user.profileStatus === 'onboarding' ? { profileStatus: 'public', deletedAtIso: null } : {})
@@ -41,7 +40,7 @@ export function Profile(props) {
 function Editor(props) {
   const { services, identity, user, t, close, refreshUser } = props;
   const [draft, setDraft] = useState(() => ({
-    name: user.name, profileType: user.profileType ?? 'standard', profileStatus: user.profileStatus, images: [...user.images ?? []],
+    name: user.name, profileStatus: user.profileStatus, images: [...user.images ?? []],
     about: user.about, headline: user.headline
   }));
   const [section, setSection] = useState('profile');
@@ -60,7 +59,6 @@ function Editor(props) {
     admin, headline: operator ? draft.headline?.trim() || t('operator.workspace.title') : undefined,
     showEdit: true, editDisabled: busy, editAriaLabel: t('open.image.editor'), showRing: saving, ringState: 'loading'
   });
-  const type = profileTypeMenu(draft.profileType);
   const visibility = profileStatusMenu(draft.profileStatus);
   const update = patch => setDraft(previous => ({ ...previous, ...patch }));
 
@@ -70,7 +68,7 @@ function Editor(props) {
     if (busy || section !== 'profile' || current?.id !== user.id) return;
     // The other role's fields can change in the store while this editor is open.
     const profile = editedProfile(current, admin
-      ? { ...draft, profileType: current.profileType, profileStatus: current.profileStatus }
+      ? { ...draft, profileStatus: current.profileStatus }
       : { ...draft, about: current.about, headline: current.headline });
     if (!profile) return;
     const account = identity();
@@ -104,8 +102,6 @@ function Editor(props) {
           </div>}
         </div>
         <div className="row" data-guide-field="profile-shortcuts">
-          {!admin && <AppMenu {...type} guideField="profile-type:trigger" kind={type.menuKind} disabled={busy}
-            onItemSelect={({ context }) => update({ profileType: context.profileType })} />}
           <button type="button" data-guide-field="profile-api-integration" disabled={busy} onClick={() => setSection('integrations')}>{t('integration.title')}</button>
         </div>
         <div data-guide-field="profile-form">

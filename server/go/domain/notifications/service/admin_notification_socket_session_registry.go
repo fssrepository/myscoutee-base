@@ -46,12 +46,16 @@ func (s *AdminNotificationSessions) Broadcast(rule *document.NotificationRuleCon
 	if history == nil {
 		history = []document.RunHistoryEntry{}
 	}
-	data, err := json.Marshal(map[string]any{"type": "rule-runtime", "ruleKey": strings.TrimSpace(rule.RuleKey), "runState": state, "runHistory": history, "updatedDate": strings.TrimSpace(rule.UpdatedDate), "updatedUser": strings.TrimSpace(rule.UpdatedUser)})
+	s.publishLocked(rule.BaseGroupID, map[string]any{"type": "rule-runtime", "ruleKey": strings.TrimSpace(rule.RuleKey), "runState": state, "runHistory": history, "updatedDate": strings.TrimSpace(rule.UpdatedDate), "updatedUser": strings.TrimSpace(rule.UpdatedUser)})
+}
+
+func (s *AdminNotificationSessions) publishLocked(target *string, event map[string]any) {
+	data, err := json.Marshal(event)
 	if err != nil {
 		return
 	}
 	for stream, group := range s.listeners {
-		if !sameGroup(group, rule.BaseGroupID) {
+		if !sameGroup(group, target) {
 			continue
 		}
 		select {

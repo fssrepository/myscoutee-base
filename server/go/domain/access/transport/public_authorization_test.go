@@ -10,11 +10,12 @@ import (
 	"time"
 
 	support "github.com/fssrepository/myscoutee-base/server/go/common/transport"
+	"github.com/fssrepository/myscoutee-base/server/go/internal/testhttp"
 )
 
 func TestAuthorizePreservesPublicRequestAndRestrictsHeaders(t *testing.T) {
 	token := strings.Repeat("x", 43)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	rt := testhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.RequestURI() != "/item?a=b%20c" {
 			t.Errorf("request %s %s", r.Method, r.URL)
 		}
@@ -26,11 +27,12 @@ func TestAuthorizePreservesPublicRequestAndRestrictsHeaders(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"mode":"DEMO","actor":"member"}`)
 	}))
-	defer srv.Close()
-	c, err := support.NewClient(srv.URL, token, true, time.Second, 5*time.Second)
+
+	c, err := support.NewClient("https://authority.test", token, true, time.Second, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
+	c = c.WithTransport(rt)
 	defer c.Close()
 	source := httptest.NewRequest("DELETE", "/item?a=b%20c", nil)
 	source.RemoteAddr = "[::1]:2345"
@@ -56,22 +58,24 @@ func TestAuthorizeRejectsInconsistentResults(t *testing.T) {
 		{"unknown mode", `{"mode":"test"}`, false},
 		{"both identities", `{"mode":"REAL","actor":"a","mediaUserId":"u"}`, false},
 		{"empty media user", `{"mode":"REAL","mediaUserId":" "}`, false},
+		{"long media", `{"mode":"REAL","mediaUserId":"` + strings.Repeat("x", 513) + `"}`, false},
 		{"long actor", `{"mode":"REAL","actor":"` + strings.Repeat("x", 8193) + `"}`, false},
 		{"media", `{"mode":"REAL","mediaUserId":"u"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rt := testhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get(PeerHeader) != "peer" {
 					t.Error("missing peer")
 				}
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprint(w, tc.reply)
 			}))
-			defer srv.Close()
-			c, err := support.NewClient(srv.URL, strings.Repeat("s", 43), true, time.Second, 5*time.Second)
+
+			c, err := support.NewClient("https://authority.test", strings.Repeat("s", 43), true, time.Second, 5*time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
+			c = c.WithTransport(rt)
 			defer c.Close()
 			r := httptest.NewRequest("GET", "/media/private", nil)
 			r.RemoteAddr = "peer"
@@ -94,5 +98,19 @@ func TestAuthorizationValidatesBeforeTransport(t *testing.T) {
 		if _, err := Authorize(t.Context(), nil, tc.service, "nonce", r); !errors.Is(err, support.ErrInvalid) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestInvalidAuthorizationTargets(t *testing.T) {
+	for _, raw := range []string{"#fragment", "a\\b", "\x7f", "\n"} {
+		r := httptest.NewRequest("GET", "/item", nil)
+		r.URL.RawQuery = raw
+		if _, err := Authorize(t.Context(), nil, "chat", "nonce", r); err != support.ErrInvalid {
+			t.Fatal(raw, err)
+		}
+	}
+	r := httptest.NewRequest("GET", "*", nil)
+	if _, err := Authorize(t.Context(), nil, "chat", "nonce", r); err != support.ErrInvalid {
+		t.Fatal(err)
 	}
 }

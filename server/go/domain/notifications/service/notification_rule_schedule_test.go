@@ -10,6 +10,10 @@ import (
 
 func TestScheduledRunBoundary(t *testing.T) {
 	for _, tc := range []struct{ zone, unit, last, next string }{
+		{"UTC", "seconds", "2026-01-01T23:59:59Z", "2026-01-02T00:00:00Z"},
+		{"UTC", "hours", "2026-01-01T23:05:07Z", "2026-01-02T00:05:07Z"},
+		{"UTC", "weeks", "2026-01-31T08:05:00Z", "2026-02-07T08:05:00Z"},
+		{"UTC", "years", "2024-02-29T08:05:00Z", "2025-02-28T08:05:00Z"},
 		{"UTC", "minutes", "2026-09-02T06:49:51.458Z", "2026-09-02T06:50:00Z"},
 		{"Europe/Budapest", "days", "2026-03-28T08:00:00Z", "2026-03-29T07:00:00Z"},
 		{"UTC", "months", "2026-01-31T02:00:00Z", "2026-02-28T02:00:00Z"},

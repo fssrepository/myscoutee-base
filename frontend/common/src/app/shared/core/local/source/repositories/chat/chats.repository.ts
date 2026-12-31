@@ -447,7 +447,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
         const latestRecord = this.latestChatMessageRecord(nextMessagesTable, owner);
         if (mutation.deleted) {
           const chatKey = this.messageMapper.chatKey(owner.ownerUserId, owner.id);
-          for (const id of nextMessagesTable.idsByChatKey[chatKey] ?? []) {
+          for (const id of nextMessagesTable.idsByChatKey[chatKey]) {
             const row = nextMessagesTable.byId[id];
             if (row?.replyTo?.messageId !== normalizedMessageId) continue;
             nextMessagesTable.byId[id] = { ...row, replyTo: {
@@ -565,31 +565,10 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
       }
       changed = true;
       unread = wholeChannel ? 0 : this.normalizeCounter(previousUnread - changedIds.length);
-      const unreadDelta = unread - previousUnread;
-      const currentUsersTable = currentState[USERS_TABLE_NAME];
-      const currentUser = currentUsersTable.byId[normalizedOwnerUserId] ?? null;
-      const chatCounterKey = LocalChatThreadMapper.counterKey(existingRecord.channelType);
-      const currentChatCounters = currentUser?.activities?.chat ?? {};
-      const nextChatCounters = {
-        all: this.normalizeCounter((currentChatCounters.all ?? currentUser?.activities?.chats ?? 0) + unreadDelta),
-        ...this.channelCounters(currentChatCounters, chatCounterKey, unreadDelta)
-      };
-      const nextUsersTable = currentUser && unreadDelta !== 0
-        ? {
-            ...currentUsersTable,
-            byId: {
-              ...currentUsersTable.byId,
-              [normalizedOwnerUserId]: {
-                ...currentUser,
-                activities: {
-                  ...currentUser.activities,
-                  chats: this.normalizeCounter((currentUser.activities?.chats ?? 0) + unreadDelta),
-                  chat: nextChatCounters
-                }
-              }
-            }
-          }
-        : currentUsersTable;
+      const nextUsersTable = this.applyStoredChatCounterDelta(
+        currentState[USERS_TABLE_NAME], normalizedOwnerUserId,
+        LocalChatThreadMapper.counterKey(existingRecord.channelType), unread - previousUnread
+      );
       return {
         ...currentState,
         [CHATS_TABLE_NAME]: {
@@ -620,7 +599,7 @@ export abstract class ChatHistory<State extends ChatsMemorySchema & UsersMemoryS
   protected applyStoredChatCounterDelta(
     table: State[typeof USERS_TABLE_NAME],
     userId: string,
-    context: 'event' | 'subEvent' | 'group' | 'service' | 'appSupport' | 'contacts' | 'groupSupport' | 'campaign' | 'cases',
+    context: ReturnType<typeof LocalChatThreadMapper.counterKey>,
     delta: number
   ): State[typeof USERS_TABLE_NAME] {
     const currentUser = table.byId[userId] ?? null;

@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	chatcontroller "github.com/fssrepository/myscoutee-base/server/go/domain/chat/controller"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/integrations/config"
 	"io"
@@ -43,7 +42,7 @@ func (c Config) Register(mux *http.ServeMux, auth *accounts.Auth, chats chatcont
 			tokens := service.Tokens{DB: a.DB, DisableWebhooks: c.DisableWebhooks}
 			if r.Method == http.MethodPut {
 				var req service.AccessUpdate
-				if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&req) != nil {
+				if bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 65536), &req) != nil {
 					w.WriteHeader(400)
 					return
 				}
@@ -71,7 +70,7 @@ func (c Config) Register(mux *http.ServeMux, auth *accounts.Auth, chats chatcont
 					w.Header().Set("Cache-Control", "no-store")
 					dst = &req
 				}
-				if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(dst) != nil {
+				if bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 65536), dst) != nil {
 					w.WriteHeader(400)
 					return
 				}
@@ -122,7 +121,6 @@ func (c Config) Register(mux *http.ServeMux, auth *accounts.Auth, chats chatcont
 				w.WriteHeader(tokens.Revoke(r.Context(), p.UserID, r.PathValue("id"), scope))
 				return
 			}
-			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
 			var request *service.TokenRequest
 			redirect := ""
 			if scope == service.MCP {
@@ -130,14 +128,14 @@ func (c Config) Register(mux *http.ServeMux, auth *accounts.Auth, chats chatcont
 					Name     string `json:"name"`
 					Redirect string `json:"redirectUri"`
 				}
-				if decoder.Decode(&input) != nil || strings.TrimSpace(input.Name) == "" || util.Length(input.Name) > 80 || input.Redirect != "" && !service.RedirectURI(input.Redirect) {
+				if bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 65536), &input) != nil || strings.TrimSpace(input.Name) == "" || util.Length(input.Name) > 80 || input.Redirect != "" && !service.RedirectURI(input.Redirect) {
 					w.WriteHeader(400)
 					return
 				}
 				redirect = input.Redirect
 				request = &service.TokenRequest{Name: input.Name}
 			} else {
-				err := decoder.Decode(&request)
+				err := bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 65536), &request)
 				if err != nil && err != io.EOF || scope == service.Admin && request == nil {
 					w.WriteHeader(400)
 					return

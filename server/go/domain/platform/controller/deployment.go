@@ -2,9 +2,11 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -99,20 +101,6 @@ func publicDeployment(row bson.M, payments bool) (bson.M, bool) {
 		return nil, false
 	}
 	result := bson.M{"productName": name, "homeLabel": home, "logoCharacterIndex": index, "revision": integer(brand["revision"]), "logoUrl": str(brand, "logoUrl"), "firebaseMessagingConfigured": f["messagingCredentialEnvelope"] != nil, "socialLinks": items, "privacyContact": bson.M{"configured": owner != "", "dataControllerName": owner, "privacyContactEmail": mail}}
-	if types, configured := row["enabledWorkspaceTypes"].(bson.A); configured {
-		names := []string{}
-		for _, entry := range types {
-			name, ok := entry.(string)
-			if !ok || name == "" {
-				return nil, false
-			}
-			names = append(names, name)
-		}
-		if len(names) == 0 {
-			return nil, false
-		}
-		result["enabledWorkspaceTypes"] = names
-	}
 	if enabled, configured := row["interfaceModeSwitchEnabled"].(bool); configured {
 		result["interfaceModeSwitchEnabled"] = enabled
 	}
@@ -171,6 +159,19 @@ func (c Config) Register(_ context.Context, mux *http.ServeMux, db bootstrap.Dat
 					return
 				}
 				public["paymentProviderId"] = value
+			}
+			if !client {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Add("Vary", "User-Agent")
+				// Presentation only. Never copy arbitrary edge fields into the public response.
+				var entry struct {
+					Default   string   `json:"defaultWorkspaceType"`
+					Available []string `json:"availableWorkspaceTypes"`
+				}
+				if raw := r.Header.Get("X-MyScoutee-Landing"); raw != "" && json.Unmarshal([]byte(raw), &entry) == nil && slices.Contains(entry.Available, entry.Default) {
+					public["defaultWorkspaceType"] = entry.Default
+					public["availableWorkspaceTypes"] = entry.Available
+				}
 			}
 			bootstrap.JSON(w, 200, public)
 		})

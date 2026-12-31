@@ -71,11 +71,15 @@ type NotificationRuleRegistry struct {
 }
 
 func (r *NotificationRuleRegistry) Watch(changes *mongoconfig.Changes) {
+	changes.Watch(r.scheduleSubscription())
+}
+
+func (r *NotificationRuleRegistry) scheduleSubscription() mongoconfig.Subscription {
 	invalidate := func() { r.generation.Add(1) }
-	changes.Watch(mongoconfig.Subscription{Name: "job-schedules", Collections: []string{document.NotificationRuleConfigCollection},
+	return mongoconfig.Subscription{Name: "job-schedules", Collections: []string{document.NotificationRuleConfigCollection},
 		Fields:       []string{"baseGroupId", "ruleKey", "enabled", "triggerKind", "timing", "scheduleSlots", "runState.scheduleStartsAtIso", "runState.lastRunAtIso"},
 		BeforeWakeup: invalidate, Disconnect: invalidate,
-		Run: func(ctx context.Context) (time.Time, error) { _, err := r.schedules(ctx); return time.Time{}, err }})
+		Run: func(ctx context.Context) (time.Time, error) { _, err := r.schedules(ctx); return time.Time{}, err }}
 }
 
 func (r *NotificationRuleRegistry) collection() *mongo.Collection {
@@ -152,6 +156,12 @@ func (r *NotificationRuleRegistry) SaveRules(ctx context.Context, group *string,
 }
 
 func (r *NotificationRuleRegistry) schedules(ctx context.Context) ([]document.NotificationRuleConfig, error) {
+	return r.scheduleSnapshot(func() ([]document.NotificationRuleConfig, error) {
+		return store.Find[document.NotificationRuleConfig](ctx, r.collection(), bson.M{}, options.Find().SetProjection(bson.M{"ruleKey": 1, "baseGroupId": 1, "triggerKind": 1, "enabled": 1, "timing": 1, "scheduleSlots": 1, "runState.scheduleStartsAtIso": 1, "runState.lastRunAtIso": 1}))
+	})
+}
+
+func (r *NotificationRuleRegistry) scheduleSnapshot(load func() ([]document.NotificationRuleConfig, error)) ([]document.NotificationRuleConfig, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for {
@@ -159,7 +169,7 @@ func (r *NotificationRuleRegistry) schedules(ctx context.Context) ([]document.No
 		if r.snapshot != nil && r.revision == rev {
 			return r.snapshot, nil
 		}
-		items, err := store.Find[document.NotificationRuleConfig](ctx, r.collection(), bson.M{}, options.Find().SetProjection(bson.M{"ruleKey": 1, "baseGroupId": 1, "triggerKind": 1, "enabled": 1, "timing": 1, "scheduleSlots": 1, "runState.scheduleStartsAtIso": 1, "runState.lastRunAtIso": 1}))
+		items, err := load()
 		if err != nil {
 			return nil, err
 		}

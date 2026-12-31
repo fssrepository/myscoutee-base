@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
+
 	"os"
 	"path/filepath"
 	"regexp"
@@ -41,21 +41,9 @@ func (s TLSService) state() (string, error) {
 }
 
 func readTLS[T any](path string) (*T, error) {
-	stat, err := os.Lstat(path)
-	if os.IsNotExist(err) || err == nil && !stat.Mode().IsRegular() {
-		return nil, nil
-	}
-	if err != nil || stat.Size() > 256*1024 {
-		return nil, ErrTLSUnavailable
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
+	b, err := readState(path, 256*1024, nil, ErrTLSUnavailable)
+	if b == nil {
 		return nil, err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 256*1024+1))
-	if err != nil || len(b) > 256*1024 {
-		return nil, ErrTLSUnavailable
 	}
 	var value T
 	if err = json.Unmarshal(b, &value); err != nil {
@@ -182,12 +170,24 @@ func (s TLSService) Enqueue(action string, v dto.TLSConfigurationUpdateDTO, acto
 	var random [16]byte
 	rand.Read(random[:])
 	job := queued("tls_" + hex.EncodeToString(random[:]))
+	return submitTLS(fd, job, action, v, actor)
+}
+
+func submitTLS(fd *os.File, job dto.TLSJobDTO, action string, v dto.TLSConfigurationUpdateDTO, actor string) (*dto.TLSJobDTO, error) {
 	trim := strings.TrimSpace
 	payload := map[string]any{"schemaVersion": 1, "jobId": job.JobID, "action": action, "requestedAt": job.UpdatedAt, "requestedBy": actor, "configuration": map[string]any{"enabled": v.Enabled, "mode": v.Mode, "domain": trim(v.Domain), "contactEmail": trim(v.ContactEmail), "autoRenew": v.AutoRenew, "certificate": trim(v.Certificate), "privateKey": trim(v.PrivateKey)}}
-	tmp := filepath.Join(dir, "."+job.JobID+".tmp")
+	if err := publishTLS(fd, job.JobID, payload); err != nil {
+		return nil, err
+	}
+	return &job, nil
+}
+
+func publishTLS(fd *os.File, id string, payload map[string]any) error {
+	dir := fd.Name()
+	tmp := filepath.Join(dir, "."+id+".tmp")
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer os.Remove(tmp)
 	err = json.NewEncoder(f).Encode(payload)
@@ -195,13 +195,10 @@ func (s TLSService) Enqueue(action string, v dto.TLSConfigurationUpdateDTO, acto
 		err = f.Sync()
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
-		return nil, err
+		return err
 	}
-	if err = os.Rename(tmp, filepath.Join(dir, job.JobID+".json")); err != nil {
-		return nil, err
+	if err = os.Rename(tmp, filepath.Join(dir, id+".json")); err != nil {
+		return err
 	}
-	if err = fd.Sync(); err != nil {
-		return nil, err
-	}
-	return &job, nil
+	return fd.Sync()
 }

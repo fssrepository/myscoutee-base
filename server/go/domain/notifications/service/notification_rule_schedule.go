@@ -107,7 +107,7 @@ func SlotOccurrence(slot *document.ScheduleSlot, now time.Time) time.Time {
 	}
 }
 
-func intervalSpec(t *document.Timing) (int, string, int32) {
+func intervalSpec(t *document.Timing) (int, string, int64) {
 	units := []struct {
 		name    string
 		seconds int
@@ -115,17 +115,21 @@ func intervalSpec(t *document.Timing) (int, string, int32) {
 	if amount := scheduleNumber(t.IntervalAmount, 0); amount > 0 {
 		for _, unit := range units {
 			if strings.TrimSpace(t.IntervalUnit) == unit.name {
-				return amount, unit.name, max(1, int32(amount*unit.seconds))
+				return amount, unit.name, int64(amount) * int64(unit.seconds)
 			}
 		}
 	}
-	seconds := max(1, scheduleNumber(t.IntervalSeconds, max(1, scheduleNumber(t.IntervalMinutes, 60))*60))
-	for _, unit := range units {
-		if seconds%unit.seconds == 0 {
-			return seconds / unit.seconds, unit.name, max(1, int32(seconds))
+	seconds := int64(max(1, scheduleNumber(t.IntervalMinutes, 60))) * 60
+	if t.IntervalSeconds != nil {
+		seconds = int64(max(1, *t.IntervalSeconds))
+	}
+	// Seconds are the fallback when no larger unit divides the interval.
+	for _, unit := range units[:len(units)-1] {
+		if seconds%int64(unit.seconds) == 0 {
+			return int(seconds / int64(unit.seconds)), unit.name, seconds
 		}
 	}
-	return seconds, "seconds", max(1, int32(seconds))
+	return int(seconds), "seconds", seconds
 }
 
 func nextInterval(t *document.Timing, last time.Time, loc *time.Location) time.Time {
@@ -134,7 +138,7 @@ func nextInterval(t *document.Timing, last time.Time, loc *time.Location) time.T
 	day := civilDay(local)
 	switch unit {
 	case "minutes":
-		return local.Truncate(time.Minute).Add(time.Duration(amount) * time.Minute)
+		return time.Unix(local.Truncate(time.Minute).Unix()+int64(amount)*60, 0).In(loc)
 	case "seconds":
 		return local.Add(time.Duration(amount) * time.Second)
 	case "hours":

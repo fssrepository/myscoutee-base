@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -54,7 +55,9 @@ func normalizedTiming(source *document.Timing, trigger string) document.Timing {
 	t.DelayMinutes = new(int32(max(0, scheduleNumber(t.DelayMinutes, 0))))
 	amount, unit, seconds := intervalSpec(&t)
 	t.IntervalAmount, t.IntervalUnit = new(int32(amount)), unit
-	t.IntervalSeconds, t.IntervalMinutes = &seconds, new(1+(seconds-1)/60)
+	// Store both legacy fields independently so a large interval cannot wrap to one second.
+	t.IntervalSeconds = new(int32(min(seconds, math.MaxInt32)))
+	t.IntervalMinutes = new(int32(min(1+(seconds-1)/60, math.MaxInt32)))
 	t.Month = new(int32(min(12, max(1, scheduleNumber(t.Month, 1)))))
 	t.DayOfMonth = new(int32(min(31, max(1, scheduleNumber(t.DayOfMonth, 1)))))
 	t.Time = normalizedTime(t.Time)

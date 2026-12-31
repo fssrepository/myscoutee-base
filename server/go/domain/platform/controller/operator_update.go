@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -21,10 +20,11 @@ import (
 )
 
 type operatorUpdates struct {
-	jobs      *service.UpdateJobs
-	workerCtx context.Context
-	config    service.UpdateConfig
-	product   string
+	loadReleases func(context.Context, string) (service.ReleasePage, error)
+	approveJob   func(context.Context, context.Context, string, string, string, func(service.ReleasePage) error) (dto.OperatorUpdateJobDTO, error)
+	workerCtx    context.Context
+	config       service.UpdateConfig
+	product      string
 }
 
 func RegisterUpdates(ctx context.Context, mux *http.ServeMux, auth *accounts.Auth, product string) error {
@@ -32,7 +32,7 @@ func RegisterUpdates(ctx context.Context, mux *http.ServeMux, auth *accounts.Aut
 	if err != nil {
 		return err
 	}
-	updates := operatorUpdates{config: config, product: product, jobs: &service.UpdateJobs{Config: config}, workerCtx: ctx}
+	updates := operatorUpdates{config: config, product: product, loadReleases: config.Releases, approveJob: (&service.UpdateJobs{Config: config}).Approve, workerCtx: ctx}
 	approve := auth.RequireOperator(updates.approve)
 	mux.HandleFunc("POST /operator/updates", approve)
 	mux.HandleFunc("POST /operator/updates/jobs/{jobId}/rollback", approve)
@@ -67,7 +67,7 @@ func releaseError(err error) int {
 
 func (u operatorUpdates) releases(w http.ResponseWriter, r *http.Request, a account.Accounts, _ *account.Principal) {
 	version := r.PathValue("version")
-	page, err := u.config.Releases(r.Context(), version)
+	page, err := u.loadReleases(r.Context(), version)
 	if err != nil {
 		w.WriteHeader(releaseError(err))
 		return
@@ -118,7 +118,7 @@ func (u operatorUpdates) checkNotifications(ctx context.Context, publishers []no
 			return
 		case <-timer.C:
 			if f, err := os.Lstat(u.config.ReleasePublicKeyPath); err == nil && f.Mode().IsRegular() {
-				page, err := u.config.Releases(ctx, "")
+				page, err := u.loadReleases(ctx, "")
 				if err == nil {
 					for _, p := range publishers {
 						err = errors.Join(err, u.notify(ctx, page, p))
@@ -184,7 +184,7 @@ func (u operatorUpdates) approve(w http.ResponseWriter, r *http.Request, a accou
 	var announcementID string
 	if previous == "" {
 		var approval *dto.OperatorUpdateApprovalDTO
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&approval) != nil || approval == nil {
+		if bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 65536), &approval) != nil || approval == nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -194,7 +194,7 @@ func (u operatorUpdates) approve(w http.ResponseWriter, r *http.Request, a accou
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
-	job, err := u.jobs.Approve(r.Context(), u.workerCtx, p.UserID, announcementID, previous, func(page service.ReleasePage) error {
+	job, err := u.approveJob(r.Context(), u.workerCtx, p.UserID, announcementID, previous, func(page service.ReleasePage) error {
 		return u.notify(r.Context(), page, a.Roles())
 	})
 	switch {

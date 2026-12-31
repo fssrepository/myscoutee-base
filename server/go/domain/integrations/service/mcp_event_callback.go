@@ -56,11 +56,19 @@ func CallbackURL(s string) (*url.URL, error) {
 
 // Resolve once, reject the whole set on any non-public result, and dial a validated IP.
 func dialCallback(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 5 * time.Second}
+	return connectCallback(ctx, network, addr, net.DefaultResolver.LookupNetIP, d.DialContext)
+}
+
+func connectCallback(ctx context.Context, network, addr string,
+	lookup func(context.Context, string, string) ([]netip.Addr, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	ips, err := lookup(ctx, "ip", host)
 	if err != nil || len(ips) == 0 {
 		return nil, errCallback
 	}
@@ -69,10 +77,9 @@ func dialCallback(ctx context.Context, network, addr string) (net.Conn, error) {
 			return nil, errCallback
 		}
 	}
-	d := net.Dialer{Timeout: 5 * time.Second}
 	for _, ip := range ips {
 		var conn net.Conn
-		conn, err = d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		conn, err = dial(ctx, network, net.JoinHostPort(ip.String(), port))
 		if err == nil {
 			return conn, nil
 		}

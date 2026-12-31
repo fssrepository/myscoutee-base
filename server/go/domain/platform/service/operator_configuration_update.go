@@ -109,10 +109,10 @@ func (u ConfigurationUpdate) Normalize() (admins []string, links bson.A, valid b
 		}
 		seen[item] = true
 		uri, err := url.Parse(item[2])
-		if err != nil || uri.Scheme != "https" || uri.User != nil || uri.Hostname() == "" || len(item[2]) < 8+len(uri.Host) || strings.ContainsAny(item[2], " \\") {
+		if err != nil || len(item[2]) < len("https://")+len(uri.Host) || uri.Scheme != "https" || uri.User != nil || uri.Hostname() == "" || strings.ContainsAny(item[2], " \\") {
 			return
 		}
-		key := strings.TrimSuffix(strings.ToLower(uri.Host), ":443") + item[2][8+len(uri.Host):]
+		key := strings.TrimSuffix(strings.ToLower(uri.Host), ":443") + item[2][len("https://")+len(uri.Host):]
 		if urls[key] {
 			return
 		}

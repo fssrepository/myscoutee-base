@@ -13,7 +13,9 @@ type Stats struct {
 	MaxBatchSize, StreamRetentionDays int
 }
 
-var TelemetrySettings = sync.OnceValue(func() Stats {
+var TelemetrySettings = sync.OnceValue(loadStats)
+
+func loadStats() Stats {
 	s := DefaultStats()
 	if v, err := strconv.ParseBool(os.Getenv("ADMIN_STATS_ENABLED")); err == nil {
 		s.Enabled = v
@@ -26,7 +28,7 @@ var TelemetrySettings = sync.OnceValue(func() Stats {
 	}
 	s.StreamKey = os.Getenv("ADMIN_STATS_STREAM_KEY")
 	return s.Normalize()
-})
+}
 
 func (s Stats) Key(demo bool, group *string) string {
 	if !demo && group == nil {

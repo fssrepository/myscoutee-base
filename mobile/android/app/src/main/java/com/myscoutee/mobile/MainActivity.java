@@ -93,7 +93,7 @@ public final class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         appUpdate = new AppUpdateNotification(this);
-        settings.setUserAgentString(settings.getUserAgentString() + " MyScouteeMobile/Android" + appUpdate.buildMarker());
+        settings.setUserAgentString(settings.getUserAgentString() + " MyScouteeApp/" + getPackageName() + " MyScouteeMobile/Android" + appUpdate.buildMarker());
         webView.addJavascriptInterface(new NativeAuthBridge(), "MyScouteeNativeAuth");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);

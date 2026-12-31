@@ -31,6 +31,10 @@ func (s Subscriptions) LogoURL(ctx context.Context, raw string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	return resolveLogo(base, raw)
+}
+
+func resolveLogo(base, raw string) (string, error) {
 	origin, err := url.Parse(base + "/")
 	if err != nil {
 		return "", err

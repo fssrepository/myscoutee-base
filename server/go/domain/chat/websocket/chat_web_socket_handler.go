@@ -26,6 +26,18 @@ func Origins() []string {
 }
 
 func Serve(parent context.Context, w http.ResponseWriter, r *http.Request, chats service.Chats) {
+	serve(parent, w, r, chats, func(w http.ResponseWriter, r *http.Request, options *websocket.AcceptOptions) (chatConnection, error) {
+		return websocket.Accept(w, r, options)
+	})
+}
+
+type chatConnection interface {
+	chatSocket
+	SetReadLimit(int64)
+	CloseNow() error
+}
+
+func serve(parent context.Context, w http.ResponseWriter, r *http.Request, chats service.Chats, accept func(http.ResponseWriter, *http.Request, *websocket.AcceptOptions) (chatConnection, error)) {
 	attrs, ok := Handshake(r)
 	if !ok {
 		w.WriteHeader(400)
@@ -37,16 +49,25 @@ func Serve(parent context.Context, w http.ResponseWriter, r *http.Request, chats
 		w.WriteHeader(status)
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: Origins()})
+	conn, err := accept(w, r, &websocket.AcceptOptions{OriginPatterns: Origins()})
 	if err != nil {
 		return
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(65536)
+	serveSession(parent, conn, chats, id, mapper.Text(snapshot.Actor, "userId"), r.Host)
+}
+
+type chatSocket interface {
+	Read(context.Context) (websocket.MessageType, []byte, error)
+	Write(context.Context, websocket.MessageType, []byte) error
+}
+
+func serveSession(parent context.Context, conn chatSocket, chats service.Chats, id, user, host string) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	session := chats.Sessions.Register(chats.Demo, id, mapper.Text(snapshot.Actor, "userId"), cancel)
-	session.Host = r.Host
+	session := chats.Sessions.Register(chats.Demo, id, user, cancel)
+	session.Host = host
 	defer chats.Sessions.Unregister(session)
 	go func() {
 		defer cancel()
@@ -55,16 +76,7 @@ func Serve(parent context.Context, w http.ResponseWriter, r *http.Request, chats
 			case <-ctx.Done():
 				return
 			case payload := <-session.Messages():
-				write, stop := context.WithTimeout(ctx, 10*time.Second)
-				if (strings.HasPrefix(id, "c-case-") && chats.Restrict != nil) || bytes.Contains(payload, []byte(`"type":"call"`)) {
-					if _, status := chats.Require(write, id); status != 200 {
-						stop()
-						return
-					}
-				}
-				err := conn.Write(write, websocket.MessageText, payload)
-				stop()
-				if err != nil {
+				if !writeFrame(ctx, conn, chats, id, payload) {
 					return
 				}
 			}
@@ -79,4 +91,15 @@ func Serve(parent context.Context, w http.ResponseWriter, r *http.Request, chats
 		chats.SocketRequest(op, session, data)
 		stop()
 	}
+}
+
+func writeFrame(ctx context.Context, conn chatSocket, chats service.Chats, id string, payload []byte) bool {
+	write, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	if (strings.HasPrefix(id, "c-case-") && chats.Restrict != nil) || bytes.Contains(payload, []byte(`"type":"call"`)) {
+		if _, status := chats.Require(write, id); status != 200 {
+			return false
+		}
+	}
+	return conn.Write(write, websocket.MessageText, payload) == nil
 }

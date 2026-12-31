@@ -2,6 +2,8 @@ package media
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -54,5 +56,68 @@ func TestMediaCookieBoundToModeAndActiveSession(t *testing.T) {
 	sessions.hash = ""
 	if got, err := AuthenticateMedia(r, true, sessions); err != nil || got != "" {
 		t.Fatal("revoked session accepted")
+	}
+}
+
+func TestInvalidMediaCredentialsNeverReachSessions(t *testing.T) {
+	if got, err := AuthenticateMedia(WithViewer(httptest.NewRequest("GET", "/", nil), "viewer", false), false, nil); err != nil || got != "viewer" {
+		t.Fatal(got, err)
+	}
+	token := strings.Repeat("a", 64)
+	for _, value := range []string{"", strings.Repeat("a", 513) + "." + token, "." + token, "dQ.short", "dQ." + strings.ToUpper(token), "dQ." + strings.Repeat("g", 64), "!." + token, "_w." + token} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.AddCookie(&http.Cookie{Name: api.MediaCookie, Value: value})
+		if user, err := AuthenticateMedia(r, false, nil); err != nil || user != "" {
+			t.Fatal(value, user, err)
+		}
+	}
+	if user, err := AuthenticateMedia(WithViewer(httptest.NewRequest("GET", "/", nil), "viewer", true), false, nil); user != "" || err != nil {
+		t.Fatal(user, err)
+	}
+}
+
+type sessionFailure struct {
+	api.MediaSessions
+	active      *api.MediaToken
+	read, write error
+}
+
+func (s sessionFailure) MediaToken(context.Context, string, string) (*api.MediaToken, error) {
+	return s.active, s.read
+}
+func (s sessionFailure) ReplaceMediaToken(context.Context, string, string, string) (bool, error) {
+	return false, s.write
+}
+
+func TestProfileReadCookiePreconditionsAndRotation(t *testing.T) {
+	actor := &api.AuthenticatedActor{UserID: "user", AccountCredential: true}
+	for _, tc := range []struct {
+		method, path, id string
+		actor            *api.AuthenticatedActor
+	}{
+		{"POST", "/auth/me", "id", actor}, {"GET", "/other", "id", actor}, {"GET", "/auth/me", "id", nil}, {"GET", "/auth/me", "id", &api.AuthenticatedActor{}}, {"GET", "/auth/me", " ", actor},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		r.Header.Set(api.SessionHeader, tc.id)
+		if err := IssueForProfileRead(httptest.NewRecorder(), r, false, tc.actor, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failure := errors.New("offline")
+	r := httptest.NewRequest("GET", "/auth/me", nil)
+	r.Header.Set(api.SessionHeader, "id")
+	for _, s := range []sessionFailure{{}, {read: failure}, {active: &api.MediaToken{}}, {active: &api.MediaToken{}, write: failure}} {
+		w := httptest.NewRecorder()
+		if err := IssueForProfileRead(w, r, false, actor, s); (err != nil) != (s.read != nil || s.write != nil) || len(w.Result().Cookies()) != 0 {
+			t.Fatal(err, w.Header())
+		}
+	}
+	for _, previous := range []string{"demo.old", "old"} {
+		r := r.Clone(t.Context())
+		r.AddCookie(&http.Cookie{Name: api.MediaCookie, Value: previous})
+		w := httptest.NewRecorder()
+		if err := IssueForProfileRead(w, r, false, actor, new(sessions)); err != nil || len(w.Result().Cookies()) != 1 || strings.HasPrefix(w.Result().Cookies()[0].Value, "demo.") {
+			t.Fatal(err)
+		}
 	}
 }

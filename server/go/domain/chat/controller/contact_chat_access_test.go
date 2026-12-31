@@ -63,10 +63,12 @@ func TestChatAccessInvalidRequestDoesNotReadData(t *testing.T) {
 	auth, db := accounttest.New(t)
 	mux := http.NewServeMux()
 	ChatState{}.RegisterChatAccess(mux, auth, nil)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, accounttest.Member("PUT", "/navigator/chat-access/peer", "{"))
-	if w.Code != 400 || len(db.Commands) != 1 {
-		t.Fatalf("status %d, commands %d", w.Code, len(db.Commands))
+	for _, body := range []string{"{", `{"action":"request"} {}`} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, accounttest.Member("PUT", "/navigator/chat-access/peer", body))
+		if w.Code != 400 || len(db.Commands) != 1 {
+			t.Fatalf("status %d, commands %d", w.Code, len(db.Commands))
+		}
 	}
 }
 

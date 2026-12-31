@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -204,5 +206,88 @@ func TestImageImportRechecksRedirectsAndEnforcesByteLimit(t *testing.T) {
 		if conn, err := imageDial(t.Context(), "tcp", addr); err == nil || conn != nil {
 			t.Fatal(addr)
 		}
+	}
+}
+
+func TestImageHostValidationPrecedesDial(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		ips   []string
+		calls int
+		ok    bool
+	}{
+		{"resolution error", nil, 0, false}, {"empty", []string{}, 0, false},
+		{"private", []string{"192.0.2.1", "10.0.0.1"}, 0, false}, {"zero", []string{"0.1.2.3"}, 0, false},
+		{"zone", []string{"2001:db8::1%test"}, 0, false}, {"unavailable", []string{"192.0.2.1"}, 1, false},
+		{"retry", []string{"192.0.2.1", "2001:db8::1"}, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := func(_ context.Context, network, host string) ([]netip.Addr, error) {
+				if host != "images.test" || network != "ip" {
+					t.Fatal(host, network)
+				}
+				if tc.ips == nil {
+					return nil, io.ErrUnexpectedEOF
+				}
+				var ips []netip.Addr
+				for _, s := range tc.ips {
+					ips = append(ips, netip.MustParseAddr(s))
+				}
+				return ips, nil
+			}
+			calls := 0
+			dial := func(_ context.Context, network, addr string) (net.Conn, error) {
+				if network != "tcp" || addr != net.JoinHostPort(tc.ips[calls], "443") {
+					t.Fatal(addr)
+				}
+				calls++
+				if calls == 1 {
+					return nil, io.ErrClosedPipe
+				}
+				conn, other := net.Pipe()
+				other.Close()
+				return conn, nil
+			}
+			conn, err := dialImageHost(t.Context(), "tcp", "images.test:443", lookup, dial)
+			if conn != nil {
+				conn.Close()
+			}
+			if (err == nil) != tc.ok || calls != tc.calls {
+				t.Fatal(err, calls)
+			}
+		})
+	}
+}
+
+func TestImageImportContentAndVariantIOErrors(t *testing.T) {
+	old := imageHTTP
+	t.Cleanup(func() { imageHTTP = old })
+	s := Storage{Store: new(memoryStore)}
+	for _, status := range []int{199, 200} {
+		imageHTTP = &http.Client{Transport: testhttp.Transport(func(*http.Request) (*http.Response, error) {
+			r := testhttp.JSON(status, "raw")
+			r.Header.Set("Content-Type", "text/plain")
+			return r, nil
+		})}
+		if set, err := s.ImportImageSet(t.Context(), "owner", "entity", "http://images.test/file.unknown"); set != nil || err != nil {
+			t.Fatal(set, err)
+		}
+	}
+	if err := s.storeVariantsIn(t.Context(), filepath.Join(t.TempDir(), "missing"), "group", Upload{"a.jpg", "image/jpeg", []byte("raw")}, "image/jpeg"); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+func TestImportUsesDeclaredImageTypeWithoutExtension(t *testing.T) {
+	old := imageHTTP
+	t.Cleanup(func() { imageHTTP = old })
+	imageHTTP = &http.Client{Transport: testhttp.Transport(func(*http.Request) (*http.Response, error) {
+		r := testhttp.JSON(200, "image")
+		r.Header.Set("Content-Type", "image/png")
+		return r, nil
+	})}
+	s := Storage{Store: &memoryStore{failSuffix: "/original"}}
+	if set, err := s.ImportImageSet(t.Context(), "owner", "entity", "https://images.test/photo"); err == nil || set != nil {
+		t.Fatal(set, err)
 	}
 }

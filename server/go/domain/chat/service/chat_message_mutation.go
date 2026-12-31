@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -280,7 +281,8 @@ func (c Chats) InsertMessage(ctx context.Context, records []api.Chat, m *documen
 			return nil, 503
 		}
 		if result.MatchedCount == 0 {
-			reply.SubjectUserID = ""
+			// Concurrent redaction cleared both identifiers in storage.
+			reply.SubjectUserID, reply.SenderID = "", ""
 			reply.Sender = deletedSender
 			reply.Text = unavailableQuote
 		}
@@ -353,7 +355,7 @@ func (c Chats) EnsureOwners(ctx context.Context, snap *Snapshot, actor string) e
 		if err != nil {
 			return err
 		}
-		n := int32(min(count, 2147483647))
+		n := int32(min(count, math.MaxInt32))
 		copy.Unread = &n
 		_, err = c.DB.Collection(api.ChatCollection).UpdateOne(ctx, bson.M{"_id": copy.MongoID}, bson.M{"$setOnInsert": copy}, options.UpdateOne().SetUpsert(true))
 		if err != nil {
@@ -388,7 +390,7 @@ func (c Chats) applyNewMessage(ctx context.Context, records []api.Chat, m *docum
 			continue
 		}
 		previous := mapper.Unread(chat)
-		current := previous + 1
+		current := int32(min(int64(previous)+1, math.MaxInt32))
 		if sender != "" && chat.OwnerUserID == sender {
 			current = 0
 		}

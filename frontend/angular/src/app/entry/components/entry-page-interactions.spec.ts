@@ -25,7 +25,7 @@ import { DocumentViewerComponent } from '../../shared/ui/components/document-vie
 import { POPUP_ADAPTER, POPUP_ADAPTERS } from '../../shared/ui/context/popup-adapter-loaders';
 import { EntryPageComponent } from './entry-page.component';
 
-const policy = { id: 'notice', version: 3, summary: 'Privacy policy', sections: [
+const policy = { id: 'notice', version: 3, title: 'Privacy policy', description: 'Choose your options', summary: 'Privacy policy', sections: [
   { id: 'info', title: 'Mandatory information', contentHtml: '<p>Privacy content</p>' },
   { id: 'statistics', title: 'Anonymous statistics', optional: true }
 ] };
@@ -124,6 +124,52 @@ describe('Landing actions with dynamically loaded privacy and sign-in controls',
       if (item === null) localStorage.removeItem(key);
       else localStorage.setItem(key, item);
     });
+  });
+
+  it('keeps the compact choices mounted behind details and accepts all without starting a demo', async () => {
+    const { click, wait, host, selector } = landing();
+    await wait('.entry-consent');
+    const banner = host.querySelector('.entry-consent')!;
+    expect(banner.textContent).toContain('Choose your options');
+    expect(banner.querySelector('.entry-consent-version')?.textContent).toBe('v3');
+    click('.entry-consent .options');
+    await wait('.document-viewer-actions');
+    expect(banner.hasAttribute('inert')).toBe(true);
+    click('[data-guide-control=close]');
+    expect(host.querySelector('.entry-consent')).toBe(banner);
+    expect(banner.hasAttribute('inert')).toBe(false);
+    click('.entry-consent .accept');
+    expect(host.querySelector('.entry-consent')).toBeNull();
+    expect(JSON.parse(localStorage.getItem(optionalPrivacyApprovals)!)).toMatchObject({ approvedSectionIds: ['statistics'] });
+    expect(selector.openDemoBootstrapSelector).not.toHaveBeenCalled();
+  });
+
+  it('clears optional choices when rejecting a revised notice and remembers the rejection', async () => {
+    localStorage.setItem(entryConsentAudit, JSON.stringify([{ action: 'rejected', version: 'privacy:notice:v2' }]));
+    localStorage.setItem(optionalPrivacyApprovals, JSON.stringify({ revisionKey: 'notice:v3', approvedSectionIds: ['statistics'] }));
+    const { click, wait, host, fixture } = landing();
+    await wait('.entry-consent');
+    expect(host.textContent).toContain('privacy.consent.updated');
+    click('.entry-consent-actions button:nth-child(2)');
+    expect(host.querySelector('.entry-consent')).toBeNull();
+    expect(JSON.parse(localStorage.getItem(optionalPrivacyApprovals)!)).toMatchObject({ approvedSectionIds: [] });
+    fixture.destroy();
+    TestBed.resetTestingModule();
+    const next = landing();
+    await next.fixture.whenStable();
+    next.render();
+    expect(next.host.querySelector('.entry-consent')).toBeNull();
+  });
+
+  it('accepts selected sections from details without continuing an unrequested entry', async () => {
+    localStorage.setItem(entryConsentAudit, 'null');
+    const { click, wait, choose, host, selector } = landing();
+    await wait('.entry-consent');
+    click('.entry-consent .options');
+    await wait('.document-viewer-actions');
+    choose('privacy.consent.accept');
+    expect(host.querySelector('.entry-consent, app-document-viewer')).toBeNull();
+    expect(selector.openDemoBootstrapSelector).not.toHaveBeenCalled();
   });
 
   it('starts the landing guide and Firebase once, and disables offline exploration until connectivity recovers', () => {

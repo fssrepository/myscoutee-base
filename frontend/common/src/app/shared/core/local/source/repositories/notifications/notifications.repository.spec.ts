@@ -21,6 +21,7 @@ describe('selected native notification mutations',()=>{
   repo.append([{...notification('one'),senderUserId:'bob'},notification('system')]);
   const sync = () => repo.sync('alice',{bucket:'all',limit:2,knownItems:[{id:'one',revision:1}],loadedTail:null});
   state.users.byId['bob'].blockedUserIds=['alice'];
+  expect(repo.appendAggregated({ ...notification('hidden'), senderUserId: 'bob' })).toBeNull();
   repo.refreshCounts('bob','alice');
   expect(state.users.byId['alice'].activities.notifications).toBe(1);
   expect(sync()).toMatchObject({total:1,unreadCount:1,removedIds:['one']});

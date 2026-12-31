@@ -14,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	store "github.com/fssrepository/myscoutee-base/server/go/common/mongo"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/integrations/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/integrations/document"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/integrations/dto"
+	platform "github.com/fssrepository/myscoutee-base/server/go/domain/platform/service"
 	mt "github.com/fssrepository/myscoutee-base/server/go/internal/mongotest"
 	"github.com/fssrepository/myscoutee-base/server/go/internal/testhttp"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -189,5 +191,157 @@ func TestWebhookQueuePrivacyAndOverflow(t *testing.T) {
 		if len(data) != 3 || data["private"] != nil || name == EventChanged && len(data["title"].(string)) != 1000 || name == EventEncounters && data["total"] != 3 {
 			t.Fatal(data)
 		}
+	}
+}
+
+func TestEndpointFallbackAndInvalidURLs(t *testing.T) {
+	t.Setenv("SPRING_PROFILES_ACTIVE", "prod")
+	for _, url := range []string{"", "%", "http://example.test"} {
+		t.Setenv("INTEGRATION_PUBLIC_BASE_URL", url)
+		db := mt.New(t, mt.Rows("deploymentConfigurations"))
+		got, err := ResolveEndpoint(t.Context(), db.DB)
+		if url == "" {
+			if err != nil || got.Origin != "https://localhost" {
+				t.Fatal(got, err)
+			}
+		} else if err == nil {
+			t.Fatal(url, got)
+		}
+	}
+}
+func TestWebhookQueueErrorsAndRevocation(t *testing.T) {
+	if err := (Webhooks{}).EnqueueRoleAttention(t.Context(), api.RoleAttention{EntityType: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	sub := mt.Rows("subscriptions", document.MCPEventSubscription{ID: "id", TokenID: "connection", Generation: "gen"})
+	duplicate := bson.D{{Key: "ok", Value: 0}, {Key: "code", Value: 11000}, {Key: "errmsg", Value: "conflict"}}
+	for _, tc := range []struct {
+		name string
+		rows []bson.D
+		fail bool
+	}{
+		{"count", []bson.D{mt.Failure()}, true},
+		{"profile error", []bson.D{countReply(0), countReply(0), mt.Failure()}, true},
+		{"missing", []bson.D{countReply(0), countReply(0), mt.Rows("users")}, false},
+		{"revoked", []bson.D{countReply(0), countReply(0), profile(dto.Read)}, false},
+		{"invalid data", []bson.D{countReply(0), countReply(0), profile(dto.Full)}, true},
+		{"insert", []bson.D{countReply(0), countReply(0), profile(dto.Full), mt.Failure()}, true},
+		{"duplicate", []bson.D{countReply(0), countReply(0), profile(dto.Full), duplicate}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := mt.New(t, append([]bson.D{sub}, tc.rows...)...)
+			data := bson.M{}
+			if tc.name == "invalid data" {
+				data["total"] = make(chan int)
+			}
+			err := (Webhooks{DB: f.DB}).EnqueueEvents(t.Context(), "user", EventEncounters, "event", "id", data, nil)
+			if (err != nil) != tc.fail || len(f.Commands) != 1+len(tc.rows) {
+				t.Fatal(err, len(f.Commands))
+			}
+			if len(f.Commands) == 5 && !strings.HasPrefix(f.Commands[4].Lookup("documents", "0", "_id").StringValue(), "evt_") {
+				t.Fatal("missing event ID")
+			}
+		})
+	}
+}
+
+func TestSubscriptionDenials(t *testing.T) {
+	s, r := eventFixture(t)
+	ctx := t.Context()
+	s.Client.AccessMode = dto.Read
+	if _, err := s.Subscribe(ctx, r); err != eventDenied || err.Error() != "Event access denied" {
+		t.Fatal(err)
+	}
+	s.Client.AccessMode = dto.Full
+	s.Audience = EventAudience{}
+	if _, err := s.Subscribe(ctx, r); err != eventDenied {
+		t.Fatal(err)
+	}
+	if got := (EventAudience{Product: true, Operator: true}).names(); !slices.Equal(got, []string{OperatorAttention}) {
+		t.Fatal(got)
+	}
+	for _, mode := range []string{"encryption", "verification", "refresh"} {
+		t.Run(mode, func(t *testing.T) {
+			s, r := eventFixture(t)
+			replies := []bson.D{countReply(0), countReply(0), mt.Rows("subscriptions"), countReply(0)}
+			if mode == "encryption" {
+				t.Setenv("OPERATOR_CONFIGURATION_MASTER_KEY_PATH", filepath.Join(t.TempDir(), "missing"))
+			} else if mode == "verification" {
+				replies = append(replies, mt.Rows("subscriptions", bson.M{}))
+			} else {
+				replies = append(replies, mt.Rows("subscriptions", bson.M{"verifiedUntil": time.Now().Add(time.Minute)}))
+			}
+			s.Refresh = func(context.Context) (EventAudience, bool) { return EventAudience{}, true }
+			s.Callbacks.client.Transport = testhttp.Transport(func(*http.Request) (*http.Response, error) { return nil, io.EOF })
+			f := mt.New(t, replies...)
+			s.DB = f.DB
+			if got, err := s.Subscribe(t.Context(), r); err == nil || got != nil || len(f.Commands) != len(replies) || (mode == "refresh") != (err == eventDenied) {
+				t.Fatal(got, err, len(f.Commands))
+			}
+		})
+	}
+}
+
+func TestSubscriptionRenewalAndDeliveryFailures(t *testing.T) {
+	s, r := eventFixture(t)
+	ctx := t.Context()
+	id := eventIdentity(s.Client, r, "node")
+	future, past := time.Now().Add(time.Hour), time.Now().Add(-time.Hour)
+	key, err := (platform.DeploymentSecrets{}).Encrypt("mcp-events/"+id, r.Delivery.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid, err := (platform.DeploymentSecrets{}).Encrypt("other", r.Delivery.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := document.MCPEventSubscription{ID: store.MongoID(id), GrantID: "old", Generation: "old", Enabled: true, ExpiresAt: &future, Secret: &key, SecretHash: hash(r.Delivery.Secret), PreviousSecret: &invalid, Name: r.Name, ResourceID: "node", CallbackURL: r.Delivery.URL}
+	for _, until := range []*time.Time{&future, &past} {
+		v.PreviousSecretUntil = until
+		f := mt.New(t, countReply(0), countReply(0), mt.Rows("subscriptions", v), mt.Rows("subscriptions", bson.M{"verifiedUntil": future}), mt.Written(1))
+		s.DB = f.DB
+		if _, err := s.Subscribe(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		var got document.MCPEventSubscription
+		if err := bson.Unmarshal(f.Commands[4].Lookup("updates", "0", "u").Document(), &got); err != nil || got.Generation == v.Generation || got.GrantID != s.Client.GrantID || (got.PreviousSecret != nil) != (until == &future) {
+			t.Fatal("renewal", err)
+		}
+	}
+	if err := storeSubscription(ctx, mt.New(t, mt.Failure()).DB.Collection("subscriptions"), &v, false); err == nil {
+		t.Fatal("write error lost")
+	}
+	calls := 0
+	s.Callbacks.client.Transport = testhttp.Transport(func(*http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return nil, io.EOF
+		}
+		return testhttp.JSON(202, "{}"), nil
+	})
+	d := &document.IntegrationWebhookDelivery{ID: "event"}
+	for _, mode := range []string{"invalid", "old invalid", "network", "expired", "missing expiry", "current"} {
+		copy := v
+		switch mode {
+		case "invalid":
+			copy.Secret = &invalid
+		case "old invalid":
+			copy.PreviousSecretUntil = &future
+		case "missing expiry":
+			copy.PreviousSecretUntil = nil
+		case "current":
+			copy.PreviousSecret = nil
+		}
+		code, err := s.Deliver(ctx, &copy, d, nil)
+		if mode == "invalid" || mode == "old invalid" || mode == "network" {
+			if code != 0 || err == nil {
+				t.Fatal(mode, code, err)
+			}
+		} else if code != 202 || err != nil || !copy.Enabled {
+			t.Fatal(mode, code, err)
+		}
+	}
+	if calls != 4 {
+		t.Fatal(calls)
 	}
 }

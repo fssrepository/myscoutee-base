@@ -188,3 +188,25 @@ func TestRemoteEmailSecretsEnforceResponseAndSizeBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestJobAudienceLimits(t *testing.T) {
+	limit := strings.Repeat("😀", 256)
+	for _, tc := range []struct {
+		job   JobContext
+		valid bool
+	}{
+		{JobContext{}, false}, {JobContext{Active: new(false)}, true}, {JobContext{Active: new(true)}, true},
+		{JobContext{Active: new(false), GroupID: new("group")}, false},
+		{JobContext{Active: new(true), GroupID: &limit}, true},
+		{JobContext{Active: new(true), GroupID: new(limit + "x")}, false},
+	} {
+		if tc.job.Valid() != tc.valid {
+			t.Errorf("unexpected job validity for %+v", tc.job)
+		}
+	}
+	ids := make([]string, 4096)
+	ids[4095] = limit
+	if ValidIDs(nil) || !ValidIDs([]string{}) || !ValidIDs(ids) || ValidIDs(append(ids, "extra")) || ValidIDs([]string{"ok", limit + "x"}) {
+		t.Fatal("unexpected audience size or ID limit")
+	}
+}

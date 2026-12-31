@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -57,7 +58,7 @@ type SessionRegistry struct {
 func StartSessions(ctx context.Context, client redis.Client) *SessionRegistry {
 	registry := &SessionRegistry{calls: map[roomKey]*callRoom{}, rooms: map[roomKey]map[string]*Session{}}
 	go registry.consume(ctx, client)
-	go registry.probeCalls(ctx)
+	go registry.probeCalls(ctx, (&net.Dialer{}).DialContext)
 	return registry
 }
 
@@ -104,7 +105,11 @@ func (r *SessionRegistry) Connected(demo bool, chat, user string) bool {
 	return false
 }
 
-func (r *SessionRegistry) consume(ctx context.Context, client redis.Client) {
+type sessionReader interface {
+	ReadSessionPayloads(context.Context, string, string, time.Duration, func(string, bool)) (string, error)
+}
+
+func (r *SessionRegistry) consume(ctx context.Context, client sessionReader) {
 	ms, err := strconv.Atoi(os.Getenv("CHAT_STREAM_BLOCK_MS"))
 	if err != nil {
 		ms = 10000

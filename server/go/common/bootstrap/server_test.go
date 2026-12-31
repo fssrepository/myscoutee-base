@@ -128,6 +128,13 @@ func TestBootstrapSeparateManagementAndApplicationRoutes(t *testing.T) {
 		if health == nil || s.Addr != ":8089" || s.ReadHeaderTimeout <= 0 {
 			t.Fatal("missing server configuration")
 		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		unavailable := httptest.NewRecorder()
+		health.ServeHTTP(unavailable, httptest.NewRequestWithContext(ctx, "GET", "/health", nil))
+		if unavailable.Code != http.StatusServiceUnavailable || !strings.Contains(unavailable.Body.String(), "DOWN") {
+			t.Fatal(unavailable.Code, unavailable.Body.String())
+		}
 		for _, tc := range []struct {
 			path string
 			want int

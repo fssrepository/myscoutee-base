@@ -65,7 +65,12 @@ func (s Subscriptions) Link(ctx context.Context, hash string, demo bool) (string
 	if demo {
 		mode = "DEMO"
 	}
-	data, err := json.Marshal(ticket{hash, mode})
+	return s.ticketLink(ctx, ticket{hash, mode}, json.Marshal)
+}
+
+// Encode both layers with the same wire format.
+func (s Subscriptions) ticketLink(ctx context.Context, t ticket, encode func(any) ([]byte, error)) (string, error) {
+	data, err := encode(t)
 	if err != nil {
 		return "", err
 	}
@@ -73,7 +78,7 @@ func (s Subscriptions) Link(ctx context.Context, hash string, demo bool) (string
 	if err != nil {
 		return "", err
 	}
-	data, err = json.Marshal(env)
+	data, err = encode(env)
 	if err != nil {
 		return "", err
 	}

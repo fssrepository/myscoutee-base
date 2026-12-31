@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/redis"
+	platform "github.com/fssrepository/myscoutee-base/server/go/domain/platform/service"
 	"github.com/fssrepository/myscoutee-base/server/go/internal/mongotest"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -212,5 +213,74 @@ func TestWorkerResumesAtFirstUncheckpointedDevice(t *testing.T) {
 	item.TokenSuccessCount, item.TokenFailureCount = nil, nil
 	if _, _, err := w.deliver(ctx, item); err == nil || len(sent) != 4 {
 		t.Fatal("continued after checkpoint could not be saved", sent, err)
+	}
+}
+
+type cleanupAccounts struct {
+	notificationAccounts
+}
+
+func (a *cleanupAccounts) RemoveInvalidPushTokens(_ context.Context, ids []string, bad map[string]bool) (*accounts.TokenCleanup, error) {
+	if !slices.Equal(ids, []string{"me"}) || !bad["expired"] {
+		return nil, errors.New("wrong cleanup scope")
+	}
+	return &accounts.TokenCleanup{RemovedTokens: 2, ChangedUsers: 1}, a.err
+}
+
+func TestOutboxWorkerUsesTheRegistryAccountScope(t *testing.T) {
+	r, cmds := notificationFixture(t, mongotest.Failure(), notificationRows(bson.M{"ruleKey": outboxRule, "baseGroupId": "g"}), notificationCount(0), notificationModified(1), notificationRows())
+	r.Demo = true
+	ctx := t.Context()
+	ids, bad := []string{"me"}, map[string]bool{"expired": true}
+	cleanup := func(_ context.Context, db *mongo.Database, users []string, tokens map[string]bool) (int, int, error) {
+		if db != r.DB || !slices.Equal(users, ids) || !tokens["expired"] {
+			t.Fatal("cleanup scope")
+		}
+		return 3, 1, nil
+	}
+	w := newOutboxWorker(r, &platform.DeploymentFirebaseRuntime{}, func() bool { return false }, nil, cleanup, Routing{})
+	if _, err := w.messaging(ctx, true); err == nil {
+		t.Fatal("demo obtained a real client")
+	}
+	if removed, changed, err := w.removeInvalid(ctx, ids, bad); removed != 3 || changed != 1 || err != nil {
+		t.Fatal(removed, changed, err)
+	}
+	if at, err := w.runGroups(ctx); !at.IsZero() || err == nil {
+		t.Fatal("missing registry error", at, err)
+	}
+	if at, err := w.runGroups(ctx); !at.IsZero() || err != nil || len(*cmds) != 5 || (*cmds)[4].Lookup("filter", "baseGroupId").StringValue() != "g" {
+		t.Fatal(at, err, len(*cmds))
+	}
+	a := &cleanupAccounts{}
+	routing := Routing{InboxAccounts: func(demo bool) accounts.DeliveryAccounts {
+		if !demo {
+			t.Fatal("wrong account provider")
+		}
+		return a
+	}}
+	w = newOutboxWorker(r, nil, nil, nil, nil, routing)
+	if n, changed, err := w.removeInvalid(ctx, ids, bad); n != 2 || changed != 1 || err != nil {
+		t.Fatal(n, changed, err)
+	}
+	a.err = errors.New("offline")
+	if n, changed, err := w.removeInvalid(ctx, ids, bad); n != 0 || changed != 0 || err != a.err {
+		t.Fatal(n, changed, err)
+	}
+}
+
+func TestOutboxGroupsPreserveEarliestWakeupOnError(t *testing.T) {
+	now := time.Now()
+	due := []time.Time{{}, now.Add(time.Hour), now.Add(time.Minute), now.Add(2 * time.Hour)}
+	failed := errors.New("tick failed")
+	calls := 0
+	earliest, err := runOutboxGroups(make([]JobRule, len(due)+2), func(JobRule) (time.Time, error) {
+		calls++
+		if calls > len(due) {
+			return time.Time{}, failed
+		}
+		return due[calls-1], nil
+	})
+	if err != failed || calls != len(due)+1 || !earliest.Equal(now.Add(time.Minute)) {
+		t.Fatal(earliest, err, calls)
 	}
 }

@@ -177,3 +177,33 @@ func TestPublicEmailURLs(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestUnsubscribeEncodingFailuresNeverProduceALink(t *testing.T) {
+	s := testSubscriptions(t)
+	failure := errors.New("encoding failed")
+	for _, failAt := range []int{1, 2} {
+		calls := 0
+		link, err := s.ticketLink(t.Context(), ticket{"recipient", "REAL"}, func(v any) ([]byte, error) {
+			calls++
+			if calls == failAt {
+				return nil, failure
+			}
+			return json.Marshal(v)
+		})
+		if link != "" || err != failure || calls != failAt {
+			t.Fatal(link, err, calls)
+		}
+	}
+	if _, err := resolveLogo("%zz", "logo.png"); err == nil {
+		t.Fatal("invalid origin")
+	}
+}
+
+func TestMalformedEmbeddedHTMLEntities(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("invalid entity table accepted")
+		}
+	}()
+	htmlReplacer([]byte("{"))
+}

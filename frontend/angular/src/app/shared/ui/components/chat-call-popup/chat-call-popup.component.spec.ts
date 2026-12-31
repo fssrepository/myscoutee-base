@@ -17,7 +17,7 @@ import { ChatCallPopupComponent } from './chat-call-popup.component';
 class TestPopup {
   @Input() model!: PopupModel;
   @Input() zIndex = 0;
-  @Output() close = new EventEmitter<Event>();
+  @Output() closeRequested = new EventEmitter<Event>();
 }
 
 type Tile = ReturnType<ChatCallService['tiles']>[number];
@@ -386,7 +386,7 @@ describe('Chat call popup', () => {
       click('[data-call-speaker]');
       click('[data-call-peer-mute=alex]');
       expect(call.togglePeerMute).toHaveBeenCalledExactlyOnceWith('alex');
-      volume.close.emit(new Event('click'));
+      volume.closeRequested.emit(new Event('click'));
       update();
     } else {
       click(trigger);

@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/bootstrap"
+	"github.com/fssrepository/myscoutee-base/server/go/internal/testhttp"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
@@ -19,12 +22,11 @@ var testToken = strings.Repeat("a", 43)
 
 func testClient(t *testing.T, h http.Handler) *Client {
 	t.Helper()
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	c, err := NewClient(srv.URL+"/", testToken, true, time.Second, 5*time.Second)
+	c, err := NewClient("https://owner.test/", testToken, true, time.Second, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.http.Transport = testhttp.Handler(h)
 	t.Cleanup(c.Close)
 	return c
 }
@@ -92,9 +94,7 @@ func TestInternalRequestRequiresOneIdentityAndOneMode(t *testing.T) {
 func TestPrivacyActionsUseVerifiedDatabaseAndRequireAcknowledgement(t *testing.T) {
 	binding := Binding{Name: "demo-owner", Credential: "TOKEN"}
 	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	t.Setenv("MYSCOUTEE_REMOTE_DEMO_OWNER_URL", srv.URL)
+	t.Setenv("MYSCOUTEE_REMOTE_DEMO_OWNER_URL", "https://owner.test")
 	t.Setenv("MYSCOUTEE_REMOTE_DEMO_OWNER_ALLOW_INSECURE_HTTP", "true")
 	t.Setenv("MYSCOUTEE_REMOTE_DEMO_OWNER_TOKEN", testToken)
 	db := bootstrap.Databases{Real: new(mongo.Database), Demo: new(mongo.Database)}
@@ -132,6 +132,7 @@ func TestPrivacyActionsUseVerifiedDatabaseAndRequireAcknowledgement(t *testing.T
 		t.Fatal(err)
 	}
 	defer c.Close()
+	c.http.Transport = testhttp.Handler(mux)
 	group := "group"
 	for _, tc := range []struct {
 		demo bool
@@ -286,6 +287,125 @@ func TestQueryAndRequestLimits(t *testing.T) {
 		}
 	}
 	if err := c.For(false).Post(t.Context(), "/", "write", 1, 50, "data", new(any)); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+func TestClientBoundariesAndReadFailures(t *testing.T) {
+	ctx := t.Context()
+	if _, err := NewClient("ftp://owner.test", testToken, true, time.Second, time.Second); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	if _, err := NewClient("http://owner.test", testToken, true, time.Second, 0); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	c, err := NewClient("http://owner.test", testToken, true, time.Second, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if path, err := QueryPath("/path", nil); err != nil || path != "/path" {
+		t.Fatal("empty query")
+	}
+	for _, call := range []Call{{Path: "/", Mode: Real}, {Path: "/", MaxResponse: 1}} {
+		if err := c.Exchange(ctx, call, nil); err != ErrInvalid {
+			t.Fatal(err)
+		}
+	}
+	if err := c.For(false).Post(ctx, "/", "op", 20, 20, make(chan int), nil); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	if err := decodeResponse(&http.Response{Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}, 20, nil); err != io.ErrUnexpectedEOF {
+		t.Fatal(err)
+	}
+	call := Call{Path: "/", Mode: Real, MaxResponse: 64}
+	if err := c.Lines(ctx, call, 0, nil); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	for _, code := range []int{200, 500} {
+		client := c.WithTransport(testhttp.Transport(func(*http.Request) (*http.Response, error) { return testhttp.JSON(code, "{"), nil }))
+		if err := client.Lines(ctx, call, 8, nil); err != ErrInvalid {
+			t.Fatal(err)
+		}
+		if err := client.Exchange(ctx, call, new(any)); err == nil {
+			t.Fatal("invalid JSON accepted")
+		}
+	}
+	c = c.WithTransport(testhttp.Transport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "POST" || r.Header.Get("Authorization") != "" || r.Header.Get("X-MyScoutee-Authorization-Token") != testToken {
+			t.Fatal("public request headers")
+		}
+		return testhttp.JSON(200, "{}"), nil
+	}))
+	if err := c.Authorize(ctx, "/auth", http.Header{}, new(any)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInvalidPrincipalAndPrivacyRequests(t *testing.T) {
+	ctx := t.Context()
+	callers := map[string]string{}
+	for i := range 65 {
+		callers[fmt.Sprint(i)] = testToken
+	}
+	if _, err := Internal(callers, "owner", nil); err != ErrInvalid {
+		t.Fatal(err)
+	}
+	next := Endpoint(func(*http.Request) (any, error) { return nil, nil }, "MISSING")
+	h, err := Internal(map[string]string{"user": testToken}, "owner", next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{"Bearer " + testToken, strings.Repeat("x", 136), "Bearer " + strings.Repeat("z", 43)} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", token)
+		r.Header.Set(ModeHeader, "REAL")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if token == "Bearer "+testToken && w.Code != 503 || token != "Bearer "+testToken && w.Code != 401 {
+			t.Fatal(w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	next.ServeHTTP(w, httptest.NewRequestWithContext(context.WithValue(ctx, principalKey{}, Principal{}), "GET", "/", nil))
+	if w.Code != 401 {
+		t.Fatal(w.Code)
+	}
+	binding := Binding{Name: "cleanup", Credential: "TOKEN"}
+	action := PrivacyAction{binding, "/cleanup", "purge"}
+	t.Setenv("MYSCOUTEE_REMOTE_CLEANUP_TOKEN", "bad")
+	mux := http.NewServeMux()
+	if action.Register(mux, bootstrap.Databases{}, nil) != ErrInvalid || RegisterPurge[UserCommand](mux, bootstrap.Databases{}, binding, "/ids", nil) != ErrInvalid {
+		t.Fatal("invalid binding accepted")
+	}
+	t.Setenv("MYSCOUTEE_REMOTE_CLEANUP_TOKEN", testToken)
+	if err := action.Register(mux, bootstrap.Databases{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{"application/json", "text/plain"} {
+		r := httptest.NewRequest("POST", "/cleanup", strings.NewReader("{}"))
+		r.Header.Set("Authorization", "Bearer "+testToken)
+		r.Header.Set(ModeHeader, "DEMO")
+		r.Header.Set("Content-Type", typ)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != 400 {
+			t.Fatal(w.Code)
+		}
+	}
+	c := testClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"completed":false}`)
+	}))
+	if err := action.Run(ctx, c.For(false), nil, "u"); err != ErrInvalid {
+		t.Fatal(err)
+	}
+}
+
+func TestTransportUnavailable(t *testing.T) {
+	c := testClient(t, http.NotFoundHandler()).WithTransport(testhttp.Transport(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }))
+	var e *RemoteError
+	if err := c.For(false).Read(t.Context(), "/", "read", 32, nil); !errors.As(err, &e) || e.Code != "UNAVAILABLE" {
 		t.Fatal(err)
 	}
 }

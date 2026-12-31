@@ -156,3 +156,45 @@ func TestArchiveMemberDebitsOnlyTheFirstTransition(t *testing.T) {
 		t.Fatal(increment)
 	}
 }
+
+func TestPersonalBlockDuplicatesAndUnblockFailure(t *testing.T) {
+	ctx := t.Context()
+	owner, peer := bson.M{"userId": "a"}, bson.M{"userId": "b"}
+	c, cmd := chatFixture(t, mt.Written(0), mt.Rows("access"), mt.Rows("access"), mt.Failure(), mt.Rows("users"))
+	if c.setPersonalBlock(ctx, owner, nil, "b", false) != 200 || c.setPersonalBlock(ctx, owner, nil, "b", true) != 404 || c.setPersonalBlock(ctx, owner, bson.M{"workspaceGroupId": "g"}, "b", true) != 404 || len(*cmd) != 0 {
+		t.Fatal("unexpected write")
+	}
+	if got := c.setPersonalBlock(ctx, owner, peer, "b", true); got != 503 {
+		t.Fatal(got)
+	}
+	owner["blockedUserIds"] = bson.A{"b"}
+	if status := c.setPersonalBlock(ctx, owner, peer, "b", true); status != 200 || len(*cmd) != 2 {
+		t.Fatal(status)
+	}
+	if status := c.setPersonalBlock(ctx, owner, peer, "b", false); status != 503 {
+		t.Fatal(status)
+	}
+	page, err := BlockedPage(ctx, c.DB, owner, PageQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card := page["items"].([]bson.M)[0]; len(card) != 1 || card["id"] != "b" {
+		t.Fatal(card)
+	}
+}
+
+func TestPendingGroupLeaveAndMissingVersion(t *testing.T) {
+	ctx := t.Context()
+	pending := document.ContactChatAccess{ID: "pair", LeftUserID: "a", RightUserID: "b", RequestedBy: "a", GroupChatID: "group", Status: "pending"}
+	c, cmd := chatFixture(t, mt.Rows("access", pending), mt.Written(1), mt.Written(1), mt.Written(1), mt.Failure())
+	if err := c.retireRoomAccess(ctx, &api.Chat{ChatID: "group", OwnerUserID: "a", PendingMemberIDs: []string{"b"}, ContactGroup: true}, "now"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*cmd) != 4 || (*cmd)[3].Lookup("documents", "0", "version").AsInt64() != 0 {
+		t.Fatal("initial version")
+	}
+	pending.RequestedBy = "b"
+	if err := c.retireAccess(ctx, pending, "a", "b", "now"); err == nil || (*cmd)[4].Lookup("updates", "0", "u", "$pull", "pendingMemberIds").StringValue() != "a" {
+		t.Fatal(err)
+	}
+}

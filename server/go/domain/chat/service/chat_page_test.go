@@ -309,3 +309,160 @@ func TestMemberPageUsesCurrentRosterAndLastScannedUser(t *testing.T) {
 		t.Fatal(filter)
 	}
 }
+
+func TestChatPagingMissingValuesAndAscendingTies(t *testing.T) {
+	for _, raw := range []string{"{", "{}"} {
+		if readCursor(raw).ID != "" {
+			t.Fatal(raw)
+		}
+	}
+	if page(nil, 10, 0)["nextCursor"] != nil {
+		t.Fatal("empty page cannot advance")
+	}
+	q := PageQuery{Direction: "asc", Secondary: "relevant", Start: "1970-01-01T00:00:00Z"}
+	if q.dates(true)["$gte"] == nil {
+		t.Fatal("epoch excluded")
+	}
+	cursor := chatCursor{ID: "last", At: "now"}
+	if rows := q.after(cursor); len(rows) != 3 || rows[2].(bson.M)["unread"].(bson.M)["$ne"] != nil {
+		t.Fatal(rows)
+	}
+	cursor.Unread = new(int32(2))
+	if rows := q.after(cursor); len(rows) != 3 || rows[2].(bson.M)["unread"].(bson.M)["$gt"] != int32(2) {
+		t.Fatal(rows)
+	}
+	cursor.Unread = nil
+	q.Direction = "desc"
+	if rows := q.after(cursor); len(rows) != 2 {
+		t.Fatal(rows)
+	}
+	if got, status := (Chats{}).Page(t.Context(), q); status != 200 || len(got["items"].([]bson.M)) != 0 {
+		t.Fatal(got, status)
+	}
+}
+
+func TestChatPageEmptyAndFailedProjections(t *testing.T) {
+	ctx := t.Context()
+	count := chatRows("chats", bson.M{"n": 2})
+	c, _ := chatFixture(t, chatRows("chats"), count, chatRows("chats", ownedChat()), count, chatRows("chats", api.Chat{MemberIDs: []string{"other"}}), mongotest.Failure())
+	calls := 0
+	c.PresentPage = func(context.Context, *mongo.Database, []api.Chat) (map[string]PageDetails, error) {
+		calls++
+		return map[string]PageDetails{"chat": {}}, nil
+	}
+	cursor := chatCursor{ID: "last", At: "now"}.encode()
+	if got, status := c.Page(ctx, PageQuery{Admin: true, Filter: "contacts", Cursor: cursor}); status != 200 || got["nextCursor"] != nil || calls != 0 {
+		t.Fatal(got, status, calls)
+	}
+	if got, status := c.Page(ctx, PageQuery{Limit: 1}); status != 200 || got["nextCursor"] != "1" || got["items"].([]bson.M)[0]["canLeave"] != nil {
+		t.Fatal(got, status)
+	}
+	if got, status := c.Page(ctx, PageQuery{}); status != 503 || got != nil {
+		t.Fatal(got, status)
+	}
+	c, _ = chatFixture(t, mongotest.Failure(), chatRows("chats"), chatRows("chats", bson.M{"metadata": "wrong"}), chatRows("chats", bson.M{"items": bson.A{}}))
+	c.Profile["hostTier"] = "admin"
+	for _, want := range []int{503, 200, 503, 200} {
+		got, status := c.Page(ctx, PageQuery{Admin: true, Filter: "service", Cursor: cursor})
+		if status != want || status == 200 && len(got["items"].([]bson.M)) != 0 {
+			t.Fatal(got, status)
+		}
+	}
+}
+
+func TestMemberPageContinuationAndFallback(t *testing.T) {
+	ctx := t.Context()
+	f := mongotest.New(t, chatRows("users", bson.M{"userId": "b"}, bson.M{"userId": "c"}), chatRows("users", bson.M{"n": 3}))
+	q := PageQuery{Cursor: chatCursor{ID: "a"}.encode(), Limit: 1}
+	rows, total, next, err := q.MemberRows(ctx, f.DB.Collection("users"), bson.M{}, bson.M{"userId": 1})
+	if err != nil || total != 3 || len(rows) != 1 || readCursor(next.(string)).ID != "b" {
+		t.Fatal(rows, total, next, err)
+	}
+	room := ownedChat()
+	empty := chatRows("chats", room)
+	room.MemberIDs = []string{"me", "other"}
+	room.ContactGroup = true
+	full := chatRows("chats", room)
+	c, commands := chatFixture(t, empty, full, full, mongotest.Failure(), full, full, mongotest.Failure())
+	c.MemberPage = func(_ context.Context, _ *mongo.Database, _ *api.Chat, _ bson.M, state string, _ PageQuery) (*MemberPage, error) {
+		if state == "pending" {
+			return nil, nil
+		}
+		return nil, context.Canceled
+	}
+	if _, status := c.Members(ctx, "chat", PageQuery{}); status != 503 {
+		t.Fatal(status)
+	}
+	if got, status := c.Members(ctx, "chat", PageQuery{Pending: true}); status != 200 || len(got["items"].([]bson.M)) != 0 {
+		t.Fatal(got, status)
+	}
+	c.MemberPage = func(context.Context, *mongo.Database, *api.Chat, bson.M, string, PageQuery) (*MemberPage, error) {
+		return &MemberPage{IDs: []string{"me"}}, nil
+	}
+	if _, status := c.Members(ctx, "chat", q); status != 503 {
+		t.Fatal(status)
+	}
+	c.MemberPage = nil
+	if _, status := c.Members(ctx, "chat", PageQuery{Pending: true}); status != 200 {
+		t.Fatal(status)
+	}
+	if _, status := c.Members(ctx, "chat", PageQuery{}); status != 503 {
+		t.Fatal(status)
+	}
+	if len(*commands) != 7 || (*commands)[3].Lookup("find").StringValue() != "users" || (*commands)[6].Lookup("find").StringValue() != "users" {
+		t.Fatal("expected failures at selected and fallback profile queries")
+	}
+	c, _ = chatFixture(t, empty)
+	if _, status := c.Members(ctx, "chat", PageQuery{}); status != 200 {
+		t.Fatal(status)
+	}
+}
+
+func TestRoomSelectionAndDirectoryFailures(t *testing.T) {
+	ctx := t.Context()
+	room := ownedChat()
+	room.MemberIDs = []string{"me", "other"}
+	peer := room
+	peer.OwnerUserID = "other"
+	c, _ := chatFixture(t, chatRows("chats", room), mongotest.Failure())
+	c.Profile["accountUserId"] = "parent"
+	if _, status := c.Require(ctx, " "); status != 404 {
+		t.Fatal(status)
+	}
+	if _, status := c.Require(ctx, "chat"); status != 503 {
+		t.Fatal(status)
+	}
+	delete(c.Profile, "accountUserId")
+	if allowed, err := c.access(ctx, &room, nil); allowed || err != nil {
+		t.Fatal(allowed, err)
+	}
+	// Group records do not require a separate direct-peer lookup.
+	peer.ContactGroup = true
+	room.ContactGroup = true
+	c, _ = chatFixture(t, chatRows("chats", peer, peer, room), chatRows("chats", room), chatRows("chats", room), mongotest.Failure())
+	c.Restrict = func(context.Context, *mongo.Database, *api.Chat, bson.M) (bool, error) { return true, nil }
+	if got, status := c.Require(ctx, "chat"); status != 200 || got.Viewer.OwnerUserID != "me" {
+		t.Fatal(status)
+	}
+	c.Restrict = func(context.Context, *mongo.Database, *api.Chat, bson.M) (bool, error) {
+		return false, context.Canceled
+	}
+	if _, status := c.Require(ctx, "chat"); status != 503 {
+		t.Fatal(status)
+	}
+	c.Restrict = nil
+	if _, status := c.ByID(ctx, "chat"); status != 503 {
+		t.Fatal(status)
+	}
+	c, _ = chatFixture(t, chatRows("chats"), chatRows("chats", bson.M{"dateIso": "recent"}), mongotest.Failure(), chatRows("chats", bson.M{"count": "bad"}))
+	for _, want := range []string{"", "recent"} {
+		if got, err := c.UnreadVersion(ctx, "me"); err != nil || got != want {
+			t.Fatal(got, err)
+		}
+	}
+	for range 2 {
+		if _, err := c.SupportCaseCounts(ctx, ""); err == nil {
+			t.Fatal("missing count error")
+		}
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/service"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/help/document"
+	"github.com/fssrepository/myscoutee-base/server/go/internal/accounttest"
 	mt "github.com/fssrepository/myscoutee-base/server/go/internal/mongotest"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -140,5 +141,158 @@ func TestInvalidConsentNeverWrites(t *testing.T) {
 		if w.Code != tc.status || len(f.Commands) != len(tc.replies) {
 			t.Fatal(w.Code, f.Commands)
 		}
+	}
+}
+
+func TestConsentLookupValidatesQueryAndFallsBackToMostRecent(t *testing.T) {
+	const path = "/privacy/consents?"
+	const query = "userId=%20member%20&revisionId=%20rev%20"
+	old := mt.Rows("privacyConsents", bson.M{"userId": "member", "revisionId": "old", "revisionVersion": int32(0), "source": "legacy", "approvedOptionalSectionIds": bson.A{"second", "first", "second"}})
+	empty := mt.Rows("privacyConsents")
+	for _, tc := range []struct {
+		name, query string
+		status      int
+		replies     []bson.D
+		found       bool
+	}{
+		{"missing user", "revisionId=rev", 400, nil, false}, {"missing revision", "userId=member", 400, nil, false},
+		{"bad version", query + "&revisionVersion=2147483648", 400, nil, false},
+		{"read error", query, 503, []bson.D{mt.Failure()}, false},
+		{"no consent", query, 200, []bson.D{empty, empty}, false},
+		{"latest", query + "&revisionVersion=2", 200, []bson.D{empty, old}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth, db := accounttest.New(t, tc.replies...)
+			mux := http.NewServeMux()
+			RegisterConsents(mux, auth)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, accounttest.Member("GET", path+tc.query, ""))
+			if w.Code != tc.status || len(db.Commands) != 1+len(tc.replies) {
+				t.Fatal(w.Code, db.Commands)
+			}
+			if !tc.found {
+				if w.Body.Len() != 0 {
+					t.Fatal(w.Body)
+				}
+				return
+			}
+			var c api.Consent
+			if json.Unmarshal(w.Body.Bytes(), &c) != nil || c.RevisionVersion == nil || *c.RevisionVersion != 1 || c.Source != "settings" || c.RevisionID != "old" || !slices.Equal(c.ApprovedOptionalSectionIDs, []string{"first", "second"}) {
+				t.Fatal(w.Body)
+			}
+			if db.Commands[1].Lookup("filter", "revisionId").StringValue() != "rev" || db.Commands[2].Lookup("filter", "userId").StringValue() != "member" || db.Commands[2].Lookup("sort", "updatedAtIso").AsInt64() != -1 {
+				t.Fatal(db.Commands)
+			}
+		})
+	}
+}
+
+func TestConsentSubmitChecksPolicyBeforeReadingRevision(t *testing.T) {
+	t.Setenv("SPRING_PROFILES_ACTIVE", "prod")
+	t.Setenv("MEMBER_USER", "")
+	const body = `{"userId":"member","revisionId":"rev","approvedOptionalSectionIds":["included","excluded"]}`
+	policy := mt.Rows("accessPolicyDefinitions", bson.M{"permission": "privacy.consent.submit", "resourceType": "user", "required": bson.A{"actorMatchesSubject", "noExplicitDeny"}})
+	grants := mt.Rows("accessGrants")
+	rev := mt.Rows("revisions", bson.M{"documentType": "privacy", "sections": bson.A{bson.M{"id": "included", "optional": true}, bson.M{"id": "excluded", "optional": false}}})
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		replies    []bson.D
+	}{
+		{"missing revision", `{"userId":"member"}`, 400, nil},
+		{"trailing data", body + " {}", 400, nil},
+		{"unavailable", body, 503, []bson.D{mt.Failure()}},
+		{"denied", body, 403, []bson.D{policy, mt.Rows("accessGrants", bson.M{"effect": "deny"})}},
+		{"other account", `{"userId":"other","revisionId":"rev"}`, 403, []bson.D{policy, grants}},
+		{"unknown revision", body, 404, []bson.D{policy, grants, mt.Rows("revisions")}},
+		{"write error", body, 503, []bson.D{policy, grants, rev, mt.Rows("privacyConsents"), mt.Failure()}},
+		{"record", body, 200, []bson.D{policy, grants, rev, mt.Rows("privacyConsents"), mt.Written(1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth, db := accounttest.New(t, tc.replies...)
+			mux := http.NewServeMux()
+			RegisterConsents(mux, auth)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, accounttest.Member("POST", "/privacy/consents", tc.body))
+			if w.Code != tc.status || len(db.Commands) != 1+len(tc.replies) {
+				t.Fatal(w.Code, len(db.Commands))
+			}
+			if len(tc.replies) > 0 && db.Commands[1].Lookup("filter", "policyKey").StringValue() != "privacy.consent.submit" {
+				t.Fatal(db.Commands[1])
+			}
+			if tc.status == 200 {
+				var c api.Consent
+				if json.Unmarshal(w.Body.Bytes(), &c) != nil || c.RevisionVersion == nil || *c.RevisionVersion != 1 || !slices.Equal(c.ApprovedOptionalSectionIDs, []string{"included"}) {
+					t.Fatal(w.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestGuideDefaultsAndCursorFailures(t *testing.T) {
+	c := Config{}
+	if c.Language("", "zz") != "en" || HeaderColor(" green ") != "green" || Presentation("explanation", "other") != "document" {
+		t.Fatal("document defaults")
+	}
+	if got := ProjectRevision(&document.HelpCenterRevision{Title: " My title "}, "terms", "en", "English", ""); got["title"] != "My title" {
+		t.Fatal(got)
+	}
+	if rows, err := GuideFields(t.Context(), nil, ""); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	mux := http.NewServeMux()
+	f := mt.New(t, mt.Failure(), mt.Rows("fields", bson.M{"v": bson.M{}}))
+	if err := c.Register(t.Context(), mux, bootstrap.Databases{Real: f.DB}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{{"/landing/explanation", 404}, {"/explanation/active?contextKey=guide", 500}} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", tc.path, nil))
+		if w.Code != tc.want {
+			t.Fatal(w.Code)
+		}
+	}
+	cursor := bson.M{"id": int64(1), "ns": "test.fields", "firstBatch": bson.A{bson.M{"id": "one"}}}
+	bad := mt.New(t, bson.D{{Key: "ok", Value: 1}, {Key: "cursor", Value: cursor}}, mt.Failure())
+	if _, err := GuideFields(t.Context(), bad.DB, "key"); err == nil {
+		t.Fatal("cursor failure ignored", bad.Commands)
+	}
+}
+
+func TestConsentVersionAndMemberFallback(t *testing.T) {
+	for _, v := range []int32{0, 4} {
+		c := api.Consent{RevisionVersion: &v}
+		consentResponse(httptest.NewRecorder(), &c, nil)
+		if *c.RevisionVersion != max(1, v) {
+			t.Fatal(c)
+		}
+	}
+	t.Setenv("MEMBER_USER", "member@example.org")
+	auth, f := accounttest.New(t, mt.Rows("revisions"))
+	mux := http.NewServeMux()
+	RegisterConsents(mux, auth)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, accounttest.Member("POST", "/privacy/consents", `{"userId":"member","revisionId":"missing"}`))
+	if w.Code != 404 || len(f.Commands) != 2 || f.Commands[1].Lookup("find").StringValue() != "helpCenterRevisions" {
+		t.Fatal(w.Code, f.Commands)
+	}
+}
+
+func TestExactConsentWithoutVersionSkipsFallback(t *testing.T) {
+	auth, f := accounttest.New(t, mt.Rows("privacyConsents", bson.M{"userId": "member", "revisionId": "exact"}))
+	mux := http.NewServeMux()
+	RegisterConsents(mux, auth)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, accounttest.Member("GET", "/privacy/consents?userId=member&revisionId=exact", ""))
+	var got api.Consent
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.RevisionID != "exact" || got.RevisionVersion == nil || *got.RevisionVersion != 1 || len(f.Commands) != 2 {
+		t.Fatal(w.Code, w.Body, len(f.Commands))
+	}
+	if f.Commands[1].Lookup("filter", "revisionId").StringValue() != "exact" {
+		t.Fatal("did not use requested revision")
 	}
 }

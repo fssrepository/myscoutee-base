@@ -73,7 +73,7 @@ func TestOperatorApprovalsRejectUnavailableOrInvalidUpdates(t *testing.T) {
 		{"upd_fedcba9876543210fedcba9876543210", "", false, true, 404},
 	} {
 		c.Enabled = tc.enabled
-		u := operatorUpdates{config: c, jobs: &service.UpdateJobs{Config: c}, workerCtx: t.Context()}
+		u := operatorUpdates{config: c, approveJob: (&service.UpdateJobs{Config: c}).Approve, workerCtx: t.Context()}
 		r := httptest.NewRequest("POST", "/operator/updates", strings.NewReader(tc.body))
 		r.SetPathValue("jobId", tc.previous)
 		w := httptest.NewRecorder()
@@ -89,7 +89,7 @@ func TestOperatorApprovalsRejectUnavailableOrInvalidUpdates(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", "/operator/updates/releases/"+version, nil)
 		r.SetPathValue("version", version)
-		operatorUpdates{config: c}.releases(w, r, account.Accounts{}, p)
+		operatorUpdates{loadReleases: c.Releases}.releases(w, r, account.Accounts{}, p)
 		if w.Code != want {
 			t.Errorf("version %s got %d want %d", version, w.Code, want)
 		}

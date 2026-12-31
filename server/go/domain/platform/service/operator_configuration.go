@@ -2,10 +2,11 @@ package service
 
 import (
 	"context"
+	"strings"
+
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/dto"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"strings"
 )
 
 func envelope(row bson.M) dto.EncryptedSecret {
@@ -52,7 +53,9 @@ func (t ConfigurationTest) Valid() bool {
 	return (t.Kind == "FIREBASE_AUTHENTICATION" || t.Kind == "FIREBASE_MESSAGING") && util.Length(t.Destination) <= 4096 && util.Length(t.Token) <= 4096 && util.Length(t.AppID) <= 256
 }
 
-func (t ConfigurationTest) run(ctx context.Context, f bson.M, kind, title string) (bool, string) {
+type firebaseFactory func(string, []byte) (*Firebase, error)
+
+func (t ConfigurationTest) run(ctx context.Context, f bson.M, kind, title string, create firebaseFactory) (bool, string) {
 	web, _ := f["publicClient"].(bson.M)
 	if kind == "messaging" && (strings.TrimSpace(t.Token) == "" || t.Revision == nil || *t.Revision != firebaseNumber(f["revision"]) || strings.TrimSpace(t.AppID) == "" || strings.TrimSpace(t.AppID) != web["appId"]) {
 		return false, "operator.configuration.firebase.test.messaging.proof"
@@ -62,7 +65,7 @@ func (t ConfigurationTest) run(ctx context.Context, f bson.M, kind, title string
 	defer clear(credential)
 	if err == nil {
 		var client *Firebase
-		client, err = NewFirebase(firebaseText(f, "projectId"), credential)
+		client, err = create(firebaseText(f, "projectId"), credential)
 		if err == nil {
 			config := WebConfiguration{APIKey: firebaseText(web, "apiKey"), AuthDomain: firebaseText(web, "authDomain"), StorageBucket: firebaseText(web, "storageBucket"), MessagingSenderID: firebaseText(web, "messagingSenderId"), AppID: firebaseText(web, "appId"), MeasurementID: firebaseText(web, "measurementId"), VAPIDKey: firebaseText(web, "vapidKey")}
 			if kind == "messaging" {
@@ -85,6 +88,10 @@ func (t ConfigurationTest) run(ctx context.Context, f bson.M, kind, title string
 }
 
 func (t ConfigurationTest) Check(ctx context.Context, f bson.M, title, now string, demo bool) (bson.M, bool) {
+	return t.check(ctx, f, title, now, demo, NewFirebase)
+}
+
+func (t ConfigurationTest) check(ctx context.Context, f bson.M, title, now string, demo bool, create firebaseFactory) (bson.M, bool) {
 	result := bson.M{"kind": t.Kind, "success": false, "message": "operator.configuration.firebase.test.demo", "testedAt": now, "firebase": nil}
 	if demo {
 		return result, false
@@ -97,7 +104,7 @@ func (t ConfigurationTest) Check(ctx context.Context, f bson.M, title, now strin
 		result["message"] = "operator.configuration.firebase.test." + kind + ".unavailable"
 		return result, false
 	}
-	ok, message := t.run(ctx, f, kind, title)
+	ok, message := t.run(ctx, f, kind, title, create)
 	result["success"], result["message"] = ok, message
 	if ok {
 		f[kind+"TestedRevision"], f[kind+"TestedAt"] = firebaseNumber(f["revision"]), now

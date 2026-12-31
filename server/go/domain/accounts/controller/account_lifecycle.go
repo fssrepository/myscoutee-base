@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -20,7 +19,7 @@ func (a *Auth) RegisterLifecycle(mux *http.ServeMux, observer *service.StatusObs
 		var request struct {
 			UserID string `json:"userId"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil && err != io.EOF {
+		if err := bootstrap.DecodeJSON(r.Body, &request); err != nil && err != io.EOF {
 			w.WriteHeader(400)
 			return
 		}

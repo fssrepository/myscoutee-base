@@ -95,6 +95,12 @@ describe('I18nService', () => {
     expect(service.translate('install.prompt.description')).toContain('Install server');
   });
 
+  it('adopts the current browser language for a public route without a catalog request', async () => {
+    const service = TestBed.inject(I18nService);
+    await service.useLandingLanguage(service.currentLanguage());
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it('uses the public route language before startup requests without reloading it', async () => {
     application.landingLanguage = () => 'hu';
     try {
@@ -102,6 +108,9 @@ describe('I18nService', () => {
       expect(service.currentLanguage()).toBe('hu');
       await service.useLandingLanguage('hu');
       expect(get).not.toHaveBeenCalled();
+      await service.useLandingLanguage('en');
+      expect(service.currentLanguage()).toBe('en');
+      expect(get).toHaveBeenCalled();
     } finally {
       delete application.landingLanguage;
     }

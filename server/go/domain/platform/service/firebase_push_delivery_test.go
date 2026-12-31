@@ -1,16 +1,20 @@
 package service
 
 import (
+	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/config"
@@ -145,6 +149,111 @@ func TestFirebaseRefusesAmbiguousDeliveryResults(t *testing.T) {
 	for _, next = range []*http.Response{plain, testhttp.JSON(500, `{"error":{"message":"private token"}}`), testhttp.JSON(200, `{"name":"projects/other/messages/1"}`), testhttp.JSON(200, strings.Repeat(" ", 65536)+"{}"), testhttp.JSON(200, "null")} {
 		if _, err := f.SendAll(t.Context(), []api.PushMessage{{Token: "phone", WebPush: &api.WebPush{}}}); err != errFirebase {
 			t.Fatal("unexpected delivery result", err)
+		}
+	}
+}
+
+func TestFirebaseReturnsOnlyConfirmedPrefixOnTransportFailure(t *testing.T) {
+	var calls int
+	f := firebaseTransport(t, func(_ *http.Request, body record) *http.Response {
+		calls++
+		switch child(body, "message")["token"] {
+		case "accepted":
+			return testhttp.JSON(200, `{"name":"projects/sample/messages/1"}`)
+		case "expired":
+			return testhttp.JSON(404, `{"error":{"details":[{"errorCode":"UNREGISTERED"}]}}`)
+		case "retry":
+			return testhttp.JSON(503, `{"error":{"message":"unavailable"}}`)
+		default:
+			t.Fatal("sent beyond first ambiguous result")
+		}
+		return nil
+	})
+	result, err := f.SendMulticast(t.Context(), api.PushMulticast{Tokens: []string{"accepted", "expired", "retry", "later"}, WebPush: &api.WebPush{Title: "Update"}})
+	if err == nil || calls != 3 || result.SuccessCount != 1 || result.FailureCount != 1 || len(result.Responses) != 2 || !result.Responses[0].Successful || result.Responses[1].ErrorCode != "UNREGISTERED" {
+		t.Fatal(calls, result, err)
+	}
+}
+
+func TestFirebaseRejectsInvalidAccountKeysAndUnavailableOAuth(t *testing.T) {
+	for _, input := range []string{`{`, `{"type":"service_account"}`, `{"type":"service_account","client_email":"a","private_key":"-----BEGIN PRIVATE KEY-----\nYQ==\n-----END PRIVATE KEY-----"}`} {
+		if _, err := NewFirebase("sample", []byte(input)); err != errFirebase {
+			t.Fatal("accepted invalid service account")
+		}
+	}
+	f, err := NewFirebase("sample", testAccount(t, "sample"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("unexpected OAuth redirect policy")
+	}
+	for _, reply := range []*http.Response{nil, testhttp.JSON(200, "{}"), testhttp.JSON(200, "{")} {
+		f.client.Transport = testhttp.Transport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != oauthEndpoint {
+				t.Fatal("sent without token")
+			}
+			if reply == nil {
+				return nil, errFirebase
+			}
+			return reply, nil
+		})
+		if _, err := f.send(t.Context(), record{}); err != errFirebase || f.token != "" {
+			t.Fatal("invalid OAuth response cached", err)
+		}
+	}
+	if _, err := f.call(t.Context(), "%zz", nil, ""); err != errFirebase {
+		t.Fatal(err)
+	}
+	if deliveryError("provider detail").Error() != "Firebase delivery failed" {
+		t.Fatal("leaked provider detail")
+	}
+}
+
+func TestFirebaseRejectsAmbiguousAndForeignDestinations(t *testing.T) {
+	p := &api.WebPush{}
+	for _, msg := range []api.PushMessage{{Token: "web"}, {WebPush: p}, {Token: "web", Topic: "topic", WebPush: p}, {Token: "hms:device", WebPush: p}} {
+		if err := (&Firebase{}).Send(t.Context(), msg); err != errFirebase {
+			t.Fatal(err)
+		}
+	}
+}
+
+type unavailableSigner struct{ crypto.Signer }
+
+func (unavailableSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, io.ErrClosedPipe
+}
+
+func TestFirebaseRejectsInvalidCredentialsAndOAuthFailures(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(record{"type": "service_account", "client_email": "a@example.test", "private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"", "..", "sample"} {
+		if _, err := NewFirebase(project, raw); err != errFirebase {
+			t.Fatal(project, err)
+		}
+	}
+	f := &Firebase{key: unavailableSigner{}, client: &http.Client{Transport: testhttp.Transport(func(*http.Request) (*http.Response, error) {
+		r := testhttp.JSON(200, "")
+		r.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+		return r, nil
+	})}}
+	if _, err := f.access(t.Context()); err != errFirebase {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []string{"%zz", oauthEndpoint} {
+		if _, err := f.exchangeToken(t.Context(), endpoint, nil); err != errFirebase || f.token != "" {
+			t.Fatal(err)
 		}
 	}
 }

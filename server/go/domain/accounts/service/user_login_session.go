@@ -232,7 +232,7 @@ func (s Sessions) Register(ctx context.Context, l Login, notify NotifyOnce) (Log
 				return LoginResult{}, ErrLoginIdentity
 			}
 		}
-		if !accepted || !existing && state != nil && len(state.ActiveSessions) > 1 {
+		if !accepted || !existing && len(state.ActiveSessions) > 1 {
 			if err = notify(ctx, "security-login:"+l.AttemptID, l.alert(audit, accepted)); err != nil {
 				return LoginResult{}, err
 			}
@@ -308,7 +308,7 @@ func (s Sessions) Authenticate(ctx context.Context, token string) (*SessionCrede
 	criteria := bson.M{"$elemMatch": match}
 	state, err := store.One[document.UserSessionState](s.states().FindOne(ctx, bson.M{"_id": user, "activeSessions": criteria}, options.FindOne().SetProjection(bson.M{"activeSessions": criteria})))
 	session := active(state, id)
-	if session == nil || err != nil {
+	if session == nil {
 		return nil, err
 	}
 	return &SessionCredential{user, id, session.EmailVerified}, nil
@@ -356,7 +356,7 @@ func (s Sessions) AuthenticateMediaToken(ctx context.Context, user, hash string)
 		criteria["accessTokenExpiresAt"] = bson.M{"$gt": time.Now()}
 	}
 	state, err := store.One[document.UserSessionState](s.states().FindOne(ctx, bson.M{"_id": user, "activeSessions": bson.M{"$elemMatch": criteria}}, options.FindOne().SetProjection(bson.M{"_id": 1})))
-	if state == nil || err != nil {
+	if state == nil {
 		return "", err
 	}
 	return user, nil

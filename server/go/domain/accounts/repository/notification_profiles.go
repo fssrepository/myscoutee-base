@@ -111,7 +111,7 @@ func (p NotificationProfiles) Senders(ctx context.Context, ids []string) ([]api.
 }
 func (p NotificationProfiles) Muted(ctx context.Context, id string) (bool, error) {
 	row, err := store.One[bson.M](p.DB.Collection("users").FindOne(ctx, bson.M{"userId": id}, options.FindOne().SetProjection(bson.M{"notificationPreferences.muted": 1})))
-	if row == nil || err != nil {
+	if row == nil {
 		return false, err
 	}
 	pref, _ := (*row)["notificationPreferences"].(bson.M)

@@ -160,7 +160,7 @@ interface CallPage {
               </button>
             </div>
             @if (volumePanel(); as volumeModel) {
-              <app-popup [model]="volumeModel" [zIndex]="zIndex + 100" (close)="volumePanel.set(null)">
+              <app-popup [model]="volumeModel" [zIndex]="zIndex + 100" (closeRequested)="volumePanel.set(null)">
               <div class="call-volumes">
                 <fieldset class="volume-channel"><legend>{{ label.me }}</legend>
                   <input type="range" data-call-volume data-guide-field="master-volume" min="0" max="100" step="5" [value]="call.volume()"

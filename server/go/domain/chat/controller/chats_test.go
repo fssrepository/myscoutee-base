@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"github.com/fssrepository/myscoutee-base/server/go/common/redis"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/service"
@@ -15,7 +17,21 @@ import (
 )
 
 func TestChatRouteValidationAndActorScope(t *testing.T) {
-	auth, f := accounttest.New(t, mt.Rows(api.ChatCollection), mt.Rows(api.ChatCollection))
+	queries := []struct{ method, path string }{
+		{"GET", "/by-id/room?userId=other"},
+		{"GET", "/room/messages?userId=other&limit=5"},
+		{"GET", "/room/messages?userId=other"},
+		{"GET", "/room/members/page?userId=other"},
+		{"GET", "/room/header-sync?userId=other&knownRevision=3"},
+		{"GET", "/room/header-sync?userId=other"},
+		{"POST", "/room/leave"},
+		{"POST", "/room/messages/item/delete"},
+	}
+	replies := []bson.D{mt.Rows(api.ChatCollection), mt.Rows(api.ChatCollection)}
+	for range queries {
+		replies = append(replies, mt.Failure())
+	}
+	auth, f := accounttest.New(t, replies...)
 	mux := http.NewServeMux()
 	// Stop the stream subscriber before registration. HTTP requests have their own context.
 	ctx, cancel := context.WithCancel(t.Context())
@@ -33,13 +49,17 @@ func TestChatRouteValidationAndActorScope(t *testing.T) {
 		status             int
 	}{
 		{"GET", "", "", 400},
+		{"GET", "/ws", "", 400},
 		{"GET", "/page?userId=member&limit=1.5", "", 400},
 		{"GET", "/page?userId=member&pendingOnly=invalid", "", 400},
 		{"GET", "/room/members/page?userId=member&adminServiceOnly=unknown", "", 400},
 		{"GET", "/room/messages?userId=member&limit=2147483648", "", 400},
 		{"GET", "/room/header-sync?userId=member&knownRevision=fail", "", 400},
 		{"GET", "/unknown?userId=member", "", 404},
+		{"GET", "/room/unknown?userId=member", "", 404},
 		{"GET", "/page?userId=member&contextFilter=service&adminServiceOnly=true", "", 403},
+		{"POST", "/contact", `{"targetUserId":"other"} {}`, 400},
+		{"POST", "/room/messages", `{"text":"hello"} {}`, 400},
 		{"POST", "/contact", "{", 400},
 		{"POST", "/contact", `{"targetUserId":"member"}`, 400},
 		{"POST", "/room/messages", "{", 400},
@@ -71,5 +91,26 @@ func TestChatRouteValidationAndActorScope(t *testing.T) {
 		if path[0] == '/' && (cmd.Lookup("filter", "channelType").StringValue() != "contact" || cmd.Lookup("limit").AsInt64() != 8) {
 			t.Fatal(cmd)
 		}
+	}
+
+	for i, tc := range queries {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, accounttest.Member(tc.method, "/activities/chats"+tc.path, ""))
+		if w.Code != 503 || len(f.Commands) != 4+i {
+			t.Fatalf("%s: %d, commands %d", tc.path, w.Code, len(f.Commands))
+		}
+		cmd := f.Commands[len(f.Commands)-1]
+		owner := cmd.Lookup("filter", "ownerUserId")
+		if owner.Type != 0 && owner.StringValue() != "member" || cmd.Lookup("filter", "id").StringValue() != "room" {
+			t.Fatal(cmd)
+		}
+	}
+}
+
+func TestClientStateDoesNotStartSubscriber(t *testing.T) {
+	auth, _ := accounttest.New(t)
+	state := ClientState(auth, redis.Client{}, service.Presentation{})
+	if state.Connected(true, "room", "member") {
+		t.Fatal("unexpected connection")
 	}
 }

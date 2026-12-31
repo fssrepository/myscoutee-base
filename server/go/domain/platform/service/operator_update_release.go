@@ -5,13 +5,10 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/security/crypto"
@@ -57,20 +54,16 @@ type publishedRelease struct {
 }
 
 func (c UpdateConfig) releaseKey() ([]byte, error) {
-	f, err := os.OpenFile(c.ReleasePublicKeyPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	data, err := readRegular(c.ReleasePublicKeyPath, 4096, ErrReleaseKey)
 	if err != nil {
 		return nil, ErrReleaseKey
 	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 4096 {
-		return nil, ErrReleaseKey
-	}
-	data, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil || len(data) > 4096 {
-		return nil, ErrReleaseKey
-	}
 	return data, nil
+}
+
+func matchesSigningKey(key any, id string) bool {
+	der, err := x509.MarshalPKIXPublicKey(key)
+	return err == nil && api.SigningKeyID(der) == id
 }
 
 func (c UpdateConfig) verifyRelease(data []byte) (*dto.OperatorAnnouncementDTO, error) {
@@ -100,8 +93,13 @@ func (c UpdateConfig) verifyRelease(data []byte) (*dto.OperatorAnnouncementDTO, 
 	var m api.UpdateManifest
 	if json.Unmarshal(raw, &m) != nil || m.ManifestVersion != api.ManifestVersion || m.Status != "AVAILABLE" ||
 		m.BackupRequired == nil || *m.BackupRequired || m.ExpectedDowntimeSeconds == nil || *m.ExpectedDowntimeSeconds < 0 ||
-		m.ArtifactSizeBytes == nil || *m.ArtifactSizeBytes < 1 || *m.ArtifactSizeBytes > c.MaxArtifactBytes ||
+
 		!releaseChannel.MatchString(m.Channel) || !crypto.ValidHash(m.ArtifactSha256) {
+		return nil, errUnverified
+	}
+	// ReleasePackage rejects a missing size before it is dereferenced.
+	signed, err := m.ReleasePackage()
+	if err != nil || *m.ArtifactSizeBytes < 1 || *m.ArtifactSizeBytes > c.MaxArtifactBytes {
 		return nil, errUnverified
 	}
 	if _, err := api.ParseVersion(m.ReleaseVersion); err != nil {
@@ -119,12 +117,7 @@ func (c UpdateConfig) verifyRelease(data []byte) (*dto.OperatorAnnouncementDTO, 
 	if err != nil || !validHTTPS(u) || strings.Contains(m.ArtifactURL, "#") || !strings.HasSuffix(strings.ToLower(u.Path), ".deb") {
 		return nil, errUnverified
 	}
-	der, err := x509.MarshalPKIXPublicKey(key)
-	if err != nil || api.SigningKeyID(der) != m.PackageSigningKeyID {
-		return nil, errUnverified
-	}
-	signed, err := m.ReleasePackage()
-	if err != nil {
+	if !matchesSigningKey(key, m.PackageSigningKeyID) {
 		return nil, errUnverified
 	}
 	if ok, err := crypto.VerifyBase64(key, signed, m.PackageSignature); err != nil || !ok {
@@ -186,12 +179,7 @@ func (c UpdateConfig) readCatalog(ctx context.Context, client *http.Client, raw 
 			return nil, errUnverified
 		}
 		visited[u.String()] = true
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Accept", "application/octet-stream, application/vnd.github+json")
-		res, err := client.Do(req)
+		res, err := updateGET(ctx, client, u.String(), "application/octet-stream, application/vnd.github+json")
 		if err != nil {
 			return nil, errUnverified
 		}
@@ -204,11 +192,7 @@ func (c UpdateConfig) readCatalog(ctx context.Context, client *http.Client, raw 
 			}
 		case http.StatusOK:
 			defer res.Body.Close()
-			data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-			if err != nil || int64(len(data)) > limit {
-				return nil, errUnverified
-			}
-			return data, nil
+			return readBounded(res.Body, limit, errUnverified)
 		default:
 			res.Body.Close()
 			return nil, errUnverified

@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -65,7 +64,7 @@ func RegisterChats(parent context.Context, mux *http.ServeMux, a *auth.Auth, cli
 				return
 			}
 			var req dto.MessageRequest
-			if action != "delete" && json.NewDecoder(r.Body).Decode(&req) != nil {
+			if action != "delete" && bootstrap.DecodeJSON(r.Body, &req) != nil {
 				w.WriteHeader(400)
 				return
 			}
@@ -74,7 +73,7 @@ func RegisterChats(parent context.Context, mux *http.ServeMux, a *auth.Auth, cli
 			var req struct {
 				Target string `json:"targetUserId"`
 			}
-			if json.NewDecoder(r.Body).Decode(&req) != nil {
+			if bootstrap.DecodeJSON(r.Body, &req) != nil {
 				w.WriteHeader(400)
 				return
 			}

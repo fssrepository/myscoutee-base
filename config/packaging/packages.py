@@ -166,7 +166,7 @@ def cache_snapshot(target):
     if os.environ.get('GITHUB_REF_TYPE') == 'tag' or os.environ.get('CI_COMMIT_TAG'):
         raise ValueError('Publish and lock Components before tagging Base')
     config = json.loads((ROOT / 'config/ci/project.json').read_text())
-    revision = config['frontend_snapshots']['components']
+    revision = config['frontend_snapshots']['components'][target]
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
         raise ValueError('Pin the Components snapshot to a Git commit')
     filename = 'fssrepository-myscoutee-components-' + pin['version'] + '.tgz'

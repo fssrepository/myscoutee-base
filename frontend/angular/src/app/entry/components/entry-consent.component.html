@@ -1,0 +1,32 @@
+@let policy = revision();
+@let description = updated() ? ('privacy.consent.updated' | i18n) : policy.description;
+<ng-template #consentActions>
+  @if (error()) {
+    <p role="alert">{{ error() }}</p>
+  }
+  <div class="entry-consent-actions">
+    <button type="button" class="options" (click)="optionsRequested.emit()">{{ 'privacy.consent.options' | i18n }}</button>
+    <button type="button" (click)="rejectAll.emit()">{{ 'privacy.consent.reject.all' | i18n }}</button>
+    <button type="button" class="accept" (click)="acceptAll.emit()">{{ 'privacy.consent.accept.all' | i18n }}</button>
+  </div>
+</ng-template>
+@if (setup()) {
+  <app-popup class="setup-consent" [model]="{
+    title: policy.title, headerLayout: 'document', headerPalette: policy.headerColor ?? 'amber',
+    headerBadge: version(), translateHeaderBadge: false, translateTitle: false,
+    size: 'small', height: 'auto', mobilePresentation: 'compact', closeOnBackdrop: false
+  }" (closeRequested)="closeRequested.emit()">
+    <p>{{ description }}</p>
+    <ng-container [ngTemplateOutlet]="consentActions"></ng-container>
+  </app-popup>
+} @else {
+  <aside class="entry-consent" aria-labelledby="entry-consent-title"
+    [attr.inert]="covered() ? '' : null">
+    <div class="entry-consent-copy">
+      <h2 id="entry-consent-title">{{ policy.title }}</h2>
+      <span class="entry-consent-version" [attr.data-palette]="policy.headerColor">{{ version() }}</span>
+      <p>{{ description }}</p>
+    </div>
+    <ng-container [ngTemplateOutlet]="consentActions"></ng-container>
+  </aside>
+}

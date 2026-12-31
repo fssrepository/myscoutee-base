@@ -60,7 +60,7 @@ func validClaims(c Claims) bool {
 type Verifier struct{ key *rsa.PublicKey }
 type Issuer struct {
 	Verifier
-	key     *rsa.PrivateKey
+	key     crypto.Signer
 	clients map[string]ClientPolicy
 }
 
@@ -117,14 +117,17 @@ func (i Issuer) encode(c Claims, now int64, op Operation, digest string) (string
 	c.Method, c.Path, c.Body = op.Method, op.Path, digest
 	c.Issued, c.NotBefore = now, now
 	c.ID = rand.Text()
-	raw, err := json.Marshal(c)
+	return i.signClaims(json.Marshal(c))
+}
+
+func (i Issuer) signClaims(raw []byte, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}
 	enc := base64.RawURLEncoding
 	input := enc.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + enc.EncodeToString(raw)
 	h := sha256.Sum256([]byte(input))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, i.key, crypto.SHA256, h[:])
+	sig, err := i.key.Sign(rand.Reader, h[:], crypto.SHA256)
 	if err != nil {
 		return "", err
 	}
@@ -157,12 +160,15 @@ func (v Verifier) verify(token string, mode support.Mode, op Operation, body []b
 	if err != nil || rsa.VerifyPKCS1v15(v.key, crypto.SHA256, sum[:], sig) != nil {
 		return bad()
 	}
+	return decodeClaims(payload, mode, op, body, time.Now().Unix())
+}
+
+func decodeClaims(payload string, mode support.Mode, op Operation, body []byte, now int64) (Claims, error) {
 	var c Claims
-	data, err := enc.DecodeString(payload)
-	now := time.Now().Unix()
+	data, err := base64.RawURLEncoding.Strict().DecodeString(payload)
 	if err != nil || json.Unmarshal(data, &c) != nil || !validClaims(c) || c.Issuer != issuer || len(c.Audience) != 1 || c.Audience[0] != op.Audience ||
 		c.Method != op.Method || c.Path != op.Path || c.Mode != mode || c.Body != bodyDigest(body) || c.ID == "" || c.Issued <= 0 || c.NotBefore <= 0 || c.Issued > now+2 || c.NotBefore > now+2 || c.Expires <= now || c.Expires > c.Issued+30 {
-		return bad()
+		return Claims{}, support.ErrInvalid
 	}
 	return c, nil
 }

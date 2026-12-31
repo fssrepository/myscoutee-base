@@ -13,6 +13,7 @@ import (
 	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/controller"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/service"
 	mt "github.com/fssrepository/myscoutee-base/server/go/internal/mongotest"
+	"github.com/fssrepository/myscoutee-base/server/go/internal/testutil"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
@@ -45,9 +46,7 @@ func newAuth(t *testing.T, settings bool, replies []bson.D) (*controller.Auth, *
 		db.Changes = map[*mongo.Database]*changes.Changes{f.DB: {}}
 	}
 	auth, err := controller.NewAuth(t.Context(), db, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.Require(t, err)
 	return auth, f
 }
 

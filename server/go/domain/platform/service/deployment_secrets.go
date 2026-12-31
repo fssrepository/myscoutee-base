@@ -12,10 +12,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"io"
 	"os"
 	"strings"
-	"syscall"
 
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/dto"
@@ -30,19 +28,11 @@ func decode(raw []byte) ([]byte, error) {
 
 func masterKey() []byte {
 	path := cmp.Or(os.Getenv("OPERATOR_CONFIGURATION_MASTER_KEY_PATH"), "/etc/myscoutee/configuration/deployment-master-key")
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	raw, err := readRegular(path, 4096, errors.New("invalid master key file"))
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
-	if stat, err := f.Stat(); err != nil || !stat.Mode().IsRegular() || stat.Size() > 4096 {
-		return nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 4097))
 	defer clear(raw)
-	if err != nil || len(raw) > 4096 {
-		return nil
-	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 64 {
 		key, err := hex.DecodeString(string(trimmed))
@@ -76,14 +66,12 @@ func deploymentCipher(purpose string) (cipher.AEAD, string, []byte, error) {
 	}
 	key := masterKey()
 	defer clear(key)
-	if len(key) != 32 {
+	// masterKey returns a 32-byte key or nil.
+	block, err := aes.NewCipher(key)
+	if err != nil {
 		return nil, "", nil, errors.New("deployment master key unavailable")
 	}
 	hash := sha256.Sum256(key)
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, "", nil, err
-	}
 	gcm, err := cipher.NewGCM(block)
 	return gcm, "sha256:" + hex.EncodeToString(hash[:]), []byte(deploymentPrefix + purpose), err
 }

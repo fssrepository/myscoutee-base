@@ -38,17 +38,17 @@ func (id *MongoID) UnmarshalBSONValue(t byte, bytes []byte) error {
 var indexData []byte
 
 func EnsureIndexes(ctx context.Context, db *mongo.Database, collections ...string) error {
-	return ensureIndexes(ctx, db, collections, nil)
+	return ensureIndexes(ctx, db, collections, nil, indexData)
 }
 
 func EnsureNamedIndexes(ctx context.Context, db *mongo.Database, collection string, names ...string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	return ensureIndexes(ctx, db, []string{collection}, names)
+	return ensureIndexes(ctx, db, []string{collection}, names, indexData)
 }
 
-func ensureIndexes(ctx context.Context, db *mongo.Database, collections, names []string) error {
+func ensureIndexes(ctx context.Context, db *mongo.Database, collections, names []string, indexData []byte) error {
 	var indexes map[string][]bson.D
 	if err := bson.UnmarshalExtJSON(indexData, false, &indexes); err != nil {
 		return err

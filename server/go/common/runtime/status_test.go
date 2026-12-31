@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fssrepository/myscoutee-base/server/go/internal/testhttp"
@@ -122,8 +123,14 @@ func TestRuntimeCredentialFileRecoveryAndRotation(t *testing.T) {
 		t.Fatal("short credential accepted")
 	}
 	write(want)
-	if p.send(false) || p.send(false) || !p.send(true) {
-		t.Fatal("status acknowledgement must be 204")
+	if p.send(false) {
+		t.Fatal("transport failure acknowledged")
+	}
+	if p.send(false) {
+		t.Fatal("HTTP 200 acknowledged instead of 204")
+	}
+	if !p.send(true) {
+		t.Fatal("HTTP 204 was not acknowledged")
 	}
 	want = strings.Repeat("b", 32)
 	write(want)
@@ -138,4 +145,38 @@ func TestRuntimeCredentialFileRecoveryAndRotation(t *testing.T) {
 	if p.send(false) {
 		t.Fatal("missing status credential accepted")
 	}
+}
+
+func TestPublisherRetriesAndStopsOnCancellation(t *testing.T) {
+	if statusClient().CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("followed redirect")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls := 0
+		p := publisher{client: statusClient(), endpoint: "https://status.test", token: strings.Repeat("x", 32)}
+		p.client.Transport = testhttp.Transport(func(r *http.Request) (*http.Response, error) {
+			r.Body.Close()
+			calls++
+			if calls == 1 {
+				return testhttp.JSON(503, ""), nil
+			}
+			return testhttp.JSON(204, ""), nil
+		})
+		stop := p.start(ctx, func(context.Context) bool { return true })
+		synctest.Wait()
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		stop()
+		if calls != 3 {
+			t.Fatal(calls)
+		}
+		cancel()
+		stop = p.start(ctx, func(context.Context) bool { t.Error("polled after shutdown"); return true })
+		stop()
+		if calls != 4 {
+			t.Fatal(calls)
+		}
+	})
 }

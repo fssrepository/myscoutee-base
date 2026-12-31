@@ -19,12 +19,48 @@ describe('local chat requests without an address book', () => {
       notifications: { byId: {}, ids: [], idsByRecipientUserId: {}, mutedByUserId: {}, seededUserIds: [] }
     } as unknown as AppMemorySchema;
     TestBed.configureTestingModule({ providers: [{ provide: LocalMemoryDb, useValue: {
-      read: () => state,
+      read: () => state, flushToIndexedDb: vi.fn(),
       write: (update: (value: AppMemorySchema) => AppMemorySchema) => { state = update(state); }
     } }] });
     repository = TestBed.inject(LocalContactsRepository);
   });
   afterEach(() => TestBed.resetTestingModule());
+
+  it('requires two distinct invitees and rebuilds a lost invitation room on approval', () => {
+    expect(() => repository.inviteChatMembers('alice', 'room', ['bob', ' bob '])).toThrow('Contact unavailable');
+    const invitation = repository.inviteChatMembers('alice', 'room', ['bob', 'claire']);
+    const [request] = repository.queryChatAccess('bob');
+    state.chats = { ...state.chats, ids: [], byId: {} };
+    const approved = repository.changeChatAccess('bob', 'alice', 'approve', request.version, request);
+    expect(approved.chat).toMatchObject({ id: invitation.chat.id, memberIds: ['alice', 'bob'] });
+  });
+
+  it('includes only unexpired event invitations for the recipient and breaks date ties by ID', async () => {
+    const invite = { leftUserId: 'alice', rightUserId: 'bob', requestedBy: 'alice', eventId: 'event',
+      requestedAtIso: '2026-02-01', decidedAtIso: null, version: 1, status: 'pending' as const };
+    state.contacts.chatAccessById = {
+      b: { ...invite, id: 'b' }, a: { ...invite, id: 'a', expiresAtIso: '2999-01-01' },
+      c: { ...invite, id: 'c', expiresAtIso: '2000-01-01' },
+      d: { ...invite, id: 'd', status: 'rejected' }, e: { ...invite, id: 'e', requestedAtIso: '2026-03-01' }
+    };
+    expect(repository.queryChatAccess('alice')).toEqual([]);
+    expect(repository.queryChatAccess('bob')).toMatchObject([{ id: 'e', eventId: 'event' }, { id: 'a' }, { id: 'b' }]);
+    delete state.contacts.chatAccessById;
+    expect(repository.queryChatAccess('bob')).toEqual([]);
+    await repository.flushToIndexedDb();
+    expect(TestBed.inject(LocalMemoryDb).flushToIndexedDb).toHaveBeenCalledOnce();
+  });
+
+  it('restores a missing direct room after approval without allowing unknown decisions', () => {
+    const request = repository.changeChatAccess('alice', 'bob', 'request');
+    expect(() => repository.changeChatAccess('bob', 'alice', 'unknown' as never)).toThrow('Unknown chat access action');
+    const approval = repository.changeChatAccess('bob', 'alice', 'approve', request.version);
+    expect(repository.changeChatAccess('bob', 'alice', 'approve', request.version).chat?.id).toBe(approval.chat?.id);
+    state.chats = { ...state.chats, ids: [], byId: {} };
+    expect(repository.changeChatAccess('bob', 'alice', 'approve', request.version).chat).toBeUndefined();
+    expect(repository.ensureApprovedChat('alice', 'bob')).toBe(approval.chat?.id);
+    expect(state.chats.ids.length).toBeGreaterThan(0);
+  });
 
   it('keeps personal blocks private and prevents either side bypassing them through invitations', () => {
     const pending = repository.changeChatAccess('alice', 'bob', 'request');

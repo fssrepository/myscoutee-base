@@ -3,7 +3,9 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 
+	changes "github.com/fssrepository/myscoutee-base/server/go/common/config/mongo"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/document"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/dto"
@@ -317,5 +319,43 @@ func TestGroupChatApprovalChecksCurrentMembersBeforeWriting(t *testing.T) {
 		if db.Commands[0].Lookup("filter", "ownerUserId").StringValue() != "a" {
 			t.Fatal(db.Commands[0])
 		}
+	}
+}
+
+func TestPendingContactRefreshAndDuplicateConflict(t *testing.T) {
+	ctx := t.Context()
+	next := time.Now().UTC().Truncate(time.Millisecond).Add(time.Hour)
+	db := mt.New(t, mt.Failure(), mt.Rows(repo.ContactOperations, bson.M{"_id": "pending", "state": "pending"}), mt.Value(bson.M{"state": "complete"}), mt.Rows(repo.ContactOperations, bson.M{"due": next}))
+	box := jobs.Outbox{DB: db.DB}
+	WatchContactAccess(new(changes.Changes), box)
+	sub := contactSubscription(box)
+	if _, err := sub.Run(ctx); err == nil {
+		t.Fatal("missing query failure")
+	}
+	if at, err := sub.Run(ctx); err != nil || !at.Equal(next) || len(db.Commands) != 4 {
+		t.Fatal(at, err, len(db.Commands))
+	}
+	duplicate := bson.D{{Key: "ok", Value: 0}, {Key: "code", Value: 11000}, {Key: "errmsg", Value: "duplicate key"}}
+	users := mt.Rows("users", bson.M{"userId": "a"}, bson.M{"userId": "b"})
+	op := repo.ContactOperation{Actor: "a", Target: "b", PairID: "pair", Change: api.Change{RequestedBy: "a", Status: "pending"}}
+	for _, tc := range []struct {
+		read   bson.D
+		status int
+	}{{mt.Rows("permissions"), 409}, {mt.Failure(), 503}} {
+		db := mt.New(t, users, duplicate, tc.read)
+		if status := applyContact(ctx, jobs.Outbox{DB: db.DB}, &op); status != tc.status || len(db.Commands) != 3 {
+			t.Fatal(status, len(db.Commands))
+		}
+	}
+}
+func TestExistingRoomConflictsAndNewMemberInsertion(t *testing.T) {
+	if roomBlockConflict(map[string]bson.M{"a": {"blockedUserIds": bson.A{"missing", "b"}}, "b": {}, "c": {}}, []string{"c"}) {
+		t.Fatal("unrelated block prevented joining")
+	}
+	room := api.Chat{MemberIDs: []string{"a", "b"}, ContactGroup: true}
+	db := mt.New(t, mt.Value(room), mt.Written(0), mt.Rows("chats", room), mt.Written(2), mt.Written(1))
+	change := api.Change{GroupChatID: "group", RequestedBy: "a", LeftUserID: "a", RightUserID: "b", Status: "approved"}
+	if err := (Directory{DB: db.DB}).applyChatInvitation(t.Context(), change, nil); err != nil || len(db.Commands) != 5 || db.Commands[2].Lookup("find").Type == 0 {
+		t.Fatal(err, len(db.Commands))
 	}
 }

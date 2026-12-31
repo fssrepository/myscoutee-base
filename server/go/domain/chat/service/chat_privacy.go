@@ -181,6 +181,10 @@ func removeVotes(a *document.ChatMessageAttachmentRecord, user string) bool {
 	if !strings.Contains(a.Description, user) || json.Unmarshal([]byte(a.Description), &poll) != nil {
 		return false
 	}
+	return removePollVotes(a, poll, user)
+}
+
+func removePollVotes(a *document.ChatMessageAttachmentRecord, poll map[string]any, user string) bool {
 	changed := false
 	options, _ := poll["options"].([]any)
 	for _, raw := range options {

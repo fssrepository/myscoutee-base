@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strconv"
@@ -79,7 +78,7 @@ func RegisterConsentRoutes(mux *http.ServeMux, authn *auth.Auth, selectConsents 
 
 func saveConsent(w http.ResponseWriter, r *http.Request, a service.Accounts, p *service.Principal, consents Consents) {
 	var input api.Consent
-	if json.NewDecoder(r.Body).Decode(&input) != nil {
+	if bootstrap.DecodeJSON(r.Body, &input) != nil {
 		w.WriteHeader(400)
 		return
 	}

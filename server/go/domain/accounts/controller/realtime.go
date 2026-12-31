@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,7 +13,7 @@ import (
 
 func Realtime(w http.ResponseWriter, r *http.Request, _ service.Accounts, p *service.Principal) {
 	var input struct{ UserID, Cursor string }
-	if json.NewDecoder(r.Body).Decode(&input) != nil {
+	if bootstrap.DecodeJSON(r.Body, &input) != nil {
 		w.WriteHeader(400)
 		return
 	}

@@ -62,7 +62,15 @@ func Start(parent context.Context, healthy func(context.Context) bool) (func(), 
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(p.endpoint, "#") || u.Scheme != "http" && u.Scheme != "https" || !regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`).MatchString(p.service) {
 		return nil, errors.New("invalid runtime-status configuration")
 	}
-	p.client = &http.Client{Timeout: time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	p.client = statusClient()
+	return p.start(parent, healthy), nil
+}
+
+func statusClient() *http.Client {
+	return &http.Client{Timeout: time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func (p *publisher) start(parent context.Context, healthy func(context.Context) bool) func() {
 	ctx, stop := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
@@ -86,5 +94,5 @@ func Start(parent context.Context, healthy func(context.Context) bool) (func(), 
 			}
 		}
 	}()
-	return func() { stop(); <-done }, nil
+	return func() { stop(); <-done }
 }

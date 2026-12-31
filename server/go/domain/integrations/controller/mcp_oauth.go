@@ -2,7 +2,6 @@ package controller
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"github.com/fssrepository/myscoutee-base/server/go/common/bootstrap"
 	"github.com/fssrepository/myscoutee-base/server/go/common/util"
 	accounts "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/controller"
@@ -20,7 +19,7 @@ func registerOAuth(mux *http.ServeMux, auth *accounts.Auth) {
 	mux.HandleFunc("POST /mcp/oauth/register", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		var registration *service.Registration
-		if r.URL.RawQuery != "" || r.URL.ForceQuery || json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&registration) != nil {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery || bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 65536), &registration) != nil {
 			bootstrap.JSON(w, 400, bson.M{"error": "invalid_request"})
 			return
 		}

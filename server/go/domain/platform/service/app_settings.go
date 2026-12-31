@@ -29,9 +29,13 @@ func NewSettings(ctx context.Context, db *mongo.Database, changes *mongoconfig.C
 	s.snapshot.Store(&document.AppSettings{AdminEmails: []string{}})
 	_ = s.Refresh(ctx)
 	if changes != nil {
-		changes.Watch(mongoconfig.Subscription{Name: "appSettings", Collections: []string{document.AppSettingsCollection}, Run: func(ctx context.Context) (time.Time, error) { return time.Time{}, s.Refresh(ctx) }})
+		changes.Watch(mongoconfig.Subscription{Name: "appSettings", Collections: []string{document.AppSettingsCollection}, Run: s.refreshOnChange})
 	}
 	return s
+}
+
+func (s *Settings) refreshOnChange(ctx context.Context) (time.Time, error) {
+	return time.Time{}, s.Refresh(ctx)
 }
 
 func normalizedEmails(emails []string) []string {

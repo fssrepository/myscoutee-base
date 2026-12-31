@@ -29,6 +29,14 @@ afterEach(() => {
 });
 
 describe('Shared chat HTTP responses', () => {
+  it('leaves the selected room with its counters and rejects an empty response', async () => {
+    const { service, post } = setup();
+    post.mockReturnValueOnce(of({ chats: 4, chatCounters: { contacts: 2.7 } })).mockReturnValueOnce(EMPTY);
+    expect(await service.leaveChat('group/id')).toMatchObject({ chats: 4, chatCounters: { contacts: 2 } });
+    expect(post).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/activities\/chats\/group%2Fid\/leave$/), {}, expect.anything());
+    await expect(service.leaveChat('gone')).rejects.toThrow('Chat unavailable');
+  });
+
   it('omits a non-finite chat badge count without dropping the returned conversations', async () => {
     const {service, get} = setup();
     get.mockReturnValueOnce(of({items: [chat], total: 1, chats: 'Infinity'}));

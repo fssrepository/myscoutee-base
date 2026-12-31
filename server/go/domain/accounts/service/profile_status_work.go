@@ -43,22 +43,26 @@ func DeliverStatus(ctx context.Context, db *mongo.Database, demo bool, user bson
 
 func WatchProfileStatus(databases bootstrap.Databases, observer *StatusObserver) {
 	for db, changes := range databases.Changes {
-		changes.Watch(config.Subscription{Name: "ProfileStatusWork", Collections: []string{"users"}, Fields: []string{"profileStatusWork"}, Run: func(ctx context.Context) (time.Time, error) {
-			pending := bson.M{"profileStatusWork": bson.M{"$exists": true, "$ne": nil}}
-			users, err := store.Find[bson.M](ctx, db.Collection("users"), pending, options.Find().SetLimit(20))
-			if err != nil {
-				return time.Time{}, err
-			}
-			retry := len(users) == 20
-			for _, user := range users {
-				if !DeliverStatus(ctx, db, db == databases.Demo && db != databases.Real, user, observer) {
-					retry = true
-				}
-			}
-			if retry {
-				return time.Now().Add(10 * time.Second), nil
-			}
-			return time.Time{}, nil
-		}})
+		changes.Watch(profileStatusSubscription(db, db == databases.Demo && db != databases.Real, observer))
 	}
+}
+
+func profileStatusSubscription(db *mongo.Database, demo bool, observer *StatusObserver) config.Subscription {
+	return config.Subscription{Name: "ProfileStatusWork", Collections: []string{"users"}, Fields: []string{"profileStatusWork"}, Run: func(ctx context.Context) (time.Time, error) {
+		pending := bson.M{"profileStatusWork": bson.M{"$exists": true, "$ne": nil}}
+		users, err := store.Find[bson.M](ctx, db.Collection("users"), pending, options.Find().SetLimit(20))
+		if err != nil {
+			return time.Time{}, err
+		}
+		retry := len(users) == 20
+		for _, user := range users {
+			if !DeliverStatus(ctx, db, demo, user, observer) {
+				retry = true
+			}
+		}
+		if retry {
+			return time.Now().Add(10 * time.Second), nil
+		}
+		return time.Time{}, nil
+	}}
 }

@@ -13,7 +13,7 @@ import type { AppMemorySchema } from '../local/common/memory.schema';
 import { HELP_CENTER_TABLE_NAME } from '../local/source/entity/content/content.entity';
 
 describe('TableStorage hydration', () => {
-  it('migrates the stored users table before returning a version 3 connection', async () => {
+  it.each([true, false])('upgrades a version 2 connection with stored users=%s', async populated => {
     const factory = new IDBFactory();
     const open = (version: number) => new Promise<IDBDatabase>((resolve, reject) => {
       const request = factory.open('profiles', version);
@@ -22,7 +22,7 @@ describe('TableStorage hydration', () => {
       request.onerror = () => reject(request.error);
     });
     const old = await open(2);
-    old.transaction(APP_TABLES_STORE, 'readwrite').objectStore(APP_TABLES_STORE).put({ byId: {
+    if (populated) old.transaction(APP_TABLES_STORE, 'readwrite').objectStore(APP_TABLES_STORE).put({ byId: {
       host: { status: 'H', profileStatus: 'host only' },
       member: { profileStatus: 'friends only' },
       deleted: { status: 'D', profileStatus: 'deleted', previousProfileStatus: 'host only' }
@@ -34,11 +34,11 @@ describe('TableStorage hydration', () => {
       read.onsuccess = () => resolve();
       read.onerror = () => reject(read.error);
     });
-    expect(read.result.byId).toEqual({
+    expect(read.result?.byId).toEqual(populated ? {
       host: { gameSettings: { enabled: false, newContacts: true, met: false }, profileStatus: 'public', status: 'A' },
       member: { profileStatus: 'friends only' },
       deleted: { gameSettings: { enabled: false, newContacts: true, met: false }, status: 'D', profileStatus: 'deleted', previousProfileStatus: 'public' }
-    });
+    } : undefined);
     db.close();
   });
 

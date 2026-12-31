@@ -167,6 +167,14 @@ func TestSessionLoginAndLogoutHTTP(t *testing.T) {
 	f := mt.New(t, mt.Written(1), mt.Written(1))
 	mux := http.NewServeMux()
 	entryAuth(t, f).Register(mux, nil)
+	for _, bad := range []string{body + " {}", body + strings.Repeat(" ", 16384)} {
+		if w := entryRequest(mux, "POST", "/auth/session/login", bad, nil); w.Code != 400 || len(f.Commands) != 0 {
+			t.Errorf("login %d, commands %d", w.Code, len(f.Commands))
+		}
+		if w := entryRequest(mux, "POST", "/auth/me/logout", bad, entryUser()); w.Code != 400 || len(f.Commands) != 0 {
+			t.Fatalf("logout %d, commands %d", w.Code, len(f.Commands))
+		}
+	}
 	if w := entryRequest(mux, "POST", "/auth/session/login", "{", nil); w.Code != 400 {
 		t.Fatal(w.Code)
 	}
@@ -249,6 +257,24 @@ func TestLocationSampleAndProfileConflict(t *testing.T) {
 	for i, id := range []string{"parent", "member"} {
 		if f.Commands[3+i].Lookup("updates", "0", "q", "userId").StringValue() != id {
 			t.Fatal(f.Commands[3+i])
+		}
+	}
+}
+
+func TestMemberRequestsRequireOneDocument(t *testing.T) {
+	f := mt.New(t)
+	a := entryAuth(t, f)
+	mux := http.NewServeMux()
+	a.Register(mux, nil)
+	w := entryRequest(mux, "PATCH", "/auth/me/profile", `{"id":"member","interfaceMode":"lite"} {}`, entryUser())
+	if w.Code != 400 || len(f.Commands) != 0 {
+		t.Error(w.Code, len(f.Commands))
+	}
+	for _, body := range []string{"{", "{} {}"} {
+		w := httptest.NewRecorder()
+		Realtime(w, httptest.NewRequest("POST", "/auth/me/realtime/long-poll", strings.NewReader(body)), service.Accounts{}, entryUser())
+		if w.Code != 400 || w.Body.Len() != 0 {
+			t.Error(w.Code, w.Body)
 		}
 	}
 }

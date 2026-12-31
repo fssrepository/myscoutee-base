@@ -6,7 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
+	"net/netip"
 	"path"
 	"strings"
 	"time"
@@ -18,11 +18,16 @@ const imageLimit = 5 * 1024 * 1024
 const acceptImage = "image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.1"
 
 func imageDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	return dialImageHost(ctx, network, addr, net.DefaultResolver.LookupNetIP, dialer.DialContext)
+}
+
+func dialImageHost(ctx context.Context, network, addr string, lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	ips, err := lookup(ctx, "ip", host)
 	if err != nil {
 		return nil, err
 	}
@@ -35,10 +40,9 @@ func imageDial(ctx context.Context, network, addr string) (net.Conn, error) {
 			return nil, errors.New("blocked media host")
 		}
 	}
-	dialer := net.Dialer{Timeout: 5 * time.Second}
 	for _, ip := range ips {
 		var conn net.Conn
-		conn, err = dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		conn, err = dial(ctx, network, net.JoinHostPort(ip.String(), port))
 		if err == nil {
 			return conn, nil
 		}
@@ -52,17 +56,15 @@ func (s Storage) ImportImageSet(ctx context.Context, owner, entity, raw string) 
 	if s.Store == nil {
 		return nil, nil
 	}
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return nil, nil
-	}
+	raw = strings.TrimSpace(raw)
 	for hop := 0; hop <= 3; hop++ {
-		host := strings.ToLower(u.Hostname())
-		if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || u.User != nil || u.Scheme != "http" && u.Scheme != "https" {
+		req, err := http.NewRequestWithContext(ctx, "GET", raw, nil)
+		if err != nil {
 			return nil, nil
 		}
-		req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
-		if err != nil {
+		u := req.URL
+		host := strings.ToLower(u.Hostname())
+		if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || u.User != nil || u.Scheme != "http" && u.Scheme != "https" {
 			return nil, nil
 		}
 		req.Header.Set("Accept", acceptImage)
@@ -76,6 +78,7 @@ func (s Storage) ImportImageSet(ctx context.Context, owner, entity, raw string) 
 			if err != nil {
 				return nil, nil
 			}
+			raw = u.String()
 			continue
 		}
 		defer res.Body.Close()

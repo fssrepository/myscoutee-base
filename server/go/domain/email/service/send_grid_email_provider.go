@@ -69,7 +69,11 @@ func sendGrid(ctx context.Context, q api.EmailSendRequest, credential string) ap
 	if strings.TrimSpace(endpoint) == "" {
 		return rejected("Missing SendGrid endpoint.")
 	}
-	payload, err := json.Marshal(sendGridPayload(q))
+	return postSendGrid(ctx, endpoint, credential, sendGridPayload(q))
+}
+
+func postSendGrid(ctx context.Context, endpoint, credential string, body map[string]any) api.EmailSendResult {
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return rejected("Invalid email payload.")
 	}

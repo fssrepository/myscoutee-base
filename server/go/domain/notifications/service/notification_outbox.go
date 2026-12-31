@@ -27,6 +27,7 @@ import (
 	"github.com/fssrepository/myscoutee-base/server/go/domain/notifications/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/notifications/document"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/notifications/repository"
+	platformapi "github.com/fssrepository/myscoutee-base/server/go/domain/platform/api"
 	platform "github.com/fssrepository/myscoutee-base/server/go/domain/platform/service"
 )
 
@@ -217,8 +218,27 @@ func eachAddress(u accounts.Recipient, visit func(string, string)) {
 	}
 }
 
+func (o Outbox) branding(ctx context.Context, p map[string]string) (platformapi.ResolvedDeploymentBranding, error) {
+	// An empty saved logo is intentional. Only a missing field requires a lookup.
+	if raw := util.FirstNonBlank(p["productBrandingRevision"], p["product_branding_revision"]); raw != "" {
+		revision, err := strconv.ParseInt(raw, 10, 64)
+		name, hasName := p["productName"]
+		legacyName, hasLegacyName := p["product_name"]
+		logo, hasLogo := p["productLogoUrl"]
+		legacyLogo, hasLegacyLogo := p["product_logo_url"]
+		if err == nil && revision >= 0 && (hasName || hasLegacyName) && (hasLogo || hasLegacyLogo) {
+			return platformapi.ResolvedDeploymentBranding{
+				ProductName: util.FirstNonBlank(name, legacyName),
+				LogoURL:     util.FirstNonBlank(logo, legacyLogo),
+				Revision:    revision,
+			}, nil
+		}
+	}
+	return platform.Branding(ctx, o.DB)
+}
+
 func (o Outbox) payload(ctx context.Context, i api.NotificationIntent) (map[string]string, error) {
-	b, err := platform.Branding(ctx, o.DB)
+	b, err := o.branding(ctx, i.Payload)
 	if err != nil {
 		return nil, err
 	}

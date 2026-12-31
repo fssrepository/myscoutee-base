@@ -2,8 +2,8 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/bootstrap"
 	auth "github.com/fssrepository/myscoutee-base/server/go/domain/accounts/controller"
@@ -20,17 +20,19 @@ func (state ChatState) RegisterChatAccess(mux *http.ServeMux, authn *auth.Auth, 
 		peerID, groupChatID := "", ""
 		if r.Method == http.MethodPut {
 			var body dto.ContactChatAccessCommand
-			if json.NewDecoder(r.Body).Decode(&body) != nil {
+			if bootstrap.DecodeJSON(r.Body, &body) != nil {
 				w.WriteHeader(400)
 				return
 			}
 			chats := state.Chats(a.DB, a.Demo, a.Config.FirebaseEnabled(), p.User)
-			if status := chats.ChangeChatAccess(r.Context(), id, r.PathValue("userId"), body); status != 200 {
+			target := strings.TrimSpace(r.PathValue("userId"))
+			if status := chats.ChangeChatAccess(r.Context(), id, target, body); status != 200 {
 				w.WriteHeader(status)
 				return
 			}
-			if body.Action == "approve" || body.Action == "request" {
-				peerID, groupChatID = r.PathValue("userId"), body.GroupChatID
+			switch strings.TrimSpace(body.Action) {
+			case "approve", "request":
+				peerID, groupChatID = target, body.GroupChatID
 			}
 		}
 		result, status := service.ChatAccessSnapshot(r.Context(), a.DB, id, peerID, groupChatID)

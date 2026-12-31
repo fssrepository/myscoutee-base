@@ -25,10 +25,14 @@ function setup(mode: 'local' | 'http' = 'local') {
   const waitForRouteDelay = vi.fn().mockResolvedValue(undefined);
   const withRequestTimeout = vi.fn((_route: string, operation: Promise<unknown>) => operation);
   const users = {
-    queryAllUsers: vi.fn(() => [actor, { id: 'bob', name: ' ', initials: ' ', gender: 'man', images: [] }]),
-    queryUserById: vi.fn().mockReturnValue(actor)
+    queryAllUsers: vi.fn(),
+    queryUserById: vi.fn().mockImplementation((id: string) => {
+      if (id === actor.id) return actor;
+      return id === 'bob' ? { id, name: ' ', initials: ' ', gender: 'man', images: [] } : null;
+    })
   };
   const chats = {
+    leaveChat: vi.fn(),
     queryChatItemById: vi.fn().mockReturnValue(chat),
     queryActivitiesChatPage: vi.fn(() => ({ items: [chat], total: 3, nextCursor: 'later' })),
     queryChatMessagesPage: vi.fn().mockReturnValue({ items: [
@@ -85,8 +89,10 @@ describe('Chat routing and local conversation state', () => {
   });
 
   it('hydrates distinct known member profiles on both the feed and direct navigation', async () => {
-    const { service, chats } = setup();
+    const { service, chats, users } = setup();
     const page = await service.queryActivitiesChatPage('alice', query);
+    expect(users.queryAllUsers).not.toHaveBeenCalled();
+    expect(users.queryUserById.mock.calls.flat()).toEqual(['alice', 'bob', 'missing']);
     expect(page).toMatchObject({ total: 3, nextCursor: 'later' });
     expect(page.items[0]?.members).toEqual([
       { id: 'alice', initials: 'A', name: 'Alice', gender: 'woman', imageUrl: '/alice.webp' },
@@ -95,6 +101,15 @@ describe('Chat routing and local conversation state', () => {
     expect(await service.queryChatById('group')).toEqual(page.items[0]);
     chats.queryChatItemById.mockReturnValue(null);
     expect(await service.queryChatById('gone')).toBeNull();
+  });
+
+  it('keeps system senders and unnamed legacy profiles in the member list', async () => {
+    const { service, users, chats } = setup();
+    chats.queryChatItemById.mockReturnValueOnce({ ...chat, memberIds: ['bot', 'old'] });
+    users.queryUserById.mockReturnValueOnce({ id: 'bot', gender: 'System' }).mockReturnValueOnce({ id: 'old' });
+    expect((await service.queryChatById('group'))?.members).toMatchObject([
+      { id: 'bot', name: 'bot', gender: 'system' }, { id: 'old', name: 'old', gender: 'man' }
+    ]);
   });
 
   it('rejects cancelled requests and actor changes before exposing data or changing the old chat', async () => {
@@ -129,6 +144,18 @@ describe('Chat routing and local conversation state', () => {
     chats.markChatRead.mockReturnValueOnce(null);
     expect(await service.markChatRead(chat, ['seen'])).toBeNull();
     expect(notifications.markUnreadBySource).toHaveBeenCalledTimes(2);
+    expect(chats.flushToIndexedDb).toHaveBeenCalledTimes(2);
+  });
+
+  it('flushes the chat counters on leave and opens archived messages without read receipts', async () => {
+    const { service, chats } = setup();
+    chats.leaveChat.mockReturnValueOnce({ chats: 3, chat: { contacts: 2 } }).mockReturnValueOnce({});
+    expect(await service.leaveChat(chat.id)).toMatchObject({ chats: 3, chatCounters: { contacts: 2 } });
+    expect(chats.leaveChat).toHaveBeenCalledWith('alice', chat.id);
+    expect(await service.leaveChat('last')).toMatchObject({ chats: 0 });
+    chats.queryChatItemById.mockReturnValueOnce({ ...chat, archivedAtIso: '2026-01-03T02:00:00Z' });
+    expect(await service.queryChatMessagesPage(chat, query)).toMatchObject({ readReceipt: null, notificationUnread: 4 });
+    expect(chats.markChatRead).not.toHaveBeenCalled();
     expect(chats.flushToIndexedDb).toHaveBeenCalledTimes(2);
   });
 

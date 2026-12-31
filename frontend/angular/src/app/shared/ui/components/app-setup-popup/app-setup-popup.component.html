@@ -1,5 +1,5 @@
 @if (store.isOpen()) {
-  <app-popup guideContext="landing.setup" [model]="model()" (close)="store.close()">
+  <app-popup guideContext="landing.setup" [model]="model()" (closeRequested)="store.close()">
     <div class="app-setup-content" data-guide-surface="landing.setup">
       @if (!store.pwa.nativeContainer) {
       <section class="app-setup-section app-setup-browser" aria-labelledby="setup-browser">
@@ -50,7 +50,7 @@
     </div>
   </app-popup>
   @if (helpOpen()) {
-    <app-popup [model]="helpModel" (close)="helpOpen.set(false)">
+    <app-popup [model]="helpModel" (closeRequested)="helpOpen.set(false)">
       <div class="app-setup-help">
         @for (section of helpSections(); track section.id) {
           <section class="app-setup-help-card" [attr.data-tone]="section.tone">

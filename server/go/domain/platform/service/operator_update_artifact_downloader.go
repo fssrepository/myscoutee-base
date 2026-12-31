@@ -13,7 +13,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -22,6 +21,7 @@ type UpdateConfig struct {
 	Enabled, MonitorEnabled, IncludePrereleases                                                                                    bool
 	MaxArtifactBytes, StagingSafetyReserveBytes                                                                                    int64
 	ConnectTimeout, DownloadTimeout                                                                                                time.Duration
+	transport                                                                                                                      http.RoundTripper
 }
 
 func DefaultUpdateConfig() UpdateConfig {
@@ -31,20 +31,11 @@ func DefaultUpdateConfig() UpdateConfig {
 func (c UpdateConfig) Client() (*http.Client, error) {
 	tr := &http.Transport{DialContext: (&net.Dialer{Timeout: c.ConnectTimeout}).DialContext, DisableCompression: true}
 	if c.TLSCA != "" {
-		f, err := os.OpenFile(c.TLSCA, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		bytes, err := readRegular(c.TLSCA, 65536, errors.New("invalid release TLS CA file"))
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
-			return nil, errors.New("invalid release TLS CA file")
-		}
-		bytes, err := io.ReadAll(io.LimitReader(f, 65537))
 		pool := x509.NewCertPool()
-		if err != nil || len(bytes) > 65536 {
-			return nil, errors.New("invalid release CA file")
-		}
 		if !pool.AppendCertsFromPEM(bytes) {
 			certs, err := x509.ParseCertificates(bytes)
 			if err != nil || len(certs) == 0 {
@@ -56,7 +47,11 @@ func (c UpdateConfig) Client() (*http.Client, error) {
 		}
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool}
 	}
-	return &http.Client{Transport: tr, Timeout: c.DownloadTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+	var transport http.RoundTripper = tr
+	if c.transport != nil {
+		transport = c.transport
+	}
+	return &http.Client{Transport: transport, Timeout: c.DownloadTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
 func validHTTPS(u *url.URL) bool {
@@ -68,6 +63,15 @@ func validHTTPS(u *url.URL) bool {
 		return err == nil
 	}
 	return true
+}
+
+func updateGET(ctx context.Context, client *http.Client, raw, accept string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", accept)
+	return client.Do(req)
 }
 
 func (c UpdateConfig) Download(ctx context.Context, raw, target string, expected int64, progress func(int64)) error {
@@ -87,12 +91,7 @@ func (c UpdateConfig) Download(ctx context.Context, raw, target string, expected
 			return errors.New("update redirect loop")
 		}
 		seen[key] = true
-		req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Accept", "application/vnd.debian.binary-package, application/octet-stream")
-		res, err := client.Do(req)
+		res, err := updateGET(ctx, client, u.String(), "application/vnd.debian.binary-package, application/octet-stream")
 		if err != nil {
 			return err
 		}
@@ -114,33 +113,40 @@ func (c UpdateConfig) Download(ctx context.Context, raw, target string, expected
 			return err
 		}
 		defer f.Close()
-		buf := make([]byte, 64*1024)
-		var written int64
-		for {
-			n, e := res.Body.Read(buf)
-			if n > 0 {
-				written += int64(n)
-				if written > expected {
-					return errors.New("update exceeds signed size")
-				}
-				if _, err := f.Write(buf[:n]); err != nil {
-					return err
-				}
-				if progress != nil {
-					progress(written)
-				}
-			}
-			if e == io.EOF {
-				break
-			}
-			if e != nil {
-				return e
-			}
-		}
-		if written != expected {
-			return errors.New("incomplete update")
+		if err := copyArtifact(f, res.Body, expected, progress); err != nil {
+			return err
 		}
 		return f.Sync()
 	}
 	return errors.New("too many update redirects")
+}
+
+func copyArtifact(dst io.Writer, src io.Reader, expected int64, progress func(int64)) error {
+	buf := make([]byte, 64*1024)
+	var written int64
+	for {
+		n, e := src.Read(buf)
+		if n > 0 {
+			written += int64(n)
+			if written > expected {
+				return errors.New("update exceeds signed size")
+			}
+			if _, err := dst.Write(buf[:n]); err != nil {
+				return err
+			}
+			if progress != nil {
+				progress(written)
+			}
+		}
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return e
+		}
+	}
+	if written != expected {
+		return errors.New("incomplete update")
+	}
+	return nil
 }

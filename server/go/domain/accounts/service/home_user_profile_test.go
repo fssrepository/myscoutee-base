@@ -76,3 +76,37 @@ func TestProfileFallbackAndVisibility(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileStatusTransitionsAndIncompleteFields(t *testing.T) {
+	if got := ProfileStrings(bson.A{false, " ", " a "}); len(got) != 1 || got[0] != "a" || Count(3.9) != 3 {
+		t.Fatal(got)
+	}
+	if (&Principal{Admin: true}).Profile("") != nil {
+		t.Fatal("anonymous admin profile")
+	}
+	if got := RealtimeSnapshot(bson.M{"devices": bson.A{nil}}); len(got["notificationDevices"].(bson.A)) != 0 {
+		t.Fatal(got)
+	}
+	for _, status := range []string{"deleted", "onboarding"} {
+		got := ProfileState(nil, bson.M{"profileStatus": status})
+		if got["deletedAtIso"] == nil || got["accountPurgePendingCounterTracked"] != true {
+			t.Fatal(got)
+		}
+	}
+	restored := ProfileState(bson.M{"status": "D", "previousProfileStatus": "public"}, bson.M{"profileStatus": "blocked"})
+	if restored["status"] != "B" || restored["previousProfileStatus"] != "" || restored["deletedAtIso"] != nil {
+		t.Fatal(restored)
+	}
+	deleted := ProfileState(bson.M{"status": "A"}, bson.M{"profileStatus": "deleted", "deletedAtIso": "original"})
+	if deleted["deletedAtIso"] != "original" {
+		t.Fatal(deleted)
+	}
+}
+
+func TestUnknownProfileStatusPreservesExistingCode(t *testing.T) {
+	for current, want := range map[string]string{"I": "I", "": "A"} {
+		if got := statusCode("unknown", current); got != want {
+			t.Fatal(current, got, want)
+		}
+	}
+}

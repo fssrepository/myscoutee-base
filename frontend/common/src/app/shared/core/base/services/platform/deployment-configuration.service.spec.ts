@@ -111,6 +111,7 @@ describe('DeploymentConfigurationService', () => {
     routerStub.url = '/hu/work/articles/next';
     routerEvents.next(new NavigationEnd(2, '/', routerStub.url));
     service.applyPageMetadata('Next', 'Intro', '/image.webp', true);
+    service.applyPageMetadata('Stale', 'Old', '/previous.webp', false);
     service.applyBranding(DEFAULT_DEPLOYMENT_BRANDING);
     expect(document.title).toBe('Next');
     expect(metaContent('meta[property="og:description"]')).toBe('Intro');

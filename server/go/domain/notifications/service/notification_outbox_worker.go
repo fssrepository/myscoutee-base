@@ -28,10 +28,16 @@ import (
 )
 
 type pushItem = document.NotificationOutboxItem
+type pushClient interface {
+	Send(context.Context, push.PushMessage) error
+	SendAll(context.Context, []push.PushMessage) (push.FirebaseBatchSendResult, error)
+	SendMulticast(context.Context, push.PushMulticast) (push.FirebaseBatchSendResult, error)
+}
+
 type outboxWorker struct {
 	registry      *NotificationRuleRegistry
 	group         *string
-	firebase      *platform.DeploymentFirebaseRuntime
+	messaging     func(context.Context, bool) (pushClient, error)
 	enabled       func() bool
 	connected     func(bool, string, string) bool
 	removeInvalid func(context.Context, []string, map[string]bool) (int, int, error)
@@ -178,7 +184,7 @@ func (w outboxWorker) batch(ctx context.Context, item *pushItem, provider int, a
 		result.success, result.failure = int32(len(tokens)-len(invalid)), int32(len(invalid))
 		return result, nil
 	}
-	firebase, err := w.firebase.Messaging(ctx, w.registry.Demo)
+	firebase, err := w.messaging(ctx, w.registry.Demo)
 	if err != nil {
 		return result, err
 	}
@@ -192,16 +198,14 @@ func (w outboxWorker) batch(ctx context.Context, item *pushItem, provider int, a
 	} else {
 		response, err = firebase.SendMulticast(ctx, push.PushMulticast{Tokens: addresses, Data: payload, WebPush: web})
 	}
-	if err != nil {
-		return result, err
-	}
+	// SendAll and SendMulticast return the confirmed prefix on transport failure.
 	for i, entry := range response.Responses {
 		if !entry.Successful && (entry.ErrorCode == "UNREGISTERED" || entry.ErrorCode == "INVALID_ARGUMENT") && i < len(addresses) {
 			result.invalid[addresses[i]] = true
 		}
 	}
 	result.success, result.failure = response.SuccessCount, response.FailureCount
-	return result, nil
+	return result, err
 }
 
 func (w outboxWorker) checkpoint(ctx context.Context, item *pushItem, done []string, success, failure int32) error {
@@ -224,7 +228,7 @@ func (w outboxWorker) deliver(ctx context.Context, item *pushItem) (int32, int32
 		return 0, 0, nil
 	}
 	if item.DeliveryStrategy == "topic" && strings.TrimSpace(item.TopicName) != "" {
-		firebase, err := w.firebase.Messaging(ctx, w.registry.Demo)
+		firebase, err := w.messaging(ctx, w.registry.Demo)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -248,10 +252,14 @@ func (w outboxWorker) deliver(ctx context.Context, item *pushItem) (int32, int32
 	var failed error
 	for provider, devices := range groups {
 		for chunk := range slices.Chunk(devices, w.chunk) {
-			result, err := w.batch(ctx, item, provider, chunk)
-			if err != nil {
-				failed = err
-				break
+			result, sendErr := w.batch(ctx, item, provider, chunk)
+			if sendErr != nil {
+				failed = sendErr
+				confirmed := int(result.success + result.failure)
+				if confirmed == 0 {
+					break
+				}
+				chunk = chunk[:confirmed]
 			}
 			success += result.success
 			failure += result.failure
@@ -270,6 +278,9 @@ func (w outboxWorker) deliver(ctx context.Context, item *pushItem) (int32, int32
 					amount := int64(n)
 					telemetry.Record(ctx, w.registry.Redis, w.registry.Demo, w.group, admin.AdminTelemetryEvent{EventKey: "notification.tokens.removed", Domain: "notifications", ActorUserID: "system", Amount: &amount, Tags: map[string]string{"users": strconv.Itoa(changed)}})
 				}
+			}
+			if sendErr != nil {
+				break
 			}
 		}
 	}
@@ -508,38 +519,52 @@ func (w outboxWorker) next(ctx context.Context, p pushPolicy, now time.Time) (ti
 
 func StartOutboxWorkers(db bootstrap.Databases, registries []*NotificationRuleRegistry, firebase *platform.DeploymentFirebaseRuntime, enabled func() bool, connected func(bool, string, string) bool, cleanup func(context.Context, *mongo.Database, []string, map[string]bool) (int, int, error), routing Routing) {
 	for _, reg := range registries {
-		w := outboxWorker{registry: reg, firebase: firebase, enabled: enabled, connected: connected, routing: routing, huawei: newHuawei(reg.Demo), chunk: min(500, max(1, outboxInt("FIREBASE_CHUNK_SIZE", 500))),
-			removeInvalid: func(ctx context.Context, ids []string, bad map[string]bool) (int, int, error) {
-				if routing.InboxAccounts != nil {
-					result, err := routing.InboxAccounts(reg.Demo).RemoveInvalidPushTokens(ctx, ids, bad)
-					if err != nil {
-						return 0, 0, err
-					}
-					return int(result.RemovedTokens), int(result.ChangedUsers), nil
-				}
-				return cleanup(ctx, reg.DB, ids, bad)
-			}}
+		w := newOutboxWorker(reg, firebase, enabled, connected, cleanup, routing)
 		db.Changes[reg.DB].Watch(mongoconfig.Subscription{Name: outboxRule, Collections: []string{document.NotificationOutboxItemCollection, document.NotificationRuleConfigCollection},
 			Fields: []string{"status", "nextRetryAt", "lockedUntil", "firebaseDeliveryRequested", "enabled", "timing", "scheduleSlots", "parameters"},
-			Run: func(ctx context.Context) (time.Time, error) {
-				var earliest time.Time
-				jobs, err := reg.ConfiguredGroups(ctx, outboxRule)
-				if err != nil {
-					return earliest, err
-				}
-				for _, job := range jobs {
-					worker := w
-					worker.group = job.Group
-					next, err := worker.tick(ctx, job)
-					if err != nil {
-						return earliest, err
-					}
-					if !next.IsZero() && (earliest.IsZero() || next.Before(earliest)) {
-						earliest = next
-					}
-				}
-				return earliest, nil
-			},
+			Run:    w.runGroups,
 		})
 	}
+}
+
+func newOutboxWorker(reg *NotificationRuleRegistry, firebase *platform.DeploymentFirebaseRuntime, enabled func() bool, connected func(bool, string, string) bool, cleanup func(context.Context, *mongo.Database, []string, map[string]bool) (int, int, error), routing Routing) outboxWorker {
+	return outboxWorker{registry: reg, messaging: func(ctx context.Context, demo bool) (pushClient, error) {
+		return firebase.Messaging(ctx, demo)
+	}, enabled: enabled, connected: connected, routing: routing, huawei: newHuawei(reg.Demo), chunk: min(500, max(1, outboxInt("FIREBASE_CHUNK_SIZE", 500))),
+		removeInvalid: func(ctx context.Context, ids []string, bad map[string]bool) (int, int, error) {
+			if routing.InboxAccounts != nil {
+				result, err := routing.InboxAccounts(reg.Demo).RemoveInvalidPushTokens(ctx, ids, bad)
+				if err != nil {
+					return 0, 0, err
+				}
+				return int(result.RemovedTokens), int(result.ChangedUsers), nil
+			}
+			return cleanup(ctx, reg.DB, ids, bad)
+		}}
+}
+
+func (w outboxWorker) runGroups(ctx context.Context) (time.Time, error) {
+	jobs, err := w.registry.ConfiguredGroups(ctx, outboxRule)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return runOutboxGroups(jobs, func(job JobRule) (time.Time, error) {
+		worker := w
+		worker.group = job.Group
+		return worker.tick(ctx, job)
+	})
+}
+
+func runOutboxGroups(jobs []JobRule, tick func(JobRule) (time.Time, error)) (time.Time, error) {
+	var earliest time.Time
+	for _, job := range jobs {
+		next, err := tick(job)
+		if err != nil {
+			return earliest, err
+		}
+		if !next.IsZero() && (earliest.IsZero() || next.Before(earliest)) {
+			earliest = next
+		}
+	}
+	return earliest, nil
 }

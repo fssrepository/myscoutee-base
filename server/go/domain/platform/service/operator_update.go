@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -54,13 +53,16 @@ func updateEntries(dir string) ([]os.DirEntry, error) {
 		}
 		return nil, err
 	}
+	return listUpdateEntries(dir, 10000)
+}
+func listUpdateEntries(dir string, limit int) ([]os.DirEntry, error) {
 	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	rows, err := f.ReadDir(10001)
-	if len(rows) > 10000 {
+	rows, err := f.ReadDir(limit + 1)
+	if len(rows) > limit {
 		return nil, ErrUpdateState
 	}
 	if errors.Is(err, io.EOF) {
@@ -73,23 +75,7 @@ func updateBytes(path string, limit int64) ([]byte, error) {
 	if updateDirectory(filepath.Dir(path)) != nil {
 		return nil, ErrUpdateMissing
 	}
-	st, err := os.Lstat(path)
-	if os.IsNotExist(err) || err == nil && !st.Mode().IsRegular() {
-		return nil, ErrUpdateMissing
-	}
-	if err != nil || st.Size() > limit {
-		return nil, ErrUpdateState
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, ErrUpdateState
-	}
-	return data, nil
+	return readState(path, limit, ErrUpdateMissing, ErrUpdateState)
 }
 
 func decodeJob(data []byte, id string) (dto.OperatorUpdateJobDTO, error) {
@@ -138,6 +124,10 @@ func (a updateCandidate) newer(b updateCandidate) bool {
 }
 
 func (c UpdateConfig) Overview(demo bool) (dto.OperatorUpdateOverviewDTO, error) {
+	return c.overview(demo, os.ReadDir)
+}
+
+func (c UpdateConfig) overview(demo bool, readDir func(string) ([]os.DirEntry, error)) (dto.OperatorUpdateOverviewDTO, error) {
 	view := dto.OperatorUpdateOverviewDTO{Enabled: !demo && c.Enabled, CurrentVersion: strings.TrimSpace(c.SoftwareVersion)}
 	if demo {
 		return view, nil
@@ -178,7 +168,15 @@ func (c UpdateConfig) Overview(demo bool) (dto.OperatorUpdateOverviewDTO, error)
 		}
 	}
 	if latest != nil {
-		view.LatestJob = &latest.job
+		job := latest.job
+		if !latest.worker {
+			var err error
+			job, err = c.stagedStatus(job.JobID, job, nil, readDir)
+			if err != nil {
+				return view, err
+			}
+		}
+		view.LatestJob = &job
 	}
 	view.Rollback = c.rollbackPoint()
 	return view, nil
@@ -197,27 +195,34 @@ func (c UpdateConfig) UpdateStatus(id string) (dto.OperatorUpdateJobDTO, error) 
 	if err != ErrUpdateMissing {
 		return current, err
 	}
+	prior, err := readUpdateJob(filepath.Join(c.StateDir, "staging"), id)
+	return c.stagedStatus(id, prior, err, os.ReadDir)
+}
+
+// Resolve a rejection only after selecting the staged job. A worker status
+// always takes precedence, and listing the overview scans rejections at most once.
+func (c UpdateConfig) stagedStatus(id string, prior dto.OperatorUpdateJobDTO, readErr error, readDir func(string) ([]os.DirEntry, error)) (dto.OperatorUpdateJobDTO, error) {
+	if readErr != nil && readErr != ErrUpdateMissing {
+		return dto.OperatorUpdateJobDTO{}, readErr
+	}
 	dir := filepath.Join(c.StateDir, "requests", "rejected")
-	if updateDirectory(dir) == nil {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return empty, err
-		}
-		for _, f := range entries {
-			if strings.HasSuffix(f.Name(), "-"+id+".json") {
-				prior, err := readUpdateJob(filepath.Join(c.StateDir, "staging"), id)
-				if err != nil && err != ErrUpdateMissing {
-					return empty, err
-				}
-				prior.SchemaVersion, prior.JobID, prior.Phase, prior.Percent = 1, id, "REJECTED", 100
-				prior.Message = "The local update helper rejected the staged request."
-				prior.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-				prior.BackupPath, prior.MonitorToken = nil, nil
-				return prior, nil
-			}
+	if updateDirectory(dir) != nil {
+		return prior, readErr
+	}
+	entries, err := readDir(dir)
+	if err != nil {
+		return dto.OperatorUpdateJobDTO{}, err
+	}
+	for _, f := range entries {
+		if strings.HasSuffix(f.Name(), "-"+id+".json") {
+			prior.SchemaVersion, prior.JobID, prior.Phase, prior.Percent = 1, id, "REJECTED", 100
+			prior.Message = "The local update helper rejected the staged request."
+			prior.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			prior.BackupPath, prior.MonitorToken = nil, nil
+			return prior, nil
 		}
 	}
-	return readUpdateJob(filepath.Join(c.StateDir, "staging"), id)
+	return prior, readErr
 }
 
 func (c UpdateConfig) UpdateEvents(id string, after int64, limit int) (dto.OperatorUpdateEventPageDTO, error) {
@@ -247,24 +252,22 @@ func (c UpdateConfig) UpdateEvents(id string, after int64, limit int) (dto.Opera
 		if err != nil {
 			return page, err
 		}
-		scanner := bufio.NewScanner(bytes.NewReader(data))
-		scanner.Buffer(nil, 16<<20+1)
-		for n := 0; scanner.Scan(); n++ {
+		n := 0
+		for line := range bytes.Lines(data) {
 			if n >= 10000 {
 				return page, ErrUpdateState
 			}
-			if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
+			n++
+			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}
-			v, err := decodeJob(scanner.Bytes(), id)
+			v, err := decodeJob(line, id)
 			if err != nil {
 				break
 			}
 			add(v)
 		}
-		if scanner.Err() != nil {
-			return page, scanner.Err()
-		}
+
 	}
 	current, err := c.UpdateStatus(id)
 	if err != nil {

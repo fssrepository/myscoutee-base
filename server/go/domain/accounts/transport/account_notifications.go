@@ -44,54 +44,7 @@ type decision struct {
 func RegisterNotifications(mux *http.ServeMux, db bootstrap.Databases) error {
 	commands := http.NewServeMux()
 	for _, op := range []string{"recipients", "remove-invalid-push-tokens", "senders", "muted", "set-muted", "increment-unread-counter"} {
-		commands.HandleFunc("POST "+notificationRoot+op, support.Command(db, 2<<20, notificationFailure, func(ctx context.Context, database *mongo.Database, q notificationCommand) (any, error) {
-			if !q.Scope.Valid() {
-				return nil, support.ErrInvalid
-			}
-			owner := repository.NotificationProfiles{DB: database}
-			switch op {
-			case "remove-invalid-push-tokens":
-				if len(q.AccountIDs) == 0 || len(q.AccountIDs) > 4096 || slices.ContainsFunc(q.AccountIDs, func(v string) bool { return !id(v) }) || len(q.InvalidTokens) == 0 || len(q.InvalidTokens) > 4096 {
-					return nil, support.ErrInvalid
-				}
-				bad := make(map[string]bool, len(q.InvalidTokens))
-				for _, v := range q.InvalidTokens {
-					if len(v) > 8192 || strings.TrimSpace(v) == "" {
-						return nil, support.ErrInvalid
-					}
-					bad[v] = true
-				}
-				removed, changed, err := (service.Devices{DB: database}).RemoveInvalid(ctx, q.AccountIDs, bad)
-				return api.TokenCleanup{RemovedTokens: int32(removed), ChangedUsers: int32(changed)}, err
-			case "recipients", "senders":
-				if q.IDs == nil || len(q.IDs) > 4096 || slices.ContainsFunc(q.IDs, func(v string) bool { return !id(v) }) {
-					return nil, support.ErrInvalid
-				}
-				if op == "recipients" {
-					rows, err := owner.Recipients(ctx, q.IDs)
-					return recipients{rows}, err
-				}
-				rows, err := owner.Senders(ctx, q.IDs)
-				return senders{rows}, err
-			case "muted":
-				if !id(q.ID) {
-					return nil, support.ErrInvalid
-				}
-				value, err := owner.Muted(ctx, q.ID)
-				return decision{&value}, err
-			case "set-muted":
-				if !id(q.AccountID) || q.Muted == nil {
-					return nil, support.ErrInvalid
-				}
-				return support.Receipt{Completed: true}, owner.SetMuted(ctx, q.AccountID, *q.Muted)
-			case "increment-unread-counter":
-				if !id(q.AccountID) || q.Delta == nil {
-					return nil, support.ErrInvalid
-				}
-				return support.Receipt{Completed: true}, owner.IncrementUnreadCounter(ctx, q.AccountID, *q.Delta)
-			}
-			return nil, support.ErrInvalid
-		}))
+		commands.HandleFunc("POST "+notificationRoot+op, support.Command(db, 2<<20, notificationFailure, notificationHandler(op)))
 	}
 	handler, err := AccountNotifications.Protect(commands)
 	if err == nil {
@@ -171,4 +124,55 @@ func (r RemoteNotifications) IncrementUnreadCounter(ctx context.Context, id stri
 		return nil
 	}
 	return r.write(ctx, "increment-unread-counter", notificationCommand{AccountID: id, Delta: &v})
+}
+
+func notificationHandler(op string) func(context.Context, *mongo.Database, notificationCommand) (any, error) {
+	return func(ctx context.Context, database *mongo.Database, q notificationCommand) (any, error) {
+		if !q.Scope.Valid() {
+			return nil, support.ErrInvalid
+		}
+		owner := repository.NotificationProfiles{DB: database}
+		switch op {
+		case "remove-invalid-push-tokens":
+			if len(q.AccountIDs) == 0 || len(q.AccountIDs) > 4096 || slices.ContainsFunc(q.AccountIDs, func(v string) bool { return !id(v) }) || len(q.InvalidTokens) == 0 || len(q.InvalidTokens) > 4096 {
+				return nil, support.ErrInvalid
+			}
+			bad := make(map[string]bool, len(q.InvalidTokens))
+			for _, v := range q.InvalidTokens {
+				if len(v) > 8192 || strings.TrimSpace(v) == "" {
+					return nil, support.ErrInvalid
+				}
+				bad[v] = true
+			}
+			removed, changed, err := (service.Devices{DB: database}).RemoveInvalid(ctx, q.AccountIDs, bad)
+			return api.TokenCleanup{RemovedTokens: int32(removed), ChangedUsers: int32(changed)}, err
+		case "recipients", "senders":
+			if q.IDs == nil || len(q.IDs) > 4096 || slices.ContainsFunc(q.IDs, func(v string) bool { return !id(v) }) {
+				return nil, support.ErrInvalid
+			}
+			if op == "recipients" {
+				rows, err := owner.Recipients(ctx, q.IDs)
+				return recipients{rows}, err
+			}
+			rows, err := owner.Senders(ctx, q.IDs)
+			return senders{rows}, err
+		case "muted":
+			if !id(q.ID) {
+				return nil, support.ErrInvalid
+			}
+			value, err := owner.Muted(ctx, q.ID)
+			return decision{&value}, err
+		case "set-muted":
+			if !id(q.AccountID) || q.Muted == nil {
+				return nil, support.ErrInvalid
+			}
+			return support.Receipt{Completed: true}, owner.SetMuted(ctx, q.AccountID, *q.Muted)
+		case "increment-unread-counter":
+			if !id(q.AccountID) || q.Delta == nil {
+				return nil, support.ErrInvalid
+			}
+			return support.Receipt{Completed: true}, owner.IncrementUnreadCounter(ctx, q.AccountID, *q.Delta)
+		}
+		return nil, support.ErrInvalid
+	}
 }

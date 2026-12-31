@@ -13,8 +13,16 @@ import (
 	"github.com/fssrepository/myscoutee-base/server/go/domain/administration/config"
 )
 
+type telemetryStream interface {
+	AppendPayload(context.Context, string, string) error
+	TrimByAge(context.Context, string, time.Duration) error
+}
+
 func Record(ctx context.Context, client redis.Client, demo bool, group *string, event api.AdminTelemetryEvent) {
-	s := config.TelemetrySettings()
+	record(ctx, client, config.TelemetrySettings(), demo, group, event)
+}
+
+func record(ctx context.Context, client telemetryStream, s config.Stats, demo bool, group *string, event api.AdminTelemetryEvent) {
 	event.EventKey = strings.TrimSpace(event.EventKey)
 	if !s.Enabled || event.EventKey == "" {
 		return
@@ -40,14 +48,19 @@ func Record(ctx context.Context, client redis.Client, demo bool, group *string, 
 		event.Amount = &one
 	}
 	event.OccurredAtISO = util.ISO(time.Now())
-	data, err := json.Marshal(event)
-	if err == nil {
-		err = client.AppendPayload(ctx, key, string(data))
-	}
+	err := appendEvent(ctx, client, key, event)
 	if err == nil {
 		err = client.TrimByAge(ctx, key, time.Duration(s.StreamRetentionDays)*24*time.Hour)
 	}
 	if err != nil {
 		log.Print("Unable to enqueue admin telemetry event")
 	}
+}
+
+func appendEvent(ctx context.Context, client telemetryStream, key string, event any) error {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	return client.AppendPayload(ctx, key, string(data))
 }

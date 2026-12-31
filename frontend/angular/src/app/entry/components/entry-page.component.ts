@@ -23,7 +23,8 @@ import type { FirebaseAuthRequestDto, EntryConsentStateDto, EntryConsentAuditRec
 import { SessionService, type AppSession } from '@common/app/shared/core/base/services/accounts/session.service';
 import { FirebaseAppService } from '@common/app/shared/core/base/services/accounts/firebase-app.service';
 import type { UsersService } from '@common/app/shared/core/base/services/accounts/users.service';
-import { PrivacyPolicyService } from '@common/app/shared/core/base/services/help/privacy-policy.service';
+import { EntryConsentComponent } from './entry-consent.component';
+import { automaticPrivacyConsentEnabled, PrivacyPolicyService } from '@common/app/shared/core/base/services/help/privacy-policy.service';
 import { DeploymentConfigurationService } from '@common/app/shared/core/base/services/platform/deployment-configuration.service';
 import { PwaService } from '@common/app/shared/core/base/services/platform/pwa.service';
 import { I18nService } from '@common/app/shared/core/base/services/localization/i18n.service';
@@ -33,7 +34,7 @@ import { DemoBootstrapSelectorStore, checkDemoLocation, navigateDemoMember } fro
 
 @Component({
   selector: 'app-entry-page', standalone: true,
-  imports: [DeploymentBrandComponent, AppMenuComponent, MatIconModule, MatRippleModule, NgComponentOutlet, IndicatorComponent, PopupComponent, I18nPipe, ExplanationLauncherComponent, LandingGuideSurfaceDirective],
+  imports: [EntryConsentComponent, DeploymentBrandComponent, AppMenuComponent, MatIconModule, MatRippleModule, NgComponentOutlet, IndicatorComponent, PopupComponent, I18nPipe, ExplanationLauncherComponent, LandingGuideSurfaceDirective],
   providers: [{ provide: GUIDE_CONTEXT, useExisting: ExplanationGuideService }, { provide: ExplanationGuideService, useExisting: LANDING_EXPLANATION_GUIDE }],
   templateUrl: './entry-page.component.html', changeDetection: ChangeDetectionStrategy.Eager,
  styleUrl: './entry-page.component.scss'
@@ -53,6 +54,7 @@ export class EntryPageComponent implements OnInit {
   protected readonly session = inject(SessionService);
   protected readonly privacy = inject(PrivacyPolicyService);
   protected readonly authOpen = signal(false);
+  protected readonly consentBanner = signal<'missing' | 'updated' | null>(null);
   protected readonly consentOpen = signal(false);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
@@ -109,7 +111,7 @@ export class EntryPageComponent implements OnInit {
       }
       const ref = untracked(() => host.createComponent(component, { bindings: [
         inputBinding('config', () => this.privacyConfig()),
-        outputBinding<DocumentViewerActionEvent>('action', event => { void this.consentAction(event); })
+        outputBinding<DocumentViewerActionEvent>('action', event => { void this.consentAction(event.id, event.selectedSectionIds); })
       ] }));
       onCleanup(() => ref.destroy());
     });
@@ -144,7 +146,16 @@ export class EntryPageComponent implements OnInit {
         .catch(() => this.error.set('entry.user.open.error'))
         .finally(() => this.busy.set(false));
     } else {
-      void content.catch(() => this.error.set('Privacy content is not available right now.'));
+      void content.then(() => {
+        if (!automaticPrivacyConsentEnabled() || !this.privacy.activeRevision()?.sections.length) return;
+        const state = this.consentState();
+        if (state === 'current') return;
+        const last = this.consentAudit().at(-1);
+        if (last?.action === 'rejected') {
+          if (last.version === this.consentVersion()) return;
+          this.consentBanner.set('updated');
+        } else this.consentBanner.set(state);
+      }).catch(() => this.error.set('Privacy content is not available right now.'));
     }
   }
 
@@ -156,7 +167,7 @@ export class EntryPageComponent implements OnInit {
     try {
       await this.prepareContent();
       if (!this.privacy.activeRevision()) throw new Error('Privacy content is not available right now.');
-      if (this.hasCurrentConsent()) {
+      if (this.consentState() === 'current') {
         this.consentOpen.set(false);
         await this.continueEntry();
       } else {
@@ -172,23 +183,28 @@ export class EntryPageComponent implements OnInit {
     this.consentOpen.set(false);
   }
 
-  protected async consentAction(event: DocumentViewerActionEvent): Promise<void> {
+  protected async consentAction(id: string, selected?: readonly string[]): Promise<void> {
     if (this.busy()) return;
     const revision = this.privacy.activeRevision();
     if (!revision) return;
-    const accepted = event.id === 'entry-privacy-accept';
-    if (!accepted && event.id !== 'entry-privacy-reject') return;
+    const accepted = id === 'entry-privacy-accept';
+    if (!accepted && id !== 'entry-privacy-reject') return;
     this.busy.set(true);
     try {
       const now = new Date().toISOString();
-      const version = `privacy:${this.privacy.revisionKey(revision)}`;
+      const version = this.consentVersion();
       if (accepted) {
-        this.privacy.saveEntryOptionalApprovals(revision, event.selectedSectionIds);
+        this.privacy.saveEntryOptionalApprovals(revision, selected ?? Array.from(this.privacy.optionalPrivacySectionIds(revision.sections)));
         localStorage.setItem(APP_STORAGE_KEYS.entryConsent, JSON.stringify({ version, accepted: true, acceptedAtIso: now } satisfies EntryConsentStateDto));
-      } else localStorage.removeItem(APP_STORAGE_KEYS.entryConsent);
+      } else {
+        if (!selected) this.privacy.saveEntryOptionalApprovals(revision, []);
+        localStorage.removeItem(APP_STORAGE_KEYS.entryConsent);
+      }
       this.appendConsentAudit({ tsIso: now, action: accepted ? 'accepted' : 'rejected', version, source: 'entry', userAgent: navigator.userAgent });
       this.consentOpen.set(false);
-      if (accepted) await this.continueEntry();
+      this.consentBanner.set(null);
+      this.error.set('');
+      if (accepted && this.pendingEntry) await this.continueEntry();
       else this.pendingEntry = null;
     } catch { this.error.set('Privacy choices could not be saved.'); }
     finally { this.busy.set(false); }
@@ -211,19 +227,27 @@ export class EntryPageComponent implements OnInit {
     return this.preparation;
   }
 
-  private hasCurrentConsent(): boolean {
-    const revision = this.privacy.activeRevision();
+  private consentVersion(): string {
+    return `privacy:${this.privacy.revisionKey(this.privacy.activeRevision()!)}`;
+  }
+
+  private consentState(): 'current' | 'updated' | 'missing' {
     try {
       const value = JSON.parse(localStorage.getItem(APP_STORAGE_KEYS.entryConsent) ?? 'null') as EntryConsentStateDto | null;
-      return !!revision && value?.accepted === true && !!value.acceptedAtIso?.trim()
-        && value.version === `privacy:${this.privacy.revisionKey(revision)}`;
-    } catch { return false; }
+      if (value?.accepted !== true || !value.acceptedAtIso?.trim()) return 'missing';
+      return value.version === this.consentVersion() ? 'current' : 'updated';
+    } catch { return 'missing'; }
+  }
+
+  private consentAudit(): EntryConsentAuditRecordDto[] {
+    try {
+      const entries: unknown = JSON.parse(localStorage.getItem(APP_STORAGE_KEYS.entryConsentAudit) ?? '[]');
+      return Array.isArray(entries) ? entries : [];
+    } catch { return []; }
   }
 
   private appendConsentAudit(entry: EntryConsentAuditRecordDto): void {
-    let entries: EntryConsentAuditRecordDto[] = [];
-    try { const value: unknown = JSON.parse(localStorage.getItem(APP_STORAGE_KEYS.entryConsentAudit) ?? '[]'); if (Array.isArray(value)) entries = value; } catch { /* Start the audit after an invalid local record. */ }
-    localStorage.setItem(APP_STORAGE_KEYS.entryConsentAudit, JSON.stringify([...entries, entry].slice(-100)));
+    localStorage.setItem(APP_STORAGE_KEYS.entryConsentAudit, JSON.stringify([...this.consentAudit(), entry].slice(-100)));
   }
 
   private async continueEntry(): Promise<void> {

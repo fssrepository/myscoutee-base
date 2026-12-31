@@ -39,6 +39,14 @@ describe('minimal local profile persistence', () => {
     localStorage.removeItem(APP_STORAGE_KEYS.demoCountryCode);
   });
 
+  it('returns a public snapshot without the owner’s private block list', () => {
+    repository.upsertUser({ ...new UserDto(), id: 'alice', name: 'Alice' });
+    table.byId['alice'].blockedUserIds = ['bob'];
+    const profiles = repository.queryAllUsers();
+    expect(profiles).toMatchObject([{ id: 'alice', name: 'Alice' }]);
+    expect(profiles[0]).not.toHaveProperty('blockedUserIds');
+  });
+
   it('orders equal demo names by stable ID and falls back to the ID when a display name is missing', async () => {
     for (const [id, name] of [['z', 'Alex'], ['a', ' alex '], ['beta', ' ']]) {
       repository.upsertUser({ ...new UserDto(), id, name });
@@ -91,7 +99,7 @@ describe('minimal local profile persistence', () => {
     const service = TestBed.inject(LocalUsersService);
     repository.upsertUser({ ...new UserDto(), id: 'actor:demo', profileStatus: 'friends only', activities: {} });
     const before = await service.queryUserRealtimeLongPoll('actor:demo');
-    expect(before).toMatchObject({ counters: { notifications: 0 }, cursor: 'actor%3Ademo:0:0:0:{}:friends only:standard' });
+    expect(before).toMatchObject({ counters: { notifications: 0, blockedCount: 0 }, cursor: 'actor%3Ademo:0:0:0:0:{}:friends only' });
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(await service.deleteUser({ userId: ' actor:demo ' })).toEqual({ submitted: true, message: null });
       expect(service.peekCachedUserById('actor:demo')).toMatchObject({
@@ -100,7 +108,7 @@ describe('minimal local profile persistence', () => {
     }
     expect(flush).toHaveBeenCalledTimes(2);
     expect(await service.queryUserRealtimeLongPoll('actor:demo', before?.cursor)).toMatchObject({
-      profileStatus: 'deleted', cursor: 'actor%3Ademo:0:0:0:{}:deleted:standard'
+      profileStatus: 'deleted', cursor: 'actor%3Ademo:0:0:0:0:{}:deleted'
     });
   });
 

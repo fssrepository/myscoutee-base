@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -76,7 +77,7 @@ func (db Databases) For(r *http.Request) *mongo.Database {
 	return db.Real
 }
 
-func connect(name, uri string, prod bool) (*mongo.Database, error) {
+func clientOptions(name, uri string, prod bool) *options.ClientOptions {
 	opts := options.Client().SetBSONOptions(&options.BSONOptions{DefaultDocumentM: true, ObjectIDAsHexString: true})
 	if uri != "" {
 		opts.ApplyURI(uri)
@@ -94,7 +95,11 @@ func connect(name, uri string, prod bool) (*mongo.Database, error) {
 	if opts.MaxPoolSize == nil {
 		opts.SetMaxPoolSize(32)
 	}
-	client, err := mongo.Connect(opts.SetServerSelectionTimeout(5 * time.Second))
+	return opts.SetServerSelectionTimeout(5 * time.Second)
+}
+
+func connect(name, uri string, prod bool) (*mongo.Database, error) {
+	client, err := mongo.Connect(clientOptions(name, uri, prod))
 	if err != nil {
 		return nil, errors.New("invalid MongoDB configuration")
 	}
@@ -107,6 +112,22 @@ func Reject(w http.ResponseWriter, r *http.Request, code int) {
 		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		"status":    code, "error": http.StatusText(code), "path": r.URL.Path,
 	})
+}
+
+// DecodeJSON requires one value followed by EOF, including when body is a
+// MaxBytesReader. An empty body returns io.EOF for optional requests.
+func DecodeJSON(body io.Reader, dst any) error {
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return errors.New("expected a single JSON value")
+	}
+	return nil
 }
 
 func JSON(w http.ResponseWriter, code int, v any) {
@@ -164,13 +185,7 @@ func RunWithServer(defaultAPK string, serve Serve, register ...Register) error {
 		return real.Client().Ping(check, nil) == nil && redisConn.Ready(check)
 	}
 	mux := http.NewServeMux()
-	health := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !healthy(r.Context()) {
-			JSON(w, 503, map[string]any{"status": "DOWN", "groups": []string{"liveness", "readiness"}})
-			return
-		}
-		JSON(w, 200, map[string]any{"status": "UP", "groups": []string{"liveness", "readiness"}})
-	})
+	health := healthHandler(healthy)
 	if serve == nil {
 		mux.Handle("GET /health", health)
 	}
@@ -209,11 +224,31 @@ func RunWithServer(defaultAPK string, serve Serve, register ...Register) error {
 		return err
 	}
 	defer listener.Close()
+	return serveWithStatus(ctx, &srv, listener, healthy)
+}
+
+func serveWithStatus(ctx context.Context, srv *http.Server, listener net.Listener, healthy func(context.Context) bool) error {
 	stopStatus, err := status.Start(ctx, healthy)
 	if err != nil {
 		return err
 	}
 	defer stopStatus()
+	return serveHTTP(ctx, srv, listener)
+}
+
+func healthHandler(healthy func(context.Context) bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !healthy(r.Context()) {
+			JSON(w, 503, map[string]any{"status": "DOWN", "groups": []string{"liveness", "readiness"}})
+			return
+		}
+		JSON(w, 200, map[string]any{"status": "UP", "groups": []string{"liveness", "readiness"}})
+	})
+}
+
+func serveHTTP(ctx context.Context, srv *http.Server, listener net.Listener) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	stopped := make(chan struct{})
 	go func() {
 		<-ctx.Done()

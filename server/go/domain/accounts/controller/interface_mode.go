@@ -1,12 +1,12 @@
 package controller
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"github.com/fssrepository/myscoutee-base/server/go/common/bootstrap"
 	access "github.com/fssrepository/myscoutee-base/server/go/domain/access/security"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/accounts/service"
 )
@@ -38,7 +38,7 @@ func interfaceMode(w http.ResponseWriter, r *http.Request, a service.Accounts, p
 		ID   string `json:"id"`
 		Mode string `json:"interfaceMode"`
 	}
-	if json.NewDecoder(r.Body).Decode(&input) != nil || strings.TrimSpace(input.ID) == "" || input.Mode != "lite" && input.Mode != "advanced" {
+	if bootstrap.DecodeJSON(r.Body, &input) != nil || strings.TrimSpace(input.ID) == "" || input.Mode != "lite" && input.Mode != "advanced" {
 		w.WriteHeader(400)
 		return
 	}

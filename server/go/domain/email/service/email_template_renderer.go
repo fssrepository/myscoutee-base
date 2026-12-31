@@ -12,7 +12,9 @@ import (
 //
 //go:embed entities.json
 var entities []byte
-var escapeHTML = func() *strings.Replacer {
+var escapeHTML = htmlReplacer(entities)
+
+func htmlReplacer(entities []byte) *strings.Replacer {
 	var names map[string]string
 	if err := json.Unmarshal(entities, &names); err != nil {
 		panic(err)
@@ -22,7 +24,8 @@ var escapeHTML = func() *strings.Replacer {
 		pairs = append(pairs, char, entity)
 	}
 	return strings.NewReplacer(pairs...)
-}()
+}
+
 var braced = regexp.MustCompile(`\{\{[\s\v]*([a-zA-Z0-9_.-]+)[\s\v]*\}\}`)
 var token = regexp.MustCompile(`@([a-zA-Z][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*)`)
 

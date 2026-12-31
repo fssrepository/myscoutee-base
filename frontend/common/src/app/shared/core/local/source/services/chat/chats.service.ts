@@ -11,6 +11,7 @@ import { UserProfileStore } from '../../../../../ui/context/stores/profile/user-
 import type { ChatThreadRecord } from '../../entity/chat/chat.entity';
 import type {
   ChatDTO,
+  ChatMemberSummaryDto,
   ChatMessageDto,
   ChatMessageAttachment,
   ChatMessageMutation,
@@ -30,6 +31,28 @@ export abstract class LocalConversation extends LocalRouteDelayService {
     chat: ChatDTO, text: string, attachments: readonly ChatMessageAttachment[],
     clientId?: string, replyTo?: ChatMessageDto['replyTo']
   ): Promise<ChatMessageDto | null>;
+
+  protected populateChatMembers(
+    chat: ChatDTO, users: Pick<LocalUsersRepository, 'queryUserById'>
+  ): void {
+    const seen = new Set<string>();
+    const members: ChatMemberSummaryDto[] = [];
+    for (const memberId of chat.memberIds) {
+      const id = memberId?.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const user = users.queryUserById(id);
+      if (!user) continue;
+      const name = user.name?.trim() || id;
+      const gender = user.gender?.trim().toLowerCase();
+      members.push({
+        id, name, initials: user.initials?.trim() || AppUtils.initialsFromText(name),
+        gender: gender === 'woman' || gender === 'system' ? gender : 'man',
+        imageUrl: AppUtils.firstImageUrl(user.images)
+      });
+    }
+    chat.members = members;
+  }
 
   protected outgoingMessage(
     user: Pick<UserDto, 'name' | 'initials' | 'gender' | 'images'>, actor: string, text: string,
@@ -112,8 +135,9 @@ export class LocalChatsService extends LocalConversation {
  async queryActivitiesChatPage(userId:string,query:ListQuery<ChatFeedFilters>,signal?:AbortSignal) {
   const actor=await this.ready();signal?.throwIfAborted();
   if(userId!==actor) throw new Error('Chat session changed');
-  const page=this.chatsRepository.queryActivitiesChatPage(actor,query);
-  return {...LocalChatThreadMapper.toDtoPage(page),items:this.chatDtosWithMembers(page.items)};
+  const page = LocalChatThreadMapper.toDtoPage(this.chatsRepository.queryActivitiesChatPage(actor, query));
+  for (const chat of page.items) this.populateChatMembers(chat, this.users);
+  return page;
  }
  async leaveChat(chatId: string) {
   const actor = await this.ready();
@@ -123,19 +147,10 @@ export class LocalChatsService extends LocalConversation {
  }
  async queryChatById(chatId:string):Promise<ChatDTO|null> {
   const actor=await this.ready(), record=this.chatsRepository.queryChatItemById(actor,chatId);
-  return record ? this.chatDtosWithMembers([record])[0] : null;
- }
- private chatDtosWithMembers(records:readonly ChatThreadRecord[]):ChatDTO[] {
-  const usersById=new Map(this.users.queryAllUsers().map(user=>[user.id,user]));
-  return LocalChatThreadMapper.toDtoList(records).map(dto=>({...dto,
-   members:[...new Set(dto.memberIds.map(id=>id.trim()).filter(Boolean))].flatMap(id=>{
-    const user=usersById.get(id);
-    if(!user)return [];
-    const name=user.name.trim()||id;
-    const gender=user.gender;
-    return [{id,name,initials:user.initials.trim()||AppUtils.initialsFromText(name),gender,imageUrl:AppUtils.firstImageUrl(user.images)}];
-   })
-  }));
+  if (!record) return null;
+  const chat = LocalChatThreadMapper.toDto(record);
+  this.populateChatMembers(chat, this.users);
+  return chat;
  }
  async queryChatMessagesPage(chat:ChatDTO,query:ListQuery) {
   const actor=await this.ready(),record=this.chatsRepository.queryChatItemById(actor,chat.id,true);

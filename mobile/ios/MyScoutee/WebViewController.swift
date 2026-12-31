@@ -30,7 +30,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         self.origin = origin
         entry = data
         let config = WKWebViewConfiguration()
-        config.applicationNameForUserAgent = "MyScouteeMobile/iOS MyScouteeBuild/ios/\(push.installedBuild)"
+        let app = Bundle.main.bundleIdentifier.map { "MyScouteeApp/\($0) " } ?? ""
+        config.applicationNameForUserAgent = app + "MyScouteeMobile/iOS MyScouteeBuild/ios/\(push.installedBuild)"
         config.allowsInlineMediaPlayback = true
         let script = source.replacingOccurrences(of: "__PUSH_CONFIGURED__", with: String(push.configured))
         config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,

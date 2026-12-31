@@ -137,7 +137,7 @@ describe('demo selector handoff to the destination', () => {
 });
 
 describe('entry popup loading parity', () => {
-  const revision = { id: 'privacy', version: 1 };
+  const revision = { id: 'privacy', version: 1, sections: [] };
 
   function landing(localMode = true) {
     let complete!: () => void;

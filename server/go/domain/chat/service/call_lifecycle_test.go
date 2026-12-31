@@ -83,6 +83,7 @@ func TestCallRoomMembershipModerationAndEpoch(t *testing.T) {
 			t.Fatal(roster)
 		}
 	}
+	observer := callSession(t, registry, "observer", false)
 	commit := callRequest{Action: "commit", Epoch: new(int64(0)), Data: new("update")}
 	send(b, commit, false)
 	send(a, commit, true)
@@ -92,6 +93,9 @@ func TestCallRoomMembershipModerationAndEpoch(t *testing.T) {
 	}
 	callEvent(t, b, "mls")
 	callEvent(t, c, "mls")
+	if len(observer.Messages()) != 0 {
+		t.Fatal("nonparticipant received call update")
+	}
 	signal := callRequest{Action: "signal", TargetSessionID: b.ID, Data: new("frame")}
 	send(b, signal, false)
 	send(a, signal, true)
@@ -127,5 +131,18 @@ func TestCallConfiguration(t *testing.T) {
 	t.Setenv("CHAT_CALL_STUN_URLS", "stun:one,https://invalid")
 	if callNodes("") != nil {
 		t.Fatal("invalid configuration accepted")
+	}
+}
+
+func TestCallNodesRequireHostForDefaultDiscovery(t *testing.T) {
+	t.Setenv("CHAT_CALL_STUN_URLS", "")
+	t.Setenv("CHAT_CALL_STUN_PORT", "3478")
+	for _, host := range []string{"", ":443", "[]:8080", "bad/path"} {
+		if nodes := callNodes(host); len(nodes) != 0 {
+			t.Errorf("%q generated %v", host, nodes)
+		}
+	}
+	if nodes := callNodes("chat.example"); len(nodes) != 1 || nodes[0]["urls"].([]string)[0] != "stun:chat.example:3478" {
+		t.Fatal(nodes)
 	}
 }

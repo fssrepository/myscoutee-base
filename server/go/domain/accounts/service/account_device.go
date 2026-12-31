@@ -33,21 +33,26 @@ func (d Devices) update(ctx context.Context, user string, change func(bson.A) (b
 		if err != nil || next == nil {
 			return err
 		}
-		// Mongo compares embedded documents in field order. Re-encoding a Go map
-		// can reorder device fields and defeat the atomic comparison indefinitely.
-		raw, err := result.Raw()
-		if err != nil {
-			return err
-		}
-		var devices any
-		if v := raw.Lookup("devices"); v.Type != 0 {
-			devices = v
-		}
-		updated, err := users.UpdateOne(ctx, bson.M{"_id": raw.Lookup("_id"), "devices": devices}, bson.M{"$set": bson.M{"devices": next}})
-		if err != nil || updated.MatchedCount > 0 {
+		matched, err := replaceDevices(ctx, users, result, next)
+		if err != nil || matched {
 			return err
 		}
 	}
+}
+
+func replaceDevices(ctx context.Context, users *mongo.Collection, result *mongo.SingleResult, next bson.A) (bool, error) {
+	// Mongo compares embedded documents in field order. Re-encoding a Go map
+	// can reorder device fields and defeat the atomic comparison indefinitely.
+	raw, err := result.Raw()
+	if err != nil {
+		return false, err
+	}
+	var devices any
+	if v := raw.Lookup("devices"); v.Type != 0 {
+		devices = v
+	}
+	updated, err := users.UpdateOne(ctx, bson.M{"_id": raw.Lookup("_id"), "devices": devices}, bson.M{"$set": bson.M{"devices": next}})
+	return err == nil && updated.MatchedCount > 0, err
 }
 
 func deviceDestination(device bson.M) (api.PushDestination, error) {

@@ -39,12 +39,7 @@ func (c Config) registerAPI(mux *http.ServeMux, auth *accounts.Auth, state chatc
 		c.Product(func(route string, handler ClientHandler) { bind(route, false, handler) })
 	}
 	if c.Webhook != nil {
-		bind("POST /integrations/v1/watch", false, func(client *config.Client, r *http.Request) (bson.M, int) {
-			if client.Admin || client.Operator {
-				return nil, 403
-			}
-			return c.Webhook.Configure(r.Context(), client.Accounts.DB, client.IntegrationClientIdentity, r.Body)
-		})
+		bind("POST /integrations/v1/watch", false, c.configureWatch)
 	}
 	c.registerEvents(bind)
 	bind("POST /integrations/v1/connect", false, c.connect)
@@ -87,15 +82,24 @@ func (c Config) registerAPI(mux *http.ServeMux, auth *accounts.Auth, state chatc
 		q := r.URL.Query()
 		pref, _ := client.Profile["notificationPreferences"].(bson.M)
 		inbox := notifications.Inbox{DB: client.Accounts.DB, Recipient: client.OwnerUserID, Muted: pref["muted"] == true, Community: c.Workspace != nil}
-		out, err := inbox.Page(r.Context(), notifications.Window{Bucket: q.Get("bucket"), Limit: &limit}, q.Get("cursor"))
-		switch {
-		case errors.Is(err, notifications.ErrWindow):
-			return nil, 400
-		case errors.Is(err, mongo.ErrNoDocuments):
-			return nil, 404
-		case err != nil:
-			return nil, 503
-		}
-		return out, 200
+		return notificationPage(inbox.Page(r.Context(), notifications.Window{Bucket: q.Get("bucket"), Limit: &limit}, q.Get("cursor")))
 	})
+}
+func (c Config) configureWatch(client *config.Client, r *http.Request) (bson.M, int) {
+	if client.Admin || client.Operator {
+		return nil, 403
+	}
+	return c.Webhook.Configure(r.Context(), client.Accounts.DB, client.IntegrationClientIdentity, r.Body)
+}
+
+func notificationPage(out bson.M, err error) (bson.M, int) {
+	switch {
+	case errors.Is(err, notifications.ErrWindow):
+		return nil, 400
+	case errors.Is(err, mongo.ErrNoDocuments):
+		return nil, 404
+	case err != nil:
+		return nil, 503
+	}
+	return out, 200
 }

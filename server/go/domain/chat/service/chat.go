@@ -88,7 +88,7 @@ func (c Chats) actor(ctx context.Context, id string) (bson.M, error) {
 		}
 		if copy != nil && copy.ChannelType == "contact" {
 			u, err := store.One[bson.M](c.DB.Collection("users").FindOne(ctx, bson.M{"userId": parent}))
-			if u == nil || err != nil {
+			if u == nil {
 				return nil, err
 			}
 			return *u, nil

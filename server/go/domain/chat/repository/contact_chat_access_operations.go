@@ -43,29 +43,30 @@ func EnsureContactAccessIndexes(ctx context.Context, db *mongo.Database) error {
 func contactHash(value string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(value))) }
 
 // Spring's Mongo converter maps the nested record's id to _id.
-func contactRecord(value any) (bson.M, error) {
-	data, err := bson.Marshal(value)
-	if err != nil {
-		return nil, err
+func contactRecord(v api.Change) bson.M {
+	record := bson.M{"_id": v.ID, "leftUserId": v.LeftUserID, "rightUserId": v.RightUserID, "requestedBy": v.RequestedBy, "status": v.Status, "requestedAtIso": v.RequestedAtISO}
+	if v.Message != "" {
+		record["message"] = v.Message
 	}
-	var obj bson.M
-	if err = bson.Unmarshal(data, &obj); err != nil {
-		return nil, err
+	if v.GroupChatID != "" {
+		record["groupChatId"] = v.GroupChatID
 	}
-	obj["_id"] = obj["id"]
-	delete(obj, "id")
-	return obj, nil
+	if v.DecidedAtISO != nil {
+		record["decidedAtIso"] = *v.DecidedAtISO
+	}
+	if v.Version != nil {
+		record["version"] = *v.Version
+	}
+	return record
 }
+
 func AcceptContact(ctx context.Context, db *mongo.Database, actor, target string, workspace any, previousStatus string, draft api.Change) (*ContactOperation, error) {
 	v := "null"
 	if draft.Version != nil {
 		v = strconv.FormatInt(*draft.Version, 10)
 	}
 	id := contactHash(draft.ID + "@" + v)
-	change, err := contactRecord(draft)
-	if err != nil {
-		return nil, err
-	}
+	change := contactRecord(draft)
 	now := time.Now()
 	data := bson.M{"pairId": draft.ID, "actor": actor, "target": target, "workspace": workspace, "change": change, "state": "pending", "attempts": 0, "nextAttemptAt": now, "acceptedAt": now}
 	// A retry may run after the permission itself has already been updated.
@@ -73,7 +74,7 @@ func AcceptContact(ctx context.Context, db *mongo.Database, actor, target string
 		data["previousStatus"] = previousStatus
 	}
 	var op ContactOperation
-	err = db.Collection(ContactOperations).FindOneAndUpdate(ctx, bson.M{"_id": id}, bson.M{"$setOnInsert": data}, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&op)
+	err := db.Collection(ContactOperations).FindOneAndUpdate(ctx, bson.M{"_id": id}, bson.M{"$setOnInsert": data}, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&op)
 	if err != nil {
 		return nil, err
 	}
@@ -128,10 +129,7 @@ func (op ContactOperation) update(ctx context.Context, db *mongo.Database, chang
 	return err
 }
 func (op ContactOperation) Remember(ctx context.Context, db *mongo.Database, receipt api.Change) error {
-	record, err := contactRecord(receipt)
-	if err != nil {
-		return err
-	}
+	record := contactRecord(receipt)
 	return op.update(ctx, db, bson.M{"$set": bson.M{"receipt": record}})
 }
 func (op ContactOperation) Finish(ctx context.Context, db *mongo.Database, status int) error {

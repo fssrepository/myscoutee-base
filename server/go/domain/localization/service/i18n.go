@@ -207,7 +207,11 @@ func Start(ctx context.Context, db *mongo.Database, changes *mongoconfig.Changes
 		return nil, err
 	}
 	if changes != nil {
-		changes.Watch(mongoconfig.Subscription{Name: "translations", Collections: []string{"i18n_bundles", "i18n_messages"}, Run: func(ctx context.Context) (time.Time, error) { return time.Time{}, cache.refresh(ctx, db) }})
+		changes.Watch(cache.subscription(db))
 	}
 	return cache, nil
+}
+
+func (cache *Cache) subscription(db *mongo.Database) mongoconfig.Subscription {
+	return mongoconfig.Subscription{Name: "translations", Collections: []string{"i18n_bundles", "i18n_messages"}, Run: func(ctx context.Context) (time.Time, error) { return time.Time{}, cache.refresh(ctx, db) }}
 }

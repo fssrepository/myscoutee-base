@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/fssrepository/myscoutee-base/server/go/domain/chat/service"
+	mt "github.com/fssrepository/myscoutee-base/server/go/internal/mongotest"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
@@ -58,5 +59,34 @@ func TestMediaResourceDecisionStopsChatFallback(t *testing.T) {
 				t.Fatalf("CanRead = %t, %v, want %t, %v", got, err, tc.allowed, tc.err)
 			}
 		})
+	}
+}
+
+func TestProfileMediaVisibilityAndResourceFallback(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		status, owner, viewer string
+		want                  bool
+	}{
+		{"private", "a", "a", true}, {"private", "a", "b", false}, {"public", "a", "b", true}, {"friends only", "", "b", false}, {"friends only", "a", "", false},
+	} {
+		if ok, err := Visible(ctx, nil, tc.status, tc.owner, tc.viewer); err != nil || ok != tc.want {
+			t.Fatal(tc, err)
+		}
+	}
+	f := mt.New(t, mt.Rows("users"), mt.Failure(), mt.Rows("users", bson.M{"profileStatus": "friends only"}), mt.Rows("userFriendships", bson.M{}), mt.Rows("messages"))
+	chat := service.Chats{Profile: bson.M{"userId": "viewer"}}
+	chat.DB = f.DB
+	for _, tc := range []struct {
+		entity       string
+		want, failed bool
+	}{{"owner", false, false}, {"profile-onboarding", false, true}, {"owner", true, false}} {
+		ok, err := CanRead(ctx, chat, "private/images/owner/"+tc.entity+"/original", nil)
+		if ok != tc.want || (err != nil) != tc.failed {
+			t.Fatal(tc, ok, err)
+		}
+	}
+	if ok, err := CanRead(ctx, chat, "private/audio/owner/event/file", func(context.Context, *mongo.Database, bson.M, []string) (bool, bool, error) { return false, false, nil }); err != nil || ok || len(f.Commands) != 5 {
+		t.Fatal(ok, err, f.Commands)
 	}
 }

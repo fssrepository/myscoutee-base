@@ -129,7 +129,7 @@ func (c Chats) Messages(ctx context.Context, id, cursor, target string, limit in
 			result["nextCursor"] = chatCursor{ID: last.ID, At: last.SentAtISO}.encode()
 		}
 	}
-	unread, err := (notifications.Inbox{DB: c.DB, Recipient: viewer}).Unread(ctx)
+	unread, err := (notifications.Inbox{DB: c.DB, Recipient: inboxRecipient(snapshot.Actor)}).Unread(ctx)
 	if err != nil {
 		return nil, 503
 	}
@@ -230,11 +230,17 @@ func unreadMessage(id, viewer string) bson.M {
 	return bson.M{"chatId": id, "senderAvatar.id": bson.M{"$ne": viewer}, "messageReadByUserIds": bson.M{"$ne": viewer}, "deletedAtIso": bson.M{"$in": bson.A{nil, ""}}}
 }
 
+// Outbox.enqueue delivers workspace notifications to the parent account.
+// The read event itself still identifies the profile in the room.
+func inboxRecipient(actor bson.M) string {
+	return cmp.Or(mapper.Text(actor, "accountUserId"), mapper.Text(actor, "userId"))
+}
+
 func (c Chats) markRead(ctx context.Context, snapshot Snapshot, messages []document.ChatMessage, target string, whole bool) (bson.M, error) {
 	u := snapshot.Actor
 	viewer := mapper.Text(u, "userId")
 	id := snapshot.Viewer.ChatID
-	inbox := notifications.Inbox{DB: c.DB, Recipient: cmp.Or(mapper.Text(u, "accountUserId"), viewer)}
+	inbox := notifications.Inbox{DB: c.DB, Recipient: inboxRecipient(u)}
 	if c.Notifications.InboxAccounts != nil {
 		inbox.Accounts = c.Notifications.InboxAccounts(c.Demo)
 	}

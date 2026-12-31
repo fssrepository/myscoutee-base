@@ -3,7 +3,6 @@ package controller
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -95,7 +94,7 @@ func AccountEvent(w http.ResponseWriter, event string) {
 func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	var request service.LoginRequest
 	id := r.Header.Get(api.SessionHeader)
-	if id == "" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&request) != nil {
+	if id == "" || bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 16384), &request) != nil {
 		bootstrap.Reject(w, r, 400)
 		return
 	}
@@ -107,7 +106,12 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	}
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	l := service.Login{UserID: p.UserID, SessionID: id, AttemptID: request.AttemptID, Provider: p.Provider, Agent: r.UserAgent(), Address: host, AlertPath: p.AlertPath(), EmailVerified: p.Verified, Profile: p.SessionProfile()}
-	result, err := accounts.Register(r.Context(), l, func(ctx context.Context, op string, i notification.NotificationIntent) error {
+	result, err := accounts.Register(r.Context(), l, a.loginAlert(r, accounts, p))
+	a.writeLogin(w, r, accounts, p, status, result, err)
+}
+
+func (a *Auth) loginAlert(r *http.Request, accounts service.Accounts, p *service.Principal) service.NotifyOnce {
+	return func(ctx context.Context, op string, i notification.NotificationIntent) error {
 		if p.User == nil {
 			return nil
 		}
@@ -119,7 +123,11 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err := (outbox.Outbox{Routing: a.Notifications, DB: accounts.DB, Demo: accounts.Demo, Firebase: a.config.FirebaseEnabled()}).EnqueueOnce(ctx, op, i)
 		return err
-	})
+	}
+}
+
+func (a *Auth) writeLogin(w http.ResponseWriter, r *http.Request, accounts service.Accounts, p *service.Principal, status int, result service.LoginResult, err error) {
+
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrLoginID):
@@ -198,7 +206,7 @@ func (a *Auth) logout(w http.ResponseWriter, r *http.Request, accounts service.A
 		var input struct {
 			UserID string `json:"userId"`
 		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&input) != nil {
+		if bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 16384), &input) != nil {
 			w.WriteHeader(400)
 			return
 		}

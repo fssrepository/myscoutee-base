@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"net/http"
 	"strconv"
@@ -105,7 +104,7 @@ func profileFields(ctx context.Context, a service.Accounts, p *service.Principal
 func (a *Auth) RegisterProfileWrites(mux *http.ServeMux, writer ProfileWriter) {
 	save := a.Require(func(w http.ResponseWriter, r *http.Request, accounts service.Accounts, p *service.Principal) {
 		var raw map[string]any
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&raw) != nil {
+		if bootstrap.DecodeJSON(http.MaxBytesReader(w, r.Body, 2<<20), &raw) != nil {
 			w.WriteHeader(400)
 			return
 		}

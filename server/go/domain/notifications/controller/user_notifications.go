@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -61,7 +60,7 @@ func RegisterWithAccounts(mux *http.ServeMux, authn *auth.Auth, community bool, 
 	})
 	bind("POST /notifications/sync", func(i service.Inbox, r *http.Request) (bson.M, error) {
 		var w service.Window
-		if json.NewDecoder(r.Body).Decode(&w) != nil {
+		if bootstrap.DecodeJSON(r.Body, &w) != nil {
 			return nil, service.ErrWindow
 		}
 		return i.Sync(r.Context(), w)
@@ -71,7 +70,7 @@ func RegisterWithAccounts(mux *http.ServeMux, authn *auth.Auth, community bool, 
 		var input struct {
 			Muted *bool `json:"muted"`
 		}
-		if json.NewDecoder(r.Body).Decode(&input) != nil || input.Muted == nil {
+		if bootstrap.DecodeJSON(r.Body, &input) != nil || input.Muted == nil {
 			return nil, service.ErrWindow
 		}
 		return i.SetMuted(r.Context(), *input.Muted)
@@ -79,7 +78,9 @@ func RegisterWithAccounts(mux *http.ServeMux, authn *auth.Auth, community bool, 
 }
 
 func StartDelivery(db bootstrap.Databases, registries []*service.NotificationRuleRegistry, authn *auth.Auth, connected func(bool, string, string) bool) {
-	service.StartOutboxWorkers(db, registries, authn.Firebase, authn.FirebaseEnabled, connected, func(ctx context.Context, db *mongo.Database, users []string, invalid map[string]bool) (int, int, error) {
-		return (account.Devices{DB: db}).RemoveInvalid(ctx, users, invalid)
-	}, authn.Notifications)
+	service.StartOutboxWorkers(db, registries, authn.Firebase, authn.FirebaseEnabled, connected, removeInvalidDevices, authn.Notifications)
+}
+
+func removeInvalidDevices(ctx context.Context, db *mongo.Database, users []string, invalid map[string]bool) (int, int, error) {
+	return (account.Devices{DB: db}).RemoveInvalid(ctx, users, invalid)
 }
