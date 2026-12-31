@@ -50,35 +50,12 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
     if (!$ids) {
         return;
     }
-    $db = $ctx->db;
-    $cfg = $db->deploymentConfigurations->findOne(
-        ["_id" => "deployment-configuration"],
-        ["projection" => ["branding" => 1, "firebase.active" => 1]],
-    );
-    $brand = $cfg["branding"] ?? [];
-    $firebase = !$ctx->demo && (!empty($cfg["firebase"]["active"]) || getenv("FIREBASE_ENABLED") === "true");
-    $huawei =
-        !$ctx->demo &&
-        preg_match('/^\d+$/D', getenv("HUAWEI_PUSH_CLIENT_ID") ?: "") &&
-        getenv("HUAWEI_PUSH_CLIENT_SECRET");
-    $snapshot = array_fill_keys($ids, new \stdClass());
-    if ($firebase || $huawei) {
-        foreach (
-            $db->users->find(
-                ["userId" => ['$in' => $ids]],
-                ["projection" => ["userId" => 1, "devices" => 1, "locationCoordinates" => 1]],
-            )
-            as $u
-        ) {
-            $tokens = [];
-            foreach (pushDevices($u) as $key => $token) {
-                if (str_starts_with($token, "hms:") ? $huawei : $firebase) {
-                    $tokens[$key] = hash("sha256", $token);
-                }
-            }
-            $snapshot[$u["userId"]] = (object) $tokens;
-        }
+    $settings = chatDeliverySettings($ctx, $ids, [], $sender);
+    $ids = array_map("strval", array_keys($settings[1]));
+    if (!$ids) {
+        return;
     }
+    [$brand] = $settings;
     $name = $v["senderName"];
     $mid = $v["id"];
     $ts = $v["sentAtIso"];
@@ -117,6 +94,106 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
         "icon" => $icon,
         "badge" => $logo,
     ];
+    storeChatAlert($ctx, $settings, $ids, $sender, $cid, $ts, $payload);
+}
+
+function deliveryUsers(\MongoDB\Database $db, array $ids, string $sender, bool $devices = true, array $opts = []): array
+{
+    $fields = ["userId" => 1, "accountUserId" => 1, "blockedUserIds" => 1];
+    if ($devices) {
+        $fields += ["devices" => 1, "locationCoordinates" => 1];
+    }
+    $lookup = $sender !== "" ? [...$ids, $sender] : $ids;
+    $users = [];
+    foreach ($db->users->find(["userId" => ['$in' => $lookup]], $opts + ["projection" => $fields]) as $user) {
+        $users[$user["userId"]] = $user;
+    }
+    $hidden = array_flip(blockedIds($users[$sender] ?? []));
+    $visible = [];
+    foreach ($ids as $uid) {
+        if (isset($users[$uid]) && !isset($hidden[$uid]) && !in_array($sender, blockedIds($users[$uid]), true)) {
+            $visible[$uid] = $users[$uid];
+        }
+    }
+    return $visible;
+}
+
+function chatDeliverySettings(Context $ctx, array $ids, array $opts, string $sender = ""): array
+{
+    $db = $ctx->db;
+    $cfg = $db->deploymentConfigurations->findOne(
+        ["_id" => "deployment-configuration"],
+        $opts + ["projection" => ["branding" => 1, "firebase.active" => 1]],
+    );
+    $brand = $cfg["branding"] ?? [];
+    $firebase = !$ctx->demo && (!empty($cfg["firebase"]["active"]) || getenv("FIREBASE_ENABLED") === "true");
+    $huawei =
+        !$ctx->demo &&
+        preg_match('/^\d+$/D', getenv("HUAWEI_PUSH_CLIENT_ID") ?: "") &&
+        getenv("HUAWEI_PUSH_CLIENT_SECRET");
+    $enabled = $firebase || $huawei;
+    $profiles = $sender || $enabled ? deliveryUsers($db, $ids, $sender, $enabled, $opts) : [];
+    if ($sender !== "") {
+        $ids = array_map(fn($u) => text($u, "accountUserId") ?: $u["userId"], $profiles);
+    }
+    $snapshot = array_fill_keys($ids, new \stdClass());
+    if ($enabled) {
+        $missing = array_values(array_diff($ids, array_keys($profiles)));
+        if ($missing) {
+            $profiles += deliveryUsers($db, $missing, $sender, true, $opts);
+        }
+        foreach ($profiles as $u) {
+            if (!isset($snapshot[$u["userId"]])) {
+                continue;
+            }
+            $tokens = [];
+            foreach (pushDevices($u) as $key => $token) {
+                if (str_starts_with($token, "hms:") ? $huawei : $firebase) {
+                    $tokens[$key] = hash("sha256", $token);
+                }
+            }
+            $snapshot[$u["userId"]] = (object) $tokens;
+        }
+    }
+    return [$brand, $snapshot, $firebase || $huawei];
+}
+
+function notifyAccess(Context $ctx, array $opts, array $row, string $actor, array $peer): void
+{
+    $ids = [text($peer, "accountUserId") ?: $peer["userId"]];
+    $settings = chatDeliverySettings($ctx, $ids, $opts);
+    [$brand] = $settings;
+    $logo = text($brand, "logoUrl");
+    $kind = "contact-chat-" . ($row["status"] === "pending" ? "requested" : $row["status"]);
+    $key = "notification.kind." . $kind;
+    $previous = $row["version"] ? (string) ($row["version"] - 1) : "null";
+    $token = "contact-access:" . hash("sha256", $row["_id"] . "@" . $previous);
+    $space = text($peer, "workspaceGroupId");
+    $operation = "operation:" . hash("sha256", $space ? $space . ":" . $token : $token);
+    $payload = [
+        "type" => $kind, "entityType" => "contact", "entityId" => $row["_id"], "recipientScope" => "users",
+        "notification_title_key" => $key . ".title", "notification_message_key" => $key . ".message",
+        "senderUserId" => $actor, "contactUserId" => $actor, "requestVersion" => (string) $row["version"],
+        "productName" => text($brand, "productName"), "productLogoUrl" => $logo,
+        "productBrandingRevision" => (string) ($brand["revision"] ?? 0),
+        "title" => text($brand, "productName") ?: "MyScoutee", "body" => $key . ".message",
+        "url" => "/game", "icon" => $logo, "badge" => $logo, "tag" => $kind . "-" . $row["_id"],
+    ];
+    if ($space) {
+        $payload["workspaceGroupId"] = $space;
+    }
+    $ts = $row["decidedAtIso"] ?? $row["requestedAtIso"];
+    storeChatAlert($ctx, $settings, $ids, $actor, $row["_id"], $ts, $payload, $opts, $operation);
+}
+
+function storeChatAlert(
+    Context $ctx, array $settings, array $ids, string $sender, string $cid, string $ts,
+    array $payload, array $opts = [], ?string $operation = null,
+): void {
+    $db = $ctx->db;
+    [, $snapshot, $enabled] = $settings;
+    $entity = $payload["entityType"] ?? "chat";
+    ["title" => $title, "body" => $body, "url" => $url, "icon" => $icon, "badge" => $logo] = $payload;
     ksort($payload);
     $hash = hash("sha256", implode("\n", array_map(fn($k) => $k . "=" . $payload[$k], array_keys($payload))));
     $common = [
@@ -127,27 +204,27 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
         "createdUser" => $sender,
         "updatedUser" => $sender,
     ];
-    $id = new ObjectId();
-    $sync = uuid();
+    $id = $operation ?? new ObjectId();
+    $sync = $operation ?? uuid();
     $db->notificationOutbox->insertOne(
         $common + [
             "_id" => $id,
             "syncKey" => $sync,
-            "notificationType" => "chat-message",
-            "entityType" => "chat",
+            "notificationType" => $payload["type"],
+            "entityType" => $entity,
             "entityId" => $cid,
-            "recipientScope" => "chat-members",
+            "recipientScope" => $payload["recipientScope"] ?? "chat-members",
             "recipientUserIds" => $ids,
             "deliveryStrategy" => count($ids) >= 3 ? "multicast" : "direct",
             "firebaseDevices" => (object) $snapshot,
-            "firebaseDeliveryRequested" => $firebase || $huawei,
+            "firebaseDeliveryRequested" => $enabled,
             "body" => $body,
             "clickUrl" => $url,
             "iconUrl" => $icon,
             "badgeUrl" => $logo,
-            "tag" => "chat-" . $cid,
+            "tag" => $payload["tag"],
             "payloadHash" => $hash,
-            "collapseKey" => "chat-message:chat:" . $cid . ":chat-members:" . $hash,
+            "collapseKey" => $operation ?? "chat-message:chat:" . $cid . ":chat-members:" . $hash,
             "status" => "pending",
             "pendingCounterTracked" => true,
             "retryCount" => 0,
@@ -155,6 +232,7 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
             "tokenSuccessCount" => 0,
             "tokenFailureCount" => 0,
         ],
+        $opts,
     );
     $updates = [];
     foreach ($ids as $uid) {
@@ -165,10 +243,10 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
                     '$setOnInsert' => $common + [
                         "outboxId" => (string) $id,
                         "recipientUserId" => $uid,
-                        "kind" => "chat-message",
+                        "kind" => $payload["type"],
                         "category" => "chat",
                         "message" => $body,
-                        "sourceType" => "chat",
+                        "sourceType" => $entity,
                         "sourceId" => $cid,
                         "actionPath" => $url,
                         "senderUserId" => $sender,
@@ -180,6 +258,6 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
             ],
         ];
     }
-    $db->userNotifications->bulkWrite($updates, ["ordered" => false]);
-    $db->users->updateMany(["userId" => ['$in' => $ids]], ['$inc' => ["activities.notifications" => 1]]);
+    $db->userNotifications->bulkWrite($updates, $opts + ["ordered" => false]);
+    $db->users->updateMany(["userId" => ['$in' => $ids]], ['$inc' => ["activities.notifications" => 1]], $opts);
 }

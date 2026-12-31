@@ -43,20 +43,10 @@ export class ChatRequestsPopupComponent {
   constructor() {
     effect(() => {
       const count = this.access.pendingCount();
-      untracked(() => void this.refreshRequests(count).catch(() => undefined));
+      const list = this.list;
+      if (list) untracked(() => void this.access.refreshRequests(count, () => list.refreshVisibleItems(),
+        () => this.approved.emit()).catch(() => undefined));
     });
-  }
-
-  private async refreshRequests(count: number): Promise<void> {
-    const pending = this.access.incoming();
-    if (!this.list || count === pending.length) return;
-    await this.list.refreshVisibleItems();
-    if (!pending.length || count !== this.access.pendingCount() || !this.access.requestsOpen()) return;
-    // Remote decisions supply the permission state without the room DTO.
-    const ids = new Set(pending.map(row => row.id));
-    if (this.access.records().some(row => row.status === 'approved' && ids.has(row.id))) {
-      this.approved.emit();
-    }
   }
 
   protected onMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {

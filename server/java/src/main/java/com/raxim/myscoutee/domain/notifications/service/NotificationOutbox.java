@@ -138,7 +138,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
         String type = safeText(intent.type());
         ResolvedDeploymentBranding branding = deploymentBranding(intent);
         Map<String, String> payload = normalizedPayload(intent, branding);
-        RecipientResolution resolution = accountRecipients(intent.recipientUserIds(), payload);
+        RecipientResolution resolution = accountRecipients(intent.recipientUserIds(), payload, intent.createdUser());
         List<String> recipientUserIds = resolution.ids();
         String topicName = resolveStableTopicName(intent, payload, recipientUserIds.size());
         String deliveryStrategy = StringUtils.hasText(topicName)
@@ -198,7 +198,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
         NotificationOutboxItem saved = notificationOutboxRepository.findById(id).orElse(null);
         if (saved == null) {
             Map<String, String> payload = normalizedPayload(intent, deploymentBranding(intent));
-            RecipientResolution resolution = accountRecipients(intent.recipientUserIds(), payload);
+            RecipientResolution resolution = accountRecipients(intent.recipientUserIds(), payload, intent.createdUser());
             List<String> recipients = resolution.ids();
             if (recipients.isEmpty()) return Optional.empty();
             String topic = resolveStableTopicName(intent, payload, recipients.size());
@@ -475,12 +475,32 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
 
     protected void addWorkspaceName(Map<String, String> payload, String groupId) {}
 
-    private RecipientResolution accountRecipients(java.util.Collection<String> ids, Map<String, String> payload) {
+    record DeliveryProfiles(List<Recipient> users, java.util.Set<String> hidden) {}
+
+    static DeliveryProfiles deliveryProfiles(AccountNotifications accounts, List<String> ids, Map<String, String> payload, String creator) {
+        if (ids.isEmpty()) return new DeliveryProfiles(List.of(), java.util.Set.of());
+        String sender = payload == null ? safeText(creator) : firstNonBlank(payload.get("senderUserId"), payload.get("actorUserId"), creator);
+        if (!StringUtils.hasText(sender)) return new DeliveryProfiles(accounts.recipients(ids), java.util.Set.of());
+        var lookup = new LinkedHashSet<>(ids);
+        boolean added = lookup.add(sender);
+        var rows = accounts.recipients(List.copyOf(lookup));
+        var hidden = new java.util.HashSet<String>();
+        for (var user : rows) {
+            if (sender.equals(user.userId())) hidden.addAll(user.blockedUserIds());
+            if (user.blockedUserIds().contains(sender)) hidden.add(user.userId());
+        }
+        return new DeliveryProfiles(rows.stream().filter(u -> !(added && sender.equals(u.userId()))
+                && !hidden.contains(u.userId())).toList(), hidden);
+    }
+
+    private RecipientResolution accountRecipients(java.util.Collection<String> ids, Map<String, String> payload, String creator) {
         var recipients = compactIds(ids);
         var snapshots = new LinkedHashMap<String, Recipient>();
         if (accounts == null || recipients.isEmpty()) return new RecipientResolution(recipients, snapshots);
         recipients.forEach(id -> snapshots.put(id, null));
-        var profiles = accounts.recipients(recipients);
+        var delivery = deliveryProfiles(accounts, recipients, payload, creator);
+        var profiles = delivery.users();
+        recipients = recipients.stream().filter(id -> !delivery.hidden().contains(id)).toList();
         var accountIds = new java.util.HashMap<String, String>();
         var workspaces = new java.util.HashSet<String>();
         for (var profile : profiles) {
@@ -639,7 +659,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
         }
     }
 
-    private String firstNonBlank(String... values) {
+    private static String firstNonBlank(String... values) {
         for (String value : values == null ? new String[0] : values) {
             String normalized = safeText(value);
             if (StringUtils.hasText(normalized)) {

@@ -165,6 +165,19 @@ describe('Notification popup', () => {
     expect(store.isOpen()).toBe(false);
   });
 
+  it.each([
+    ['contact-chat-requested', 'openNotificationChatRequests', { chatRequests: 'incoming' }],
+    ['contact-chat-approved', 'openNotificationChats', {}],
+    ['contact-chat-rejected', 'openNotificationChats', {}]
+  ])('opens the destination for %s and marks the notification read', async (kind, action, params) => {
+    notifications.queryPage.mockResolvedValue({ items: [{ ...row, kind, payload: {} }], total: 1, context: { unreadCount: 1 } });
+    await render();
+    await choose(action);
+    expect(open).toHaveBeenCalledExactlyOnceWith('chat', params);
+    expect(notifications.markRead).toHaveBeenCalledOnce();
+    expect(store.unreadCount()).toBe(0);
+  });
+
   it('does not navigate when a notification loses its target while the action menu is open', async () => {
     const notice = { ...row, payload: { ...row.payload } };
     notifications.queryPage.mockResolvedValue({ items: [notice], total: 1, context: { unreadCount: 1 } });

@@ -47,7 +47,12 @@ function deploymentConfiguration(Context $ctx): array|Response
         return new Response(204, HEADERS);
     }
     $d = $ctx->db->deploymentConfigurations->findOne(["_id" => "deployment-configuration"]);
-    if (empty($d["branding"]) || ($d["schemaVersion"] ?? "") !== "1.6.0" || !isset($d["version"])) {
+    // Stable 1.x deployment schemas starting at 1.6.0.
+    $schema = $d["schemaVersion"] ?? null;
+    if (!is_string($schema) || !preg_match('/\A1\.(?:[6-9]|[1-9][0-9]+)\.(?:0|[1-9][0-9]*)\z/', $schema)) {
+        reject(503);
+    }
+    if (empty($d["branding"]) || !isset($d["version"])) {
         reject(503);
     }
     if ($ctx->request->method() === "POST") {

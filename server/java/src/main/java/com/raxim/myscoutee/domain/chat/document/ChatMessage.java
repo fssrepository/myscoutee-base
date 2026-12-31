@@ -47,6 +47,8 @@ public class ChatMessage {
     private String deletedAtIso;
     private String deletedByUserId;
     private String deletedByName;
+    public record TextVersion(String text, String editedAtIso) {}
+    private List<TextVersion> previousText = new ArrayList<>();
     private String editedAtIso;
     private String pinnedAtIso;
     private String pinnedByUserId;

@@ -105,12 +105,23 @@ async function chat(renderTemplate: boolean | 'full' = false) {
   const fixture = TestBed.createComponent(ChatComponent);
   const view = fixture.componentInstance;
   fixture.detectChanges();
+  const messages = new Map<string, ChatMessageDto>([[incoming.id, incoming], [mine.id, mine]]);
   const thread = {
-    itemsSnapshot: vi.fn<() => ChatMessageDto[]>(() => [incoming, mine]), totalItemCount: () => 37,
-    closeMenu: vi.fn(), patchVisibleItem: vi.fn(), reinsertVisibleItem: vi.fn(),
-    replaceVisibleItems: vi.fn(), refreshVisibleItems: vi.fn()
+    setMessages(rows: ChatMessageDto[]) {
+      messages.clear();
+      for (const row of rows) messages.set(row.id, row);
+    },
+    itemsSnapshot: vi.fn(() => [...messages.values()]),
+    visibleItemByKey: vi.fn((id: string) => messages.get(id)),
+    patchVisibleItemsByKey: vi.fn((ids: string[], patch: (message: ChatMessageDto) => ChatMessageDto) => {
+      for (const id of new Set(ids)) {
+        const message = messages.get(id);
+        if (message) messages.set(id, patch(message));
+      }
+    }),
+    closeMenu: vi.fn(), patchVisibleItemByKey: vi.fn(), reinsertVisibleItem: vi.fn(), refreshVisibleItems: vi.fn()
   };
-  const channels = { patchVisibleItem: vi.fn(), removeVisibleItemByIdentity: vi.fn() };
+  const channels = { patchVisibleItemByKey: vi.fn(), removeVisibleItemByIdentity: vi.fn() };
   if (!renderTemplate) Object.assign(view, { thread, channels });
   const action = (message: ChatMessageDto, name: ChatMessageMenuContext['action']) => {
     const item = ChatMessageMenuConverter.items(message).find(entry => entry.context?.action === name)!;
@@ -529,10 +540,41 @@ describe('Member chat', () => {
     const page = await firstValueFrom(view['loadMessages'](first));
     expect(page.items.map(item => item.readBy.map(reader => reader.id))).toEqual([[me.id], [me.id], []]);
     expect(notices.applyRealtimeUnreadCount).toHaveBeenCalledExactlyOnceWith('token', 4);
-    const [match, patch] = channels.patchVisibleItem.mock.calls[0];
-    expect(match(room)).toBe(true);
-    expect(match(other)).toBe(false);
-    expect(patch(room)).toEqual({ ...room, unread: 0 });
+    const [key, patch] = channels.patchVisibleItemByKey.mock.calls[0];
+    expect(key).toBe(room.id);
+    const updated = patch(room);
+    expect(updated).toEqual({ ...room, unread: 0 });
+    expect(patch(updated)).toBe(updated);
+  });
+
+  it('does not apply the previous room’s late page receipt to the newly opened channel', async () => {
+    const { view, api, channels } = await chat();
+    await view['open'](room);
+    api.queryChatMessagesPage.mockResolvedValue({ items: [incoming], total: 1, readReceipt: receipt });
+    const page = firstValueFrom(view['loadMessages'](first));
+    await view['open'](other);
+    expect((await page).items[0].readBy[0].id).toBe(me.id);
+    expect(channels.patchVisibleItemByKey).not.toHaveBeenCalled();
+  });
+
+  it('batches only the referenced messages and updates the channel even when the rows are absent', async () => {
+    const { view, api, channels, thread } = await chat();
+    await view['open'](room);
+    const receive = api.watchChatEvents.mock.calls[0][1];
+    const ids = [mine.id, 'missing', incoming.id, mine.id];
+    view['details'].set(mine);
+    receive({ type: 'read', read: { ...receipt, messageIds: ids, userId: bob.id } });
+    expect(thread.patchVisibleItemsByKey).toHaveBeenCalledExactlyOnceWith(ids, expect.any(Function));
+    expect(thread.visibleItemByKey(incoming.id)?.readBy[0].id).toBe(bob.id);
+    expect(view['details']()).toBe(thread.visibleItemByKey(mine.id));
+    expect(view['details']()?.readBy).toHaveLength(1);
+    expect(channels.patchVisibleItemByKey).not.toHaveBeenCalled();
+    receive({ type: 'read', read: { ...receipt, messageIds: ['missing'], unread: 1 } });
+    expect(channels.patchVisibleItemByKey).toHaveBeenCalledExactlyOnceWith(room.id, expect.any(Function));
+    expect(channels.patchVisibleItemByKey.mock.calls[0][1](room).unread).toBe(1);
+    expect(thread.itemsSnapshot).not.toHaveBeenCalled();
+    receive({ type: 'ack', message: mine });
+    expect(thread.reinsertVisibleItem).not.toHaveBeenCalled();
   });
 
   it('reserves the thread load error for the first page and clears it on a successful retry', async () => {
@@ -551,6 +593,7 @@ describe('Member chat', () => {
   it('submits one reply at a time and reuses the same client ID on an unchanged retry', async () => {
     const { view, api, action, thread } = await chat();
     await view['open'](room);
+    thread.setMessages([incoming]);
     action(incoming, 'reply');
     const reply = { id: incoming.id, sender: 'Bob', text: incoming.text };
     expect(view['replyTarget']()).toEqual(reply);
@@ -586,7 +629,7 @@ describe('Member chat', () => {
     await pending;
     expect(view['draft']()).toBe('next');
     expect(view['busy']()).toBe(false);
-    expect(thread.patchVisibleItem).not.toHaveBeenCalled();
+    expect(thread.patchVisibleItemByKey).not.toHaveBeenCalled();
   });
 
   it('switches reply to edit only for owned messages, replacing the visible item and detail together', async () => {
@@ -610,14 +653,13 @@ describe('Member chat', () => {
     view['details'].set(mine);
     view['draftChanged']('edited');
     api.updateChatMessage.mockResolvedValue(edited);
-    thread.patchVisibleItem.mockReturnValue(true);
+    thread.patchVisibleItemByKey.mockReturnValue(true);
     await view['send']();
     expect(api.updateChatMessage).toHaveBeenCalledWith(room, mine.id, { text: 'edited' });
     expect(api.sendChatMessageWithAttachments).not.toHaveBeenCalled();
     expect(view['details']()).toEqual(edited);
-    const [matches, apply] = thread.patchVisibleItem.mock.calls[0];
-    expect(matches(incoming)).toBe(false);
-    expect(matches(mine)).toBe(true);
+    const [key, apply] = thread.patchVisibleItemByKey.mock.calls[0];
+    expect(key).toBe(mine.id);
     expect(apply(mine)).toEqual(edited);
     expect(thread.reinsertVisibleItem).not.toHaveBeenCalled();
   });
@@ -625,7 +667,7 @@ describe('Member chat', () => {
   it('rejects stale menu actions and uses the latest pin and reaction state', async () => {
     const { view, api, thread, action } = await chat();
     await view['open'](room);
-    thread.itemsSnapshot.mockReturnValue([{ ...mine, deletedAtIso: date }]);
+    thread.setMessages([{ ...mine, deletedAtIso: date }]);
     action(mine, 'unsend');
     action(incoming, 'reply');
     expect(view['replyTarget']()).toBeNull();
@@ -633,7 +675,7 @@ describe('Member chat', () => {
     const pinned = { ...mine, pinnedAtIso: date, reactions: [{
       userId: me.id, userGender: me.gender, userInitials: me.initials, userName: 'Alice', emoji: '👍', reactedAtIso: date
     }] };
-    thread.itemsSnapshot.mockReturnValue([pinned, incoming]);
+    thread.setMessages([pinned, incoming]);
     api.updateChatMessage.mockResolvedValue(mine);
     view['onMenu']({
       id: 'unsend', item: { id: 'unsend' }, sourceEvent: new Event('click'),
@@ -647,6 +689,8 @@ describe('Member chat', () => {
     expect(api.updateChatMessage).toHaveBeenLastCalledWith(room, mine.id, { reactionEmoji: null });
     await view['react'](mine, '❤️');
     expect(api.updateChatMessage).toHaveBeenLastCalledWith(room, mine.id, { reactionEmoji: '❤️' });
+    expect(thread.visibleItemByKey).toHaveBeenCalledWith(mine.id);
+    expect(thread.itemsSnapshot).not.toHaveBeenCalled();
     api.updateChatMessage.mockResolvedValueOnce(null);
     action(mine, 'unsend');
     expect(api.updateChatMessage).toHaveBeenLastCalledWith(room, mine.id, { deleted: true });
@@ -658,7 +702,7 @@ describe('Member chat', () => {
     await view['open'](room);
     const failed: ChatMessageDto = { ...mine, deliveryState: 'timed-out', clientId: 'original',
       attachments: [{ id: 'file', title: 'photo', type: 'image' }] };
-    thread.itemsSnapshot.mockReturnValue([failed]);
+    thread.setMessages([failed]);
     api.sendChatMessageWithAttachments.mockResolvedValue(mine);
     action(failed, 'resend');
     await vi.waitFor(() => expect(view['busy']()).toBe(false));
@@ -717,13 +761,11 @@ describe('Member chat', () => {
       { ...incoming, id: 'seen', readBy: [me] }]);
     view['visibleMessages']([incoming]);
     expect(api.markChatRead).toHaveBeenCalledExactlyOnceWith(room, [incoming.id]);
-    await vi.waitFor(() => expect(thread.replaceVisibleItems).toHaveBeenCalledOnce());
-    expect(thread.replaceVisibleItems).toHaveBeenCalledWith([
-      expect.objectContaining({ readBy: [expect.objectContaining({ id: me.id })] }), mine
-    ], { total: 37 });
+    await vi.waitFor(() => expect(thread.patchVisibleItemsByKey).toHaveBeenCalledExactlyOnceWith([incoming.id], expect.any(Function)));
+    expect(thread.visibleItemByKey(mine.id)).toBe(mine);
     expect(view['details']()?.readBy[0].id).toBe(me.id);
     receive({ type: 'read', read: { ...receipt, userId: bob.id } });
-    expect(channels.patchVisibleItem).toHaveBeenCalledOnce();
+    expect(channels.patchVisibleItemByKey).toHaveBeenCalledOnce();
     receive({ type: 'ack', message: mine });
     receive({ type: 'message', message: { ...incoming, deletedAtIso: date } });
     expect(api.markChatRead).toHaveBeenCalledOnce();
@@ -743,7 +785,7 @@ describe('Member chat', () => {
       { ...incoming, pinnedAtIso: date }, { ...mine, pinnedAtIso: '2026-10-13T10:00:00Z' },
       { ...incoming, id: 'gone', pinnedAtIso: date, deletedAtIso: date }, { ...incoming, id: 'unmarked' }
     ];
-    thread.itemsSnapshot.mockReturnValue(pins);
+    thread.setMessages(pins);
     expect(await firstValueFrom(view['loadPins']({ page: 0, pageSize: 1 }))).toEqual({ total: 2, items: [pins[1]] });
     const header = view['chatPopupModel'];
     expect(header().toolbarControls?.[0]).toMatchObject({ icon: 'phone_disabled', disabled: true });
@@ -895,16 +937,16 @@ describe('Member chat', () => {
     const timedOut: ChatMessageDto = { ...mine, deliveryState: 'timed-out' };
     action(timedOut, 'resend');
     expect(api.sendChatMessageWithAttachments).not.toHaveBeenCalled();
-    thread.itemsSnapshot.mockReturnValue([timedOut]);
+    thread.setMessages([timedOut]);
     api.sendChatMessageWithAttachments.mockResolvedValueOnce(null).mockResolvedValueOnce(mine);
     action(timedOut, 'resend');
     expect(api.sendChatMessageWithAttachments).toHaveBeenCalledWith(room, mine.text, [], mine.id, undefined);
     await vi.waitFor(() => expect(view['error']()).toBe('chat.send.failed'));
-    expect(thread.patchVisibleItem).not.toHaveBeenCalled();
+    expect(thread.patchVisibleItemByKey).not.toHaveBeenCalled();
     action(timedOut, 'resend');
     await vi.waitFor(() => expect(view['busy']()).toBe(false));
     expect(view['error']()).toBe('');
-    expect(thread.patchVisibleItem).toHaveBeenCalledOnce();
+    expect(thread.patchVisibleItemByKey).toHaveBeenCalledOnce();
   });
 
   it('ignores deleted messages and prevents an emoji menu from sending two mutations at once', async () => {
@@ -944,14 +986,14 @@ describe('Member chat', () => {
     failRead(new Error('Disconnected'));
     await Promise.resolve();
     expect(view['error']()).toBe('');
-    expect(thread.replaceVisibleItems).not.toHaveBeenCalled();
+    expect(thread.patchVisibleItemsByKey).not.toHaveBeenCalled();
   });
 
   it.each(['resend', 'react'] as const)('discards a successful %s after the user switches channels', async operation => {
     const { view, api, thread, action } = await chat();
     await view['open'](room);
     const stale: ChatMessageDto = { ...mine, deliveryState: 'timed-out' };
-    thread.itemsSnapshot.mockReturnValue([stale]);
+    thread.setMessages([stale]);
     let complete!: (value: ChatMessageDto) => void;
     const pending = new Promise<ChatMessageDto>(resolve => { complete = resolve; });
     if (operation === 'resend') {
@@ -965,7 +1007,7 @@ describe('Member chat', () => {
     await view['open'](other);
     complete(mine);
     await vi.waitFor(() => expect(view['busy']()).toBe(false));
-    expect(thread.patchVisibleItem).not.toHaveBeenCalled();
+    expect(thread.patchVisibleItemByKey).not.toHaveBeenCalled();
     expect(thread.reinsertVisibleItem).not.toHaveBeenCalled();
     expect(view['selected']()?.id).toBe(other.id);
   });
@@ -978,9 +1020,9 @@ describe('Member chat', () => {
     expect(view['error']()).toBe('');
     expect(thread.refreshVisibleItems).not.toHaveBeenCalled();
     receive({ type: 'read', read: receipt });
-    expect(thread.replaceVisibleItems).toHaveBeenCalledExactlyOnceWith([
-      expect.objectContaining({ id: incoming.id, readBy: [expect.objectContaining({ id: me.id })] }), mine
-    ], { total: 37 });
+    expect(thread.patchVisibleItemsByKey).toHaveBeenCalledExactlyOnceWith([incoming.id], expect.any(Function));
+    expect(thread.visibleItemByKey(incoming.id)?.readBy[0].id).toBe(me.id);
+    expect(thread.itemsSnapshot).not.toHaveBeenCalled();
     expect(view['details']()).toBeNull();
   });
 
@@ -1008,9 +1050,9 @@ describe('Member chat', () => {
     receive({ type: 'read', read: receipt });
     const updated = view['details']()!;
     expect(updated.readBy.map(reader => reader.id)).toEqual([me.id]);
-    thread.itemsSnapshot.mockReturnValue([updated, mine]);
     receive({ type: 'read', read: receipt });
     expect(view['details']()).toBe(updated);
+    expect(thread.visibleItemByKey(incoming.id)).toBe(updated);
   });
 
   it('keeps inspected details when their message has scrolled beyond the current read receipt page', async () => {
@@ -1018,12 +1060,12 @@ describe('Member chat', () => {
     await view['open'](room);
     const receive = api.watchChatEvents.mock.calls[0][1];
     view['details'].set(mine);
-    thread.itemsSnapshot.mockReturnValue([{ ...incoming, readBy: [me] }]);
+    thread.setMessages([{ ...incoming, readBy: [me] }]);
     receive({ type: 'read', read: receipt });
-    expect(thread.replaceVisibleItems).toHaveBeenLastCalledWith([{ ...incoming, readBy: [me] }], { total: 37 });
+    expect(thread.visibleItemByKey(incoming.id)?.readBy).toEqual([me]);
     expect(view['details']()).toBe(mine);
     receive({ type: 'ack' });
-    expect(thread.patchVisibleItem).not.toHaveBeenCalled();
+    expect(thread.patchVisibleItemByKey).not.toHaveBeenCalled();
     expect(api.markChatRead).not.toHaveBeenCalled();
   });
 
@@ -1031,7 +1073,7 @@ describe('Member chat', () => {
     const { view, api, thread, action } = await chat();
     await view['open'](room);
     const timedOut: ChatMessageDto = { ...mine, deliveryState: 'timed-out' };
-    thread.itemsSnapshot.mockReturnValue([timedOut]);
+    thread.setMessages([timedOut]);
     let fail!: (reason: Error) => void;
     const pending = new Promise<ChatMessageDto>((_, reject) => { fail = reject; });
     if (operation === 'react') {
@@ -1054,7 +1096,7 @@ describe('Member chat', () => {
     await vi.waitFor(() => expect(view['busy']()).toBe(false));
     expect(view['error']()).toBe('');
     expect(view['draft']()).toBe('Second room');
-    expect(thread.patchVisibleItem).not.toHaveBeenCalled();
+    expect(thread.patchVisibleItemByKey).not.toHaveBeenCalled();
   });
 
   it('ignores a rejected deep link after a different conversation has opened', async () => {
@@ -1124,7 +1166,7 @@ describe('Member chat', () => {
     const message = { ...incoming, reactions: [{
       userId: me.id, userName: 'Alice', userGender: me.gender, userInitials: me.initials, emoji: '👍', reactedAtIso: date
     }] };
-    thread.itemsSnapshot.mockReturnValue([]);
+    thread.setMessages([]);
     api.updateChatMessage.mockResolvedValueOnce(incoming);
     await view['react'](message, '👍');
     expect(api.updateChatMessage).toHaveBeenCalledExactlyOnceWith(room, incoming.id, { reactionEmoji: null });

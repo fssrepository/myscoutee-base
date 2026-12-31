@@ -9,7 +9,7 @@ from base.domain.platform.credentials import unseal
 from base.domain.platform.firebase import Firebase
 from pymongo import ReturnDocument
 
-from .chat import devices, digest
+from .chat import devices, digest, delivery_users
 from .jobs import stamp
 
 
@@ -93,7 +93,8 @@ async def dispatch(db, item, claim):
         raise RuntimeError("missing delivery checkpoint")
     fcm = None
     async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-        async for u in db.users.find({"userId": {"$in": ids}}, {"userId": 1, "locationCoordinates": 1, "devices": 1}):
+        sender = data.get("senderUserId") or data.get("actorUserId") or item.get("createdUser")
+        for u in await delivery_users(db, ids, sender):
             for device, addr in devices(u):
                 key = digest(addr)
                 if (

@@ -3,6 +3,7 @@ sourceSets {
         srcDirs = [rootProject.canonicalJava]
         include 'com/raxim/myscoutee/domain/chat/mapper/ChatParticipantMapper.java'
         include 'com/raxim/myscoutee/domain/chat/service/ChatOperations.java'
+        include 'com/raxim/myscoutee/domain/chat/service/ChatCursor.java'
         include 'com/raxim/myscoutee/domain/chat/service/ChatRecordValues.java'
         include 'com/raxim/myscoutee/domain/chat/mapper/ChatMessageMapper.java'
         include 'com/raxim/myscoutee/domain/chat/service/ChatPushNotificationService.java'

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Globalization;
 namespace MyScoutee;
 
@@ -16,26 +17,85 @@ public static class Chats
         long end = (long)start + items.Count;
         return new View { { "items", items }, { "total", total }, { "nextCursor", items.Count > 0 && end < total ? end.ToString() : null } };
     }
-    public static async Task<(List<Doc> items, long total)> Fetch(IMongoCollection<Doc> rows, Doc query, Doc sort, int start, int size, Doc? projection = null)
+    public record Anchor(string id, string? at = null, int? unread = null);
+
+    public static Anchor? ReadCursor(string raw)
     {
-        var cursor = rows.Find(query).Sort(sort).Skip(start).Limit(size);
-        var items = await (projection == null ? cursor : cursor.Project<Doc>(projection)).ToListAsync();
-        var total = items.Count < size && (items.Count > 0 || start == 0) ? (long)start + items.Count : await rows.CountDocumentsAsync(query);
-        return (items, total);
+        if (!raw.StartsWith('{')) return null;
+        try
+        {
+            var anchor = JsonSerializer.Deserialize<Anchor>(raw);
+            return string.IsNullOrEmpty(anchor?.id) ? null : anchor;
+        }
+        catch (JsonException) { return null; }
     }
-    public static async Task<(Doc viewer, List<Doc> copies)> Require(IMongoDatabase db, Doc user, string id)
+
+    static Doc? After(Doc sort, Anchor? anchor)
     {
-        var copies = await db.Table("chats").Find(new Doc("id", id)).ToListAsync();
+        if (anchor == null) return null;
+        if (sort.Contains("userId")) return new Doc("userId", new Doc("$gt", anchor.id));
+        if (string.IsNullOrEmpty(anchor.at)) return null;
+        var key = sort.GetElement(0).Name;
+        var op = sort[key].AsInt32 == 1 ? "$gt" : "$lt";
+        if (key != "unread") return new Doc("$or", new BsonArray {
+            new Doc(key, new Doc(op, anchor.at)),
+            new Doc { { key, anchor.at }, { "id", new Doc(key == "sentAtIso" ? "$lt" : "$gt", anchor.id) } }
+        });
+        BsonValue n = anchor.unread.HasValue ? new BsonInt32(anchor.unread.Value) : BsonNull.Value;
+        var rows = new BsonArray {
+            new Doc { { "unread", n }, { "dateIso", new Doc("$lt", anchor.at) } },
+            new Doc { { "unread", n }, { "dateIso", anchor.at }, { "id", new Doc("$gt", anchor.id) } }
+        };
+        if (anchor.unread.HasValue)
+        {
+            rows.Add(new Doc("unread", new Doc(op, n)));
+            if (op == "$lt") rows.Add(new Doc("unread", BsonNull.Value));
+        }
+        else if (op == "$gt") rows.Add(new Doc("unread", new Doc("$ne", BsonNull.Value)));
+        return new Doc("$or", rows);
+    }
+
+    public static async Task<(List<Doc> items, long total, string? next)> Fetch(IMongoCollection<Doc> rows, Doc query,
+        Doc sort, int start, int size, Anchor? anchor, Doc? projection = null)
+    {
+        var after = After(sort, anchor);
+        var match = after == null ? query : new Doc("$and", new BsonArray { query, after });
+        var cursor = rows.Find(match).Sort(sort).Skip(start).Limit(after == null ? size : size + 1);
+        var items = await (projection == null ? cursor : cursor.Project<Doc>(projection)).ToListAsync();
+        var partial = after == null && items.Count < size && (items.Count > 0 || start == 0);
+        var total = partial ? (long)start + items.Count : await rows.CountDocumentsAsync(query);
+        var more = after == null ? items.Count > 0 && (long)start + items.Count < total : items.Count > size;
+        if (items.Count > size) items.RemoveAt(size);
+        if (!more) return (items, total, null);
+        var last = items[^1];
+        var next = new View { { "id", last.Text(sort.Contains("userId") ? "userId" : "id") } };
+        if (!sort.Contains("userId"))
+        {
+            if (last.Text(sort.Contains("sentAtIso") ? "sentAtIso" : "dateIso") is { Length: > 0 } date) next["at"] = date;
+            if (!sort.Contains("sentAtIso") && last.GetValue("unread", BsonNull.Value).IsNumeric) next["unread"] = last.CountOf("unread");
+        }
+        return (items, total, JsonSerializer.Serialize(next));
+    }
+
+    public static async Task<(Doc viewer, List<Doc> copies)> Require(IMongoDatabase db, Doc user, string id, bool history = false)
+    {
+        var copies = await db.Table("chats").Find(new Doc { { "id", id }, { "archivedAtIso", BsonNull.Value } }).ToListAsync();
         var uid = user.Text("userId");
         var viewer = copies.FirstOrDefault(c => c.Text("ownerUserId") == uid) ?? copies.FirstOrDefault(c => c.List("memberIds").Contains(uid) ||
             user.Flag("admin") && (c.Text("channelType") is "appSupport" or "supportCase") && user.Text("workspaceGroupId") == c.Text("supportBaseGroupId"));
+        if (viewer == null && history)
+        {
+            var archived = await db.Table("chats").Find(new Doc { { "id", id }, { "ownerUserId", uid }, { "archivedAtIso", new Doc("$ne", BsonNull.Value) } }).FirstOrDefaultAsync();
+            if (archived != null && DateTimeOffset.TryParse(archived.Text("archivedAtIso"), out _)) return (archived, []);
+        }
         return (viewer ?? throw Reject(404), copies);
     }
-    public static async Task<Dictionary<string, Doc>> Profiles(IMongoDatabase db, IEnumerable<string> ids)
+    public static async Task<Dictionary<string, Doc>> Profiles(IMongoDatabase db, IEnumerable<string> ids, bool access = false)
     {
         var values = ids.Where(id => id != "").Distinct().ToArray();
         if (values.Length == 0) return [];
-        var users = await db.Table("users").Find(new Doc("userId", new Doc("$in", new BsonArray(values)))).Project<Doc>(Fields).ToListAsync();
+        var fields = access ? Fields.DeepClone().AsBsonDocument.Add("workspaceGroupId", 1).Add("deletedAtIso", 1).Add("blockedUserIds", 1).Add("city", 1) : Fields;
+        var users = await db.Table("users").Find(new Doc("userId", new Doc("$in", new BsonArray(values)))).Project<Doc>(fields).ToListAsync();
         return users.ToDictionary(u => u.Text("userId"));
     }
     public static Doc Avatar(Doc user) => new() { { "id", user.Text("userId") }, { "initials", user.Text("initials") }, { "gender", user.Text("gender") } };
@@ -43,15 +103,24 @@ public static class Chats
     {
         var v = user.Strings("name initials gender");
         v["id"] = user.Text("userId");
-        v["imageUrl"] = user.List("images").FirstOrDefault()?.AsString ?? "";
+        v["imageUrl"] = user.List("images").OfType<BsonString>().FirstOrDefault()?.Value;
         v["status"] = "accepted";
         return v;
     }
-    static IEnumerable<string> Ids(Doc row) => row.List("memberIds").OfType<BsonString>().Select(v => v.Value);
-    static View Chat(Doc row, Dictionary<string, Doc> people)
+    internal static IEnumerable<string> Ids(Doc row) => row.List("memberIds").OfType<BsonString>().Select(v => v.Value);
+    internal static View Chat(Doc row, Dictionary<string, Doc> people, bool extended = false)
     {
         var view = row.Strings("id avatar title lastMessage lastSenderId");
         var ids = Ids(row).ToArray();
+        if (row.Flag("contactGroup")) view["contactGroup"] = true;
+        var inviter = row.Text("invitedByUserId");
+        if (inviter != "" && inviter != row.Text("ownerUserId") && ids.Contains(inviter)) view["invitedByUserId"] = inviter;
+        if (extended)
+        {
+            foreach (var key in new[] { "eventId", "subEventId", "groupId" }) view[key] = row.Text(key);
+            view["caseOfferId"] = row.Value("caseOfferId");
+            view["metrics"] = view["navigationContext"] = null;
+        }
         view["memberIds"] = ids;
         view["members"] = ids.Where(people.ContainsKey).Select(id => Member(people[id])).ToArray();
         foreach (var k in "dateIso contextStartAtIso contextEndAtIso channelType ownerId ownerStatus distanceKm distanceMetersExact supportCase".Split(' ')) view[k] = row.Value(k);
@@ -64,7 +133,7 @@ public static class Chats
         user.Text("statusText").Equals("admin workspace", StringComparison.OrdinalIgnoreCase) ||
         user.Text("userId") is "admin-demo-ava" or "admin-demo-noel";
 
-    static async Task<(List<Doc> items, long total)> SupportCases(IMongoCollection<Doc> rows, Doc user, string status, Doc dates, Doc sort, int start, int size)
+    static async Task<(List<Doc> items, long total, string? next)> SupportCases(IMongoCollection<Doc> rows, Doc user, string status, Doc dates, Doc sort, int start, int size)
     {
         var bounds = new Doc();
         foreach (var date in dates)
@@ -74,7 +143,7 @@ public static class Chats
                 DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var instant))
                 bounds[date.Name] = instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
         }
-        if (bounds.ElementCount == 2 && string.CompareOrdinal(bounds.Text("$gte"), bounds.Text("$lte")) > 0) return ([], 0);
+        if (bounds.ElementCount == 2 && string.CompareOrdinal(bounds.Text("$gte"), bounds.Text("$lte")) > 0) return ([], 0, null);
         if (!IsChatAdmin(user)) throw Reject(403);
         var match = new Doc {
             { "channelType", new Doc("$in", new BsonArray { "appSupport", "supportCase" }) },
@@ -101,13 +170,15 @@ public static class Chats
         }));
         var result = await rows.Aggregate<Doc>(pipeline.ToArray()).SingleAsync();
         var total = result.List("metadata").OfType<Doc>().FirstOrDefault().CountOf("total");
-        return (result.List("items").OfType<Doc>().ToList(), total);
+        var items = result.List("items").OfType<Doc>().ToList();
+        var end = (long)start + items.Count;
+        return (items, total, items.Count > 0 && end < total ? end.ToString() : null);
     }
 
     public static async Task<View> Listing(HttpContext ctx, Doc user, bool simple = false, string? context = null)
     {
         var (start, size) = simple ? (0, 100) : Bounds(ctx);
-        var query = new Doc("ownerUserId", user["userId"]);
+        var query = new Doc { { "ownerUserId", user["userId"] }, { "archivedAtIso", BsonNull.Value } };
         var filter = context ?? ctx.Param("contextFilter");
         if (filter == "contacts") query["channelType"] = "contact";
         if (filter is "appSupport" or "service") query["channelType"] = new Doc("$in", new BsonArray { "appSupport", "supportCase" });
@@ -119,12 +190,12 @@ public static class Chats
         var sort = ctx.Param("sort") == "relevance" || ctx.Param("secondaryFilter") == "relevant" ?
             new Doc { { "unread", dir }, { "dateIso", -1 }, { "id", 1 } } : new Doc { { "dateIso", dir }, { "id", 1 } };
         var rows = ctx.Db().Table("chats");
-        var (items, total) = !simple && context == null && filter == "service" && ctx.Param("adminServiceOnly").Equals("true", StringComparison.OrdinalIgnoreCase)
+        var (items, total, next) = !simple && context == null && filter == "service" && ctx.Param("adminServiceOnly").Equals("true", StringComparison.OrdinalIgnoreCase)
             ? await SupportCases(rows, user, ctx.Param("supportCaseFilter").ToLowerInvariant(), date, sort, start, size)
-            : await Fetch(rows, query, sort, start, size);
+            : await Fetch(rows, query, sort, start, size, simple ? null : ReadCursor(ctx.Param("cursor")));
         var people = await Profiles(ctx.Db(), items.SelectMany(Ids));
         var counters = Profile.Menu(user);
-        var result = Page(items.Select(r => Chat(r, people)).ToList(), start, total);
+        var result = new View { { "items", items.Select(r => Chat(r, people)).ToList() }, { "total", total }, { "nextCursor", next } };
         result["chats"] = counters["chats"];
         result["chatCounters"] = counters["chat"];
         return result;
@@ -141,12 +212,33 @@ public static class Chats
         return u;
     }
 
-    public static async Task<string[]> ApprovedPair(IMongoDatabase db, string[] ids)
+    internal static string PairId(string[] ids) => $"{ids[0].Length}:{ids[0]}{ids[1]}";
+
+    public static async Task<(string[] ids, long? version)> ApprovedPair(IMongoDatabase db, string[] ids)
     {
         Array.Sort(ids, StringComparer.Ordinal);
-        var pair = $"{ids[0].Length}:{ids[0]}{ids[1]}";
-        if (!await db.Table("contactChatAccess").Find(new Doc { { "_id", pair }, { "status", "approved" } }).AnyAsync()) throw Reject(403);
-        return ids;
+        var pair = PairId(ids);
+        var permission = await db.Table("chatAccess").Find(new Doc { { "_id", pair }, { "status", "approved" } })
+            .Project<Doc>(new Doc("version", 1)).FirstOrDefaultAsync();
+        if (permission == null) throw Reject(403);
+        return (ids, permission.GetValue("version", BsonNull.Value) is { IsNumeric: true } v ? v.ToInt64() : null);
+    }
+
+    internal static async Task<Doc?> DirectChat(IMongoDatabase db, string actor, string target)
+    {
+        var ids = new BsonArray { actor, target };
+        var rows = await db.Table("chats").Find(new Doc {
+            { "channelType", "contact" }, { "contactGroup", new Doc("$ne", true) }, { "archivedAtIso", BsonNull.Value },
+            { "ownerUserId", new Doc("$in", ids) }, { "memberIds", new Doc { { "$all", ids }, { "$size", 2 } } }
+        }).ToListAsync();
+        var shared = rows.Where(row => row.Text("ownerUserId") == target).Select(row => row.Text("id")).ToHashSet();
+        return rows.FirstOrDefault(row => row.Text("ownerUserId") == actor && shared.Contains(row.Text("id")));
+    }
+
+    internal static string RequestRoomId(string[] ids, long? version, bool pending = false)
+    {
+        var id = "c-contact-" + System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", ids)));
+        return version == null ? id : $"{id}.{version + (pending ? 1 : 0)}";
     }
 
     static async Task<IResult> Contact(HttpContext ctx)
@@ -156,12 +248,12 @@ public static class Chats
         var target = (await ctx.Body()).Text("targetUserId");
         if (target == "" || target == actor) throw Reject(400);
         var db = ctx.Db();
-        var ids = await ApprovedPair(db, [actor, target]);
-        var fields = Fields.DeepClone().AsBsonDocument.Add("workspaceGroupId", 1).Add("deletedAtIso", 1);
-        var people = await db.Table("users").Find(new Doc("userId", new Doc("$in", new BsonArray(ids)))).Project<Doc>(fields).ToListAsync();
-        var users = people.Where(u => u.Text("deletedAtIso") == "" && !u.Text("profileStatus").Equals("deleted", StringComparison.OrdinalIgnoreCase)).ToDictionary(u => u.Text("userId"));
-        if (users.Count != 2 || users[actor].GetValue("workspaceGroupId", BsonNull.Value) != users[target].GetValue("workspaceGroupId", BsonNull.Value)) throw Reject(404);
-        var id = "c-contact-" + System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", ids)));
+        var (ids, version) = await ApprovedPair(db, [actor, target]);
+        var users = await Profiles(db, ids, access: true);
+        if (users.Count != 2 || !ChatAccess.Available(users[actor], users[target]) || !ChatAccess.Available(users[target], users[actor])) throw Reject(404);
+        var current = await DirectChat(db, actor, target);
+        if (current != null) return Results.Json(Chat(current, users));
+        var id = RequestRoomId(ids, version);
         var rows = db.Table("chats");
         var ts = Iso();
         Doc Insert(string owner, string peer)
@@ -188,18 +280,24 @@ public static class Chats
 
     public static void MapChats(this WebApplication app)
     {
+        app.MapPut("/navigator/chat-access/{userId}", (Func<HttpContext, Task<IResult>>)ChatAccess.Snapshot);
+        app.MapGet("/navigator/chat-access", (Func<HttpContext, Task<IResult>>)ChatAccess.Snapshot);
+        app.MapGet("/navigator/contacts/blocked", (Func<HttpContext, Task<IResult>>)ChatAccess.BlockedPage);
+        app.MapPost(Root + "/{id}/leave", (HttpContext ctx, string id) => ChatAccess.Leave(ctx, id));
         app.MapPost(Root + "/contact", (Func<HttpContext, Task<IResult>>)Contact);
         app.MapGet(Root, async (HttpContext ctx) => { return Results.Json((await Listing(ctx, await Actor(ctx), true))["items"]); });
         app.MapGet(Root + "/page", async (HttpContext ctx) => { return Results.Json(await Listing(ctx, await Actor(ctx))); });
         app.MapGet(Root + "/by-id/{id}", async (HttpContext ctx, string id) => Results.Json(await ById(ctx.Db(), await Actor(ctx), id)));
         app.MapGet(Root + "/{id}/members/page", async (HttpContext ctx, string id) =>
         {
-            var (row, _) = await Require(ctx.Db(), await Actor(ctx), id);
+            var user = await Actor(ctx);
+            var (row, _) = await Require(ctx.Db(), user, id);
             var (start, size) = Bounds(ctx);
             if (ctx.Param("pendingOnly") == "true") return Results.Json(Page([], start, 0));
-            var query = new Doc("userId", new Doc("$in", row.List("memberIds")));
-            var (items, total) = await Fetch(ctx.Db().Table("users"), query, new Doc("userId", 1), start, size, Fields);
-            return Results.Json(Page(items.Select(Member).ToList(), start, total));
+            var allowed = new Doc("$in", row.List("memberIds")).Add("$nin", new BsonArray(ChatAccess.BlockedIds(user)));
+            var query = new Doc { { "userId", allowed }, { "blockedUserIds", new Doc("$ne", user.Text("userId")) } };
+            var (items, total, next) = await Fetch(ctx.Db().Table("users"), query, new Doc("userId", 1), start, size, ReadCursor(ctx.Param("cursor")), Fields);
+            return Results.Json(new { items = items.Select(Member), total, nextCursor = next });
         });
         app.MapGet(Root + "/{id}/header-sync", async (HttpContext ctx, string id) =>
         {

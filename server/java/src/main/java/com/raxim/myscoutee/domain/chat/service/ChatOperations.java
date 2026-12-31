@@ -237,6 +237,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             if (StringUtils.hasText(message.getDeletedAtIso())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Deleted messages cannot be edited.");
             }
+            message.getPreviousText().add(new ChatMessage.TextVersion(message.getText(), message.getEditedAtIso()));
             message.setText(normalizedText);
             message.setEditedAtIso(Instant.now().toString());
         });
@@ -245,6 +246,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     public ChatMessageDto deleteMessage(String chatId, String requestedUserId, String messageId) {
         return mutateMessage(chatId, requestedUserId, messageId, accessControlService::canCurrentActorDeleteChatMessage, (message, userId, user) -> {
             requireOwnMessage(message, userId);
+            message.getPreviousText().clear();
             message.setText("");
             message.setDeletedAtIso(Instant.now().toString());
             message.setDeletedByUserId(userId);
@@ -374,17 +376,19 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     ChatDocumentsSnapshot requireChatAccessForSend(String chatId, String userId) {
         var snapshot = requireChat(chatId, userId, true);
         var chat = snapshot.viewerChat();
-        if (chat != null && "contact".equals(chat.getChannelType()) && safeMemberIds(chat.getMemberIds()).size() == 2) {
+        if (chat != null && "contact".equals(chat.getChannelType()) && !Boolean.TRUE.equals(chat.getContactGroup())
+                && safeMemberIds(chat.getMemberIds()).size() == 2) {
             for (String peer : safeMemberIds(chat.getMemberIds())) if (!peer.equals(userId)) requireContactChatConsent(userId, peer);
         }
         return snapshot;
     }
 
-    void requireContactChatConsent(String actor, String target) {
+    ContactChatAccess requireContactChatConsent(String actor, String target) {
         var consent = mongoTemplate.findById(ContactChatAccess.pairId(actor, target),
                 ContactChatAccess.class);
         if (consent == null || !"approved".equals(consent.status()))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Direct chat access requires approval.");
+        return consent;
     }
 
     List<Chat> chatDocumentsForMutation(ChatDocumentsSnapshot snapshot, String userId) {
@@ -1060,7 +1064,11 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     String resolveUserId(String requestedUserId) {
-        String resolvedUserId = normalizeId(selectedProfile.resolveSelectedUserId(requestedUserId));
+        return resolvedUserId(requestedUserId, selectedProfile.resolveSelectedUserId(requestedUserId));
+    }
+
+    private String resolvedUserId(String requestedUserId, String selected) {
+        String resolvedUserId = normalizeId(selected);
         if (StringUtils.hasText(resolvedUserId)) {
             return resolvedUserId;
         }
@@ -1391,59 +1399,121 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         return queryMessagesPage(chatId, requestedUserId, limit, cursor, targetMessageId, true);
     }
 
+    private ChatDocumentsSnapshot history(String chatId, String userId) {
+        try {
+            return requireChat(chatId, userId);
+        } catch (ResponseStatusException missing) {
+            if (missing.getStatusCode().value() != 404) throw missing;
+            String id = normalizeId(chatId);
+            var room = mongoTemplate.findOne(Query.query(Criteria.where("chatId").is(id)
+                    .and("ownerUserId").is(userId).and("archivedAtIso").ne(null)), Chat.class);
+            if (room == null || instant(room.getArchivedAtIso()) == null) throw missing;
+            return new ChatDocumentsSnapshot(id, room, List.of());
+        }
+    }
+
+    private static Instant instant(String value) {
+        if (!StringUtils.hasText(value)) return null;
+        try {
+            return Instant.parse(value);
+        } catch (java.time.format.DateTimeParseException invalid) {
+            return null;
+        }
+    }
+
+    private static void archivedText(ChatMessage message, Instant cutoff) {
+        if (StringUtils.hasText(message.getDeletedAtIso()) || !StringUtils.hasText(message.getEditedAtIso())) return;
+        Instant edited = instant(message.getEditedAtIso());
+        if (edited != null && !edited.isAfter(cutoff)) return;
+        for (var version : message.getPreviousText().reversed()) {
+            Instant at = instant(StringUtils.hasText(version.editedAtIso()) ? version.editedAtIso() : message.getSentAtIso());
+            if (at != null && !at.isAfter(cutoff)) {
+                message.setText(version.text());
+                message.setEditedAtIso(version.editedAtIso());
+                return;
+            }
+        }
+        message.setText("Message unavailable");
+        message.setEditedAtIso(null);
+    }
+
     /** Integration reads do not imply that the person has viewed the messages. */
     public ChatMessagesPageResponseDto queryMessagesPage(
             String chatId, String requestedUserId, Integer limit, String cursor,
             String targetMessageId, boolean markViewed) {
-        String userId = resolveChatActor(chatId, requireResolvedUserId(requestedUserId));
-        ChatDocumentsSnapshot snapshot = requireChat(chatId, userId);
+        var identity = selectedProfile.resolveSelectedIdentity(requestedUserId);
+        String profile = resolvedUserId(requestedUserId, identity == null ? null : identity.userId());
+        if (!StringUtils.hasText(profile)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        String userId = resolveChatActor(chatId, profile);
+        String recipient = identity != null && userId.equals(profile) && StringUtils.hasText(identity.accountUserId())
+                ? identity.accountUserId() : userId;
+        ChatDocumentsSnapshot snapshot = history(chatId, userId);
+        String cutoff = snapshot.viewerChat() == null ? null : snapshot.viewerChat().getArchivedAtIso();
         String targetId = normalizeId(targetMessageId);
         ChatMessage target = StringUtils.hasText(targetId)
                 ? chatMessagesRepository.findByChatIdAndMessageId(snapshot.chatId(), targetId)
                         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat message not found."))
                 : null;
+        Criteria archived = cutoff == null ? null : Criteria.where("chatId").is(snapshot.chatId()).and("sentAtIso").lte(cutoff);
+        if (archived != null && target != null && (instant(target.getSentAtIso()) == null || instant(target.getSentAtIso()).isAfter(instant(cutoff))))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         int pageSize = normalizeChatMessagesPageSize(limit);
         int startIndex = normalizeChatMessagesCursor(cursor);
+        var anchor = ChatCursor.read(safeText(cursor));
+        Criteria base = archived == null ? Criteria.where("chatId").is(snapshot.chatId()) : archived;
         if (target != null && !StringUtils.hasText(cursor)) {
-            int newer = normalizeLongCount(chatMessagesRepository.countNewerMessages(
-                    snapshot.chatId(), target.getSentAtIso(), target.getId()));
-            startIndex = (newer / pageSize) * pageSize;
+            var later = new Criteria().andOperator(base, ChatCursor.of(target).messages(true));
+            long newer = archived == null ? chatMessagesRepository.countNewerMessages(snapshot.chatId(), target.getSentAtIso(), target.getId())
+                    : mongoTemplate.count(Query.query(later), ChatMessage.class);
+            if (newer >= pageSize) {
+                Query query = Query.query(later).with(Sort.by(Sort.Direction.ASC, "sentAtIso", "id")).skip(newer % pageSize).limit(1);
+                query.fields().include("id", "sentAtIso");
+                var boundary = mongoTemplate.findOne(query, ChatMessage.class);
+                if (boundary != null) anchor = ChatCursor.of(boundary);
+            }
         }
-        int total = normalizeLongCount(chatMessagesRepository.countByChatId(snapshot.chatId()));
+        boolean seek = anchor != null && !anchor.at().isEmpty();
+        int total = normalizeLongCount(archived == null ? chatMessagesRepository.countByChatId(snapshot.chatId())
+                : mongoTemplate.count(Query.query(archived), ChatMessage.class));
         if (startIndex >= total) {
             return new ChatMessagesPageResponseDto(
                     List.of(),
                     total,
                     null,
                     null,
-                    userNotificationService.currentUnreadCount(userId));
+                    userNotificationService.currentUnreadCount(recipient));
         }
-        List<ChatMessage> messages = chatMessagesRepository
-                .findByChatIdOrderBySentAtIsoDesc(snapshot.chatId(), new OffsetPageRequest(startIndex, pageSize, Sort.unsorted()))
-                .stream()
-                .filter(Objects::nonNull)
-                .toList();
+        Criteria window = seek ? new Criteria().andOperator(base, anchor.messages(false)) : base;
+        List<ChatMessage> messages = archived != null || seek
+                ? mongoTemplate.find(Query.query(window).with(Sort.by(Sort.Direction.DESC, "sentAtIso", "id"))
+                        .skip(startIndex).limit(seek ? pageSize + 1 : pageSize), ChatMessage.class)
+                : chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(snapshot.chatId(), new OffsetPageRequest(startIndex, pageSize, Sort.unsorted()));
+        boolean more = seek ? messages.size() > pageSize : !messages.isEmpty() && (long) startIndex + messages.size() < total;
+        if (messages.size() > pageSize) messages = messages.subList(0, pageSize);
+        if (archived != null) {
+            markViewed = false;
+            messages.forEach(message -> archivedText(message, instant(cutoff)));
+        }
         List<String> loadedMessageIds = messages.stream()
                 .map(ChatMessage::getId)
                 .map(ChatRecordValues::normalizeId)
                 .filter(StringUtils::hasText)
                 .toList();
         ChatReadUpdate readUpdate = !markViewed ? null : target != null
-                ? markMessagesRead(snapshot, userId, List.of(targetId), messages)
-                : startIndex == 0
-                        ? markChannelRead(snapshot, userId, messages)
-                        : markMessagesRead(snapshot, userId, loadedMessageIds, messages);
+                ? markMessagesRead(snapshot, userId, List.of(targetId), messages, recipient)
+                : startIndex == 0 && !seek
+                        ? markChannelRead(snapshot, userId, messages, recipient)
+                        : markMessagesRead(snapshot, userId, loadedMessageIds, messages, recipient);
         if (readUpdate != null && readUpdate.changed() && !readUpdate.readMessageIds().isEmpty()) {
             publishChatEvent(toReadEvent(snapshot.chatId(), readUpdate));
         }
         List<ChatMessageDto> items = chatMessageMapper.toDtos(messages, userId);
-        int nextIndex = startIndex + items.size();
         return new ChatMessagesPageResponseDto(
                 items,
                 total,
-                nextIndex < total ? String.valueOf(nextIndex) : null,
+                more ? ChatCursor.of(messages.getLast()).encode() : null,
                 readUpdate == null ? null : toReadReceiptDto(readUpdate),
-                userNotificationService.currentUnreadCount(userId));
+                userNotificationService.currentUnreadCount(recipient));
     }
 
     public void markMessagesRead(String chatId, String requestedUserId, List<String> messageIds) {
@@ -1496,14 +1566,14 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             ChatDocumentsSnapshot snapshot,
             String viewerUserId,
             List<String> requestedMessageIds) {
-        return markMessagesRead(snapshot, viewerUserId, requestedMessageIds, null);
+        return markMessagesRead(snapshot, viewerUserId, requestedMessageIds, null, null);
     }
 
     private ChatReadUpdate markMessagesRead(
             ChatDocumentsSnapshot snapshot,
             String viewerUserId,
             List<String> requestedMessageIds,
-            List<ChatMessage> preloadedMessages) {
+            List<ChatMessage> preloadedMessages, String recipient) {
         Set<String> targetMessageIds = requestedMessageIds == null
                 ? Set.of()
                 : requestedMessageIds.stream()
@@ -1561,7 +1631,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             }
         }
         if (!readMessageIds.isEmpty()) {
-            userNotificationService.markChatMessagesRead(viewerUserId, snapshot.chatId(), List.copyOf(readMessageIds));
+            if (recipient == null) recipient = viewer != null && StringUtils.hasText(viewer.getAccountUserId())
+                    ? viewer.getAccountUserId() : viewerUserId;
+            userNotificationService.markChatMessagesRead(recipient, snapshot.chatId(), List.copyOf(readMessageIds));
         }
         return new ChatReadUpdate(
                 viewerChat,
@@ -1575,7 +1647,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     private ChatReadUpdate markChannelRead(
             ChatDocumentsSnapshot snapshot,
             String viewerUserId,
-            List<ChatMessage> loadedMessages) {
+            List<ChatMessage> loadedMessages, String recipient) {
         String readAtIso = Instant.now().toString();
         List<String> loadedUnreadIds = (loadedMessages == null ? List.<ChatMessage>of() : loadedMessages).stream()
                 .filter(Objects::nonNull)
@@ -1589,7 +1661,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 .toList();
         Chat viewerChat = snapshot.viewerChat();
         int previousUnread = viewerChat == null ? 0 : normalizeCount(viewerChat.getUnread());
-        userNotificationService.markChatRead(viewerUserId, snapshot.chatId());
+        userNotificationService.markChatRead(recipient, snapshot.chatId());
         if (previousUnread == 0 && loadedUnreadIds.isEmpty()) {
             return new ChatReadUpdate(
                     viewerChat,

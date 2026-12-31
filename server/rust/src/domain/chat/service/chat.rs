@@ -77,6 +77,14 @@ pub fn admin(u: &Document) -> bool {
         || text(u, "statusText").eq_ignore_ascii_case("admin workspace")
 }
 
+pub(super) fn request_room_id(left: &str, right: &str, version: Option<i64>, pending: bool) -> String {
+    let id = format!("c-contact-{}", URL_SAFE_NO_PAD.encode(format!("{left}\n{right}")));
+    match version {
+        Some(v) => format!("{id}.{}", v.wrapping_add(i64::from(pending))),
+        None => id,
+    }
+}
+
 pub fn owner_key(owner: &str, id: &str) -> String {
     format!(
         "chat-owner-copy:{}",
@@ -90,14 +98,26 @@ impl Chats<'_> {
     }
 
     pub async fn profiles(&self, ids: Vec<&str>) -> Result<HashMap<String, Document>, StatusCode> {
+        self.project_profiles(ids, false).await
+    }
+
+    pub(super) async fn access_profiles(&self, ids: Vec<&str>) -> Result<HashMap<String, Document>, StatusCode> {
+        self.project_profiles(ids, true).await
+    }
+
+    async fn project_profiles(&self, ids: Vec<&str>, access: bool) -> Result<HashMap<String, Document>, StatusCode> {
         let ids = distinct_ids(ids);
         let mut result = HashMap::new();
         if ids.is_empty() {
             return Ok(result);
         }
-        let mut rows=self.db.collection::<Document>("users").find(doc!{"userId":{"$in":ids}})
- .projection(doc!{"userId":1,"name":1,"initials":1,"gender":1,"images":1,"status":1,"profileStatus":1,"deletedAtIso":1,"workspaceGroupId":1})
- .await.map_err(|_|STORAGE)?;
+        let mut fields = doc!{"userId":1,"name":1,"initials":1,"gender":1,"images":1,"status":1,"profileStatus":1,"deletedAtIso":1,"workspaceGroupId":1};
+        if access {
+            fields.extend(doc!{"city":1, "blockedUserIds":1});
+        }
+        let mut rows = self.db.collection::<Document>("users")
+            .find(doc!{"userId":{"$in":ids}}).projection(fields)
+            .await.map_err(|_| STORAGE)?;
         while let Some(row) = rows.try_next().await.map_err(|_| STORAGE)? {
             result.insert(text(&row, "userId").to_owned(), row);
         }
@@ -142,6 +162,10 @@ impl Chats<'_> {
         Ok(chat.member_ids.iter().any(|v| v.trim() == id))
     }
     pub async fn require(&self, id: &str) -> Result<Snapshot, StatusCode> {
+        self.resolve_room(id, false).await
+    }
+
+    pub(super) async fn resolve_room(&self, id: &str, history: bool) -> Result<Snapshot, StatusCode> {
         let id = id.trim();
         if id.is_empty() {
             return Err(StatusCode::NOT_FOUND);
@@ -166,6 +190,14 @@ impl Chats<'_> {
             if c.owner_user_id == user {
                 break;
             }
+        }
+        if viewer.is_none() && history {
+            let room = self.db.collection::<Chat>(Chat::COLLECTION)
+                .find_one(doc!{"id":id,"ownerUserId":user,"archivedAtIso":{"$ne":null}})
+                .await.map_err(|_| STORAGE)?
+                .filter(|r| crate::common::parse_instant(&r.archived_at_iso).is_some())
+                .ok_or(StatusCode::NOT_FOUND)?;
+            return Ok(Snapshot { actor, records: vec![room], viewer: 0 });
         }
         Ok(Snapshot {
             actor,
@@ -226,17 +258,28 @@ impl Chats<'_> {
         let ids: Vec<_> = std::iter::once(actor)
             .chain(targets.iter().copied())
             .collect();
-        let users = self.profiles(ids.clone()).await?;
+        let users = self.access_profiles(ids.clone()).await?;
         for id in &ids {
             let u = users.get(*id).ok_or(StatusCode::NOT_FOUND)?;
-            if !text(u, "deletedAtIso").is_empty()
-                || text(u, "profileStatus").eq_ignore_ascii_case("deleted")
-                || text(u, "workspaceGroupId") != text(&users[actor], "workspaceGroupId")
-            {
+            if !super::chat_access::available_peer(&users[actor], u) {
                 return Err(StatusCode::NOT_FOUND);
             }
         }
         Ok(users)
+    }
+
+    pub(super) async fn direct_chat(&self, actor: &str, target: &str) -> Result<Option<Chat>, StatusCode> {
+        let ids = [actor, target];
+        let rows: Vec<Chat> = self.db.collection::<Chat>(Chat::COLLECTION)
+            .find(doc!{
+                "channelType":"contact", "contactGroup":{"$ne":true}, "archivedAtIso":null,
+                "ownerUserId":{"$in":ids.to_vec()}, "memberIds":{"$all":ids.to_vec(),"$size":2}
+            })
+            .await.map_err(|_| STORAGE)?
+            .try_collect().await.map_err(|_| STORAGE)?;
+        let shared: std::collections::HashSet<_> = rows.iter()
+            .filter(|r| r.owner_user_id == target).map(|r| r.chat_id.as_str()).collect();
+        Ok(rows.iter().find(|r| r.owner_user_id == actor && shared.contains(r.chat_id.as_str())).cloned())
     }
 
     pub async fn contact(&self, target: &str) -> Result<Value, StatusCode> {
@@ -249,17 +292,21 @@ impl Chats<'_> {
         if target.is_empty() || actor == target {
             return Err(StatusCode::BAD_REQUEST);
         }
-        let approved = Permissions(self.db)
-            .approved(actor, target)
+        let permission = Permissions(self.db)
+            .by_id(&super::pair_id(actor, target))
             .await
             .map_err(|_| STORAGE)?;
+        let approved = permission.as_ref().is_some_and(|p| p.status == "approved");
         let mut ids = vec![actor, target];
         let users = self.contact_profiles(actor, &[target], approved).await?;
         if !approved {
             return Err(StatusCode::FORBIDDEN);
         }
         ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-        let id = format!("c-contact-{}", URL_SAFE_NO_PAD.encode(ids.join("\n")));
+        if let Some(room) = self.direct_chat(actor, target).await? {
+            return Ok(mapper::chat(&room, &users, self.presentation.counters.is_some()));
+        }
+        let id = request_room_id(ids[0], ids[1], permission.and_then(|p| p.version), false);
         for (i, owner) in ids.iter().enumerate() {
             let peer = ids[1 - i];
             let other = &users[peer];

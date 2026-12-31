@@ -66,8 +66,12 @@ fn links(row: &Document) -> Option<Vec<Value>> {
     Some(result)
 }
 pub(super) fn public(row: &Document, payments: bool) -> Option<Value> {
-    if !present(row, "version")
-        || row.get_str("schemaVersion").ok() != Some("1.6.0")
+    let schema = semver::Version::parse(row.get_str("schemaVersion").ok()?).ok()?;
+    if schema.major != 1
+        || schema.minor < 6
+        || !schema.pre.is_empty()
+        || !schema.build.is_empty()
+        || !present(row, "version")
         || !present(row, "integration")
     {
         return None;

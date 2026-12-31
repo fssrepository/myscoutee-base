@@ -17,8 +17,16 @@ public interface AccountNotifications {
 
     record Device(String deviceId, String token, @com.fasterxml.jackson.annotation.JsonProperty(required = true) @com.fasterxml.jackson.annotation.JsonSetter(nulls = com.fasterxml.jackson.annotation.Nulls.FAIL) boolean enabled) {}
     record Recipient(String userId, String accountUserId, String workspaceGroupId,
-            @com.fasterxml.jackson.annotation.JsonProperty(required = true) @com.fasterxml.jackson.annotation.JsonSetter(nulls = com.fasterxml.jackson.annotation.Nulls.FAIL) boolean hasDeliveryLocation, List<Device> devices) {
-        public Recipient { devices = List.copyOf(devices); }
+            @com.fasterxml.jackson.annotation.JsonProperty(required = true) @com.fasterxml.jackson.annotation.JsonSetter(nulls = com.fasterxml.jackson.annotation.Nulls.FAIL) boolean hasDeliveryLocation, List<Device> devices,
+            List<String> blockedUserIds) {
+        public Recipient {
+            devices = List.copyOf(devices);
+            blockedUserIds = blockedUserIds == null ? List.of() : blockedUserIds.stream()
+                    .filter(java.util.Objects::nonNull).map(String::trim).toList();
+        }
+        public Recipient(String userId, String accountUserId, String workspaceGroupId, boolean located, List<Device> devices) {
+            this(userId, accountUserId, workspaceGroupId, located, devices, List.of());
+        }
     }
     record Sender(String userId, String name, String avatarUrl) {}
     record RoleRecipient(String userId, String email, @com.fasterxml.jackson.annotation.JsonProperty(required = true) @com.fasterxml.jackson.annotation.JsonSetter(nulls = com.fasterxml.jackson.annotation.Nulls.FAIL) boolean operator) {}

@@ -5,7 +5,19 @@ namespace MyScoutee;
 public static class Inbox
 {
     static BsonValue Key(string id) => ObjectId.TryParse(id, out var oid) ? new BsonObjectId(oid) : new BsonString(id);
-    public static Task<long> Unread(IMongoDatabase db, string uid) => db.Table("userNotifications").CountDocumentsAsync(new Doc { { "recipientUserId", uid }, { "readAtIso", BsonNull.Value } });
+    static Doc Visible(string uid) => new() { { "recipientUserId", uid }, { "hiddenByBlock", new Doc("$ne", true) } };
+    public static Task<long> Unread(IMongoDatabase db, string uid) =>
+        db.Table("userNotifications").CountDocumentsAsync(Visible(uid).Add("readAtIso", BsonNull.Value));
+
+    internal static async Task HideSender(IMongoDatabase db, IClientSessionHandle tx, string recipient, string sender, bool hide)
+    {
+        var rows = db.Table("userNotifications");
+        var update = hide ? new Doc("$set", new Doc("hiddenByBlock", true)) : new Doc("$unset", new Doc("hiddenByBlock", ""));
+        var changed = await rows.UpdateManyAsync(tx, new Doc { { "recipientUserId", recipient }, { "senderUserId", sender } }, update);
+        if (changed.ModifiedCount == 0) return;
+        var count = await rows.CountDocumentsAsync(tx, Visible(recipient).Add("readAtIso", BsonNull.Value));
+        await db.Table("users").UpdateOneAsync(tx, new Doc("userId", recipient), new Doc("$set", new Doc("activities.notifications", count)));
+    }
 
     static async Task<List<View>> Records(IMongoDatabase db, ICollection<Doc> rows)
     {
@@ -45,7 +57,7 @@ public static class Inbox
         var workspace = q.Text("workspace");
         var limit = Math.Clamp(q.Contains("limit") ? q.CountOf("limit") : 20, 1, 50);
         var rows = db.Table("userNotifications");
-        var query = new Doc("recipientUserId", uid);
+        var query = Visible(uid);
         if (bucket == "new") query.Add("readAtIso", BsonNull.Value);
         if (workspace is not ("" or "all")) query.Add("payload.workspaceGroupId", workspace == "main" ? BsonNull.Value : new BsonString(workspace));
         var tail = sync ? q.Object("loadedTail") : new Doc();
@@ -112,7 +124,7 @@ public static class Inbox
         {
             var uid = (await Session.Identify(ctx)).Text("userId");
             var rows = ctx.Db().Table("userNotifications");
-            var query = new Doc { { "recipientUserId", uid }, { "_id", Key(id) } };
+            var query = Visible(uid).Add("_id", Key(id));
             var ts = Iso();
             var update = new Doc{{"updatedUser",new Doc("$literal",uid)},{"readAtIso",ts},{"updatedDate",ts},
                 {"revision",new Doc("$add",new BsonArray{new Doc("$ifNull",new BsonArray{"$revision",1}),1})}};

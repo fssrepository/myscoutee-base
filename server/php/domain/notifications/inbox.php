@@ -10,9 +10,9 @@ function mongoId(string $id): string|ObjectId
 {
     return preg_match('/^[0-9a-f]{24}$/iD', $id) ? new ObjectId($id) : $id;
 }
-function unread(Database $db, string $id): int
+function unread(Database $db, string $id, array $opts = []): int
 {
-    return $db->userNotifications->countDocuments(["recipientUserId" => $id, "readAtIso" => null]);
+    return $db->userNotifications->countDocuments(["recipientUserId" => $id, "readAtIso" => null, "hiddenByBlock" => ['$ne' => true]], $opts);
 }
 function notificationViews(Database $db, array $rows): array
 {
@@ -56,7 +56,7 @@ function notificationPage(Database $db, array $user, array $q, bool $sync = fals
     }
     $limit = min(50, max(1, integer((string) ($q["limit"] ?? ""), 20)));
     $rows = $db->userNotifications;
-    $query = ["recipientUserId" => $uid];
+    $query = ["hiddenByBlock" => ['$ne' => true], "recipientUserId" => $uid];
     if ($bucket === "new") {
         $query["readAtIso"] = null;
     }
@@ -141,7 +141,7 @@ function inbox(Server $app): void
     );
     $app->route("POST", "/notifications/{id}/read", function (Context $ctx, string $id) {
         $uid = identify($ctx)["userId"];
-        $query = ["recipientUserId" => $uid, "_id" => mongoId($id)];
+        $query = ["hiddenByBlock" => ['$ne' => true], "recipientUserId" => $uid, "_id" => mongoId($id)];
         $ts = now();
         $update = [
             [
@@ -176,4 +176,14 @@ function inbox(Server $app): void
         $ctx->db->users->updateOne(["userId" => $uid], ['$set' => ["notificationPreferences.muted" => $muted]]);
         return ["muted" => $muted];
     });
+}
+
+function hideSender(Database $db, array $opts, string $recipient, string $sender, bool $hidden): void
+{
+    $filter = ["recipientUserId" => $recipient, "senderUserId" => $sender];
+    $update = $hidden ? ['$set' => ["hiddenByBlock" => true]] : ['$unset' => ["hiddenByBlock" => ""]];
+    if ($db->userNotifications->updateMany($filter, $update, $opts)->getMatchedCount()) {
+        $count = unread($db, $recipient, $opts);
+        $db->users->updateOne(["userId" => $recipient], ['$set' => ["activities.notifications" => $count]], $opts);
+    }
 }

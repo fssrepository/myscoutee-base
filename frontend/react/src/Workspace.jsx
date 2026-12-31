@@ -11,7 +11,7 @@ import { Profile, Chat, Notifications, NotificationsLauncher, Calls, Integration
 
 const Operator = lazy(() => import('./Operator.jsx'));
 const labels = {
-  chat: 'chats', notifications: 'notifications', integrations: 'integrations',
+  notifications: 'notifications', integrations: 'integrations',
   help: 'help', privacy: 'privacy', terms: 'terms', setup: 'app.setup.title',
   configuration: 'operator.action.configuration', updates: 'operator.action.updates'
 };
@@ -33,8 +33,12 @@ function useRealtime({ users, profiles, notificationCenter: center }, id) {
         const update = await users.pollUserRealtimeSnapshot(id, cursor, signal);
         if (!update || signal?.aborted || profiles.activeUserId() !== id) return;
         cursor = update.cursor;
-        const { chats, chat, notifications } = update.counters;
-        profiles.patchUserActivityCounters(id, { chats, chat });
+        const { chats, chat, notifications, contactRequestsPending, blockedCount } = update.counters;
+        profiles.patchUserActivityCounters(id, {
+          chats, chat,
+          ...(contactRequestsPending == null ? {} : { contactRequestsPending }),
+          ...(blockedCount == null ? {} : { blockedCount })
+        });
         profiles.applyUserRealtimeNotificationDevices(id, update.notificationDevices);
         if (typeof notifications === 'number') center.applyRealtimeUnreadCount(token, notifications);
       }
@@ -127,6 +131,7 @@ function Navigation({ props, pages, menu, setMenu, changePage, offline, disabled
   }
   useEffect(() => () => logoutRequest.current?.abort(), []);
   const enabled = useSignal(services.guide.enabled);
+  const setupPalette = useSignal(services.setup.launcherPalette);
   const muted = useSignal(services.notificationCenter.muted);
   const member = !user.admin && !user.operator;
   const header = ProfileHeaderCardConverter.convert(user, {
@@ -186,7 +191,7 @@ function Navigation({ props, pages, menu, setMenu, changePage, offline, disabled
             disabled, counter: unread ? { value: unread, max: 99 } : null },
           { id: 'explanations', label: 'explanations', kind: 'toggle', checked: enabled, icon: 'tips_and_updates' },
           { id: 'settings', label: 'settings', icon: 'settings', items: [
-            ...(member ? [{ id: 'setup', label: 'install.app', icon: 'install_desktop' }] : []),
+            ...(member ? [{ id: 'setup', label: 'install.app', icon: 'install_desktop', palette: setupPalette, surface: 'tinted' }] : []),
             { id: 'help', label: 'help', icon: 'help_outline' }, { id: 'privacy', label: 'privacy', icon: 'policy' },
             { id: 'terms', label: 'terms', icon: 'rule' },
             ...(member ? [{ id: 'delete', label: 'delete.account', icon: 'delete_forever', palette: 'danger' }] : []),
@@ -275,6 +280,7 @@ export default function Workspace(props) {
     const query = new URL(route, location.origin).searchParams;
     query.delete('page');
     query.delete('chatId');
+    query.delete('chatRequests');
     open(id, query);
   }, [open, route]);
   const page = member ? pages.find(page => page.menu.id === panel) : null;
@@ -293,7 +299,6 @@ export default function Workspace(props) {
   const Component = page?.component;
   let content = null;
   if (Component) content = <Component {...details}/>;
-  else if (member && panel === 'chat') content = <Chat {...details}/>;
   else if (panel === 'integrations') content = <Integrations {...details}/>;
   else if (member && panel === 'setup') content = <Setup {...details}/>;
   else if (['privacy', 'help', 'terms'].includes(panel)) content = <DocumentPanel {...details} kind={panel}/>;
@@ -309,9 +314,10 @@ export default function Workspace(props) {
     {user.operator && <section className="base-hero"><OperatorHome {...details}/></section>}
     <NotificationsLauncher {...details} {...{ attention, disabled, unread, offline }}/>
     {!Component && panel === 'profile' && <Profile {...details}/>}
+    {!Component && member && panel === 'chat' && <Chat {...details}/>}
     {content && <Popup key={panel} history={false} onClose={close} model={{
       title: page?.menu.label || labels[panel], size: 'wide', height: 'full', headerTone: 'accent',
-      bodyLayout: Component || panel === 'chat' ? 'fill' : 'default',
+      bodyLayout: Component ? 'fill' : 'default',
       ...page?.popup?.(params, open)
     }}>{content}</Popup>}
     {showNotifications && <Popup history={overlay} onClose={overlay ? () => setNotificationOrigin(null) : close}

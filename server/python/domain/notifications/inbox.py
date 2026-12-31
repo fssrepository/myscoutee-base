@@ -14,8 +14,10 @@ def key(value):
     return ObjectId(value) if ObjectId.is_valid(value) else value
 
 
-async def unread(database, uid):
-    return await database.userNotifications.count_documents({"recipientUserId": uid, "readAtIso": None})
+async def unread(database, uid, session=None):
+    return await database.userNotifications.count_documents(
+        {"recipientUserId": uid, "readAtIso": None, "hiddenByBlock": {"$ne": True}}, session=session
+    )
 
 
 async def records(database, rows):
@@ -59,7 +61,7 @@ async def page(database, user, q, sync=False):
         raise HTTPException(400)
     limit = min(50, max(1, integer(str(q["limit"]) if q.get("limit") is not None else "", 20)))
     rows = database.userNotifications
-    query = {"recipientUserId": uid}
+    query = {"hiddenByBlock": {"$ne": True}, "recipientUserId": uid}
     if bucket == "new":
         query["readAtIso"] = None
     if workspace and workspace != "all":
@@ -119,7 +121,7 @@ async def page(database, user, q, sync=False):
 async def read(req):
     uid = (await identify(req))["userId"]
     database = db(req)
-    query = {"recipientUserId": uid, "_id": key(req.path_params["id"])}
+    query = {"hiddenByBlock": {"$ne": True}, "recipientUserId": uid, "_id": key(req.path_params["id"])}
     ts = now()
     update = [
         {
@@ -160,3 +162,12 @@ routes = [
     Route("/notifications/{id}/read", read, methods=["POST"]),
     Route("/notifications/preferences", preferences, methods=["PUT"]),
 ]
+
+async def hide_sender(database, session, recipient, sender, hidden):
+    update = {"$set": {"hiddenByBlock": True}} if hidden else {"$unset": {"hiddenByBlock": ""}}
+    changed = await database.userNotifications.update_many(
+        {"recipientUserId": recipient, "senderUserId": sender}, update, session=session
+    )
+    if changed.matched_count:
+        count = await unread(database, recipient, session)
+        await database.users.update_one({"userId": recipient}, {"$set": {"activities.notifications": count}}, session=session)

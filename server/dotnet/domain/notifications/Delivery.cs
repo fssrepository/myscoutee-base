@@ -44,7 +44,9 @@ public static class Delivery
         if (success + failure > 0 && done.Count == 0) throw Reject(503);
         var users = db.Table("users");
         Firebase? fcm = null;
-        foreach (var u in await users.Find(new Doc("userId", new Doc("$in", ids))).Project<Doc>(new Doc { { "userId", 1 }, { "locationCoordinates", 1 }, { "devices", 1 } }).ToListAsync())
+        var sender = data.GetValueOrDefault("senderUserId") ?? data.GetValueOrDefault("actorUserId") ?? item.Text("createdUser");
+        var profiles = await ChatAlerts.DeliveryUsers(db, ids.OfType<BsonString>().Select(v => v.Value).ToArray(), sender);
+        foreach (var u in profiles.Values)
         {
             foreach (var (device, addr) in ChatAlerts.Devices(u))
             {

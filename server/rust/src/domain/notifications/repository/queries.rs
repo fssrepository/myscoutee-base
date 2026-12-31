@@ -27,11 +27,11 @@ pub async fn recipient_notification(
     recipient: &str,
 ) -> Result<Option<UserNotification>> {
     let c = db.collection::<UserNotification>(UserNotification::COLLECTION);
-    let filter = doc! {"_id":crate::common::mongo_id::value(id),"recipientUserId":recipient};
+    let filter = doc! {"_id":crate::common::mongo_id::value(id),"recipientUserId":recipient,"hiddenByBlock":{"$ne":true}};
     c.find_one(filter).await
 }
 pub async fn delete_notifications(db: &Database, recipient: &str) -> Result<u64> {
     let c = db.collection::<UserNotification>(UserNotification::COLLECTION);
-    let filter = doc! {"recipientUserId":recipient};
+    let filter = doc! {"recipientUserId":recipient,"hiddenByBlock":{"$ne":true}};
     Ok(c.delete_many(filter).await?.deleted_count)
 }

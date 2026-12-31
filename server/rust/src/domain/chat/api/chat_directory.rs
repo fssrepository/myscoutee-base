@@ -12,6 +12,8 @@ pub struct Chat {
     pub chat_id: String,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub owner_user_id: String,
+    #[serde(deserialize_with = "crate::common::null_default", skip_serializing_if = "String::is_empty")]
+    pub archived_at_iso: String,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub support_base_group_id: String,
     #[serde(deserialize_with = "crate::common::null_default")]
@@ -24,6 +26,10 @@ pub struct Chat {
     pub last_sender_id: String,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub member_ids: Vec<String>,
+    #[serde(deserialize_with = "crate::common::null_default")]
+    pub contact_group: bool,
+    #[serde(deserialize_with = "crate::common::null_default")]
+    pub invited_by_user_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<i32>,
     #[serde(deserialize_with = "crate::common::null_default")]

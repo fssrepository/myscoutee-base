@@ -53,7 +53,6 @@ import com.raxim.myscoutee.domain.chat.api.ChatPresence;
 import com.raxim.myscoutee.domain.platform.api.NotificationPolicy;
 import com.raxim.myscoutee.common.redis.RedisStreamRetentionService;
 import com.raxim.myscoutee.domain.platform.api.FirebasePushDelivery.FirebaseBatchSendResult;
-import com.raxim.myscoutee.domain.platform.api.FirebasePushDelivery.FirebaseTokenSendResult;
 import com.raxim.myscoutee.domain.platform.api.DeploymentBranding;
 import com.raxim.myscoutee.domain.platform.api.DeploymentBranding.ResolvedDeploymentBranding;
 
@@ -468,7 +467,7 @@ public class NotificationOutboxWorkerService {
             return new DeliveryResult(1, 0, Set.of());
         }
         List<String> recipientUserIds = deliveryRecipientUserIds(item);
-        List<Recipient> users = recipientUserIds.isEmpty() ? List.of() : accounts.recipients(recipientUserIds);
+        List<Recipient> users = NotificationOutbox.deliveryProfiles(accounts, recipientUserIds, item.getPayload(), item.getCreatedUser()).users();
         List<TokenRegistration> registrations = tokenRegistrations(item, users);
         int success = item.getTokenSuccessCount() == null ? 0 : item.getTokenSuccessCount();
         int failure = item.getTokenFailureCount() == null ? 0 : item.getTokenFailureCount();
@@ -501,9 +500,14 @@ public class NotificationOutboxWorkerService {
                 }
                 success += result.successCount();
                 failure += result.failureCount();
-                remaining -= chunk.size();
-                if (remaining > 0) checkpoint(item, chunk, success, failure);
+                var confirmed = result.confirmed() == null ? chunk : result.confirmed();
+                remaining -= confirmed.size();
+                if (remaining > 0 && !confirmed.isEmpty()) checkpoint(item, confirmed, success, failure);
                 removeInvalidTokens(users, result.invalidTokens());
+                if (confirmed.size() != chunk.size()) {
+                    failureToSend = new IllegalStateException("Incomplete push delivery");
+                    break;
+                }
             }
         }
         if (failureToSend != null) throw failureToSend;
@@ -579,22 +583,19 @@ public class NotificationOutboxWorkerService {
         } else {
             response = firebaseMessagingGateway.sendMulticast(buildMessage(item, tokens), tokens);
         }
-        LinkedHashSet<String> invalidTokens = new LinkedHashSet<>();
-        collectInvalidTokens(chunk, response, invalidTokens);
-        return new DeliveryResult(response.successCount(), response.failureCount(), invalidTokens);
-    }
-
-    private void collectInvalidTokens(
-            List<TokenRegistration> chunk,
-            FirebaseBatchSendResult response,
-            LinkedHashSet<String> invalidTokens) {
-        List<FirebaseTokenSendResult> responses = response == null ? List.of() : response.responses();
-        for (int responseIndex = 0; responseIndex < responses.size() && responseIndex < chunk.size(); responseIndex += 1) {
-            FirebaseTokenSendResult sendResponse = responses.get(responseIndex);
-            if (sendResponse != null && !sendResponse.successful() && isInvalidToken(sendResponse.errorCode())) {
-                invalidTokens.add(chunk.get(responseIndex).token());
-            }
+        // Firebase can acknowledge tokens on both sides of a failed request in the same batch.
+        var confirmed = new ArrayList<TokenRegistration>();
+        var invalid = new LinkedHashSet<String>();
+        int success = 0;
+        var responses = response.responses();
+        for (int i = 0; i < Math.min(chunk.size(), responses.size()); i++) {
+            var entry = responses.get(i);
+            if (entry.successful()) success++;
+            else if (!StringUtils.hasText(entry.errorCode())) continue;
+            else if (isInvalidToken(entry.errorCode())) invalid.add(chunk.get(i).token());
+            confirmed.add(chunk.get(i));
         }
+        return new DeliveryResult(success, confirmed.size() - success, invalid, confirmed);
     }
 
     private PushMulticast buildMessage(NotificationOutboxItem item, List<String> tokens) {
@@ -898,6 +899,9 @@ public class NotificationOutboxWorkerService {
     private record TokenRegistration(String userId, String token) {
     }
 
-    private record DeliveryResult(int successCount, int failureCount, Set<String> invalidTokens) {
+    private record DeliveryResult(int successCount, int failureCount, Set<String> invalidTokens, List<TokenRegistration> confirmed) {
+        DeliveryResult(int success, int failure, Set<String> invalid) {
+            this(success, failure, invalid, null);
+        }
     }
 }

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-export function applyReceipt(messages, receipt) {
-  const ids = new Set(receipt.messageIds);
+function addReader(receipt) {
   const reader = {
     id: receipt.userId, initials: receipt.userInitials, gender: receipt.userGender,
     imageUrl: receipt.userImageUrl
   };
-  return messages.map(message =>
-    ids.has(message.id) && !message.readBy.some(person => person.id === reader.id)
-      ? { ...message, readBy: [...message.readBy, reader] }
-      : message);
+  return message => message.readBy.some(person => person.id === reader.id)
+    ? message : { ...message, readBy: [...message.readBy, reader] };
+}
+
+export function applyReceipt(messages, receipt) {
+  const ids = new Set(receipt.messageIds);
+  const update = addReader(receipt);
+  return messages.map(message => ids.has(message.id) ? update(message) : message);
 }
 
 export function messageAttempt(previous, text, replyTo) {
@@ -40,11 +43,7 @@ export function useConversation({ services, chat, userId, channels, thread }) {
   const receiveReceipt = useCallback(receipt => {
     if (!active.current) return;
     updateChannel(receipt);
-    const list = thread.current;
-    if (!list) return;
-    const items = list.itemsSnapshot();
-    const next = applyReceipt(items, receipt);
-    if (next.some((message, index) => items[index] !== message)) list.replaceVisibleItems(next);
+    thread.current?.patchVisibleItemsByKey(receipt.messageIds, addReader(receipt));
   }, [thread, updateChannel]);
 
   const read = useCallback(async ids => {
@@ -187,7 +186,7 @@ export function useConversation({ services, chat, userId, channels, thread }) {
   }
 
   function mutate(message, action, emoji) {
-    const current = thread.current?.itemsSnapshot().find(item => item.id === message.id);
+    const current = thread.current?.visibleItemByKey(message.id);
     if (!current || current.deletedAtIso) return;
     if (action === 'resend' && current.mine && current.deliveryState === 'timed-out') {
       return commit(() => chats.sendChatMessageWithAttachments(chat, current.text, current.attachments ?? [],

@@ -104,8 +104,10 @@ function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, st
         "messageReadByUserIds" => ['$ne' => $uid],
         "deletedAtIso" => ['$in' => [null, ""]],
     ];
+    $recipient = text($u, "accountUserId") ?: $uid;
     $alerts = [
-        "recipientUserId" => $uid,
+        "recipientUserId" => $recipient,
+        "hiddenByBlock" => ['$ne' => true],
         "kind" => "chat-message",
         "sourceType" => "chat",
         "sourceId" => $cid,
@@ -123,16 +125,20 @@ function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, st
                 '$set' => [
                     "readAtIso" => $ts,
                     "updatedDate" => $ts,
-                    "updatedUser" => ['$literal' => $uid],
+                    "updatedUser" => ['$literal' => $recipient],
                     "revision" => ['$add' => [['$ifNull' => ['$revision', 1]], 1]],
                 ],
             ],
         ])
         ->getModifiedCount();
     $counts = $changed ? ["activities.notifications" => -$changed] : [];
+    if ($counts && $recipient !== $uid) {
+        $db->users->updateOne(["userId" => $recipient], ['$inc' => $counts]);
+        $counts = [];
+    }
     $remaining = $whole ? 0 : ['$max' => [0, ['$subtract' => ['$unread', $seen]]]];
     $prev = $db->chats->findOneAndUpdate(
-        ["ownerUserId" => $uid, "id" => $cid, "unread" => ['$gt' => 0]],
+        ["ownerUserId" => $uid, "id" => $cid, "archivedAtIso" => null, "unread" => ['$gt' => 0]],
         [['$set' => ["unread" => $remaining, "revision" => ['$add' => [['$max' => [1, '$revision']], 1]]]]],
     );
     $left = $whole || !$prev ? 0 : max(0, $prev["unread"] - $seen);
@@ -167,32 +173,73 @@ function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, st
         "userImageUrl" => $image,
     ];
 }
+function archivedText(array $row, \DateTimeImmutable $cutoff): array
+{
+    $visible = static function ($value) use ($cutoff): bool {
+        try {
+            return $value && new \DateTimeImmutable($value) <= $cutoff;
+        } catch (\Exception) {
+            return false;
+        }
+    };
+    if (!empty($row["deletedAtIso"]) || empty($row["editedAtIso"]) || $visible($row["editedAtIso"])) {
+        return $row;
+    }
+    foreach (array_reverse($row["previousText"] ?? []) as $version) {
+        if ($visible(($version["editedAtIso"] ?? "") ?: $row["sentAtIso"])) {
+            return ["text" => $version["text"], "editedAtIso" => $version["editedAtIso"] ?? ""] + $row;
+        }
+    }
+    return ["text" => "Message unavailable", "editedAtIso" => ""] + $row;
+}
+
 function history(Context $ctx, array $u, string $cid, array $q, bool $reading = false): array
 {
     $db = $ctx->db;
-    [$chat] = requireChat($db, $u, $cid);
+    [$chat] = requireChat($db, $u, $cid, true);
+    $match = ["chatId" => $cid];
+    if (!empty($chat["archivedAtIso"])) {
+        $match["sentAtIso"] = ['$lte' => $chat["archivedAtIso"]];
+    }
     [$offset, $size] = bounds($q, 20);
+    $anchor = chatCursor(text($q, "cursor"));
     $target = text($q, "targetMessageId");
     $messages = $db->chatMessages;
     if ($target) {
-        $row = $messages->findOne(["chatId" => $cid, "id" => $target], ["projection" => ["sentAtIso" => 1]]);
+        $row = $messages->findOne($match + ["id" => $target], ["projection" => ["sentAtIso" => 1]]);
         if (!$row) {
             reject(404);
         }
         if (text($q, "cursor") === "") {
             $ts = $row["sentAtIso"];
-            $newer = $messages->countDocuments([
-                "chatId" => $cid,
+            $query = $match + [
                 '$or' => [["sentAtIso" => ['$gt' => $ts]], ["sentAtIso" => $ts, "id" => ['$gt' => $target]]],
-            ]);
-            $offset = intdiv($newer, $size) * $size;
+            ];
+            $newer = $messages->countDocuments($query);
+            if ($newer >= $size) {
+                $boundary = $messages->findOne($query, [
+                    "sort" => ["sentAtIso" => 1, "id" => 1],
+                    "skip" => $newer % $size,
+                    "projection" => ["id" => 1, "sentAtIso" => 1],
+                ]);
+                if ($boundary) {
+                    $anchor = ["id" => $boundary["id"], "at" => $boundary["sentAtIso"]];
+                }
+            }
         }
     }
-    [$rows, $total] = fetchPage($messages, ["chatId" => $cid], MESSAGE_ORDER, $offset, $size);
-    $read = $reading && $rows ? mark($ctx, $u, $chat, $rows, !$offset && !$target, $target) : null;
-    return page(messageViews($db, $rows, $u["userId"]), $offset, $total) + [
+    [$rows, $total, $cursor] = fetchPage($messages, $match, MESSAGE_ORDER, $offset, $size, $anchor);
+    if (!empty($chat["archivedAtIso"])) {
+        $cutoff = new \DateTimeImmutable($chat["archivedAtIso"]);
+        $rows = array_map(fn($row) => archivedText($row, $cutoff), $rows);
+    }
+    $read = $reading && $rows && empty($chat["archivedAtIso"]) ? mark($ctx, $u, $chat, $rows, !$offset && !$target && empty($anchor["at"]), $target) : null;
+    return [
+        "items" => messageViews($db, $rows, $u["userId"]),
+        "total" => $total,
+        "nextCursor" => $cursor,
         "read" => $read,
-        "notificationUnread" => unread($db, $u["userId"]),
+        "notificationUnread" => unread($db, text($u, "accountUserId") ?: $u["userId"]),
     ];
 }
 function writeMessage(
@@ -220,7 +267,7 @@ function writeMessage(
     $rows = $db->chatMessages;
     if ($action === "send") {
         $members = $viewer["memberIds"] ?? [];
-        if ($viewer["channelType"] === "contact" && count($members) === 2) {
+        if ($viewer["channelType"] === "contact" && !($viewer["contactGroup"] ?? false) && count($members) === 2) {
             approvedContactPair($db, $members);
         }
         $id = uuid($client !== "" ? $uid . "\n" . $client : null);
@@ -266,12 +313,15 @@ function writeMessage(
         }
         switch ($action) {
             case "edit":
-                $change = ["text" => $content, "editedAtIso" => $ts];
+                $previous = $msg["previousText"] ?? [];
+                $previous[] = ["text" => $msg["text"], "editedAtIso" => $msg["editedAtIso"] ?? ""];
+                $change = ["text" => $content, "editedAtIso" => $ts, "previousText" => $previous];
                 break;
             case "delete":
                 $change = [
                     "text" => "",
                     "deletedAtIso" => $ts,
+                    "previousText" => [],
                     "deletedByUserId" => $uid,
                     "deletedByName" => $u["name"],
                     "attachments" => [],
@@ -321,19 +371,20 @@ function writeMessage(
         $sender = $copy["ownerUserId"] === $uid;
         $update = ['$set' => $summary, '$inc' => ["revision" => 1]];
         if ($action === "send") {
+            $previous = max(0, $copy["unread"] ?? 0);
+            $delta = $sender ? -$previous : (int) ($previous < 2147483647);
             if ($sender) {
                 $update['$set']["unread"] = 0;
-            } else {
+            } elseif ($delta) {
                 $update['$inc']["unread"] = 1;
             }
-            $delta = $sender ? -($copy["unread"] ?? 0) : 1;
             if ($delta) {
                 $counts[] = [
                     "updateOne" => [["userId" => $copy["ownerUserId"]], ['$inc' => increments($copy, $delta)]],
                 ];
             }
         }
-        $updates[] = ["updateOne" => [["_id" => $copy["_id"]], $update]];
+        $updates[] = ["updateOne" => [["_id" => $copy["_id"], "archivedAtIso" => null], $update]];
     }
     if ($updates) {
         $db->chats->bulkWrite($updates, ["ordered" => false]);

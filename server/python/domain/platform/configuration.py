@@ -1,3 +1,5 @@
+import re
+
 from base.common.bootstrap import db, is_demo, strings, text
 from base.domain.accounts.session import body, identify
 from starlette.exceptions import HTTPException
@@ -8,6 +10,8 @@ from .credentials import unseal
 from .firebase import change
 from .update import save
 
+# Stable 1.x deployment schemas starting at 1.6.0.
+deployment_schema = re.compile(r"1\.(?:[6-9]|[1-9][0-9]+)\.(?:0|[1-9][0-9]*)")
 kinds = ("authentication", "messaging")
 
 
@@ -36,7 +40,7 @@ def firebase_view(f):
 
 
 def views(doc):
-    if not doc or doc.get("schemaVersion") != "1.6.0" or not doc.get("branding") or doc.get("version") is None:
+    if not doc.get("branding") or doc.get("version") is None:
         raise HTTPException(503)
     brand = doc["branding"]
     contact = strings(doc.get("privacyContact") or {}, "dataControllerName privacyContactEmail")
@@ -62,15 +66,14 @@ async def configuration(req):
         return Response(status_code=204)
     database = db(req)
     doc = await database.deploymentConfigurations.find_one({"_id": "deployment-configuration"})
+    schema = doc.get("schemaVersion") if doc else None
+    if not isinstance(schema, str) or not deployment_schema.fullmatch(schema):
+        raise HTTPException(503)
     if req.method == "POST":
-        if not doc or doc.get("schemaVersion") != "1.6.0":
-            raise HTTPException(503)
         result = await change(req, doc, firebase_view)
         if result is not None:
             return JSONResponse(result)
     if req.method == "PUT":
-        if not doc or doc.get("schemaVersion") != "1.6.0":
-            raise HTTPException(503)
         await save(database, req.app.state.catalogs[database], doc, await body(req))
     brand, contact, fb = views(doc)
     if client:

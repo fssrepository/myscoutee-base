@@ -41,7 +41,7 @@ public abstract class AccountNotificationDelivery<P extends NotificationProfile<
                     .map(device -> new Device(device.getDeviceId(), PushDestination.deliveryAddress(device.getPlatform(), device.pushAddress()),
                             Boolean.TRUE.equals(device.getNotificationsEnabled())))
                     .toList();
-            return new Recipient(user.getUserId(), user.getAccountUserId(), user.getWorkspaceGroupId(), located, devices);
+            return new Recipient(user.getUserId(), user.getAccountUserId(), user.getWorkspaceGroupId(), located, devices, user.getBlockedUserIds());
         }).toList();
     }
 

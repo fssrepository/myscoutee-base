@@ -32,6 +32,24 @@ public class ChatPushNotificationService {
         this.chatWebSocketSessionRegistry = chatWebSocketSessionRegistry;
     }
 
+    void notifyAccess(String actor, String target, String pair, long version, String status) {
+        String kind = "contact-chat-" + ("pending".equals(status) ? "requested" : status);
+        String message = "notification.kind." + kind + ".message";
+        String previous = version == 0 ? "null" : Long.toString(version - 1);
+        String operation;
+        try {
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            operation = java.util.HexFormat.of().formatHex(digest.digest((pair + "@" + previous)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
+        }
+        notificationOutboxService.enqueueOnce("contact-access:" + operation, new NotificationIntent(
+                kind, "contact", pair, "users", List.of(target), null, message, DEFAULT_CLICK_URL,
+                null, null, kind + "-" + pair, Map.of("notification_message_key", message, "senderUserId", actor,
+                "contactUserId", actor, "requestVersion", Long.toString(version)), actor));
+    }
+
     public void notifyRecipients(List<Chat> chatDocuments, ChatStreamEvent event) {
         if (event == null
                 || chatDocuments == null

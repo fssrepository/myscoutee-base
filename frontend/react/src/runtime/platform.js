@@ -33,6 +33,7 @@ import { OfflineCacheService } from '@shared/core/base/services/platform/offline
 import { RouteDelayService } from '@shared/core/base/services/platform/route-delay.service';
 import { DeploymentConfigurationService } from '@shared/core/base/services/platform/deployment-configuration.service';
 import { PwaService } from '@shared/core/base/services/platform/pwa.service';
+import { ContactChatAccessStore } from '@shared/ui/context/stores/chat/contact-chat-access.store';
 import { ChatsService } from '@shared/core/base/services/chat/chats.service';
 import { ChatCallService } from '@shared/core/base/services/chat/chat-call.service';
 import { IntegrationService } from '@shared/core/base/services/integrations/integration.service';
@@ -50,7 +51,7 @@ import { SETUP_LAUNCHER, myScouteeTourDialogOptions } from '@shared/ui/component
 const tokens = {
   router: Router, session: SessionService, users: UsersService, profiles: UserProfileStore,
   integrations: IntegrationService, integrationSettings: IntegrationSettingsStore, operator: OperatorWorkspaceStore,
-  email: OperatorEmailService, chats: ChatsService, calls: ChatCallService, notifications: NotificationsService,
+  email: OperatorEmailService, chats: ChatsService, chatAccess: ContactChatAccessStore, calls: ChatCallService, notifications: NotificationsService,
   notificationCenter: NotificationCenterStore, media: MediaService, i18n: I18nService,
   deployment: DeploymentConfigurationService, firebaseMessaging: FirebaseMessagingService, firebase: FirebaseAppService,
   devices: DeviceRegistrationsService, privacy: PrivacyPolicyService, help: HelpCenterService, pwa: PwaService,

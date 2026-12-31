@@ -5,6 +5,8 @@ import { changeFirebase } from './firebase.mjs';
 import { save } from './update.mjs';
 import { unseal } from './credentials.mjs';
 
+// Stable 1.x deployment schemas starting at 1.6.0.
+const deploymentSchema = /^1\.(?:[6-9]|[1-9][0-9]+)\.(?:0|[1-9][0-9]*)$/;
 const kinds = ['authentication', 'messaging'];
 export function firebaseView(f) {
   const client = {
@@ -35,7 +37,8 @@ async function read(req, reply) {
   if (operator && !(await identify(req)).operator) fail(403);
   if (client && req.demo) return reply.code(204).send();
   const doc = await req.db.collection('deploymentConfigurations').findOne({ _id: 'deployment-configuration' });
-  if (!doc?.branding || doc.schemaVersion !== '1.6.0' || doc.version == null) fail(503);
+  if (!doc?.branding || doc.version == null) fail(503);
+  if (typeof doc.schemaVersion !== 'string' || !deploymentSchema.test(doc.schemaVersion)) fail(503);
   if (req.method === 'POST') {
     const result = await changeFirebase(req, doc, firebaseView);
     if (result) return result;

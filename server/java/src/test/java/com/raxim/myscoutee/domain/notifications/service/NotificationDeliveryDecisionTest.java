@@ -49,7 +49,7 @@ class NotificationDeliveryDecisionTest {
         Users second = user("profile-2");
         second.setAccountUserId("account");
         second.setWorkspaceGroupId("workspace");
-        when(users.findByUserIdIn(List.of("profile-1", "profile-2"))).thenReturn(List.of(first, second));
+        when(users.findByUserIdIn(List.of("profile-1", "profile-2", "sender"))).thenReturn(List.of(first, second));
         when(users.findByUserIdIn(List.of("account"))).thenReturn(List.of(user("account", device("phone", "account-token", true))));
 
         var item = producer().enqueue(intent(List.of("profile-1", "profile-2"))).orElseThrow();
@@ -59,7 +59,7 @@ class NotificationDeliveryDecisionTest {
         assertThat(item.getFirebaseDevices()).containsOnlyKeys("account");
         assertThat(item.getFirebaseDevices().get("account"))
                 .containsExactlyEntriesOf(Map.of("phone", NotificationOutboxService.sha256("account-token")));
-        verify(users).findByUserIdIn(List.of("profile-1", "profile-2"));
+        verify(users).findByUserIdIn(List.of("profile-1", "profile-2", "sender"));
         verify(users).findByUserIdIn(List.of("account"));
         verifyNoMoreInteractions(users);
     }
@@ -70,14 +70,14 @@ class NotificationDeliveryDecisionTest {
         config.setFirebaseEnabled(true);
         Users profile = user("profile");
         profile.setAccountUserId("account");
-        when(users.findByUserIdIn(List.of("profile", "account")))
+        when(users.findByUserIdIn(List.of("profile", "account", "sender")))
                 .thenReturn(List.of(profile, user("account", device("phone", "account-token", true))));
 
         var item = producer().enqueue(intent(List.of("profile", "account"))).orElseThrow();
 
         assertThat(item.getRecipientUserIds()).containsExactly("account");
         assertThat(item.getFirebaseDevices().get("account")).containsKey("phone");
-        verify(users).findByUserIdIn(List.of("profile", "account"));
+        verify(users).findByUserIdIn(List.of("profile", "account", "sender"));
         verifyNoMoreInteractions(users);
     }
 
@@ -105,7 +105,7 @@ class NotificationDeliveryDecisionTest {
         assertThat(item.getFirebaseDevices().toString()).doesNotContain("test-token", "denied-token");
         assertThat(item.getRecipientUserIds()).containsExactly("allowed", "denied", "absent");
         verify(inbox).materialize(item);
-        verify(users).findByUserIdIn(List.of("allowed", "denied", "absent"));
+        verify(users).findByUserIdIn(List.of("allowed", "denied", "absent", "sender"));
     }
 
     @Test
@@ -115,13 +115,13 @@ class NotificationDeliveryDecisionTest {
         Users missing = user("missing", device("phone", "missing-token", true));
         missing.setLocationCoordinates(null);
         Users located = user("located", device("phone", "located-token", true));
-        when(users.findByUserIdIn(List.of("missing", "located"))).thenReturn(List.of(missing, located));
+        when(users.findByUserIdIn(List.of("missing", "located", "sender"))).thenReturn(List.of(missing, located));
 
         NotificationOutboxItem item = producer().enqueue(intent(List.of("missing", "located"))).orElseThrow();
 
         assertThat(item.getFirebaseDevices().get("missing")).isEmpty();
         assertThat(item.getFirebaseDevices().get("located")).containsKey("phone");
-        verify(users).findByUserIdIn(List.of("missing", "located"));
+        verify(users).findByUserIdIn(List.of("missing", "located", "sender"));
         verifyNoMoreInteractions(users);
     }
 
@@ -161,8 +161,8 @@ class NotificationDeliveryDecisionTest {
         assertThat(merged.getSyncKey()).isEqualTo(syncKey);
         assertThat(merged.getFirebaseDeliveryRequested()).isFalse();
         assertThat(merged.getFirebaseDevices()).containsEntry("viewer", Map.of()).containsEntry("other", Map.of());
-        verify(users).findByUserIdIn(List.of("viewer"));
-        verify(users).findByUserIdIn(List.of("viewer", "other"));
+        verify(users).findByUserIdIn(List.of("viewer", "sender"));
+        verify(users).findByUserIdIn(List.of("viewer", "other", "sender"));
         verifyNoMoreInteractions(users);
         verifyNoInteractions(sessions);
     }
@@ -171,12 +171,12 @@ class NotificationDeliveryDecisionTest {
     @org.junit.jupiter.api.Tag("standard")
     void deniedRecipientIsNotReevaluatedWhenThePendingMessageIsMerged() {
         config.setFirebaseEnabled(true);
-        when(users.findByUserIdIn(List.of("viewer"))).thenReturn(List.of(user("viewer", device("phone", "test-token", false))));
+        when(users.findByUserIdIn(List.of("viewer", "sender"))).thenReturn(List.of(user("viewer", device("phone", "test-token", false))));
         NotificationOutboxService producer = producer();
         NotificationOutboxItem first = producer.enqueue(intent(List.of("viewer"))).orElseThrow();
         when(outbox.findFirstByCollapseKeyAndStatusInAndCreatedDateGreaterThanEqualOrderByCreatedDateAsc(
                 anyString(), anyCollection(), anyString())).thenReturn(Optional.of(first));
-        when(users.findByUserIdIn(List.of("viewer", "other"))).thenReturn(List.of(
+        when(users.findByUserIdIn(List.of("viewer", "other", "sender"))).thenReturn(List.of(
                 user("viewer", device("phone", "test-token", true)),
                 user("other", device("other-phone", "other-token", true))));
 
@@ -184,8 +184,8 @@ class NotificationDeliveryDecisionTest {
 
         assertThat(merged.getFirebaseDevices().get("viewer")).isEmpty();
         assertThat(merged.getFirebaseDevices().get("other")).containsKey("other-phone");
-        verify(users).findByUserIdIn(List.of("viewer"));
-        verify(users).findByUserIdIn(List.of("viewer", "other"));
+        verify(users).findByUserIdIn(List.of("viewer", "sender"));
+        verify(users).findByUserIdIn(List.of("viewer", "other", "sender"));
         verifyNoMoreInteractions(users);
     }
 
@@ -322,7 +322,7 @@ class NotificationDeliveryDecisionTest {
         config.setFirebaseEnabled(true);
         var account = user("viewer", device("play", "android", true));
         when(users.findByUserId("viewer")).thenReturn(Optional.of(account));
-        when(users.findByUserIdIn(List.of("viewer"))).thenReturn(List.of(account));
+        when(users.findByUserIdIn(List.of("viewer", "sender"))).thenReturn(List.of(account));
         var registry = new com.raxim.myscoutee.domain.accounts.service.AccountDeviceService(users);
         registry.register("viewer", "iphone", "apple", "ios-native", true);
         registry.register("viewer", "huawei", "huawei", "huawei-native", true);

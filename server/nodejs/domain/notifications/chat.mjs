@@ -26,28 +26,13 @@ export async function notify(req, cid, copies, v) {
   const sender = v.senderId,
     members = new Set(copies.flatMap((c) => [c.ownerUserId, ...(c.memberIds || [])]).filter((u) => u && u !== sender));
   if (!members.size || v.senderGender === 'system') return;
-  const ids = await presence(req, cid, 'offline', ...members);
+  const offline = await presence(req, cid, 'offline', ...members);
+  if (!offline.length) return;
+  const settings = await delivery(req, offline, undefined, sender);
+  const ids = Object.keys(settings.snapshot);
   if (!ids.length) return;
-  const db = req.db;
-  const cfg = await db
-    .collection('deploymentConfigurations')
-    .findOne({ _id: 'deployment-configuration' }, { projection: { branding: 1, 'firebase.active': 1 } });
-  const brand = cfg?.branding || {};
-  const firebase = !req.demo && (cfg?.firebase?.active === true || process.env.FIREBASE_ENABLED === 'true');
-  const huawei =
-    !req.demo && /^\d+$/.test(process.env.HUAWEI_PUSH_CLIENT_ID) && !!process.env.HUAWEI_PUSH_CLIENT_SECRET;
-  const snapshot = Object.fromEntries(ids.map((id) => [id, {}]));
-  if (firebase || huawei) {
-    for await (const u of db
-      .collection('users')
-      .find({ userId: { $in: ids } }, { projection: { userId: 1, devices: 1, locationCoordinates: 1 } })) {
-      snapshot[u.userId] = Object.fromEntries(
-        [...devices(u)]
-          .filter(([, token]) => (token.startsWith('hms:') ? huawei : firebase))
-          .map(([id, t]) => [id, digest(t)]),
-      );
-    }
-  }
+  const { brand } = settings,
+    db = req.db;
   const name = v.senderName,
     mid = v.id,
     ts = v.sentAtIso;
@@ -84,6 +69,99 @@ export async function notify(req, cid, copies, v) {
     icon,
     badge: logo,
   };
+  await store(db, settings, ids, sender, cid, ts, payload);
+}
+
+export async function deliveryUsers(db, ids, sender, withDevices = true, session) {
+  const projection = { userId: 1, accountUserId: 1, blockedUserIds: 1 };
+  if (withDevices) Object.assign(projection, { devices: 1, locationCoordinates: 1 });
+  const users = await db
+    .collection('users')
+    .find({ userId: { $in: sender ? [...ids, sender] : ids } }, { projection, session })
+    .toArray();
+  const blocked = (u) => (u?.blockedUserIds || []).filter((v) => typeof v === 'string').map((v) => v.trim());
+  const hidden = new Set(blocked(users.find((u) => u.userId === sender)));
+  const wanted = new Set(ids);
+  return users.filter((u) => wanted.has(u.userId) && !hidden.has(u.userId) && !blocked(u).includes(sender));
+}
+
+async function delivery(req, ids, session, sender) {
+  const db = req.db;
+  const cfg = await db
+    .collection('deploymentConfigurations')
+    .findOne({ _id: 'deployment-configuration' }, { session, projection: { branding: 1, 'firebase.active': 1 } });
+  const brand = cfg?.branding || {};
+  const firebase = !req.demo && (cfg?.firebase?.active === true || process.env.FIREBASE_ENABLED === 'true');
+  const huawei =
+    !req.demo && /^\d+$/.test(process.env.HUAWEI_PUSH_CLIENT_ID) && !!process.env.HUAWEI_PUSH_CLIENT_SECRET;
+  const enabled = firebase || huawei;
+  const profiles =
+    sender || enabled ? await deliveryUsers(db, ids, sender, enabled, session) : ids.map((userId) => ({ userId }));
+  const accounts = new Set(profiles.map((u) => text(u, 'accountUserId') || u.userId));
+  const snapshot = Object.fromEntries([...accounts].map((id) => [id, {}]));
+  if (enabled) {
+    const missing = new Set(accounts);
+    const add = (u) => {
+      if (!missing.delete(u.userId)) return;
+      snapshot[u.userId] = Object.fromEntries(
+        [...devices(u)]
+          .filter(([, token]) => (token.startsWith('hms:') ? huawei : firebase))
+          .map(([id, t]) => [id, digest(t)]),
+      );
+    };
+    profiles.forEach(add);
+    if (missing.size) (await deliveryUsers(db, [...missing], sender, true, session)).forEach(add);
+  }
+  return { brand, snapshot, firebase, huawei };
+}
+
+export async function notifyAccess(req, session, row, actor, peer) {
+  const ids = [text(peer, 'accountUserId') || peer.userId];
+  const settings = await delivery(req, ids, session);
+  const { brand } = settings,
+    logo = brand.logoUrl || '';
+  const type = 'contact-chat-' + (row.status === 'pending' ? 'requested' : row.status);
+  const key = 'notification.kind.' + type;
+  const previous = row.version === 0 ? 'null' : String(row.version - 1);
+  const token = 'contact-access:' + digest(row._id + '@' + previous);
+  const space = text(peer, 'workspaceGroupId');
+  const operation = 'operation:' + digest(space ? space + ':' + token : token);
+  const payload = {
+    type,
+    entityType: 'contact',
+    entityId: row._id,
+    recipientScope: 'users',
+    notification_title_key: key + '.title',
+    notification_message_key: key + '.message',
+    senderUserId: actor,
+    contactUserId: actor,
+    requestVersion: String(row.version),
+    productName: brand.productName || '',
+    productLogoUrl: logo,
+    productBrandingRevision: String(brand.revision || 0),
+    title: brand.productName || 'MyScoutee',
+    body: key + '.message',
+    url: '/game',
+    icon: logo,
+    badge: logo,
+    tag: type + '-' + row._id,
+    ...(space ? { workspaceGroupId: space } : {}),
+  };
+  await store(
+    req.db,
+    settings,
+    ids,
+    actor,
+    row._id,
+    row.decidedAtIso || row.requestedAtIso,
+    payload,
+    session,
+    operation,
+  );
+}
+
+async function store(db, { snapshot, firebase, huawei }, ids, sender, cid, ts, payload, session, operation) {
+  const { title, body, url, icon, badge: logo, entityType = 'chat' } = payload;
   const hash = digest(
     Object.keys(payload)
       .sort()
@@ -91,34 +169,37 @@ export async function notify(req, cid, copies, v) {
       .join('\n'),
   );
   const common = { payload, title, createdDate: ts, updatedDate: ts, createdUser: sender, updatedUser: sender },
-    _id = new ObjectId(),
-    syncKey = randomUUID();
-  await db.collection('notificationOutbox').insertOne({
-    ...common,
-    _id,
-    syncKey,
-    notificationType: 'chat-message',
-    entityType: 'chat',
-    entityId: cid,
-    recipientScope: 'chat-members',
-    recipientUserIds: ids,
-    deliveryStrategy: ids.length >= 3 ? 'multicast' : 'direct',
-    firebaseDevices: snapshot,
-    firebaseDeliveryRequested: firebase || huawei,
-    body,
-    clickUrl: url,
-    iconUrl: icon,
-    badgeUrl: logo,
-    tag: 'chat-' + cid,
-    payloadHash: hash,
-    collapseKey: 'chat-message:chat:' + cid + ':chat-members:' + hash,
-    status: 'pending',
-    pendingCounterTracked: true,
-    retryCount: 0,
-    nextRetryAt: ts,
-    tokenSuccessCount: 0,
-    tokenFailureCount: 0,
-  });
+    _id = operation || new ObjectId(),
+    syncKey = operation || randomUUID();
+  await db.collection('notificationOutbox').insertOne(
+    {
+      ...common,
+      _id,
+      syncKey,
+      notificationType: payload.type,
+      entityType,
+      entityId: cid,
+      recipientScope: payload.recipientScope || 'chat-members',
+      recipientUserIds: ids,
+      deliveryStrategy: ids.length >= 3 ? 'multicast' : 'direct',
+      firebaseDevices: snapshot,
+      firebaseDeliveryRequested: firebase || huawei,
+      body,
+      clickUrl: url,
+      iconUrl: icon,
+      badgeUrl: logo,
+      tag: payload.tag,
+      payloadHash: hash,
+      collapseKey: operation || 'chat-message:chat:' + cid + ':chat-members:' + hash,
+      status: 'pending',
+      pendingCounterTracked: true,
+      retryCount: 0,
+      nextRetryAt: ts,
+      tokenSuccessCount: 0,
+      tokenFailureCount: 0,
+    },
+    { session },
+  );
   await db.collection('userNotifications').bulkWrite(
     ids.map((uid) => ({
       updateOne: {
@@ -128,10 +209,10 @@ export async function notify(req, cid, copies, v) {
             ...common,
             outboxId: String(_id),
             recipientUserId: uid,
-            kind: 'chat-message',
+            kind: payload.type,
             category: 'chat',
             message: body,
-            sourceType: 'chat',
+            sourceType: entityType,
             sourceId: cid,
             actionPath: url,
             senderUserId: sender,
@@ -142,7 +223,9 @@ export async function notify(req, cid, copies, v) {
         upsert: true,
       },
     })),
-    { ordered: false },
+    { session, ordered: false },
   );
-  await db.collection('users').updateMany({ userId: { $in: ids } }, { $inc: { 'activities.notifications': 1 } });
+  await db
+    .collection('users')
+    .updateMany({ userId: { $in: ids } }, { $inc: { 'activities.notifications': 1 } }, { session });
 }

@@ -20,6 +20,14 @@ import { ChatCallPopupComponent } from '../../../shared/ui/components/chat-call-
 import { ChatMessageMenuConverter, ChatReactionSummaryPipe, type ChatMessageMenuContext } from '../../../shared/ui/converters/chat/chat-message-menu.converter';
 import { AppUtils } from '@common/app/shared/core/base/app-utils';
 
+function addReader(receipt: ChatReadReceipt) {
+  const reader = {
+    id: receipt.userId, initials: receipt.userInitials, gender: receipt.userGender, imageUrl: receipt.userImageUrl
+  };
+  return (message: ChatMessageDto): ChatMessageDto => message.readBy.some(person => person.id === reader.id)
+    ? message : { ...message, readBy: [...message.readBy, reader] };
+}
+
 @Pipe({ name: 'chatActions', standalone: true })
 class ChatActionsPipe implements PipeTransform {
   transform(message: ChatMessageDto) {
@@ -195,10 +203,10 @@ export class ChatComponent implements OnDestroy {
    if(typeof page.notificationUnread==='number')this.notifications.applyRealtimeUnreadCount(token,page.notificationUnread);
    const receipt=page.readReceipt;
    if(!receipt)return page;
-   this.applyChannelRead(receipt);
+   if(generation===this.generation)this.applyChannelRead(receipt);
    const ids=new Set(receipt.messageIds);
-   return {...page,items:page.items.map(message=>ids.has(message.id)&&!message.readBy.some(reader=>reader.id===receipt.userId)
-    ? {...message,readBy:[...message.readBy,{id:receipt.userId,initials:receipt.userInitials,gender:receipt.userGender,imageUrl:receipt.userImageUrl}]}:message)};
+   const update=addReader(receipt);
+   return {...page,items:page.items.map(message=>ids.has(message.id)?update(message):message)};
   }).catch(error=>{
    if(generation===this.generation&&query.page===0)this.loadError.set('chat.unavailable');
    throw error;
@@ -231,7 +239,7 @@ export class ChatComponent implements OnDestroy {
  protected onMenu(event:AppMenuItemSelectEvent<string,unknown>):void{
   const context=event.context as ChatMessageMenuContext|undefined;
   if(context?.menu!=='message-action'||this.busy())return;
-  const message=this.thread?.itemsSnapshot().find(item=>item.id===context.message.id);
+  const message=this.thread?.visibleItemByKey(context.message.id);
   if(!message||message.deletedAtIso)return;
   if(context.action==='reply')this.reply(message);
   else if(context.action==='edit')this.edit(message);
@@ -259,7 +267,7 @@ export class ChatComponent implements OnDestroy {
   this.editing.set(null);this.selectedMessageId.set('');this.reactionMessageId.set('');this.focusComposer();
  }
  protected async react(message:ChatMessageDto,emoji:string):Promise<void>{
-  const current=this.thread?.itemsSnapshot().find(item=>item.id===message.id)??message;
+  const current=this.thread?.visibleItemByKey(message.id)??message;
   const mine=current.reactions?.find(reaction=>reaction.userId===this.profiles.activeUserId());
   await this.mutate(current,{reactionEmoji:mine?.emoji===emoji?null:emoji});
  }
@@ -318,7 +326,9 @@ export class ChatComponent implements OnDestroy {
  private applyMessage(message:ChatMessageDto):void{
   const list=this.thread;if(!list)return;
   if(this.details()?.id===message.id)this.details.set(message);
-  if(!list.patchVisibleItem(item=>item.id===message.id,()=>message))list.reinsertVisibleItem(message,{totalDelta:1});
+  if(!list.patchVisibleItemByKey(message.id,()=>message)&&!list.visibleItemByKey(message.id)){
+   list.reinsertVisibleItem(message,{totalDelta:1});
+  }
  }
  private receive(event:ChatLiveEvent):void{
   if(event.type==='message'||event.type==='ack'){
@@ -345,18 +355,16 @@ export class ChatComponent implements OnDestroy {
  }
  private applyReceipt(receipt:ChatReadReceipt):void{
   this.applyChannelRead(receipt);
-  const list=this.thread;if(!list)return;const ids=new Set(receipt.messageIds);
-  const updated=list.itemsSnapshot().map(message=>ids.has(message.id)&&!message.readBy.some(reader=>reader.id===receipt.userId)?{
-   ...message,readBy:[...message.readBy,{id:receipt.userId,initials:receipt.userInitials,gender:receipt.userGender,imageUrl:receipt.userImageUrl}]
-  }:message);
-  list.replaceVisibleItems(updated,{total:list.totalItemCount()});
-  const detail=this.details();if(detail)this.details.set(updated.find(message=>message.id===detail.id)??detail);
+  const list=this.thread;if(!list)return;
+  list.patchVisibleItemsByKey(receipt.messageIds,addReader(receipt));
+  const detail=this.details();
+  if(detail)this.details.set(list.visibleItemByKey(detail.id)??detail);
  }
  private applyChannelRead(receipt:ChatReadReceipt):void{
   const chat=this.selected();
   const unread=receipt.unread;
   if(!chat||receipt.userId!==this.profiles.activeUserId()||typeof unread!=='number')return;
-  this.channels?.patchVisibleItem(item=>item.id===chat.id,item=>({...item,unread}));
+  this.channels?.patchVisibleItemByKey(chat.id,item=>item.unread===unread?item:{...item,unread});
  }
  ngOnDestroy():void{this.destroyed=true;this.access.blockedOpen.set(false);this.access.requestsOpen.set(false);this.close();void this.calls.bindChat(null);}
 

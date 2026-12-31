@@ -41,7 +41,7 @@
     {"name": "chat_owner_user", "key": {"ownerUserId": 1}},
     {"name": "chat_public_id_lookup", "key": {"id": 1}}
   ],
-  "contactChatAccess": [
+  "chatAccess": [
     {"name": "leftUserId_1", "key": {"leftUserId": 1}},
     {"name": "rightUserId_1", "key": {"rightUserId": 1}}
   ],

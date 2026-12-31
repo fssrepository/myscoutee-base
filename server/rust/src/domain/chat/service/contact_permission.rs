@@ -51,6 +51,7 @@ impl Permissions<'_> {
             requested_at_iso: v.requested_at_iso,
             decided_at_iso: v.decided_at_iso,
             version: Some(next),
+            ..Default::default()
         };
         let c = self.collection();
         let written = if let Some(old) = v.version {

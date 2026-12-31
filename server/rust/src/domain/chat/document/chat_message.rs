@@ -9,6 +9,14 @@ pub struct ChatAvatarRecord {
     pub gender: String,
 }
 
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TextVersion {
+    pub text: String,
+    #[serde(deserialize_with = "crate::common::null_default")]
+    pub edited_at_iso: String,
+}
+
 impl ChatMessage {
     pub const COLLECTION: &'static str = "chatMessages";
 }
@@ -45,6 +53,8 @@ pub struct ChatMessage {
     pub deleted_by_name: String,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub edited_at_iso: String,
+    #[serde(deserialize_with = "crate::common::null_default", skip_serializing_if = "Vec::is_empty")]
+    pub previous_text: Vec<TextVersion>,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub pinned_at_iso: String,
     #[serde(deserialize_with = "crate::common::null_default")]

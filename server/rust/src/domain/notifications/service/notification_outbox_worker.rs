@@ -110,6 +110,7 @@ fn payload(item: &Item) -> (BTreeMap<String, String>, WebPush) {
 }
 
 struct Batch {
+    interrupted: Option<Error>,
     success: i32,
     failure: i32,
     invalid: HashSet<String>,
@@ -160,7 +161,23 @@ impl Worker {
         if ids.is_empty() {
             return Ok(Default::default());
         }
-        let users = self.accounts.recipients(&self.registry.db, ids).await?;
+        let sender = first_non_blank([
+            item.payload
+                .get("senderUserId")
+                .map(String::as_str)
+                .unwrap_or_default(),
+            item.payload
+                .get("actorUserId")
+                .map(String::as_str)
+                .unwrap_or_default(),
+            &item.created_user,
+        ])
+        .unwrap_or_default();
+        let mut ids = ids.to_vec();
+        let users = self
+            .accounts
+            .delivery_profiles(&self.registry.db, &mut ids, sender)
+            .await?;
         let mut completed = HashSet::new();
         if progress {
             let saved = self
@@ -173,7 +190,7 @@ impl Worker {
                 completed.insert(value.as_str().ok_or("invalid push checkpoint")?.to_owned());
             }
         }
-        Ok(Self::destinations(item, ids, &users, &completed))
+        Ok(Self::destinations(item, &ids, &users, &completed))
     }
     fn destinations(
         item: &Item,
@@ -228,13 +245,14 @@ impl Worker {
                 .send(&raw, &web.title, &web.body)
                 .await?;
             return Ok(Batch {
+                interrupted: None,
                 success: (tokens.len() - invalid.len()) as i32,
                 failure: invalid.len() as i32,
                 invalid: invalid.into_iter().map(|t| format!("hms:{t}")).collect(),
             });
         }
         let firebase = self.firebase.messaging(self.registry.demo).await?;
-        let result = if provider != 2 && item.delivery_strategy == "direct" {
+        let (result, interrupted) = if provider != 2 && item.delivery_strategy == "direct" {
             let messages = tokens
                 .iter()
                 .map(|t| PushMessage {
@@ -265,6 +283,7 @@ impl Worker {
             .map(|(_, t)| t.clone())
             .collect();
         Ok(Batch {
+            interrupted,
             success: result.success_count,
             failure: result.failure_count,
             invalid,
@@ -321,6 +340,16 @@ impl Worker {
                         break;
                     }
                 };
+                let confirmed = (result.success + result.failure) as usize;
+                if confirmed == 0 {
+                    failed = Some(
+                        result
+                            .interrupted
+                            .unwrap_or_else(|| "missing push response".into()),
+                    );
+                    break;
+                }
+                let chunk = &chunk[..confirmed];
                 success += result.success;
                 failure += result.failure;
                 remaining -= chunk.len();
@@ -348,6 +377,10 @@ impl Worker {
                         )
                         .await;
                     }
+                }
+                if let Some(error) = result.interrupted {
+                    failed = Some(error);
+                    break;
                 }
             }
         }

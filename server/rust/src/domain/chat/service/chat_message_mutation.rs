@@ -118,7 +118,7 @@ impl Chats<'_> {
         let mut message;
         if action == "send" {
             let members = distinct_ids(snap.chat().member_ids.iter().map(String::as_str));
-            if snap.chat().channel_type == "contact" && members.len() == 2 {
+            if snap.chat().channel_type == "contact" && !snap.chat().contact_group && members.len() == 2 {
                 for peer in members {
                     if peer != actor
                         && !Permissions(self.db)
@@ -188,11 +188,16 @@ impl Chats<'_> {
             }
             match action {
                 "edit" => {
+                    message.previous_text.push(crate::domain::chat::TextVersion {
+                        text: std::mem::take(&mut message.text),
+                        edited_at_iso: std::mem::take(&mut message.edited_at_iso),
+                    });
                     message.text = req.text;
                     message.edited_at_iso = now;
                 }
                 "delete" => {
                     message.text.clear();
+                    message.previous_text.clear();
                     message.deleted_at_iso = now;
                     message.deleted_by_user_id = actor.clone();
                     message.deleted_by_name = name;
@@ -237,7 +242,7 @@ impl Chats<'_> {
             if result.matched_count == 0 {
                 return Err(StatusCode::NOT_FOUND);
             }
-            if let Some(latest) = queries::message_page(self.db, &id, 0, 1)
+            if let Some(latest) = queries::message_page(self.db, &id, "", None, 0, 1)
                 .await
                 .map_err(|_| STORAGE)?
                 .first()
@@ -412,7 +417,7 @@ impl Chats<'_> {
         let rows = self.db.collection::<Document>(Chat::COLLECTION);
         let Some(sender) = sender else {
             rows.update_many(
-                doc! {"id":&m.chat_id},
+                doc! {"id":&m.chat_id,"archivedAtIso":null},
                 doc! {"$set":fields,"$inc":{"revision":1i64}},
             )
             .await
@@ -425,7 +430,7 @@ impl Chats<'_> {
                 let mut copy = fields.clone();
                 copy.insert("unread", 0);
                 rows.update_one(
-                    doc! {"_id":&chat.mongo_id},
+                    doc! {"_id":&chat.mongo_id,"archivedAtIso":null},
                     doc! {"$set":copy,"$inc":{"revision":1i64}},
                 )
                 .await
@@ -436,8 +441,12 @@ impl Chats<'_> {
         }
         if !recipients.is_empty() {
             rows.update_many(
-                doc! {"_id":{"$in":recipients}},
-                doc! {"$set":fields,"$inc":{"revision":1i64,"unread":1}},
+                doc! {"_id":{"$in":recipients},"archivedAtIso":null},
+                vec![doc! {"$set":{
+                    "lastMessage":{"$literal":mapper::summary(m)}, "lastSenderId":{"$literal":author},
+                    "dateIso":{"$literal":&m.sent_at_iso}, "revision":{"$add":[{"$ifNull":["$revision",0]},1i64]},
+                    "unread":{"$min":[i32::MAX,{"$add":[{"$ifNull":["$unread",0]},1]}]}
+                }}],
             )
             .await
             .map_err(|_| STORAGE)?;
@@ -448,7 +457,7 @@ impl Chats<'_> {
                 if chat.owner_user_id == sender {
                     -unread(chat)
                 } else {
-                    1
+                    i32::from(unread(chat) < i32::MAX)
                 },
             )
             .await?;

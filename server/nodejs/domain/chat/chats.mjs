@@ -1,3 +1,4 @@
+import { leave, accessFields, available, blockedIds, card, changeAccess, requestRoomId, pairId } from './access.mjs';
 import { nameUUID, integer, text, strings, fail } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { menu } from '../accounts/profile.mjs';
@@ -12,14 +13,63 @@ export function page(items, offset, total) {
   const end = offset + items.length;
   return { items, total, nextCursor: items.length && end < total ? String(end) : null };
 }
-export async function fetch(rows, match, sort, skip, limit, projection) {
-  const items = await rows.find(match, { sort, skip, limit, projection }).toArray();
-  const total =
-    items.length < limit && (items.length || skip === 0) ? skip + items.length : await rows.countDocuments(match);
-  return { items, total };
+export function readCursor(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('{')) return null;
+  try {
+    const { id, at, unread } = JSON.parse(raw);
+    if (!id || typeof id !== 'string' || (at != null && typeof at !== 'string')) return null;
+    if (unread != null && (!Number.isInteger(unread) || unread < -2147483648 || unread > 2147483647)) return null;
+    return { id, at, unread: unread ?? null };
+  } catch {
+    return null;
+  }
 }
-export async function requireChat(db, user, id) {
-  const copies = await db.collection('chats').find({ id }).toArray();
+
+function after(sort, anchor) {
+  if (!anchor) return null;
+  const { id, at, unread } = anchor;
+  if (sort.userId) return { userId: { $gt: id } };
+  if (!at) return null;
+  if (sort.sentAtIso) return { $or: [{ sentAtIso: { $lt: at } }, { sentAtIso: at, id: { $lt: id } }] };
+  if (!sort.unread)
+    return { $or: [{ dateIso: { [sort.dateIso === 1 ? '$gt' : '$lt']: at } }, { dateIso: at, id: { $gt: id } }] };
+  const rows = [
+    { unread, dateIso: { $lt: at } },
+    { unread, dateIso: at, id: { $gt: id } },
+  ];
+  if (unread !== null) {
+    rows.push({ unread: { [sort.unread === 1 ? '$gt' : '$lt']: unread } });
+    if (sort.unread === -1) rows.push({ unread: null });
+  } else if (sort.unread === 1) rows.push({ unread: { $ne: null } });
+  return { $or: rows };
+}
+
+export async function fetch(rows, match, sort, skip, limit, anchor, projection) {
+  const next = after(sort, anchor);
+  const items = await rows
+    .find(next ? { $and: [match, next] } : match, { sort, skip, limit: next ? limit + 1 : limit, projection })
+    .toArray();
+  const total =
+    !next && items.length < limit && (items.length || skip === 0)
+      ? skip + items.length
+      : await rows.countDocuments(match);
+  const more = next ? items.length > limit : items.length && skip + items.length < total;
+  if (items.length > limit) items.pop();
+  let nextCursor = null;
+  if (more) {
+    const last = items.at(-1);
+    nextCursor = JSON.stringify(
+      sort.userId
+        ? { id: last.userId }
+        : sort.sentAtIso
+          ? { id: last.id, at: last.sentAtIso || undefined }
+          : { id: last.id, at: last.dateIso || undefined, unread: last.unread ?? undefined },
+    );
+  }
+  return { items, total, nextCursor };
+}
+export async function requireChat(db, user, id, history = false) {
+  const copies = await db.collection('chats').find({ id, archivedAtIso: null }).toArray();
   const viewer =
     copies.find((c) => c.ownerUserId === user.userId) ||
     copies.find(
@@ -29,24 +79,42 @@ export async function requireChat(db, user, id) {
           ['appSupport', 'supportCase'].includes(c.channelType) &&
           (user.workspaceGroupId ?? null) === (c.supportBaseGroupId ?? null)),
     );
+  if (!viewer && history) {
+    const archived = await db
+      .collection('chats')
+      .findOne({ id, ownerUserId: user.userId, archivedAtIso: { $ne: null } });
+    if (archived && Number.isFinite(Date.parse(archived.archivedAtIso))) return { viewer: archived, copies: [] };
+  }
   if (!viewer) fail(404);
   return { viewer, copies };
 }
 
-export async function profiles(db, ids) {
+export async function profiles(db, ids, extra = {}) {
   const people = new Map(),
     values = [...new Set(ids.filter(Boolean))];
   if (values.length)
-    for await (const u of db.collection('users').find({ userId: { $in: values } }, { projection }))
+    for await (const u of db
+      .collection('users')
+      .find({ userId: { $in: values } }, { projection: { ...projection, ...extra } }))
       people.set(u.userId, u);
   return people;
 }
 export const avatar = (u) => ({ id: u.userId, ...strings(u, 'initials gender') });
-const member = (u) => ({ ...avatar(u), name: text(u, 'name'), imageUrl: u.images?.[0] || '', status: 'accepted' });
-function chat(row, people) {
+const member = (u) => ({ ...avatar(u), name: text(u, 'name'), imageUrl: u.images?.[0] || null, status: 'accepted' });
+function chat(row, people, extended = false) {
   const memberIds = row.memberIds || [];
   return {
     ...strings(row, 'id avatar title lastMessage lastSenderId'),
+    ...(row.contactGroup && { contactGroup: true }),
+    ...(row.invitedByUserId &&
+      row.invitedByUserId !== row.ownerUserId &&
+      memberIds.includes(row.invitedByUserId) && { invitedByUserId: row.invitedByUserId }),
+    ...(extended && {
+      ...strings(row, 'eventId subEventId groupId'),
+      caseOfferId: row.caseOfferId || null,
+      metrics: null,
+      navigationContext: null,
+    }),
     memberIds,
     members: memberIds
       .map((id) => people.get(id))
@@ -119,7 +187,7 @@ async function supportCases(rows, user, q, date, order, skip, limit) {
 export async function listing(db, user, q, simple = false) {
   const [skip, limit] = simple ? [0, 100] : bounds(q);
   const filter = text(q, 'contextFilter');
-  const match = { ownerUserId: user.userId };
+  const match = { ownerUserId: user.userId, archivedAtIso: null };
   if (filter === 'contacts') match.channelType = 'contact';
   if (['appSupport', 'service'].includes(filter)) match.channelType = { $in: ['appSupport', 'supportCase'] };
   const date = {};
@@ -132,10 +200,10 @@ export async function listing(db, user, q, simple = false) {
       ? { unread: dir, dateIso: -1, id: 1 }
       : { dateIso: dir, id: 1 };
   const rows = db.collection('chats');
-  const { items, total } =
+  const { items, total, nextCursor } =
     !simple && filter === 'service' && text(q, 'adminServiceOnly').toLowerCase() === 'true'
       ? await supportCases(rows, user, q, date, order, skip, limit)
-      : await fetch(rows, match, order, skip, limit);
+      : await fetch(rows, match, order, skip, limit, simple ? null : readCursor(q.cursor));
   const people = await profiles(
       db,
       items.flatMap((r) => r.memberIds || []),
@@ -147,6 +215,7 @@ export async function listing(db, user, q, simple = false) {
       skip,
       total,
     ),
+    ...(nextCursor !== undefined ? { nextCursor } : {}),
     chats: counts.chats,
     chatCounters: counts.chat,
   };
@@ -157,31 +226,43 @@ export async function byId(db, user, id) {
 }
 
 export async function approvedPair(db, members) {
-  const [a, b] = [...members].sort();
-  if (
-    !(await db
-      .collection('contactChatAccess')
-      .findOne({ _id: a.length + ':' + a + b, status: 'approved' }, { projection: { _id: 1 } }))
-  )
-    fail(403);
-  return [a, b];
+  const ids = [...members].sort();
+  const pair = pairId(ids);
+  const permission = await db
+    .collection('chatAccess')
+    .findOne({ _id: pair, status: 'approved' }, { projection: { version: 1 } });
+  if (!permission) fail(403);
+  return { ids, version: permission.version };
 }
+
+async function directChat(db, actor, target) {
+  const ids = [actor, target];
+  const rows = await db
+    .collection('chats')
+    .find({
+      channelType: 'contact',
+      contactGroup: { $ne: true },
+      archivedAtIso: null,
+      ownerUserId: { $in: ids },
+      memberIds: { $all: ids, $size: 2 },
+    })
+    .toArray();
+  const shared = new Set(rows.filter((r) => r.ownerUserId === target).map((r) => r.id));
+  return rows.find((r) => r.ownerUserId === actor && shared.has(r.id));
+}
+
 async function contact(req) {
   const user = await identify(req);
   const actor = text(user, 'accountUserId') || user.userId,
     target = text(req.body, 'targetUserId');
   if (!target || target === actor) fail(400);
   const db = req.db,
-    ids = await approvedPair(db, [actor, target]);
-  const users = new Map();
-  for await (const u of db
-    .collection('users')
-    .find({ userId: { $in: ids } }, { projection: { ...projection, deletedAtIso: 1, workspaceGroupId: 1 } })) {
-    if (!text(u, 'deletedAtIso') && text(u, 'profileStatus').toLowerCase() !== 'deleted') users.set(u.userId, u);
-  }
-  if (users.size !== 2 || (users.get(actor).workspaceGroupId ?? null) !== (users.get(target).workspaceGroupId ?? null))
-    fail(404);
-  const id = 'c-contact-' + Buffer.from(ids.join('\n')).toString('base64url'),
+    { ids, version } = await approvedPair(db, [actor, target]);
+  const users = await profiles(db, ids, accessFields);
+  if (!available(users.get(actor), users.get(target)) || !available(users.get(target), users.get(actor))) fail(404);
+  const current = await directChat(db, actor, target);
+  if (current) return chat(current, users);
+  const id = requestRoomId(ids, version),
     dateIso = new Date().toISOString();
   const rows = db.collection('chats');
   // Reopening never overwrites the last message or either owner's unread count.
@@ -216,6 +297,57 @@ async function contact(req) {
     await rows.updateOne(key, update, { upsert: true });
   }
 }
+async function snapshot(db, owner, room) {
+  const id = text(owner, 'userId');
+  if (!id || id === 'anonymousUser') fail(401);
+  const now = Date.now(),
+    rows = [];
+  for await (const r of db.collection('chatAccess').find({ $or: [{ leftUserId: id }, { rightUserId: id }] })) {
+    if (r.status === 'archived') continue;
+    if (
+      r.eventId &&
+      (r.rightUserId !== id || r.status !== 'pending' || (r.expiresAtIso && !(Date.parse(r.expiresAtIso) > now)))
+    )
+      continue;
+    rows.push(r);
+  }
+  const peerId = (r) => (r.leftUserId === id ? r.rightUserId : r.leftUserId);
+  const hidden = blockedIds(owner);
+  const excluded = new Set(hidden);
+  const users = await profiles(db, rows.map(peerId), accessFields);
+  users.set(id, owner);
+  const records = [];
+  for (const r of rows) {
+    const peer = users.get(peerId(r));
+    if (!available(owner, peer, excluded)) continue;
+    const record = {
+      id: String(r._id),
+      ...strings(r, 'requestedBy status requestedAtIso'),
+      decidedAtIso: r.decidedAtIso ?? null,
+      version: r.version ?? null,
+      contact: {
+        ...card(peer),
+        userId: peer.userId,
+        gender: peer.gender === 'woman' ? 'woman' : 'man',
+        headline: '',
+        createdAtIso: r.requestedAtIso ?? '',
+        updatedAtIso: r.decidedAtIso ?? r.requestedAtIso ?? '',
+        methods: [],
+      },
+    };
+    for (const key of ['eventId', 'message', 'groupChatId']) if (r[key]) record[key] = r[key];
+    records.push(record);
+  }
+  records.sort((a, b) => b.requestedAtIso.localeCompare(a.requestedAtIso));
+  return {
+    records,
+    contacts: [],
+    pendingCount: Math.max(0, owner.contactRequestsPending || 0),
+    blockedCount: hidden.length,
+    ...(room && { chat: chat(room, users, true) }),
+  };
+}
+
 export function chats(app) {
   const root = '/activities/chats';
   const actor = async (req) => {
@@ -223,23 +355,52 @@ export function chats(app) {
     if (!('userId' in req.query)) fail(400);
     return u;
   };
+  app.get('/navigator/chat-access', async (req) => snapshot(req.db, await identify(req)));
+  app.put('/navigator/chat-access/:userId', async (req) => {
+    const owner = await identify(req);
+    const target = req.params.userId.trim();
+    const { roomId, pendingCount, blockedUserIds } = await changeAccess(req, owner.userId, target);
+    if (blockedUserIds) owner.blockedUserIds = blockedUserIds;
+    if (pendingCount != null) owner.contactRequestsPending = pendingCount;
+    let room;
+    if (roomId !== undefined) {
+      room = roomId
+        ? await req.db.collection('chats').findOne({ id: roomId, ownerUserId: owner.userId })
+        : await directChat(req.db, owner.userId, target);
+    }
+    return snapshot(req.db, owner, room);
+  });
+  app.get('/navigator/contacts/blocked', async (req) => {
+    const ids = blockedIds(await identify(req));
+    const [offset, size] = bounds(req.query);
+    const selected = ids.slice(offset, offset + size);
+    const users = await profiles(req.db, selected, { city: 1 });
+    return page(
+      selected.map((id) => (users.has(id) ? card(users.get(id)) : { id })),
+      offset,
+      ids.length,
+    );
+  });
   app.post(root + '/contact', contact);
+  app.post(root + '/:id/leave', async (req) => leave(req.db, await identify(req), req.params.id));
   app.get(root, async (req) => (await listing(req.db, await actor(req), req.query, true)).items);
   app.get(root + '/page', async (req) => listing(req.db, await actor(req), req.query));
   app.get(root + '/by-id/:id', async (req) => byId(req.db, await actor(req), req.params.id));
   app.get(root + '/:id/members/page', async (req) => {
-    const { viewer } = await requireChat(req.db, await actor(req), req.params.id);
+    const user = await actor(req);
+    const { viewer } = await requireChat(req.db, user, req.params.id);
     const [offset, size] = bounds(req.query);
     if (req.query.pendingOnly === 'true') return page([], offset, 0);
-    const { items, total } = await fetch(
+    const { items, total, nextCursor } = await fetch(
       req.db.collection('users'),
-      { userId: { $in: viewer.memberIds || [] } },
+      { userId: { $in: viewer.memberIds || [], $nin: blockedIds(user) }, blockedUserIds: { $ne: user.userId } },
       { userId: 1 },
       offset,
       size,
+      readCursor(req.query.cursor),
       projection,
     );
-    return page(items.map(member), offset, total);
+    return { items: items.map(member), total, nextCursor };
   });
   app.get(root + '/:id/header-sync', async (req) => {
     const user = await actor(req),

@@ -51,19 +51,10 @@ public static class ChatAlerts
         if (offline.Length == 0) return;
         var ids = offline.Select(r => r.ToString()).ToArray();
         var db = ctx.Db();
-        var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc { { "branding", 1 }, { "firebase.active", 1 } }).FirstOrDefaultAsync();
-        var brand = cfg.Object("branding");
-        var firebase = !ctx.IsDemo() && (cfg.Object("firebase").Flag("active") || Env("FIREBASE_ENABLED") == "true");
-        var huawei = !ctx.IsDemo() && Env("HUAWEI_PUSH_CLIENT_ID") is { Length: > 0 } client && client.All(char.IsAsciiDigit) && Env("HUAWEI_PUSH_CLIENT_SECRET") != "";
-        var recipients = new Doc("userId", new Doc("$in", new BsonArray(ids)));
-        var snapshot = new Doc(); foreach (var id in ids) snapshot[id] = new Doc();
-        if (firebase || huawei)
-        {
-            foreach (var u in await db.Table("users").Find(recipients).Project<Doc>(new Doc { { "userId", 1 }, { "devices", 1 }, { "locationCoordinates", 1 } }).ToListAsync())
-            {
-                foreach (var (id, token) in Devices(u)) if (token.StartsWith("hms:") ? huawei : firebase) snapshot.Object(u.Text("userId"))[id] = Digest(token);
-            }
-        }
+        var settings = await Settings(ctx, ids, sender);
+        ids = settings.snapshot.Names.ToArray();
+        if (ids.Length == 0) return;
+        var brand = settings.brand;
         var name = Field("senderName"); var mid = Field("id"); var ts = Field("sentAtIso"); var content = Field("text"); var title = copies[0].Text("title"); if (title == "") title = name;
         if (title == "" || content == "")
         {
@@ -74,11 +65,115 @@ public static class ChatAlerts
         var url = "/game?chatId=" + WebUtility.UrlEncode(cid) + "&messageId=" + WebUtility.UrlEncode(mid);
         var logo = brand.Text("logoUrl"); var icon = Field("senderImageUrl") == "" ? logo : Field("senderImageUrl");
         var payload = new Doc { { "chatId", cid }, { "messageId", mid }, { "senderId", sender }, { "senderName", name }, { "chatTitle", title }, { "text", Field("text") }, { "timestampMillis", DateTimeOffset.Parse(ts).ToUnixTimeMilliseconds().ToString() }, { "notification_title_key", "notification.kind.chat-message.title" }, { "notification_message_key", "notification.kind.chat-message.message" }, { "productName", brand.Text("productName") }, { "productLogoUrl", logo }, { "productBrandingRevision", brand.CountOf("revision").ToString() }, { "type", "chat-message" }, { "title", title }, { "body", body }, { "url", url }, { "tag", "chat-" + cid }, { "icon", icon }, { "badge", logo } };
+        await Store(db, settings, ids, sender, cid, ts, payload);
+    }
+
+    internal static async Task<Dictionary<string, Doc>> DeliveryUsers(IMongoDatabase db, string[] ids, string sender, bool devices = true)
+    {
+        var fields = new Doc { { "userId", 1 }, { "accountUserId", 1 }, { "blockedUserIds", 1 } };
+        if (devices) fields.Add("devices", 1).Add("locationCoordinates", 1);
+        var lookup = new BsonArray(ids);
+        if (sender != "") lookup.Add(sender);
+        var users = (await db.Table("users").Find(new Doc("userId", new Doc("$in", lookup)))
+            .Project<Doc>(fields).ToListAsync()).ToDictionary(u => u.Text("userId"));
+        var hidden = users.TryGetValue(sender, out var from) ? ChatAccess.BlockedIds(from).ToHashSet() : [];
+        return ids.Where(id => !hidden.Contains(id) && users.TryGetValue(id, out var user) && !ChatAccess.BlockedIds(user).Contains(sender))
+            .Distinct().ToDictionary(id => id, id => users[id]);
+    }
+
+    static async Task<(Doc brand, Doc snapshot, bool enabled)> Settings(HttpContext ctx, string[] ids, string sender = "")
+    {
+        var db = ctx.Db();
+        var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc { { "branding", 1 }, { "firebase.active", 1 } }).FirstOrDefaultAsync();
+        var brand = cfg.Object("branding");
+        var firebase = !ctx.IsDemo() && (cfg.Object("firebase").Flag("active") || Env("FIREBASE_ENABLED") == "true");
+        var huawei = !ctx.IsDemo() && Env("HUAWEI_PUSH_CLIENT_ID") is { Length: > 0 } client && client.All(char.IsAsciiDigit) && Env("HUAWEI_PUSH_CLIENT_SECRET") != "";
+        var enabled = firebase || huawei;
+        Dictionary<string, Doc> profiles = sender != "" || enabled ? await DeliveryUsers(db, ids, sender, enabled) : [];
+        if (sender != "") ids = profiles.Values.Select(u => u.Text("accountUserId") is { Length: > 0 } a ? a : u.Text("userId")).Distinct().ToArray();
+        var snapshot = new Doc();
+        foreach (var id in ids) snapshot[id] = new Doc();
+        if (enabled)
+        {
+            var missing = ids.Except(profiles.Keys).ToArray();
+            if (missing.Length > 0)
+                foreach (var (id, account) in await DeliveryUsers(db, missing, sender)) profiles[id] = account;
+            foreach (var u in profiles.Values)
+            {
+                if (!snapshot.Contains(u.Text("userId"))) continue;
+                foreach (var (id, token) in Devices(u)) if (token.StartsWith("hms:") ? huawei : firebase) snapshot.Object(u.Text("userId"))[id] = Digest(token);
+            }
+        }
+        return (brand, snapshot, firebase || huawei);
+    }
+
+    internal static async Task NotifyAccess(HttpContext ctx, IClientSessionHandle tx, Doc row, string actor, Doc peer)
+    {
+        string[] ids = [peer.Text("accountUserId") is { Length: > 0 } account ? account : peer.Text("userId")];
+        var settings = await Settings(ctx, ids);
+        var brand = settings.brand;
+        var logo = brand.Text("logoUrl");
+        var pair = row.Text("_id");
+        var version = row["version"].ToInt64();
+        var kind = "contact-chat-" + (row.Text("status") == "pending" ? "requested" : row.Text("status"));
+        var key = "notification.kind." + kind;
+        var token = "contact-access:" + Digest(pair + "@" + (version == 0 ? "null" : (version - 1).ToString()));
+        var space = peer.Text("workspaceGroupId");
+        var operation = "operation:" + Digest(space == "" ? token : space + ":" + token);
+        var payload = new Doc {
+            { "type", kind }, { "entityType", "contact" }, { "entityId", pair }, { "recipientScope", "users" },
+            { "notification_title_key", key + ".title" }, { "notification_message_key", key + ".message" },
+            { "senderUserId", actor }, { "contactUserId", actor }, { "requestVersion", version.ToString() },
+            { "productName", brand.Text("productName") }, { "productLogoUrl", logo }, { "productBrandingRevision", brand.CountOf("revision").ToString() },
+            { "title", brand.Text("productName") is { Length: > 0 } title ? title : "MyScoutee" }, { "body", key + ".message" },
+            { "url", "/game" }, { "icon", logo }, { "badge", logo }, { "tag", kind + "-" + pair }
+        };
+        if (space != "") payload["workspaceGroupId"] = space;
+        var ts = row.Text("decidedAtIso") is { Length: > 0 } stamp ? stamp : row.Text("requestedAtIso");
+        await Store(ctx.Db(), settings, ids, actor, pair, ts, payload, tx, operation);
+    }
+
+    static async Task Store(IMongoDatabase db, (Doc brand, Doc snapshot, bool enabled) settings,
+        string[] ids, string sender, string cid, string ts, Doc payload, IClientSessionHandle? tx = null, string? operation = null)
+    {
+        var kind = payload.Text("type");
+        var entity = payload.Text("entityType") is { Length: > 0 } value ? value : "chat";
+        var scope = payload.Text("recipientScope") is { Length: > 0 } users ? users : "chat-members";
+        var title = payload.Text("title");
+        var body = payload.Text("body");
+        var url = payload.Text("url");
         var hash = Digest(string.Join("\n", payload.Names.Order(StringComparer.Ordinal).Select(k => k + "=" + payload.Text(k))));
         var common = new Doc { { "payload", payload }, { "title", title }, { "createdDate", ts }, { "updatedDate", ts }, { "createdUser", sender }, { "updatedUser", sender } };
-        var oid = ObjectId.GenerateNewId(); var sync = Guid.NewGuid().ToString();
-        await db.Table("notificationOutbox").InsertOneAsync(new Doc { { "_id", oid }, { "syncKey", sync }, { "notificationType", "chat-message" }, { "entityType", "chat" }, { "entityId", cid }, { "recipientScope", "chat-members" }, { "recipientUserIds", new BsonArray(ids) }, { "deliveryStrategy", ids.Length >= 3 ? "multicast" : "direct" }, { "firebaseDevices", snapshot }, { "firebaseDeliveryRequested", firebase || huawei }, { "body", body }, { "clickUrl", url }, { "iconUrl", icon }, { "badgeUrl", logo }, { "tag", "chat-" + cid }, { "payloadHash", hash }, { "collapseKey", "chat-message:chat:" + cid + ":chat-members:" + hash }, { "status", "pending" }, { "pendingCounterTracked", true }, { "retryCount", 0 }, { "nextRetryAt", ts }, { "tokenSuccessCount", 0 }, { "tokenFailureCount", 0 } }.Merge(common));
-        await db.Table("userNotifications").BulkWriteAsync(ids.Select(uid => new UpdateOneModel<Doc>(new Doc("syncKey", sync + ":" + uid), new Doc("$setOnInsert", new Doc { { "outboxId", oid.ToString() }, { "recipientUserId", uid }, { "kind", "chat-message" }, { "category", "chat" }, { "message", body }, { "sourceType", "chat" }, { "sourceId", cid }, { "actionPath", url }, { "senderUserId", sender }, { "revision", 1 }, { "occurrenceCount", 1 } }.Merge(common))) { IsUpsert = true }), new BulkWriteOptions { IsOrdered = false });
-        await db.Table("users").UpdateManyAsync(recipients, new Doc("$inc", new Doc("activities.notifications", 1)));
+        BsonValue oid = operation == null ? new BsonObjectId(ObjectId.GenerateNewId()) : new BsonString(operation);
+        var sync = operation ?? Guid.NewGuid().ToString();
+        var outbox = new Doc {
+            { "_id", oid }, { "syncKey", sync }, { "notificationType", kind }, { "entityType", entity }, { "entityId", cid },
+            { "recipientScope", scope }, { "recipientUserIds", new BsonArray(ids) }, { "deliveryStrategy", ids.Length >= 3 ? "multicast" : "direct" },
+            { "firebaseDevices", settings.snapshot }, { "firebaseDeliveryRequested", settings.enabled }, { "body", body }, { "clickUrl", url },
+            { "iconUrl", payload["icon"] }, { "badgeUrl", payload["badge"] }, { "tag", payload["tag"] }, { "payloadHash", hash },
+            { "collapseKey", operation ?? "chat-message:chat:" + cid + ":chat-members:" + hash }, { "status", "pending" },
+            { "pendingCounterTracked", true }, { "retryCount", 0 }, { "nextRetryAt", ts }, { "tokenSuccessCount", 0 }, { "tokenFailureCount", 0 }
+        }.Merge(common);
+        var updates = ids.Select(uid => new UpdateOneModel<Doc>(new Doc("syncKey", sync + ":" + uid),
+            new Doc("$setOnInsert", new Doc {
+                { "outboxId", oid.ToString() }, { "recipientUserId", uid }, { "kind", kind }, { "category", "chat" },
+                { "message", body }, { "sourceType", entity }, { "sourceId", cid }, { "actionPath", url },
+                { "senderUserId", sender }, { "revision", 1 }, { "occurrenceCount", 1 }
+            }.Merge(common))) { IsUpsert = true });
+        var bulk = new BulkWriteOptions { IsOrdered = false };
+        var recipients = new Doc("userId", new Doc("$in", new BsonArray(ids)));
+        var increment = new Doc("$inc", new Doc("activities.notifications", 1));
+        if (tx != null)
+        {
+            await db.Table("notificationOutbox").InsertOneAsync(tx, outbox);
+            await db.Table("userNotifications").BulkWriteAsync(tx, updates, bulk);
+            await db.Table("users").UpdateManyAsync(tx, recipients, increment);
+        }
+        else
+        {
+            await db.Table("notificationOutbox").InsertOneAsync(outbox);
+            await db.Table("userNotifications").BulkWriteAsync(updates, bulk);
+            await db.Table("users").UpdateManyAsync(recipients, increment);
+        }
     }
 }

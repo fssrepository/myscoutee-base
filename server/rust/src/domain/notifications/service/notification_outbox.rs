@@ -22,7 +22,7 @@ use ring::digest::{SHA256, digest};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use time::{Duration, OffsetDateTime};
 
-pub(super) fn hash(s: &str) -> String {
+pub(crate) fn hash(s: &str) -> String {
     hex::encode(digest(&SHA256, s.trim().as_bytes()))
 }
 pub type Parameters =
@@ -102,11 +102,37 @@ impl Outbox<'_> {
         i: &NotificationIntent,
         account: &super::user_notification::InboxAccount,
     ) -> Result<Option<Receipt>, Error> {
+        self.enqueue_in_session(op, i, account, None).await
+    }
+
+    pub(crate) async fn enqueue_in_session(
+        &self,
+        op: Option<&str>,
+        i: &NotificationIntent,
+        account: &super::user_notification::InboxAccount,
+        mut session: Option<&mut mongodb::ClientSession>,
+    ) -> Result<Option<Receipt>, Error> {
         if i.r#type.trim().is_empty() {
             return Ok(None);
         }
-        let ids = distinct_ids(i.recipient_user_ids.iter().map(String::as_str));
-        let mut profiles = account.recipients(self.db, &ids).await?;
+        let mut ids = distinct_ids(i.recipient_user_ids.iter().map(String::as_str));
+        let targeted = !ids.is_empty();
+        let sender = first_non_blank([
+            i.payload
+                .get("senderUserId")
+                .map(String::as_str)
+                .unwrap_or_default(),
+            i.payload
+                .get("actorUserId")
+                .map(String::as_str)
+                .unwrap_or_default(),
+            &i.created_user,
+        ])
+        .unwrap_or_default();
+        let mut profiles = account.delivery_profiles(self.db, &mut ids, sender).await?;
+        if targeted && ids.is_empty() {
+            return Ok(None);
+        }
         let mut spaces = HashMap::new();
         if let Some(lookup) = self.routing.workspaces {
             let keys = distinct_ids(profiles.values().map(|u| u.workspace_group_id.as_str()));
@@ -154,6 +180,7 @@ impl Outbox<'_> {
                     &mut profiles,
                     &spaces,
                     account,
+                    session.as_deref_mut(),
                 )
                 .await?;
             if first.is_none() {
@@ -277,7 +304,11 @@ impl Outbox<'_> {
         profiles: &mut HashMap<String, Recipient>,
         spaces: &HashMap<String, Workspace>,
         account: &super::user_notification::InboxAccount,
+        mut session: Option<&mut mongodb::ClientSession>,
     ) -> Result<Option<Receipt>, Error> {
+        if session.is_some() && (operation.is_none() || i.entity_type != "contact") {
+            return Err("only unique contact notifications share a chat transaction".into());
+        }
         if operation.is_some() && ids.is_empty() {
             return Ok(None);
         }
@@ -464,14 +495,25 @@ impl Outbox<'_> {
             row.insert("updatedDate", &now);
             row.insert("updatedUser", &i.created_user);
             let filter = doc! {"_id":mongo_id::value(&id)};
-            match outbox.find_one_and_update(filter.clone(),doc!{"$setOnInsert":row}).upsert(true).return_document(ReturnDocument::After).await{
- Ok(row)=>row,
- Err(e) if matches!(e.kind.as_ref(),ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000)=>outbox.find_one(filter).await?,
- Err(e)=>return Err(e.into())
- }.ok_or("missing outbox receipt")?
+            let write = outbox
+                .find_one_and_update(filter.clone(), doc! {"$setOnInsert":row})
+                .upsert(true)
+                .return_document(ReturnDocument::After);
+            if let Some(tx) = session.as_deref_mut() {
+                write.session(tx).await?
+            } else {
+                match write.await {
+                    Ok(row) => row,
+                    Err(e) if matches!(e.kind.as_ref(), ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000) =>
+                        outbox.find_one(filter).await?,
+                    Err(e) => return Err(e.into())
+                }
+            }.ok_or("missing outbox receipt")?
         };
-        let _ = self.refresh_pending(&now).await;
-        self.materialize(&saved, &now, account).await?;
+        if session.is_none() {
+            let _ = self.refresh_pending(&now).await;
+        }
+        self.materialize(&saved, &now, account, session).await?;
         if matches!(saved.entity_type.as_str(), "app-admin" | "operator") {
             Webhooks {
                 db: self.db,

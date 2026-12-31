@@ -13,7 +13,7 @@ use mongodb::{
     bson::{Document, doc},
     error,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
@@ -29,6 +29,91 @@ pub type Members = for<'a> fn(
 pub struct MemberPage {
     pub ids: Vec<String>,
     pub total: u64,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct Cursor {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<i32>,
+}
+
+impl Cursor {
+    pub(super) fn read(raw: &str) -> Option<Self> {
+        if !raw.starts_with('{') {
+            return None;
+        }
+        serde_json::from_str::<Self>(raw)
+            .ok()
+            .filter(|v| !v.id.is_empty())
+    }
+
+    pub(super) fn encode(&self) -> String {
+        serde_json::to_string(self).expect("chat cursor contains only strings and numbers")
+    }
+
+    fn rooms(&self, order: &Document) -> Document {
+        let relevance = order.contains_key("unread");
+        let dir = order
+            .get_i32(if relevance { "unread" } else { "dateIso" })
+            .unwrap_or(-1);
+        let op = if dir == 1 { "$gt" } else { "$lt" };
+        if !relevance {
+            return doc! {"$or":[{"dateIso":{op:&self.at}},{"dateIso":&self.at,"id":{"$gt":&self.id}}]};
+        }
+        let mut rows = vec![
+            doc! {"unread":self.unread,"dateIso":{"$lt":&self.at}},
+            doc! {"unread":self.unread,"dateIso":&self.at,"id":{"$gt":&self.id}},
+        ];
+        if let Some(n) = self.unread {
+            rows.push(doc! {"unread":{op:n}});
+            if dir == -1 {
+                rows.push(doc! {"unread":null});
+            }
+        } else if dir == 1 {
+            rows.push(doc! {"unread":{"$ne":null}});
+        }
+        doc! {"$or":rows}
+    }
+}
+
+async fn find_page<T: serde::de::DeserializeOwned + Send + Sync>(
+    rows: &mongodb::Collection<T>,
+    criteria: Document,
+    after: Option<Document>,
+    sort: Document,
+    offset: u64,
+    limit: i64,
+    projection: Option<Document>,
+) -> error::Result<(Vec<T>, u64, bool)> {
+    let seek = after.is_some();
+    let window = match after {
+        Some(next) => doc! {"$and":[&criteria,next]},
+        None => criteria.clone(),
+    };
+    let mut query = rows
+        .find(window)
+        .sort(sort)
+        .skip(offset)
+        .limit(limit + i64::from(seek));
+    if let Some(fields) = projection {
+        query = query.projection(fields);
+    }
+    let mut items = query.await?.try_collect::<Vec<_>>().await?;
+    let total = if seek {
+        rows.count_documents(criteria).await?
+    } else {
+        page_total(rows, criteria, offset, limit, items.len()).await?
+    };
+    let more = if seek {
+        items.len() > limit as usize
+    } else {
+        !items.is_empty() && offset + (items.len() as u64) < total
+    };
+    items.truncate(limit as usize);
+    Ok((items, total, more))
 }
 
 #[derive(Default, Deserialize)]
@@ -59,7 +144,7 @@ impl PageQuery {
         }
     }
 
-    fn bounds(&self) -> (u64, i64) {
+    pub(super) fn bounds(&self) -> (u64, i64) {
         let limit = if self.limit <= 0 {
             10
         } else {
@@ -113,7 +198,7 @@ impl PageQuery {
         range
     }
 }
-fn page(items: Vec<Value>, total: u64, offset: u64) -> Value {
+pub(super) fn page(items: Vec<Value>, total: u64, offset: u64) -> Value {
     let end = offset + items.len() as u64;
     let next = (end < total && !items.is_empty()).then(|| end.to_string());
     json!({"items":items,"total":total.min(i32::MAX as u64),"nextCursor":next})
@@ -138,7 +223,9 @@ impl Chats<'_> {
             return Ok(result(vec![], 0));
         }
         let filter = q.context_filter.trim();
-        let (mut records, total) = if q.admin_service_only && filter == "service" {
+        let admin_page = q.admin_service_only && filter == "service";
+        let mut next = None;
+        let (mut records, total) = if admin_page {
             if !admin(self.profile) {
                 return Err(StatusCode::FORBIDDEN);
             }
@@ -146,7 +233,7 @@ impl Chats<'_> {
                 .await
                 .map_err(|_| STORAGE)?
         } else {
-            let mut criteria = doc! {"ownerUserId":owner};
+            let mut criteria = doc! {"ownerUserId":owner, "archivedAtIso":null};
             if filter == "contacts" {
                 criteria.insert("channelType", "contact");
             } else if filter == "appSupport"
@@ -166,19 +253,24 @@ impl Chats<'_> {
                 criteria.insert("dateIso", dates);
             }
             let chats = self.db.collection::<Chat>(Chat::COLLECTION);
-            let records = chats
-                .find(criteria.clone())
-                .sort(q.order())
-                .skip(offset)
-                .limit(limit)
-                .await
-                .map_err(|_| STORAGE)?
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(|_| STORAGE)?;
-            let total = page_total(&chats, criteria, offset, limit, records.len())
-                .await
-                .map_err(|_| STORAGE)?;
+            let order = q.order();
+            let after = Cursor::read(&q.cursor)
+                .filter(|c| !c.at.is_empty())
+                .map(|c| c.rooms(&order));
+            let (records, total, more) =
+                find_page(&chats, criteria, after, order, offset, limit, None)
+                    .await
+                    .map_err(|_| STORAGE)?;
+            if more && let Some(last) = records.last() {
+                next = Some(
+                    Cursor {
+                        id: last.chat_id.clone(),
+                        at: last.date_iso.clone(),
+                        unread: last.unread,
+                    }
+                    .encode(),
+                );
+            }
             (records, total)
         };
         // Resolve current event membership before fetching the page's profile summaries.
@@ -207,7 +299,11 @@ impl Chats<'_> {
                 item
             })
             .collect();
-        Ok(result(items, total))
+        let mut out = result(items, total);
+        if !admin_page {
+            out["nextCursor"] = json!(next);
+        }
+        Ok(out)
     }
 
     async fn support_page(
@@ -291,22 +387,30 @@ impl Chats<'_> {
             return Ok(page(vec![], 0, offset));
         }
         let users = self.db.collection::<Document>("users");
-        let criteria = doc! {"userId":{"$in":ids}};
-        let mut rows = users
-            .find(criteria.clone())
-            .sort(doc! {"userId":1})
-            .projection(doc! {"userId":1,"name":1,"initials":1,"gender":1,"images":1})
-            .skip(offset)
-            .limit(limit)
-            .await
-            .map_err(|_| STORAGE)?;
-        let mut items = Vec::new();
-        while let Some(row) = rows.try_next().await.map_err(|_| STORAGE)? {
-            items.push(mapper::member(&row, status))
-        }
-        let total = page_total(&users, criteria, offset, limit, items.len())
-            .await
-            .map_err(|_| STORAGE)?;
-        Ok(page(items, total, offset))
+        let hidden = crate::domain::accounts::profile_strings(&snap.actor, "blockedUserIds");
+        let criteria = doc! {"userId":{"$in":ids,"$nin":hidden},"blockedUserIds":{"$ne":text(&snap.actor,"userId")}};
+        let after = Cursor::read(&q.cursor).map(|c| doc! {"userId":{"$gt":c.id}});
+        let fields = doc! {"userId":1,"name":1,"initials":1,"gender":1,"images":1};
+        let (rows, total, more) = find_page(
+            &users,
+            criteria,
+            after,
+            doc! {"userId":1},
+            offset,
+            limit,
+            Some(fields),
+        )
+        .await
+        .map_err(|_| STORAGE)?;
+        let items = rows.iter().map(|row| mapper::member(row, status)).collect();
+        let mut out = page(items, total, offset);
+        out["nextCursor"] = json!(rows.last().filter(|_| more).map(|last| {
+            Cursor {
+                id: text(last, "userId").to_string(),
+                ..Default::default()
+            }
+            .encode()
+        }));
+        Ok(out)
     }
 }

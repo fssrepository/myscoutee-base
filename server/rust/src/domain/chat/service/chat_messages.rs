@@ -1,6 +1,9 @@
-use super::chat::{Chats, Snapshot};
+use super::{
+    chat::{Chats, Snapshot},
+    chat_page::Cursor,
+};
 use crate::{
-    common::iso,
+    common::{iso, parse_instant},
     domain::{
         chat::{
             Chat, ChatMessage, ChatReadAvatarRecord,
@@ -22,6 +25,26 @@ const STORAGE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
 fn unread_message(id: &str, viewer: &str) -> Document {
     doc! {"chatId":id,"senderAvatar.id":{"$ne":viewer},"messageReadByUserIds":{"$ne":viewer},"deletedAtIso":{"$in":[null,""]}}
+}
+
+fn archived_text(message: &mut ChatMessage, cutoff: OffsetDateTime) {
+    if !message.deleted_at_iso.is_empty()
+        || message.edited_at_iso.is_empty()
+        || parse_instant(&message.edited_at_iso).is_some_and(|at| at <= cutoff)
+    {
+        return;
+    }
+    let previous = message.previous_text.iter().rev().find(|v| {
+        let time = nullable(&v.edited_at_iso).unwrap_or(&message.sent_at_iso);
+        parse_instant(time).is_some_and(|at| at <= cutoff)
+    });
+    if let Some(v) = previous {
+        message.text.clone_from(&v.text);
+        message.edited_at_iso.clone_from(&v.edited_at_iso);
+    } else {
+        message.text = "Message unavailable".into();
+        message.edited_at_iso.clear();
+    }
 }
 
 impl Chats<'_> {
@@ -54,42 +77,71 @@ impl Chats<'_> {
         limit: i32,
         mark_viewed: bool,
     ) -> Result<Value, StatusCode> {
-        let snapshot = self.require(id).await?;
+        let snapshot = self.resolve_room(id, true).await?;
+        let cutoff = &snapshot.chat().archived_at_iso;
         let viewer = text(&snapshot.actor, "userId");
         let id = &snapshot.chat().chat_id;
         let limit = limit.clamp(1, 100) as u64;
         let cursor = cursor.trim();
         let target = target.trim();
-        let mut start = cursor.parse::<i32>().unwrap_or_default().max(0) as u64;
+        let mut anchor = Cursor::read(cursor).filter(|c| !c.at.is_empty());
+        let start = cursor.parse::<i32>().unwrap_or_default().max(0) as u64;
         if !target.is_empty() {
             let m = queries::message(self.db, id, target)
                 .await
                 .map_err(|_| STORAGE)?
                 .ok_or(StatusCode::NOT_FOUND)?;
+            if !cutoff.is_empty() && (m.sent_at_iso.is_empty() || &m.sent_at_iso > cutoff) {
+                return Err(StatusCode::NOT_FOUND);
+            }
             if cursor.is_empty() {
-                start = queries::messages_after(self.db, id, &m.sent_at_iso, &m.id)
-                    .await
-                    .map_err(|_| STORAGE)?
-                    / limit
-                    * limit;
+                anchor =
+                    queries::target_boundary(self.db, id, cutoff, &m.sent_at_iso, &m.id, limit)
+                        .await
+                        .map_err(|_| STORAGE)?
+                        .map(|r| Cursor {
+                            id: r.id,
+                            at: r.sent_at_iso,
+                            unread: None,
+                        });
             }
         }
-        let total = queries::message_count(self.db, id)
+        let total = queries::message_count(self.db, id, cutoff)
             .await
             .map_err(|_| STORAGE)?;
         let mut read = Value::Null;
         let mut items = Vec::new();
+        let mut next = None;
         if start < total {
-            let mut messages = queries::message_page(self.db, id, start, limit as i64)
+            let before = anchor.as_ref().map(|c| (c.at.as_str(), c.id.as_str()));
+            let size = limit as i64 + i64::from(before.is_some());
+            let mut messages = queries::message_page(self.db, id, cutoff, before, start, size)
                 .await
                 .map_err(|_| STORAGE)?;
-            if mark_viewed {
+            let more = messages.len() > limit as usize
+                || (before.is_none() && start + (messages.len() as u64) < total);
+            messages.truncate(limit as usize);
+            if more && let Some(last) = messages.last() {
+                next = Some(
+                    Cursor {
+                        id: last.id.clone(),
+                        at: last.sent_at_iso.clone(),
+                        unread: None,
+                    }
+                    .encode(),
+                );
+            }
+            if let Some(at) = parse_instant(cutoff) {
+                for message in &mut messages {
+                    archived_text(message, at);
+                }
+            } else if mark_viewed {
                 read = self
                     .mark_read(
                         &snapshot,
                         &mut messages,
                         target,
-                        start == 0 && target.is_empty(),
+                        start == 0 && target.is_empty() && before.is_none(),
                     )
                     .await?;
             }
@@ -102,10 +154,10 @@ impl Chats<'_> {
                 .map(|m| mapper::message(m, viewer, &profiles, self.presentation.system_text))
                 .collect();
         }
-        let next = start + items.len() as u64;
-        let unread = self.inbox(viewer).unread().await?;
+        let recipient = nullable(text(&snapshot.actor, "accountUserId")).unwrap_or(viewer);
+        let unread = self.inbox(recipient).unread().await?;
         Ok(
-            json!({"items":items,"total":total,"nextCursor":(next<total).then(||next.to_string()),"read":read,"notificationUnread":unread}),
+            json!({"items":items,"total":total,"nextCursor":next,"read":read,"notificationUnread":unread}),
         )
     }
 

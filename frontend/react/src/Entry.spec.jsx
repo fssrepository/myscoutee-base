@@ -421,3 +421,66 @@ it('guards an in-flight sign-in against repeated form submissions and dismissal'
   await act(async () => pending.resolve({ kind: 'authenticated' }));
   expect(onLogin).toHaveBeenCalledOnce();
 });
+
+it('keeps the compact notice behind the document and accepts all without starting a cancelled login', async () => {
+  const guide = vi.spyOn(services.landingGuide, 'beginVisit');
+  await render();
+  const notice = host.querySelector('.entry-consent');
+  expect(notice.textContent).toContain('v3');
+  expect(notice.textContent).toContain('privacy.document.title');
+  expect(guide).not.toHaveBeenCalled();
+  await click(login);
+  expect(notice.hasAttribute('inert')).toBe(true);
+  await click('.ui-popup__close');
+  expect(host.querySelector('.entry-consent')).toBe(notice);
+  expect(notice.hasAttribute('inert')).toBe(false);
+  await click('.entry-consent .primary');
+  expect(acceptedEntry(services, policy)).toBe(true);
+  expect([...services.privacy.loadEntryOptionalApprovals(policy)]).toEqual(['location']);
+  expect(services.prepareWorkspace).not.toHaveBeenCalled();
+  expect(host.querySelector('.entry-consent')).toBeNull();
+  expect(guide).toHaveBeenCalledOnce();
+});
+
+it('saves chosen sections from more options without starting a session', async () => {
+  localStorage.setItem(services.keys.entryConsentAudit, 'null');
+  await render();
+  await click('.entry-consent button:first-child');
+  await click('.base-document [aria-pressed]');
+  await click(accept);
+  expect(host.querySelector('.entry-consent, .base-document')).toBeNull();
+  expect([...services.privacy.loadEntryOptionalApprovals(policy)]).toEqual(['location']);
+  expect(services.prepareWorkspace).not.toHaveBeenCalled();
+  expect(onLogin).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('prompts after the policy changes and remembers rejection of the new version (accepted=%s)', async accepted => {
+  recordEntry(services, {...policy, version:2}, accepted, []);
+  services.privacy.saveEntryOptionalApprovals(policy, ['location']);
+  await render();
+  expect(host.querySelector('.entry-consent').textContent).toContain('privacy.consent.updated');
+  await click('.entry-consent button:nth-child(2)');
+  expect(host.querySelector('.entry-consent')).toBeNull();
+  expect([...services.privacy.loadEntryOptionalApprovals(policy)]).toEqual([]);
+  expect(acceptedEntry(services, policy)).toBe(false);
+  await act(async () => root.render(null));
+  await render();
+  expect(host.querySelector('.entry-consent')).toBeNull();
+  await click(explore);
+  expect(host.querySelector(accept)).toBeTruthy();
+  expect(services.prepareWorkspace).not.toHaveBeenCalled();
+});
+
+it('respects disabled automatic consent without bypassing the login check', async () => {
+  const flag = document.head.appendChild(document.createElement('script'));
+  flag.type = 'application/json';
+  flag.id = 'myscoutee-consent-auto';
+  flag.textContent = '0';
+  try {
+    await render();
+    expect(host.querySelector('.entry-consent')).toBeNull();
+    await click(login);
+    expect(host.querySelector(accept)).toBeTruthy();
+    expect(services.prepareWorkspace).not.toHaveBeenCalled();
+  } finally { flag.remove(); }
+});

@@ -1,6 +1,7 @@
 import json
 import time
 import uuid
+from datetime import datetime
 
 from base.common.bootstrap import db, is_demo, name_uuid, strings, text
 from base.domain.access.policy import authorize, chat_actions
@@ -13,7 +14,8 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .chats import approved_pair, avatar, bounds, fetch, page, profiles, require
+from .access import increments
+from .chats import approved_pair, avatar, bounds, fetch, read_cursor, profiles, require
 
 stream = "activities:chat:messages"
 order = [("sentAtIso", -1), ("id", -1)]
@@ -70,15 +72,6 @@ async def project(database, rows, uid):
     return items
 
 
-def increments(chat, delta):
-    inc = {"activities.chats": delta, "activities.chat.all": delta}
-    if chat.get("channelType") == "contact":
-        inc["activities.chat.contacts"] = delta
-    elif chat.get("channelType") in ("appSupport", "supportCase"):
-        inc["activities.chat.appSupport"] = delta
-    return inc
-
-
 async def mark(req, user, chat, rows, whole, target=""):
     database, uid, cid = db(req), user["userId"], chat["id"]
     reader, ts = avatar(user), now()
@@ -98,7 +91,8 @@ async def mark(req, user, chat, rows, whole, target=""):
         "messageReadByUserIds": {"$ne": uid},
         "deletedAtIso": {"$in": [None, ""]},
     }
-    alerts = {"recipientUserId": uid, "kind": "chat-message", "sourceType": "chat", "sourceId": cid, "readAtIso": None}
+    recipient = text(user, "accountUserId") or uid
+    alerts = {"recipientUserId": recipient, "hiddenByBlock": {"$ne": True}, "kind": "chat-message", "sourceType": "chat", "sourceId": cid, "readAtIso": None}
     if not whole:
         match["id"] = alerts["payload.messageId"] = {"$in": ids}
     seen = await database.chatMessages.update_many(
@@ -111,16 +105,19 @@ async def mark(req, user, chat, rows, whole, target=""):
                 "$set": {
                     "readAtIso": ts,
                     "updatedDate": ts,
-                    "updatedUser": {"$literal": uid},
+                    "updatedUser": {"$literal": recipient},
                     "revision": {"$add": [{"$ifNull": ["$revision", 1]}, 1]},
                 }
             }
         ],
     )
     counts = {"activities.notifications": -changed.modified_count} if changed.modified_count else {}
+    if counts and recipient != uid:
+        await database.users.update_one({"userId": recipient}, {"$inc": counts})
+        counts = {}
     remaining = 0 if whole else {"$max": [0, {"$subtract": ["$unread", seen.modified_count]}]}
     previous = await database.chats.find_one_and_update(
-        {"ownerUserId": uid, "id": cid, "unread": {"$gt": 0}},
+        {"ownerUserId": uid, "id": cid, "archivedAtIso": None, "unread": {"$gt": 0}},
         [{"$set": {"unread": remaining, "revision": {"$add": [{"$max": [1, "$revision"]}, 1]}}}],
     )
     left = 0
@@ -162,28 +159,56 @@ async def mark(req, user, chat, rows, whole, target=""):
     }
 
 
+def archived_text(row, cutoff):
+    def visible(at):
+        try:
+            return datetime.fromisoformat(at) <= cutoff
+        except (ValueError, TypeError):
+            return False
+
+    if row.get("deletedAtIso") or not row.get("editedAtIso") or visible(row["editedAtIso"]):
+        return
+    for version in reversed(row.get("previousText") or []):
+        if visible(version.get("editedAtIso") or row.get("sentAtIso")):
+            row.update(text=version["text"], editedAtIso=version.get("editedAtIso") or "")
+            return
+    row.update(text="Message unavailable", editedAtIso="")
+
+
 async def messages(req, user, cid, q, reading, database=None):
     database, uid = db(req) if database is None else database, user["userId"]
-    chat, _ = await require(database, user, cid)
+    chat, _ = await require(database, user, cid, history=True)
+    match = {"chatId": cid}
+    if chat.get("archivedAtIso"):
+        match["sentAtIso"] = {"$lte": chat["archivedAtIso"]}
     start, size = bounds(q, 20)
+    anchor = read_cursor(text(q, "cursor"))
     target = text(q, "targetMessageId")
     collection = database.chatMessages
     if target:
-        item = await collection.find_one({"chatId": cid, "id": target}, {"sentAtIso": 1})
+        item = await collection.find_one({**match, "id": target}, {"sentAtIso": 1})
         if not item:
             raise HTTPException(404)
         if not q.get("cursor"):
             date = item["sentAtIso"]
-            newer = await collection.count_documents(
-                {"chatId": cid, "$or": [{"sentAtIso": {"$gt": date}}, {"sentAtIso": date, "id": {"$gt": target}}]}
-            )
-            start = newer // size * size
-    rows, total = await fetch(collection, {"chatId": cid}, order, start, size)
-    read = await mark(req, user, chat, rows, start == 0 and not target, target) if rows and reading else None
+            query = {**match, "$or": [{"sentAtIso": {"$gt": date}}, {"sentAtIso": date, "id": {"$gt": target}}]}
+            newer = await collection.count_documents(query)
+            if newer >= size:
+                boundary = await collection.find_one(
+                    query, {"id": 1, "sentAtIso": 1}, sort=[("sentAtIso", 1), ("id", 1)], skip=newer % size
+                )
+                if boundary:
+                    anchor = {"id": boundary["id"], "at": boundary["sentAtIso"]}
+    rows, total, cursor = await fetch(collection, match, order, start, size, anchor)
+    if chat.get("archivedAtIso"):
+        cutoff = datetime.fromisoformat(chat["archivedAtIso"])
+        for row in rows:
+            archived_text(row, cutoff)
+    read = await mark(req, user, chat, rows, start == 0 and not target and not anchor.get("at"), target) if rows and reading and not chat.get("archivedAtIso") else None
     return {
-        **page(await project(database, rows, uid), start, total),
+        "items": await project(database, rows, uid), "total": total, "nextCursor": cursor,
         "read": read,
-        "notificationUnread": await unread(database, uid),
+        "notificationUnread": await unread(database, text(user, "accountUserId") or uid),
     }
 
 
@@ -204,7 +229,7 @@ async def write(req, user, cid, data, action="send", key="", client=""):
     rows = database.chatMessages
     if action == "send":
         members = chat.get("memberIds") or []
-        if chat.get("channelType") == "contact" and len(members) == 2:
+        if chat.get("channelType") == "contact" and not chat.get("contactGroup") and len(members) == 2:
             await approved_pair(database, members)
         if client:
             key = name_uuid(uid + "\n" + client)
@@ -243,11 +268,14 @@ async def write(req, user, cid, data, action="send", key="", client=""):
         if msg.get("deletedAtIso") and action in ("edit", "attachments"):
             raise HTTPException(400)
         if action == "edit":
-            change = {"text": content, "editedAtIso": ts}
+            previous = msg.get("previousText") or []
+            previous.append({"text": msg.get("text", ""), "editedAtIso": msg.get("editedAtIso") or ""})
+            change = {"text": content, "editedAtIso": ts, "previousText": previous}
         elif action == "delete":
             change = {
                 "text": "",
                 "deletedAtIso": ts,
+                "previousText": [],
                 "deletedByUserId": uid,
                 "deletedByName": user["name"],
                 "attachments": [],
@@ -292,14 +320,15 @@ async def write(req, user, cid, data, action="send", key="", client=""):
         sender = copy["ownerUserId"] == uid
         update = {"$set": summary.copy(), "$inc": {"revision": 1}}
         if action == "send":
+            previous = max(0, copy.get("unread") or 0)
+            delta = -previous if sender else int(previous < 2**31 - 1)
             if sender:
                 update["$set"]["unread"] = 0
-            else:
+            elif delta:
                 update["$inc"]["unread"] = 1
-            delta = -(copy.get("unread") or 0) if sender else 1
             if delta:
                 changes.append(UpdateOne({"userId": copy["ownerUserId"]}, {"$inc": increments(copy, delta)}))
-        updates.append(UpdateOne({"_id": copy["_id"]}, update))
+        updates.append(UpdateOne({"_id": copy["_id"], "archivedAtIso": None}, update))
     if updates:
         await database.chats.bulk_write(updates, ordered=False)
     if changes:

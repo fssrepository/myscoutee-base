@@ -21,6 +21,8 @@ pub struct Recipient {
     pub has_delivery_location: bool,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub devices: Vec<Device>,
+    #[serde(deserialize_with = "crate::common::null_default")]
+    pub blocked_user_ids: Vec<String>,
 }
 
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]

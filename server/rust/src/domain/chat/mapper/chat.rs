@@ -68,6 +68,14 @@ pub fn chat(c: &Chat, users: &HashMap<String, Document>, extended: bool) -> Valu
  "memberIds":c.member_ids,"members":members,"unread":unread(c),"dateIso":nullable(&c.date_iso),
  "contextStartAtIso":nullable(&c.context_start_at_iso),"contextEndAtIso":nullable(&c.context_end_at_iso),"channelType":nullable(&c.channel_type),"ownerId":nullable(&c.owner_id),
  "distanceKm":c.distance_km,"distanceMetersExact":c.distance_meters_exact,"supportCase":support_case(c),"ownerStatus":nullable(&c.owner_status),"revision":revision(c)});
+    if c.contact_group {
+        out["contactGroup"] = true.into();
+    }
+    if !c.invited_by_user_id.is_empty() && c.invited_by_user_id != c.owner_user_id
+        && c.member_ids.contains(&c.invited_by_user_id)
+    {
+        out["invitedByUserId"] = json!(c.invited_by_user_id);
+    }
     if extended {
         out["eventId"] = c.event_id.trim().into();
         out["subEventId"] = c.sub_event_id.trim().into();

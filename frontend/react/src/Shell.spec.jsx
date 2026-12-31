@@ -515,6 +515,98 @@ it('opens an explicitly targeted chat but drops that chat ID on close and when u
   expect(load).toHaveBeenCalledOnce();
 });
 
+const request = {
+  id: 'invite', requestedBy: 'bob', status: 'pending', version: 3, requestedAtIso: '2026-10-11T10:00:00Z',
+  contact: { userId: 'bob', name: 'Bob', initials: 'B', city: 'Bratislava' }
+};
+const room = {
+  id: 'direct', title: 'Private room', dateIso: request.requestedAtIso, channelType: 'contact',
+  memberIds: ['member', 'bob'], members: [{ id: 'bob', name: 'Bob' }]
+};
+const emptyAccess = { records: [], pendingCount: 0, blockedCount: 0 };
+async function confirmCard(selector, action) {
+  await click(selector + ' [data-guide-field="card-actions"]');
+  await click('[data-guide-item="' + action + '"]');
+  await click('.dialog-actions button[data-palette]');
+}
+
+it.each(['accept', 'remove'])('handles %s from an incoming chat link without reopening it on return', async action => {
+  const access = services.chatAccess;
+  const approved = action === 'accept';
+  vi.spyOn(services.chats, 'queryActivitiesChatPage').mockResolvedValue({ items: [], total: 0 });
+  vi.spyOn(access.service, 'loadChatAccess').mockResolvedValue({ ...emptyAccess, records: [request], pendingCount: 1 });
+  const change = vi.spyOn(access.service, 'changeChatAccess').mockResolvedValue({ ...emptyAccess, chat: approved ? room : undefined });
+  await visit('/home?page=chat&chatRequests=incoming&view=week');
+  expect(host.querySelector('[data-guide-control="chat-requests"] .ui-popup__action-counter').textContent).toBe('1');
+  expect(host.querySelector('[data-single-row-id="invite"]').textContent).toContain('Bob');
+  await confirmCard('[data-single-row-id="invite"]', action);
+  expect(change).toHaveBeenCalledExactlyOnceWith('bob', approved ? 'approve' : 'reject', 3, undefined);
+  expect(host.querySelector('[data-single-row-id="invite"]')).toBeNull();
+  expect(access.pendingCount()).toBe(0);
+  expect(!!host.querySelector('[data-single-row-id="direct"]')).toBe(approved);
+  await click('.ui-popup__body .ui-popup__close');
+  expect(access.requestsOpen()).toBe(false);
+  await click('.ui-popup__close');
+  expect(services.router.url).toBe('/home?view=week');
+});
+
+it('refreshes channels when a pending request is approved on another device', async () => {
+  const access = services.chatAccess;
+  const snapshot = Promise.withResolvers();
+  services.users.realtimePollIntervalMs.mockReturnValue(60_000);
+  const poll = vi.spyOn(services.users, 'pollUserRealtimeSnapshot').mockReturnValueOnce(snapshot.promise);
+  const load = vi.spyOn(services.chats, 'queryActivitiesChatPage').mockResolvedValueOnce({ items: [], total: 0 })
+    .mockResolvedValue({ items: [room], total: 1 });
+  const permissions = Promise.withResolvers();
+  vi.spyOn(access.service, 'loadChatAccess')
+    .mockResolvedValueOnce({ ...emptyAccess, records: [request], pendingCount: 1 })
+    .mockReturnValueOnce(permissions.promise);
+  await visit('/home?page=chat');
+  await click('[data-guide-control="chat-requests"]');
+  expect(host.querySelector('[data-single-row-id="invite"]')).toBeTruthy();
+  await vi.waitFor(() => expect(poll).toHaveBeenCalledOnce());
+  await act(async () => snapshot.resolve({
+    cursor: 'next', counters: { chats: 1, chat: 0, contactRequestsPending: 0, blockedCount: 2 }, notificationDevices: []
+  }));
+  expect(host.querySelector('[data-guide-control="chat-blocked"] .ui-popup__action-counter').textContent).toBe('2');
+  expect(access.pendingCount()).toBe(0);
+  await act(async () => permissions.resolve({ ...emptyAccess, blockedCount: 2, records: [{ ...request, status: 'approved' }] }));
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('[data-single-row-id="invite"]')).toBeNull();
+  expect(host.querySelector('[data-single-row-id="direct"]')).toBeTruthy();
+});
+
+it('blocks a chat participant and unblocks them from the blocked contacts list', async () => {
+  const access = services.chatAccess;
+  vi.spyOn(services.chats, 'queryActivitiesChatPage').mockResolvedValue({ items: [room], total: 1 });
+  vi.spyOn(access.service, 'blockedPage').mockResolvedValue({ items: [{ id: 'bob', name: 'Bob' }], total: 1 });
+  const change = vi.spyOn(access.service, 'changeChatAccess').mockResolvedValueOnce({ ...emptyAccess, blockedCount: 1 })
+    .mockResolvedValue(emptyAccess);
+  await visit('/home?page=chat');
+  await confirmCard('[data-single-row-id="direct"]', 'blockUser');
+  expect(change).toHaveBeenCalledWith('bob', 'block', undefined, undefined);
+  expect(host.querySelector('[data-single-row-id="direct"]')).toBeNull();
+  expect(host.querySelector('[data-guide-control="chat-blocked"] .ui-popup__action-counter').textContent).toBe('1');
+  await click('[data-guide-control="chat-blocked"]');
+  expect(host.querySelector('.ui-image-card').textContent).toContain('Bob');
+  await confirmCard('.ui-image-card', 'unblock');
+  expect(change).toHaveBeenLastCalledWith('bob', 'unblock', undefined, undefined);
+  expect(host.querySelector('.ui-image-card')).toBeNull();
+  expect(access.blockedCount()).toBe(0);
+  await click('.ui-popup__body .ui-popup__close');
+  expect(access.blockedOpen()).toBe(false);
+});
+
+it('applies the server counters when leaving a room', async () => {
+  vi.spyOn(services.chats, 'queryActivitiesChatPage').mockResolvedValue({ items: [room], total: 1 });
+  const leave = vi.spyOn(services.chats, 'leaveChat').mockResolvedValue({ chats: 3, chatCounters: 2 });
+  await visit('/home?page=chat');
+  await confirmCard('[data-single-row-id="direct"]', 'leaveResource');
+  expect(leave).toHaveBeenCalledExactlyOnceWith('direct');
+  expect(services.profiles.activeUserProfile().activities).toMatchObject({ chats: 3, chat: 2 });
+  expect(host.querySelector('[data-single-row-id="direct"]')).toBeNull();
+});
+
 it.each(['Location is not supported', ''])('rejects an ineligible member before consent (%s)', async message => {
   user.locationCoordinates = { latitude: 47, longitude: 18 };
   const eligibility = vi.spyOn(services.users, 'checkLocationEligibility').mockResolvedValue({ eligible: false, message });
@@ -683,6 +775,11 @@ it('opens terms from the member menu while the notification button is disabled f
   await click('[data-guide-item="settings"]');
   expect(services.router.url).toBe('/home?page=notifications');
   expect(host.querySelector('.base-navigation')).toBeTruthy();
+  const setup = document.querySelector('[data-guide-item="setup"]');
+  expect(setup.classList).toContain('app-menu__item--surface-tinted');
+  expect(setup.classList).toContain('app-menu__palette--violet');
+  await act(async () => services.setup.locationPermission.set('denied'));
+  expect(document.querySelector('[data-guide-item="setup"]').classList).toContain('app-menu__palette--orange');
   await click('[data-guide-item="terms"]');
   expect(services.router.url).toBe('/home?page=terms');
   expect(host.querySelector('.base-document')).toBeTruthy();
@@ -714,6 +811,7 @@ it.each(['partial', 'cancelled', 'empty'])('guards the previous unread count aga
   services.users.realtimePollIntervalMs.mockReturnValue(60_000);
   const poll = vi.spyOn(services.users, 'pollUserRealtimeSnapshot').mockReturnValueOnce(snapshot.promise);
   const update = vi.spyOn(services.notificationCenter, 'applyRealtimeUnreadCount');
+  user.activities = { ...user.activities, contactRequestsPending: 3, blockedCount: 1 };
   const devices = vi.spyOn(services.profiles, 'applyUserRealtimeNotificationDevices');
   await visit();
   await vi.waitFor(() => expect(poll).toHaveBeenCalledOnce());
@@ -725,6 +823,7 @@ it.each(['partial', 'cancelled', 'empty'])('guards the previous unread count aga
     cursor: 'next', counters: { chat: 2, chats: 1 }, notificationDevices: []
   }));
   expect(devices).toHaveBeenCalledTimes(mode === 'partial' ? 1 : 0);
+  expect(services.profiles.activeUserProfile().activities).toMatchObject({ contactRequestsPending: 3, blockedCount: 1 });
   expect(update).not.toHaveBeenCalled();
 });
 
@@ -860,6 +959,31 @@ it.each(['close', 'back'])('preserves the live room and unsent chat draft on not
   });
   expect(isOverlayHistoryEntry()).toBe(false);
   expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it('opens a request from the notification overlay and clears its unread count while the room list stays mounted', async () => {
+  const notice = {
+    id: 'notice', recipientUserId: user.id, kind: 'contact-chat-requested', category: 'chat',
+    title: 'Request', message: 'Hello', createdAtIso: request.requestedAtIso, sourceType: 'chat',
+    sourceId: request.id, payload: {}, revision: 1
+  };
+  withNotifications([notice]);
+  const mark = vi.spyOn(services.notifications, 'markRead').mockResolvedValue({
+    notification: { ...notice, readAtIso: request.requestedAtIso }, unreadCount: 0
+  });
+  const load = vi.spyOn(services.chats, 'queryActivitiesChatPage').mockResolvedValue({ items: [], total: 0 });
+  vi.spyOn(services.chatAccess.service, 'loadChatAccess').mockResolvedValue({
+    ...emptyAccess, records: [request], pendingCount: 1
+  });
+  await visit('/home?page=chat');
+  await click('.base-attention button');
+  await click('[data-guide-surface="notifications"] [data-guide-field="card-actions"]');
+  await click('[data-guide-item="openNotificationChatRequests"]');
+  expect(services.notificationCenter.isOpen()).toBe(false);
+  expect(services.notificationCenter.unreadCount()).toBe(0);
+  expect(mark).toHaveBeenCalledOnce();
+  expect(load).toHaveBeenCalledOnce();
+  expect(host.querySelector('[data-single-row-id="invite"]').textContent).toContain('Bob');
 });
 
 it.each(['direct link', 'floating launcher'])('navigates to a selected chat from a notification opened via %s', async mode => {

@@ -134,7 +134,8 @@ class ChatServiceTest {
                 message("m2", "sender", "viewer", "2026-05-26T08:00:02Z"),
                 message("m3", "sender", "viewer", "2026-05-26T08:00:03Z"));
 
-        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
         when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(viewerChat, senderChat));
         when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(3L);
         when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(anyString(), any(Pageable.class))).thenReturn(messages);
@@ -250,7 +251,8 @@ class ChatServiceTest {
         Chat senderChat = chat("chat-1", "sender", 0);
         ChatMessage unreadMessage = message("m1", "sender", "someone-else", "2026-05-26T08:00:01Z");
 
-        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
         when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(viewerChat, senderChat));
         when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(1L);
         when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(anyString(), any(Pageable.class)))
@@ -287,7 +289,8 @@ class ChatServiceTest {
         Chat senderChat = chat("chat-1", "sender", 0);
         ChatMessage target = message("target", "sender", "someone-else", "2026-05-26T08:00:02Z");
         ChatMessage previous = message("previous", "sender", "someone-else", "2026-05-26T08:00:01Z");
-        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
         when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(viewerChat, senderChat));
         when(chatMessagesRepository.findByChatIdAndMessageId("chat-1", "target")).thenReturn(Optional.of(target));
         when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(2L);
@@ -315,7 +318,8 @@ class ChatServiceTest {
         Chat senderChat = chat("chat-1", "sender", 0);
         ChatMessage unreadMessage = message("m1", "sender", "someone-else", "2026-05-26T08:00:01Z");
 
-        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
         when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(viewerChat, senderChat));
         when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(16L);
         when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(anyString(), any(Pageable.class)))
@@ -351,7 +355,8 @@ class ChatServiceTest {
         deletedMessage.setReadBy(List.of());
         deletedMessage.refreshMessageSearchFields();
 
-        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
         when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(viewerChat, senderChat));
         when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(1L);
         when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(anyString(), any(Pageable.class)))
@@ -369,6 +374,8 @@ class ChatServiceTest {
 
     @Test
     void queryMembersPageUsesLogicalChatIdAndPaginatesTheMongoUsersQuery() {
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(List.of(new Document("userId", "viewer").append("blockedUserIds", List.of())));
         Chat viewerChat = chat("chat-1", "viewer", 0);
         Chat otherOwnerChat = chat("chat-1", "sender", 0);
 
@@ -384,7 +391,7 @@ class ChatServiceTest {
                 .extracting(member -> member.id())
                 .containsExactly("viewer");
         assertThat(result.total()).isEqualTo(2);
-        assertThat(result.nextCursor()).isEqualTo("1");
+        assertThat(result.nextCursor()).isEqualTo("{\"id\":\"viewer\"}");
         verify(mongoTemplate).count(any(Query.class), eq(Users.class));
         verify(mongoTemplate).find(any(Query.class), eq(Users.class));
         verify(chatsRepository).findByChatId("chat-1");
@@ -502,7 +509,7 @@ class ChatServiceTest {
                 .thenReturn(new ContactChatAccess(ContactChatAccess.pairId("viewer", "sender"), "sender", "viewer",
                         "viewer", "approved", "2026-10-11T00:00:00Z", "2026-10-11T00:00:00Z", 1L));
         String chatId = "c-contact-" + java.util.Base64.getUrlEncoder().withoutPadding()
-                .encodeToString("sender\nviewer".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                .encodeToString("sender\nviewer".getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".1";
         Chat existing = chat(chatId, "viewer", 7, "2026-10-11T00:00:00Z", "contact");
         when(chatsRepository.findByChatId(chatId)).thenReturn(List.of(existing));
         assertThat(service.ensureContactChat("viewer", "sender").unread()).isEqualTo(7);
@@ -518,7 +525,8 @@ class ChatServiceTest {
 
     @Test
     void anUnrelatedMemberCannotReadTheConversation() {
-        when(selectedProfile.resolveSelectedUserId("outsider")).thenReturn("outsider");
+        when(selectedProfile.resolveSelectedIdentity("outsider")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("outsider", null, null));
         when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", "viewer", 0)));
         assertThatThrownBy(() -> service.queryMessagesPage("chat-1", "outsider", 20, null))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)

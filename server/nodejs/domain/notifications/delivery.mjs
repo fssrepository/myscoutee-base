@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { Firebase } from '../platform/firebase.mjs';
 import { unseal } from '../platform/credentials.mjs';
 import { prod } from '../../common/bootstrap.mjs';
-import { devices } from './chat.mjs';
+import { devices, deliveryUsers } from './chat.mjs';
 const option = (key, n) => Number(process.env['NOTIFICATIONS_OUTBOX_' + key] ?? n);
 const stamp = (ms) => new Date(ms).toISOString();
 async function messaging(db) {
@@ -77,10 +77,8 @@ async function dispatch(db, item, claim) {
     fcm;
   if ((success || failure) && !done.size) throw Error('Missing delivery checkpoint');
   const users = db.collection('users');
-  for await (const u of users.find(
-    { userId: { $in: ids } },
-    { projection: { userId: 1, locationCoordinates: 1, devices: 1 } },
-  )) {
+  const sender = data.senderUserId || data.actorUserId || item.createdUser;
+  for (const u of await deliveryUsers(db, ids, sender)) {
     for (const [device, addr] of devices(u)) {
       const key = createHash('sha256').update(addr).digest('hex');
       if (done.has(key) || (snapshot ? snapshot[u.userId]?.[device] !== key : /^(hms|ios):/.test(addr))) continue;

@@ -6,7 +6,6 @@ import {
 } from '@fssrepository/myscoutee-components';
 import { AppRuntimeStore } from '@common/app/shared/ui/context/stores/app/app-runtime.store';
 import type { ContactChatAccessState } from '@common/app/shared/ui/context/stores/chat/contact-chat-access.store';
-import { inviteCandidateCard } from '@common/app/shared/ui/converters/profile/invite-candidate-card';
 
 @Component({
   selector: 'app-blocked-contacts-popup',
@@ -34,30 +33,9 @@ export class BlockedContactsPopupComponent {
   };
 
   protected readonly loadPage: SmartListLoadPage<ImageCardData> = (query, context) =>
-    defer(async () => {
-      const page = await this.access.blockedPage(query, context?.signal);
-      return {
-        ...page,
-        items: page.items.map((peer): ImageCardData => ({
-          ...inviteCandidateCard(peer, peer.city ?? '', []),
-          menu: { items: [{ id: 'unblock', label: 'contact.chat.unblock', icon: 'lock_open',
-            palette: 'green', surface: 'tinted', context: peer }] }
-        }))
-      };
-    });
+    defer(() => this.access.blockedCardsPage(query, context?.signal));
 
   protected onMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
-    const peer = event.context as { id: string; name?: string };
-    if (event.id !== 'unblock' || !peer?.id || this.access.busy()) return;
-    const actor = this.access.accountUserId();
-    this.dialogs.open({
-      title: 'contact.chat.unblock', message: peer.name ?? '', confirmLabel: 'contact.chat.unblock',
-      cancelLabel: 'cancel', confirmPalette: 'green', failureMessage: 'contact.chat.error',
-      onConfirm: async () => {
-        if (actor !== this.access.accountUserId() || this.access.busy()) return;
-        await this.access.change(undefined, peer.id, 'unblock');
-        if (actor === this.access.accountUserId()) this.list?.removeVisibleItemByIdentity(peer.id);
-      }
-    });
+    this.access.confirmUnblock(event.id, event.context, this.dialogs, id => this.list?.removeVisibleItemByIdentity(id));
   }
 }

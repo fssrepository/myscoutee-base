@@ -81,6 +81,9 @@ pub fn routes(login: Arc<AccountLogin>, state: ChatState) -> Router {
             "/activities/chats/ws",
             get(crate::domain::chat::websocket::chat_web_socket_handler::serve),
         )
+        .route("/navigator/chat-access", get(access_snapshot))
+        .route("/navigator/chat-access/{userId}", axum::routing::put(change_access))
+        .route("/navigator/contacts/blocked", get(blocked_page))
         .route("/activities/chats", get(list))
         .route("/activities/chats/page", get(page))
         .route(
@@ -92,6 +95,7 @@ pub fn routes(login: Arc<AccountLogin>, state: ChatState) -> Router {
             post(mutate),
         )
         .route("/activities/chats/{chatId}/members/page", get(members))
+        .route("/activities/chats/{chatId}/leave", post(leave))
         .route("/activities/chats/contact", post(contact))
         .route("/activities/chats/by-id/{chatId}", get(by_id))
         .route("/activities/chats/{chatId}/header-sync", get(header))
@@ -115,6 +119,36 @@ struct Header {
     _user_id: String,
     #[serde(rename = "knownRevision")]
     known: Option<i64>,
+}
+async fn access_snapshot(
+    a: Authenticated,
+    Extension(p): Extension<ChatState>,
+) -> Result<Json<Value>, StatusCode> {
+    Ok(Json(chats(&a, p)?.access_snapshot(None, None, None).await?))
+}
+async fn leave(
+    a: Authenticated,
+    Extension(p): Extension<ChatState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    Ok(Json(chats(&a, p)?.leave(id.trim()).await?))
+}
+
+async fn change_access(
+    a: Authenticated,
+    Extension(p): Extension<ChatState>,
+    Path(target): Path<String>,
+    body: Result<Json<super::super::service::chat_access_changes::Command>, JsonRejection>,
+) -> Result<Json<Value>, StatusCode> {
+    let Json(command) = body.map_err(|_| StatusCode::BAD_REQUEST)?;
+    Ok(Json(chats(&a, p)?.change_access(target.trim(), command).await?))
+}
+async fn blocked_page(
+    a: Authenticated,
+    Extension(p): Extension<ChatState>,
+    Query(q): Query<PageQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    Ok(Json(chats(&a, p)?.blocked_page(q).await?))
 }
 async fn contact(
     a: Authenticated,

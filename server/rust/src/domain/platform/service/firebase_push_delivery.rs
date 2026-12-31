@@ -226,7 +226,7 @@ impl Firebase {
     pub async fn send_all(
         &self,
         messages: &[PushMessage],
-    ) -> Result<FirebaseBatchSendResult, Error> {
+    ) -> Result<(FirebaseBatchSendResult, Option<Error>), Error> {
         if !(1..=500).contains(&messages.len()) {
             return Err(FAILED.into());
         }
@@ -241,7 +241,11 @@ impl Firebase {
                     }
                 }
                 Err(err) => {
-                    let code = err.downcast::<MessagingError>()?;
+                    // A transport failure leaves the remaining destinations unconfirmed.
+                    let code = match err.downcast::<MessagingError>() {
+                        Ok(code) => code,
+                        Err(error) => return Ok((batch, Some(error))),
+                    };
                     batch.failure_count += 1;
                     FirebaseTokenSendResult {
                         successful: false,
@@ -251,12 +255,12 @@ impl Firebase {
             };
             batch.responses.push(value);
         }
-        Ok(batch)
+        Ok((batch, None))
     }
     pub async fn send_multicast(
         &self,
         m: &PushMulticast,
-    ) -> Result<FirebaseBatchSendResult, Error> {
+    ) -> Result<(FirebaseBatchSendResult, Option<Error>), Error> {
         let ios = m
             .tokens
             .first()

@@ -1,6 +1,6 @@
 import { listDayLabel } from '@shared/ui/converters/list-day-label';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppMenu, AppMenuTrigger, Popup, SmartList, SingleRow } from '@fssrepository/myscoutee-components';
+import { AppMenu, AppMenuTrigger, Dialog, DialogStore, ImageCard, Popup, SmartList, SingleRow } from '@fssrepository/myscoutee-components';
 import { Avatar } from '../Avatar.jsx';
 import { AppUtils } from '@shared/core/base/app-utils';
 import { ActivityChatSingleRowConverter } from '@shared/ui/converters/chat/activity-chat-single-row.converter';
@@ -36,14 +36,76 @@ export function Chat(props) {
   return <Channels {...props} key={props.user.id} />;
 }
 
-function Channels({ services, t, user, params }) {
-  const { chats, profiles } = services;
+const chatPopup = { size: 'wide', height: 'full', bodyLayout: 'fill', headerTone: 'accent' };
+const requestsConfig = {
+  pageSize: 20, defaultView: 'list', emptyLabel: 'contact.chat.requests.empty',
+  trackBy: (_index, row) => row.smartListKey, groupBy: row => listDayLabel(row.dateIso)
+};
+const blockedConfig = {
+  pageSize: 16, defaultView: 'list', emptyLabel: 'contact.chat.blocked.empty',
+  listLayout: 'card-grid', desktopColumns: 4, mobileColumns: 2, showStickyHeader: false,
+  trackBy: (_index, row) => row.id
+};
+
+function ChatRequests({ access, dialogs, channels, refreshChannels, progress }) {
+  const list = useRef(null);
+  const count = useSignal(access.pendingCount);
+  const loadPage = useCallback((query, context) => access.incomingPage(query, context.signal), [access]);
+  useEffect(() => {
+    void access.refreshRequests(count, () => list.current.refreshVisibleItems(), refreshChannels);
+  }, [access, count, refreshChannels]);
+  function decide(id, card) {
+    access.confirmDecision({ id, context: { card } }, dialogs, (key, chat) => {
+      list.current?.removeVisibleItemByIdentity(key);
+      if (chat) channels.current?.reinsertVisibleItem(chat);
+    });
+  }
+  return <Popup model={{ ...chatPopup, title: 'contact.chat.requests' }} onClose={() => access.requestsOpen.set(false)}>
+    <SmartList ref={list} config={{ ...requestsConfig, headerProgress: progress }} loadPage={loadPage}
+      renderItem={card => <SingleRow card={card} onMenuSelect={decide}/>}/>
+  </Popup>;
+}
+
+function BlockedContacts({ access, dialogs, progress }) {
+  const list = useRef(null);
+  const loadPage = useCallback((query, context) => access.blockedCardsPage(query, context.signal), [access]);
+  function unblock(id, card) {
+    access.confirmUnblock(id, { id: card.id, name: card.title }, dialogs, key => list.current?.removeVisibleItemByIdentity(key));
+  }
+  return <Popup model={{ ...chatPopup, title: 'contact.chat.blocked' }} onClose={() => access.blockedOpen.set(false)}>
+    <SmartList ref={list} config={{ ...blockedConfig, headerProgress: progress }} loadPage={loadPage}
+      renderItem={card => <ImageCard card={card} onMenuSelect={unblock}/>}/>
+  </Popup>;
+}
+
+function Channels({ services, t, user, params, close }) {
+  const { chats, profiles, chatAccess: access } = services;
+  const [dialogs] = useState(() => new DialogStore());
+  const requestsOpen = useSignal(access.requestsOpen);
+  const blockedOpen = useSignal(access.blockedOpen);
+  const headerControls = [useSignal(access.incomingControl), useSignal(access.blockedControl)];
   const [selected, setSelected] = useState(null);
   const online = useSignal(services.runtime.isDataSourceAvailable);
   const [error, setError] = useState(false);
   const channels = useRef(null);
   const people = useSignal(profiles.userProfilesByUserId);
   const requested = params?.chatId?.trim();
+  const incoming = params?.chatRequests === 'incoming';
+  useEffect(() => {
+    if (incoming) access.requestsOpen.set(true);
+    else if (requested) access.requestsOpen.set(false);
+  }, [access, incoming, requested]);
+  useEffect(() => () => {
+    access.requestsOpen.set(false);
+    access.blockedOpen.set(false);
+  }, [access]);
+  const refreshChannels = useCallback(() => channels.current?.refreshVisibleItems(), []);
+  function channelAction(id, card) {
+    access.confirmChannelAction({ id, context: { card } }, dialogs, chats, (row, counters) => {
+      if (counters) profiles.patchUserActivityCounters(user.id, { chats: counters.chats, chat: counters.chatCounters });
+      channels.current?.removeVisibleItemByIdentity(row.id);
+    }, refreshChannels);
+  }
   const [opening, setOpening] = useState(!!requested);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -67,7 +129,8 @@ function Channels({ services, t, user, params }) {
     ...channelConfig, pollIntervalMs: selected ? 0 : 30000,
     headerProgress: { ...channelConfig.headerProgress, state: online ? 'active' : 'inactive' }
   }), [selected, online]);
-  return <>
+  return <Popup history={false} onClose={close} model={{ ...chatPopup, title: 'chats', headerControls }}
+    onAction={({ action }) => (action.id === 'chat-requests' ? access.requestsOpen : access.blockedOpen).set(true)}>
     <div className="chat-channels" data-guide-surface="chat" inert={!!selected}>
       {error && <div className="row">
         <p className="error" role="alert">{t('chat.unavailable')}</p>
@@ -78,12 +141,15 @@ function Channels({ services, t, user, params }) {
         <SmartList ref={channels} config={config} loadPage={loadPage} renderItem={chat =>
           <SingleRow card={ActivityChatSingleRowConverter.convert(chat, {
             activeUser: user, resolveUserById: id => people[id.trim()]
-          })} onSelect={() => setSelected(chat)} />} />
+          })} onSelect={() => setSelected(chat)} onMenuSelect={channelAction} />} />
       </div>
     </div>
+    {requestsOpen && <ChatRequests {...{ access, dialogs, channels, refreshChannels }} progress={config.headerProgress}/>}
+    {blockedOpen && <BlockedContacts {...{ access, dialogs }} progress={config.headerProgress}/>}
+    <Dialog store={dialogs}/>
     {selected && <Thread key={selected.id} chat={selected} userId={user.id} services={services} channels={channels}
       t={t} online={online} close={() => setSelected(null)} />}
-  </>;
+  </Popup>;
 }
 
 const quickReactions = ['❤️', '😆', '😮', '😢', '😡', '👍'];
@@ -162,10 +228,16 @@ function Thread({ services, userId, chat, channels, t, close, online }) {
     ...threadConfig, headerProgress: { ...threadConfig.headerProgress, state: online ? 'active' : 'inactive' }
   }), [online]);
   const [items, setItems] = useState([]);
-  const [detailsId, setDetailsId] = useState(null);
-  const details = items.find(item => item.id === detailsId && !item.deletedAtIso);
-  const pins = useMemo(() => items.filter(item => item.pinnedAtIso && !item.deletedAtIso)
-    .sort((a, b) => Date.parse(b.pinnedAtIso) - Date.parse(a.pinnedAtIso)), [items]);
+  const [details, setDetails] = useState(null);
+  const pins = useMemo(() => section === 'pins'
+    ? items.filter(item => item.pinnedAtIso && !item.deletedAtIso)
+      .sort((a, b) => Date.parse(b.pinnedAtIso) - Date.parse(a.pinnedAtIso))
+    : [], [items, section]);
+
+  function syncThread({ items }) {
+    setItems(items);
+    if (details) setDetails(thread.current.visibleItemByKey(details.id));
+  }
 
   function jump(id) {
     setSection('');
@@ -176,7 +248,7 @@ function Thread({ services, userId, chat, channels, t, close, online }) {
 
   function choose(messageId, action, emoji) {
     // A live edit or deletion may already be in the list before React repaints its menu.
-    const message = thread.current.itemsSnapshot().find(item => item.id === messageId);
+    const message = thread.current.visibleItemByKey(messageId);
     if (!message || message.deletedAtIso) return;
     setSelected(null);
     if (action === 'reply') {
@@ -223,9 +295,9 @@ function Thread({ services, userId, chat, channels, t, close, online }) {
       <section className="conversation" ref={container} data-chat-id={chat.id}>
         <div className="chat-list" data-guide-field="chat-list">
           <SmartList ref={thread} query={query} loadPage={loadPage} config={config}
-            onViewportItemsChange={visibleMessages} onStateChange={({ items }) => setItems(items)}
+            onViewportItemsChange={visibleMessages} onStateChange={syncThread}
             renderItem={message => <Message message={message} t={t} busy={busy} selected={selected === message.id}
-              showDetails={() => setDetailsId(message.id)}
+              showDetails={() => setDetails(thread.current.visibleItemByKey(message.id))}
               toggle={() => setSelected(selected === message.id ? null : message.id)}
               choose={(action, emoji) => choose(message.id, action, emoji)} jump={jump} />} />
         </div>
@@ -275,7 +347,7 @@ function Thread({ services, userId, chat, channels, t, close, online }) {
           </button>} />
       </div>
     </Popup>}
-    {details && <Popup onClose={() => setDetailsId(null)}
+    {details && !details.deletedAtIso && <Popup onClose={() => setDetails(null)}
       model={{ title: 'chat.reactions.title', closeAriaLabel: 'chat.reactions.close.aria', size: 'small' }}>
       {details.reactions?.map(reaction => <div className="row" key={reaction.userId}>
         <span className="avatar">{reaction.userInitials}</span><strong>{reaction.userName}</strong> {reaction.emoji}

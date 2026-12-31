@@ -100,13 +100,8 @@ function dispatchPush(Database $db, array $item, array $claim): array
         throw new \RuntimeException("Missing delivery checkpoint");
     }
     $fcm = null;
-    foreach (
-        $db->users->find(
-            ["userId" => ['$in' => $ids]],
-            ["projection" => ["userId" => 1, "locationCoordinates" => 1, "devices" => 1]],
-        )
-        as $u
-    ) {
+    $sender = $data["senderUserId"] ?? ($data["actorUserId"] ?? ($item["createdUser"] ?? ""));
+    foreach (deliveryUsers($db, $ids, $sender) as $u) {
         foreach (pushDevices($u) as $device => $addr) {
             $key = hash("sha256", $addr);
             if (

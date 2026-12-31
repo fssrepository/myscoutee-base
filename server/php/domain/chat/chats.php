@@ -25,25 +25,92 @@ function page(array $items, int $start, int $total): array
     $end = $start + count($items);
     return ["items" => $items, "total" => $total, "nextCursor" => $items && $end < $total ? (string) $end : null];
 }
+function chatCursor(string $raw): array
+{
+    if (!str_starts_with($raw, "{")) {
+        return [];
+    }
+    $anchor = json_decode($raw, true);
+    if (!is_string($anchor["id"] ?? null) || $anchor["id"] === "" || (isset($anchor["at"]) && !is_string($anchor["at"]))) {
+        return [];
+    }
+    $n = $anchor["unread"] ?? null;
+    return $n === null || (is_int($n) && $n >= -2147483648 && $n <= 2147483647) ? $anchor : [];
+}
+
+function chatAfter(array $sort, array $anchor): array
+{
+    if (!$anchor) {
+        return [];
+    }
+    $id = $anchor["id"];
+    if (isset($sort["userId"])) {
+        return ["userId" => ['$gt' => $id]];
+    }
+    $at = $anchor["at"] ?? "";
+    if ($at === "") {
+        return [];
+    }
+    $key = array_key_first($sort);
+    $op = $sort[$key] === 1 ? '$gt' : '$lt';
+    if ($key !== "unread") {
+        $tie = $key === "sentAtIso" ? '$lt' : '$gt';
+        return ['$or' => [[$key => [$op => $at]], [$key => $at, "id" => [$tie => $id]]]];
+    }
+    $n = $anchor["unread"] ?? null;
+    $rows = [["unread" => $n, "dateIso" => ['$lt' => $at]], ["unread" => $n, "dateIso" => $at, "id" => ['$gt' => $id]]];
+    if ($n !== null) {
+        $rows[] = ["unread" => [$op => $n]];
+        if ($op === '$lt') {
+            $rows[] = ["unread" => null];
+        }
+    } elseif ($op === '$gt') {
+        $rows[] = ["unread" => ['$ne' => null]];
+    }
+    return ['$or' => $rows];
+}
+
 function fetchPage(
     Collection $rows,
     array $match,
     array $sort,
     int $offset,
     int $size,
+    array $anchor,
     ?array $projection = null,
 ): array {
-    $opts = ["sort" => $sort, "skip" => $offset, "limit" => $size];
+    $after = chatAfter($sort, $anchor);
+    $opts = ["sort" => $sort, "skip" => $offset, "limit" => $after ? $size + 1 : $size];
     if ($projection) {
         $opts["projection"] = $projection;
     }
-    $items = $rows->find($match, $opts)->toArray();
-    $total = count($items) < $size && ($items || !$offset) ? $offset + count($items) : $rows->countDocuments($match);
-    return [$items, $total];
+    $items = $rows->find($after ? ['$and' => [$match, $after]] : $match, $opts)->toArray();
+    $partial = !$after && count($items) < $size && ($items || !$offset);
+    $total = $partial ? $offset + count($items) : $rows->countDocuments($match);
+    $more = $after ? count($items) > $size : $items && $offset + count($items) < $total;
+    if (count($items) > $size) {
+        array_pop($items);
+    }
+    $cursor = null;
+    if ($more) {
+        $last = end($items);
+        $next = ["id" => isset($sort["userId"]) ? $last["userId"] : $last["id"]];
+        if (!isset($sort["userId"])) {
+            $date = isset($sort["sentAtIso"]) ? "sentAtIso" : "dateIso";
+            if (!empty($last[$date])) {
+                $next["at"] = $last[$date];
+            }
+            if ($date === "dateIso" && isset($last["unread"])) {
+                $next["unread"] = $last["unread"];
+            }
+        }
+        $cursor = json_encode($next, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+    return [$items, $total, $cursor];
 }
-function requireChat(Database $db, array $u, string $id): array
+function requireChat(Database $db, array $u, string $id, bool $history = false): array
 {
-    $copies = $db->chats->find(["id" => $id])->toArray();
+    $copies = $db->chats->find(["id" => $id, "archivedAtIso" => null])->toArray();
     $viewer = null;
     foreach ($copies as $r) {
         if ($r["ownerUserId"] === $u["userId"]) {
@@ -59,19 +126,25 @@ function requireChat(Database $db, array $u, string $id): array
             $viewer ??= $r;
         }
     }
+    if (!$viewer && $history) {
+        $archived = $db->chats->findOne(["id" => $id, "ownerUserId" => $u["userId"], "archivedAtIso" => ['$ne' => null]]);
+        if ($archived && strtotime(text($archived, "archivedAtIso")) !== false) {
+            return [$archived, []];
+        }
+    }
     if (!$viewer) {
         reject(404);
     }
     return [$viewer, $copies];
 }
-function profiles(Database $db, array $ids): array
+function profiles(Database $db, array $ids, array $fields = PROFILE_FIELDS): array
 {
     if (!$ids) {
         return [];
     }
     $query = ["userId" => ['$in' => array_values(array_unique($ids))]];
     $people = [];
-    foreach ($db->users->find($query, ["projection" => PROFILE_FIELDS]) as $u) {
+    foreach ($db->users->find($query, ["projection" => $fields]) as $u) {
         $people[$u["userId"]] = $u;
     }
     return $people;
@@ -82,9 +155,9 @@ function avatar(array $user): array
 }
 function member(array $u): array
 {
-    return avatar($u) + ["name" => text($u, "name"), "imageUrl" => $u["images"][0] ?? "", "status" => "accepted"];
+    return avatar($u) + ["name" => text($u, "name"), "imageUrl" => $u["images"][0] ?? null, "status" => "accepted"];
 }
-function chatView(array $r, array $people): array
+function chatView(array $r, array $people, bool $extended = false): array
 {
     $ids = $r["memberIds"] ?? [];
     $members = [];
@@ -94,6 +167,18 @@ function chatView(array $r, array $people): array
         }
     }
     $view = strings($r, "id avatar title lastMessage lastSenderId");
+    if ($r["contactGroup"] ?? false) {
+        $view["contactGroup"] = true;
+    }
+    $inviter = text($r, "invitedByUserId");
+    if ($inviter !== "" && $inviter !== $r["ownerUserId"] && in_array($inviter, $ids, true)) {
+        $view["invitedByUserId"] = $inviter;
+    }
+    if ($extended) {
+        $view += strings($r, "eventId subEventId groupId") + [
+            "caseOfferId" => $r["caseOfferId"] ?? null, "metrics" => null, "navigationContext" => null,
+        ];
+    }
     foreach (
         [
             "dateIso",
@@ -182,7 +267,7 @@ function supportCases(Collection $rows, array $u, array $q, array $dates, array 
 function chatList(Database $db, array $u, array $q, bool $simple = false): array
 {
     [$offset, $size] = $simple ? [0, 100] : bounds($q);
-    $match = ["ownerUserId" => $u["userId"]];
+    $match = ["ownerUserId" => $u["userId"], "archivedAtIso" => null];
     $context = text($q, "contextFilter");
     if ($context === "contacts") {
         $match["channelType"] = "contact";
@@ -201,13 +286,19 @@ function chatList(Database $db, array $u, array $q, bool $simple = false): array
         strtolower(text($q, "sort")) === "relevance" || strtolower(text($q, "secondaryFilter")) === "relevant"
             ? ["unread" => $dir, "dateIso" => -1, "id" => 1]
             : ["dateIso" => $dir, "id" => 1];
-    [$items, $total] =
-        !$simple && $context === "service" && strtolower(text($q, "adminServiceOnly")) === "true"
-            ? supportCases($db->chats, $u, $q, $match["dateIso"] ?? [], $sort, $offset, $size)
-            : fetchPage($db->chats, $match, $sort, $offset, $size);
+    if (!$simple && $context === "service" && strtolower(text($q, "adminServiceOnly")) === "true") {
+        [$items, $total] = supportCases($db->chats, $u, $q, $match["dateIso"] ?? [], $sort, $offset, $size);
+        $cursor = page($items, $offset, $total)["nextCursor"];
+    } else {
+        $anchor = $simple ? [] : chatCursor(text($q, "cursor"));
+        [$items, $total, $cursor] = fetchPage($db->chats, $match, $sort, $offset, $size, $anchor);
+    }
     $people = profiles($db, array_merge(...array_column($items, "memberIds")));
     $counts = menu($u);
-    return page(array_map(fn($r) => chatView($r, $people), $items), $offset, $total) + [
+    return [
+        "items" => array_map(fn($r) => chatView($r, $people), $items),
+        "total" => $total,
+        "nextCursor" => $cursor,
         "chats" => $counts["chats"],
         "chatCounters" => $counts["chat"],
     ];
@@ -221,15 +312,52 @@ function chatActor(Context $ctx): array
     return $user;
 }
 
-function approvedContactPair(Database $db, array $members): array
+function contactPair(array $members): array
 {
     usort($members, fn($a, $b) => strcmp(mb_convert_encoding($a, "UTF-16BE"), mb_convert_encoding($b, "UTF-16BE")));
     $pair = intdiv(strlen(mb_convert_encoding($members[0], "UTF-16BE")), 2) . ":" . implode("", $members);
-    if (!$db->contactChatAccess->findOne(["_id" => $pair, "status" => "approved"], ["projection" => ["_id" => 1]])) {
+    return [$members, $pair];
+}
+
+function approvedContactPair(Database $db, array $members): array
+{
+    [$members, $pair] = contactPair($members);
+    $permission = $db->chatAccess->findOne(["_id" => $pair, "status" => "approved"], ["projection" => ["version" => 1]]);
+    if (!$permission) {
         reject(403);
     }
-    return $members;
+    return [$members, $permission["version"] ?? null];
 }
+
+function directChat(Database $db, string $actor, string $target): ?array
+{
+    $ids = [$actor, $target];
+    $rows = $db->chats->find([
+        "channelType" => "contact", "contactGroup" => ['$ne' => true], "archivedAtIso" => null,
+        "ownerUserId" => ['$in' => $ids], "memberIds" => ['$all' => $ids, '$size' => 2],
+    ]);
+    $mine = $other = [];
+    foreach ($rows as $row) {
+        if ($row["ownerUserId"] === $actor) {
+            $mine[$row["id"]] = $row;
+        } else {
+            $other[$row["id"]] = true;
+        }
+    }
+    foreach ($mine as $id => $row) {
+        if (isset($other[$id])) {
+            return $row;
+        }
+    }
+    return null;
+}
+
+function requestRoomId(array $ids, ?int $version, bool $pending = false): string
+{
+    $id = "c-contact-" . rtrim(strtr(base64_encode(implode("\n", $ids)), "+/", "-_"), "=");
+    return $version === null ? $id : $id . "." . ($version + (int) $pending);
+}
+
 function contactChat(Context $ctx): array
 {
     $user = identify($ctx);
@@ -239,21 +367,16 @@ function contactChat(Context $ctx): array
         reject(400);
     }
     $db = $ctx->db;
-    $ids = approvedContactPair($db, [$actor, $target]);
-    $users = [];
-    $fields = PROFILE_FIELDS + ["workspaceGroupId" => 1, "deletedAtIso" => 1];
-    foreach ($db->users->find(["userId" => ['$in' => $ids]], ["projection" => $fields]) as $u) {
-        if (text($u, "deletedAtIso") === "" && strtolower(text($u, "profileStatus")) !== "deleted") {
-            $users[$u["userId"]] = $u;
-        }
-    }
-    if (
-        count($users) !== 2 ||
-        ($users[$actor]["workspaceGroupId"] ?? null) !== ($users[$target]["workspaceGroupId"] ?? null)
-    ) {
+    [$ids, $version] = approvedContactPair($db, [$actor, $target]);
+    $users = profiles($db, $ids, ACCESS_FIELDS);
+    if (!availablePeer($users[$actor] ?? null, $users[$target] ?? null) || !availablePeer($users[$target], $users[$actor])) {
         reject(404);
     }
-    $id = "c-contact-" . rtrim(strtr(base64_encode(implode("\n", $ids)), "+/", "-_"), "=");
+    $current = directChat($db, $actor, $target);
+    if ($current) {
+        return chatView($current, $users);
+    }
+    $id = requestRoomId($ids, $version);
     $ts = now();
     // Use insert-only values for both owners, including when a chat is reopened.
     foreach ([[$target, $actor], [$actor, $target]] as [$owner, $peer]) {
@@ -295,7 +418,11 @@ function contactChat(Context $ctx): array
 }
 function chats(Server $app): void
 {
+    $app->route("GET", "/navigator/chat-access", accessSnapshot(...));
+    $app->route("PUT", "/navigator/chat-access/{userId}", accessSnapshot(...));
+    $app->route("GET", "/navigator/contacts/blocked", blockedPage(...));
     $path = "/activities/chats";
+    $app->route("POST", $path . "/{id}/leave", leaveChat(...));
     $app->route("POST", $path . "/contact", contactChat(...));
     $app->route("GET", $path, fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query, true)["items"]);
     $app->route("GET", $path . "/page", fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query));
@@ -304,20 +431,22 @@ function chats(Server $app): void
         return chatView($r, profiles($ctx->db, $r["memberIds"]));
     });
     $app->route("GET", $path . "/{id}/members/page", function (Context $ctx, string $id) {
-        [$r] = requireChat($ctx->db, chatActor($ctx), $id);
+        $user = chatActor($ctx);
+        [$r] = requireChat($ctx->db, $user, $id);
         [$offset, $size] = bounds($ctx->query);
         if (($ctx->query["pendingOnly"] ?? "") === "true") {
             return page([], $offset, 0);
         }
-        [$items, $total] = fetchPage(
+        [$items, $total, $cursor] = fetchPage(
             $ctx->db->users,
-            ["userId" => ['$in' => $r["memberIds"]]],
+            ["userId" => ['$in' => $r["memberIds"], '$nin' => blockedIds($user)], "blockedUserIds" => ['$ne' => $user["userId"]]],
             ["userId" => 1],
             $offset,
             $size,
+            chatCursor(text($ctx->query, "cursor")),
             PROFILE_FIELDS,
         );
-        return page(array_map(member(...), $items), $offset, $total);
+        return ["items" => array_map(member(...), $items), "total" => $total, "nextCursor" => $cursor];
     });
     $app->route("GET", $path . "/{id}/header-sync", function (Context $ctx, string $id) {
         $user = chatActor($ctx);

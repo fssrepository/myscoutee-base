@@ -39,7 +39,10 @@ public class ChatMapper extends ChatParticipantMapper<ChatDto> {
                 record.getDistanceMetersExact(),
                 toSupportCaseDto(record),
                 StringUtils.hasText(safeText(record.getOwnerStatus())) ? safeText(record.getOwnerStatus()) : null,
-                normalizeRevision(record.getRevision()));
+                normalizeRevision(record.getRevision()),
+                Boolean.TRUE.equals(record.getContactGroup()) ? true : null,
+                StringUtils.hasText(record.getInvitedByUserId()) && !record.getInvitedByUserId().equals(record.getOwnerUserId())
+                        && memberIds.contains(record.getInvitedByUserId()) ? record.getInvitedByUserId() : null);
     }
 
 }

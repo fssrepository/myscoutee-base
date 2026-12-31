@@ -6,26 +6,44 @@ import { resolveDeploymentPrivacyTokens } from '@shared/core/common/deployment-p
 import { documentSectionLead, HelpCenterRevisionDocumentViewerConfigConverter } from '@shared/ui/converters/app/help-center-revision-document-viewer.converter';
 import { useSignal } from './runtime/reactive.js';
 
-export function acceptedEntry({ privacy, keys }, revision) {
+function acceptedVersion(keys) {
   try {
     const saved = JSON.parse(localStorage.getItem(keys.entryConsent));
-    return saved?.accepted === true && !!saved.acceptedAtIso?.trim() &&
-      saved.version === 'privacy:' + privacy.revisionKey(revision);
-  } catch { return false; }
+    return saved?.accepted === true && saved.acceptedAtIso?.trim() ? saved.version : null;
+  } catch { return null; }
+}
+
+function entryAudit(keys) {
+  try {
+    const entries = JSON.parse(localStorage.getItem(keys.entryConsentAudit));
+    return Array.isArray(entries) ? entries : [];
+  } catch { return []; }
+}
+
+export function acceptedEntry({ privacy, keys }, revision) {
+  return acceptedVersion(keys) === 'privacy:' + privacy.revisionKey(revision);
+}
+
+export function entryConsentNotice({ privacy, keys }, revision) {
+  const version = 'privacy:' + privacy.revisionKey(revision);
+  const accepted = acceptedVersion(keys);
+  if (accepted === version) return null;
+  const last = entryAudit(keys).at(-1);
+  if (last?.action === 'rejected') return last.version === version ? null : 'updated';
+  return accepted ? 'updated' : 'missing';
 }
 
 export function recordEntry({ privacy, keys }, revision, accepted, selected) {
   const version = 'privacy:' + privacy.revisionKey(revision);
   const tsIso = new Date().toISOString();
   if (accepted) {
-    privacy.saveEntryOptionalApprovals(revision, selected);
+    privacy.saveEntryOptionalApprovals(revision, selected ?? [...privacy.optionalPrivacySectionIds(revision.sections)]);
     localStorage.setItem(keys.entryConsent, JSON.stringify({ version, accepted, acceptedAtIso: tsIso }));
-  } else localStorage.removeItem(keys.entryConsent);
-  let entries = [];
-  try {
-    const value = JSON.parse(localStorage.getItem(keys.entryConsentAudit));
-    if (Array.isArray(value)) entries = value;
-  } catch { /* Start the audit after an invalid local record. */ }
+  } else {
+    if (!selected) privacy.saveEntryOptionalApprovals(revision, []);
+    localStorage.removeItem(keys.entryConsent);
+  }
+  const entries = entryAudit(keys);
   entries.push({ tsIso, version, action: accepted ? 'accepted' : 'rejected', source: 'entry', userAgent: navigator.userAgent });
   localStorage.setItem(keys.entryConsentAudit, JSON.stringify(entries.slice(-100)));
 }

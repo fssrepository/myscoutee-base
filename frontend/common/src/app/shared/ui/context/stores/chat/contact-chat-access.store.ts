@@ -1,6 +1,7 @@
 import { Injectable, computed, effect, inject, signal, untracked, type Signal } from '@platform/runtime';
-import type { AppMenuItemSelectEvent, DialogStore, ListQuery, PageResult, PopupAction } from '@fssrepository/myscoutee-components';
+import type { AppMenuItemSelectEvent, DialogStore, ImageCardData, ListQuery, PageResult, PopupAction } from '@fssrepository/myscoutee-components';
 import { ActivityChatSingleRowConverter, type ChatChannelRow, type IncomingChatRow } from '../../../converters/chat/activity-chat-single-row.converter';
+import { inviteCandidateCard } from '../../../converters/profile/invite-candidate-card';
 import { ACTIVE_PROFILE } from '../../../../core/base/application-services';
 import { ContactsService } from '../../../../core/base/services/accounts/contacts.service';
 import type { ChatTransport } from '../../../../core/base/services/chat/chats.service';
@@ -58,6 +59,45 @@ export abstract class ContactChatAccessState {
     const page = await this.service.blockedPage(query, signal);
     signal?.throwIfAborted();
     return actor === this.accountUserId() ? page : { items: [], total: 0 };
+  }
+
+  async blockedCardsPage(query: ListQuery, signal?: AbortSignal): Promise<PageResult<ImageCardData>> {
+    const page = await this.blockedPage(query, signal);
+    return {
+      ...page,
+      items: page.items.map((peer): ImageCardData => ({
+        ...inviteCandidateCard(peer, peer.city ?? '', []),
+        menu: { items: [{ id: 'unblock', label: 'contact.chat.unblock', icon: 'lock_open',
+          palette: 'green', surface: 'tinted', context: peer }] }
+      }))
+    };
+  }
+
+  confirmUnblock(id: string, context: unknown, dialogs: DialogStore, remove: (id: string) => void): void {
+    const peer = context as { id: string; name?: string };
+    if (id !== 'unblock' || !peer?.id || this.busy()) return;
+    const actor = this.accountUserId();
+    dialogs.open({
+      title: 'contact.chat.unblock', message: peer.name ?? '', confirmLabel: 'contact.chat.unblock',
+      cancelLabel: 'cancel', confirmPalette: 'green', failureMessage: 'contact.chat.error',
+      onConfirm: async () => {
+        if (actor !== this.accountUserId() || this.busy()) return;
+        await this.change(undefined, peer.id, 'unblock');
+        if (actor === this.accountUserId()) remove(peer.id);
+      }
+    });
+  }
+
+  async refreshRequests(count: number, refresh: () => Promise<void>, approved: () => void): Promise<void> {
+    const pending = this.incoming();
+    if (count === pending.length) return;
+    await refresh();
+    if (!pending.length || count !== this.pendingCount() || !this.requestsOpen()) return;
+    // Remote decisions supply the permission state without the room DTO.
+    const ids = new Set(pending.map(row => row.id));
+    if (this.records().some(row => row.status === 'approved' && ids.has(row.id))) {
+      approved();
+    }
   }
 
   async incomingPage(query: Pick<ListQuery, 'page' | 'pageSize' | 'cursor'>, signal?: AbortSignal): Promise<PageResult<IncomingChatRow>> {

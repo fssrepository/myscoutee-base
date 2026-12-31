@@ -69,6 +69,40 @@ impl InboxAccount {
         }
         Ok(())
     }
+    pub(super) async fn delivery_profiles(
+        &self,
+        db: &Database,
+        ids: &mut Vec<String>,
+        sender: &str,
+    ) -> Result<HashMap<String, crate::domain::accounts::Recipient>, crate::common::bootstrap::Error>
+    {
+        let include = !sender.is_empty() && !ids.is_empty() && !ids.iter().any(|id| id == sender);
+        if include {
+            ids.push(sender.to_owned());
+        }
+        let mut users = self.recipients(db, ids).await?;
+        if include {
+            ids.pop();
+        }
+        if !sender.is_empty() {
+            let hidden = users
+                .get(sender)
+                .into_iter()
+                .flat_map(|u| &u.blocked_user_ids)
+                .collect::<std::collections::HashSet<_>>();
+            ids.retain(|id| {
+                !hidden.contains(id)
+                    && !users
+                        .get(id)
+                        .is_some_and(|u| u.blocked_user_ids.iter().any(|v| v == sender))
+            });
+        }
+        if include {
+            users.remove(sender);
+        }
+        Ok(users)
+    }
+
     pub(super) async fn recipients(
         &self,
         db: &Database,
@@ -205,7 +239,7 @@ impl Inbox {
         self.db.collection(UserNotification::COLLECTION)
     }
     fn filter(&self, w: &Window) -> Result<Document, StatusCode> {
-        let mut f = doc! {"recipientUserId":&self.recipient};
+        let mut f = doc! {"hiddenByBlock":{"$ne":true},"recipientUserId":&self.recipient};
         if w.bucket()? == "new" {
             f.insert("readAtIso", mongodb::bson::Bson::Null);
         }
@@ -222,7 +256,7 @@ impl Inbox {
     }
     pub async fn unread(&self) -> Result<u64, StatusCode> {
         self.collection()
-            .count_documents(doc! {"recipientUserId":&self.recipient,"readAtIso":null})
+            .count_documents(doc! {"hiddenByBlock":{"$ne":true},"recipientUserId":&self.recipient,"readAtIso":null})
             .await
             .map(|n| n.min(i32::MAX as u64))
             .map_err(|_| STORAGE)
@@ -324,7 +358,7 @@ impl Inbox {
         }
         let mut cached = HashMap::new();
         if !ids.is_empty() {
-            let mut cursor=self.collection().find(doc!{"recipientUserId":&self.recipient,"_id":{"$in":ids.iter().map(|id|mongo_id::value(id)).collect::<Vec<_>>()}}).await.map_err(|_|STORAGE)?;
+            let mut cursor=self.collection().find(doc!{"hiddenByBlock":{"$ne":true},"recipientUserId":&self.recipient,"_id":{"$in":ids.iter().map(|id|mongo_id::value(id)).collect::<Vec<_>>()}}).await.map_err(|_|STORAGE)?;
             while let Some(row) = cursor.try_next().await.map_err(|_| STORAGE)? {
                 cached.insert(row.id.clone(), row);
             }
@@ -394,7 +428,7 @@ impl Inbox {
         if self.recipient.is_empty() || chat.is_empty() || ids.is_some_and(<[String]>::is_empty) {
             return Ok(());
         }
-        let mut filter = doc! {"recipientUserId":&self.recipient,"kind":"chat-message","sourceType":"chat","sourceId":chat,"readAtIso":null};
+        let mut filter = doc! {"hiddenByBlock":{"$ne":true},"recipientUserId":&self.recipient,"kind":"chat-message","sourceType":"chat","sourceId":chat,"readAtIso":null};
         if let Some(selected) = ids {
             filter.insert("payload.messageId", doc! {"$in":selected});
         }
@@ -404,7 +438,7 @@ impl Inbox {
         if self.recipient.is_empty() || id.is_empty() {
             return Ok(());
         }
-        self.mark_unread_by_source(doc!{"recipientUserId":&self.recipient,"kind":"event-invite","sourceType":"event","sourceId":id,"readAtIso":null}).await
+        self.mark_unread_by_source(doc!{"hiddenByBlock":{"$ne":true},"recipientUserId":&self.recipient,"kind":"event-invite","sourceType":"event","sourceId":id,"readAtIso":null}).await
     }
     async fn mark_unread_by_source(&self, filter: Document) -> Result<(), StatusCode> {
         let updated = self
@@ -434,7 +468,7 @@ impl Inbox {
         let changed = self
             .collection()
             .find_one_and_update(
-                doc! {"_id":mongo_id::value(id),"recipientUserId":&self.recipient,"readAtIso":null},
+                doc! {"_id":mongo_id::value(id),"hiddenByBlock":{"$ne":true},"recipientUserId":&self.recipient,"readAtIso":null},
                 self.read_update(&now),
             )
             .return_document(ReturnDocument::After)
@@ -569,6 +603,7 @@ impl super::notification_outbox::Outbox<'_> {
         i: &NotificationOutboxItem,
         now: &str,
         account: &InboxAccount,
+        mut session: Option<&mut mongodb::ClientSession>,
     ) -> Result<(), crate::common::bootstrap::Error> {
         use mongodb::{
             bson,
@@ -596,11 +631,16 @@ impl super::notification_outbox::Outbox<'_> {
                 message.insert("recipientUserId", recipient);
                 message.insert("occurrenceCount", 1);
                 message.insert("revision", 1i64);
-                match rows
+                let write = rows
                     .update_one(doc! {"syncKey":key}, doc! {"$setOnInsert":message})
-                    .upsert(true)
-                    .await
-                {
+                    .upsert(true);
+                if let Some(tx) = session.as_deref_mut() {
+                    if write.session(&mut *tx).await?.upserted_id.is_some() {
+                        profiles::increment_in_session(self.db, recipient, 1, Some(tx)).await?;
+                    }
+                    continue;
+                }
+                match write.await {
                     Ok(r) => r.upserted_id.is_some(),
                     Err(e) if matches!(e.kind.as_ref(),ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000) => {
                         false

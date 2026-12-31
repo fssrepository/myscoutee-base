@@ -5,6 +5,7 @@ import java.util.List;
 /** Account fields used by the local notification adapter. */
 public interface NotificationProfile<D extends NotificationProfile.Device> extends JobProfiles.Profile {
     String getAccountUserId();
+    default List<String> getBlockedUserIds() { return List.of(); }
     String getStatus();
     String getEmail();
     boolean isOperator();

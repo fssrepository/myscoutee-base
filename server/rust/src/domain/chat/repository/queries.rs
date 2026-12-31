@@ -22,14 +22,27 @@ pub async fn privacy_batch(db: &Database, chat: &str, after: &str) -> Result<Vec
         .await
 }
 
+fn history(chat: &str, cutoff: &str) -> mongodb::bson::Document {
+    let mut filter = doc! {"chatId":chat};
+    if !cutoff.is_empty() {
+        filter.insert("sentAtIso", doc! {"$lte":cutoff});
+    }
+    filter
+}
+
 pub async fn message_page(
     db: &Database,
     chat: &str,
+    cutoff: &str,
+    before: Option<(&str, &str)>,
     skip: u64,
     limit: i64,
 ) -> Result<Vec<ChatMessage>> {
     let c = db.collection::<ChatMessage>(ChatMessage::COLLECTION);
-    let filter = doc! {"chatId":chat};
+    let mut filter = history(chat, cutoff);
+    if let Some((at, id)) = before {
+        filter.extend(doc! {"$or":[{"sentAtIso":{"$lt":at}},{"sentAtIso":at,"id":{"$lt":id}}]});
+    }
     c.find(filter)
         .sort(doc! {"sentAtIso":-1,"id":-1})
         .skip(skip)
@@ -38,23 +51,34 @@ pub async fn message_page(
         .try_collect()
         .await
 }
-pub async fn message_count(db: &Database, chat: &str) -> Result<u64> {
+pub async fn message_count(db: &Database, chat: &str, cutoff: &str) -> Result<u64> {
     let c = db.collection::<ChatMessage>(ChatMessage::COLLECTION);
-    let filter = doc! {"chatId":chat};
+    let filter = history(chat, cutoff);
     c.count_documents(filter).await
 }
-pub async fn messages_after(
+pub async fn target_boundary(
     db: &Database,
     chat: &str,
+    cutoff: &str,
     since_iso: &str,
     message_id: &str,
-) -> Result<u64> {
+    limit: u64,
+) -> Result<Option<ChatMessage>> {
     let c = db.collection::<ChatMessage>(ChatMessage::COLLECTION);
-    let filter = doc! {"chatId":chat, "$or":[
+    let mut filter = history(chat, cutoff);
+    filter.extend(doc! {"$or":[
         {"sentAtIso":{"$gt":since_iso}},
         {"sentAtIso":since_iso,"id":{"$gt":message_id}}
-    ]};
-    c.count_documents(filter).await
+    ]});
+    let newer = c.count_documents(filter.clone()).await?;
+    if newer < limit {
+        return Ok(None);
+    }
+    c.find_one(filter)
+        .sort(doc! {"sentAtIso":1,"id":1})
+        .projection(doc! {"sentAtIso":1,"id":1})
+        .skip(newer % limit)
+        .await
 }
 pub async fn message(db: &Database, chat: &str, message: &str) -> Result<Option<ChatMessage>> {
     let c = db.collection::<ChatMessage>(ChatMessage::COLLECTION);

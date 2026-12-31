@@ -1,8 +1,11 @@
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 namespace MyScoutee;
 
 public static class Deployment
 {
+    // Stable 1.x deployment schemas starting at 1.6.0.
+    private const string DeploymentSchema = @"\A1\.(?:[6-9]|[1-9][0-9]+)\.(?:0|[1-9][0-9]*)\z";
     public static readonly string[] Kinds = ["authentication", "messaging"];
     public static View FirebaseView(Doc f)
     {
@@ -30,7 +33,8 @@ public static class Deployment
         if (client && ctx.IsDemo()) return Results.NoContent();
         var db = ctx.Db();
         var doc = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).FirstOrDefaultAsync(ctx.RequestAborted);
-        if (doc == null || doc.Text("schemaVersion") != "1.6.0" || doc.Value("version") == null) throw Reject(503);
+        if (doc == null || doc.Value("version") == null) throw Reject(503);
+        if (doc.Value("schemaVersion") is not string schema || !Regex.IsMatch(schema, DeploymentSchema)) throw Reject(503);
         if (HttpMethods.IsPost(ctx.Request.Method) && await Firebase.Change(ctx, doc) is IResult response) return response;
         if (HttpMethods.IsPut(ctx.Request.Method)) await ConfigurationUpdate.Save(ctx, doc);
         var b = doc.Object("branding");

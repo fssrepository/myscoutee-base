@@ -120,6 +120,10 @@ public abstract class UserProfile implements com.raxim.myscoutee.domain.accounts
     private String networkMeasurementExclusionReason;
     private UserActivitiesRecord activities;
     private UserNotificationPreferencesRecord notificationPreferences;
+    private List<String> blockedUserIds;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public List<String> getBlockedUserIds() { return blockedUserIds == null ? List.of() : blockedUserIds; }
+
     private List<UserDeviceRecord> devices = new ArrayList<>();
     private List<String> homeGameRatedUserIds;
     private List<String> homeGameRatedPairKeys;

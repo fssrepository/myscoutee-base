@@ -149,28 +149,32 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
                 rangeEndIso,
                 false,
                 null);
-        Query pageQuery = new Query(criteria)
-                .with(chatPageSort(sort, sortAscending))
-                .skip(offset)
-                .limit(limit);
+        var anchor = ChatCursor.read(cursor);
+        boolean seek = anchor != null && !anchor.at().isEmpty();
+        Criteria window = seek ? new Criteria().andOperator(criteria, anchor.rooms("relevance".equals(sort), sortAscending)) : criteria;
+        Query pageQuery = new Query(window).with(chatPageSort(sort, sortAscending)).skip(offset).limit(seek ? limit + 1 : limit);
         var records = mongoTemplate.find(pageQuery, Chat.class);
-        long total = records.size() < limit && (offset == 0 || !records.isEmpty())
+        long total = !seek && records.size() < limit && (offset == 0 || !records.isEmpty())
                 ? (long) offset + records.size() : mongoTemplate.count(new Query(criteria), Chat.class);
+        boolean more = seek ? records.size() > limit : !records.isEmpty() && (long) offset + records.size() < total;
+        if (records.size() > limit) records = records.subList(0, limit);
+        String nextCursor = more ? ChatCursor.of(records.getLast()).encode() : null;
         List<ChatDto> items = chatDtos(records);
-        int endOffset = offset + items.size();
-        String nextCursor = endOffset < total && !items.isEmpty()
-                ? Integer.toString(endOffset)
-                : null;
         return chatPageResponse(userId, items, safePageTotal(total), nextCursor);
     }
 
     public ChatDto ensureContactChat(String requestedUserId, String targetUserId) {
         String actorId = accountUserId(requireResolvedUserId(requestedUserId));
         String targetId = normalizeId(targetUserId);
+        if (!StringUtils.hasText(targetId) || actorId.equals(targetId))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select another contact.");
+        var permission = requireContactChatConsent(actorId, targetId);
         Map<String, ProfileSummary> users = requireContactTargets(actorId, List.of(targetId));
         List<String> participantIds = new ArrayList<>(List.of(actorId, targetId));
         participantIds.sort(String::compareTo);
-        String chatId = "c-contact-" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(String.join("\n", participantIds).getBytes(StandardCharsets.UTF_8));
+        var existing = directChat(actorId, targetId);
+        if (existing != null) return queryChatById(existing.getChatId(), actorId);
+        String chatId = requestRoomId(participantIds.getFirst(), participantIds.getLast(), permission.version(), false);
         // Only initialize missing owner copies: reopening must never replace messages or unread state.
         for (String ownerId : participantIds) {
             String otherId = ownerId.equals(actorId) ? targetId : actorId;
@@ -186,11 +190,30 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         return queryChatById(chatId, actorId);
     }
 
+    UserMenuCountersDto menu(String actor) {
+        return profilePresentation.queryMenuCounters(actor);
+    }
+
+    static String requestRoomId(String left, String right, Long version, boolean pending) {
+        String id = "c-contact-" + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString((left + "\n" + right).getBytes(StandardCharsets.UTF_8));
+        return version == null ? id : id + "." + (pending ? version + 1 : version);
+    }
+
+    Chat directChat(String actor, String target) {
+        var ids = List.of(actor, target);
+        var filter = Criteria.where("channelType").is("contact").and("contactGroup").ne(true)
+                .and("archivedAtIso").is(null).and("ownerUserId").in(ids).and("memberIds").all(ids).size(2);
+        var copies = mongoTemplate.find(Query.query(filter), Chat.class);
+        var shared = new LinkedHashSet<String>();
+        for (var copy : copies) {
+            if (target.equals(copy.getOwnerUserId())) shared.add(copy.getChatId());
+        }
+        return copies.stream().filter(c -> actor.equals(c.getOwnerUserId()) && shared.contains(c.getChatId()))
+                .findFirst().orElse(null);
+    }
+
     private Map<String, ProfileSummary> requireContactTargets(String actorId, List<String> targetIds) {
-        if (targetIds.isEmpty() || targetIds.size() > 100 || targetIds.contains(actorId)
-                || targetIds.stream().anyMatch(id -> !StringUtils.hasText(id)))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select another contact.");
-        for (String targetId : targetIds) requireContactChatConsent(actorId, targetId);
         Set<String> participantIds = new LinkedHashSet<>(targetIds); participantIds.add(actorId);
         Map<String, ProfileSummary> users = new LinkedHashMap<>();
         for (ProfileSummary user : profileDirectory.findByUserIdIn(participantIds)) {
@@ -198,7 +221,10 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
                 users.put(user.getUserId(), user);
         }
         ProfileSummary actor = users.get(actorId);
-        if (targetIds.stream().anyMatch(id -> actor == null || users.get(id) == null || !Objects.equals(actor.getWorkspaceGroupId(), users.get(id).getWorkspaceGroupId())))
+        var blocked = new Criteria().orOperator(
+                Criteria.where("userId").is(actorId).and("blockedUserIds").in(targetIds),
+                Criteria.where("userId").in(targetIds).and("blockedUserIds").is(actorId));
+        if (mongoTemplate.exists(Query.query(blocked), "users") || targetIds.stream().anyMatch(id -> actor == null || users.get(id) == null || !Objects.equals(actor.getWorkspaceGroupId(), users.get(id).getWorkspaceGroupId())))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Contact unavailable.");
         return users;
     }
@@ -314,20 +340,32 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             return new ChatMembersPageResponseDto(List.of(), 0, null);
         }
 
-        var profiles = profileDirectory.pageByUserIdIn(memberIds, offset, limit);
-        long total = profiles.size() < limit && (offset == 0 || !profiles.isEmpty())
-                ? (long) offset + profiles.size() : profileDirectory.countByUserIdIn(memberIds);
+        var hidden = new java.util.HashSet<String>();
+        var blocks = Query.query(new Criteria().orOperator(Criteria.where("userId").is(userId),
+                Criteria.where("userId").in(memberIds).and("blockedUserIds").is(userId)));
+        blocks.fields().include("userId", "blockedUserIds");
+        for (var profile : mongoTemplate.find(blocks, Document.class, "users")) {
+            if (userId.equals(profile.getString("userId"))) hidden.addAll(ChatAccessService.blockedIds(profile));
+            else hidden.add(profile.getString("userId"));
+        }
+        var allowed = memberIds.stream().filter(id -> !hidden.contains(id)).toList();
+        var anchor = ChatCursor.read(cursor);
+        var window = anchor == null ? allowed : allowed.stream().filter(id -> id.compareTo(anchor.id()) > 0).toList();
+        var profiles = profileDirectory.pageByUserIdIn(window, offset, anchor == null ? limit : limit + 1);
+        long total = anchor == null && profiles.size() < limit && (offset == 0 || !profiles.isEmpty())
+                ? (long) offset + profiles.size() : profileDirectory.countByUserIdIn(allowed);
+        boolean more = anchor == null ? (long) offset + profiles.size() < total : profiles.size() > limit;
+        if (profiles.size() > limit) profiles = profiles.subList(0, limit);
         List<ChatMemberDto> items = profiles.stream()
                 .map(user -> chatMapper.toMemberDto(
                         user,
                         MEMBER_STATUS_ACCEPTED))
                 .filter(Objects::nonNull)
                 .toList();
-        int nextOffset = offset + items.size();
         return new ChatMembersPageResponseDto(
                 items,
                 safePageTotal(total),
-                nextOffset < total && !items.isEmpty() ? Integer.toString(nextOffset) : null);
+                more && !items.isEmpty() ? new ChatCursor(items.getLast().id(), null, null).encode() : null);
     }
 
     public ChatMessageDto ensureInitialSystemMessage(String chatId, String text, String systemType) {
@@ -418,7 +456,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             next.setLastSenderId(normalizedLastSenderId);
             next.setDateIso(sentAtIso);
             boolean senderCopy = clearUnreadForSender && normalizedLastSenderId.equals(normalizeId(next.getOwnerUserId()));
-            next.setUnread(senderCopy ? 0 : normalizeCount(existing.getUnread()) + 1);
+            next.setUnread(senderCopy ? 0 : (int) Math.min(Integer.MAX_VALUE, (long) normalizeCount(existing.getUnread()) + 1));
             next.setRevision(nextChatRevision(existing));
             updatedDocuments.add(next);
             int unreadDelta = normalizeCount(next.getUnread()) - normalizeCount(existing.getUnread());
@@ -432,7 +470,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
                     .set("dateIso", next.getDateIso())
                     .set("unread", next.getUnread())
                     .inc("revision", 1L);
-            bulk.updateOne(Query.query(Criteria.where("_id").is(existing.getMongoId())), update);
+            bulk.updateOne(Query.query(Criteria.where("_id").is(existing.getMongoId()).and("archivedAtIso").is(null)), update);
             hasBulkUpdates = true;
         }
         if (hasBulkUpdates) {
@@ -456,7 +494,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         return chatMapper.toDto(chat);
     }
 
-    private ChatDto toChatDto(Chat chat, Map<String, ProfileSummary> usersById) {
+    ChatDto toChatDto(Chat chat, Map<String, ProfileSummary> usersById) {
         return chatMapper.toDto(chat, usersById);
     }
 
@@ -510,7 +548,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             boolean supportCasesOnly,
             String supportCaseFilter) {
         List<Criteria> criteria = new ArrayList<>();
-        criteria.add(Criteria.where("ownerUserId").is(normalizeId(userId)));
+        criteria.add(Criteria.where("ownerUserId").is(normalizeId(userId)).and("archivedAtIso").is(null));
         String normalizedContext = normalizeChatContextFilter(contextFilter);
         if ("contacts".equals(normalizedContext)) {
             criteria.add(Criteria.where("channelType").is("contact"));

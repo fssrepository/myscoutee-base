@@ -33,14 +33,14 @@ impl ChatDirectory for Directory<'_> {
         Ok(self
             .0
             .collection::<Chat>(Chat::COLLECTION)
-            .find_one(doc! {"ownerUserId":owner,"id":id})
+            .find_one(doc! {"ownerUserId":owner,"id":id,"archivedAtIso":null})
             .await?)
     }
     async fn find_by_chat_id(&self, id: &str) -> Result<Vec<Chat>, Error> {
         Ok(self
             .0
             .collection::<Chat>(Chat::COLLECTION)
-            .find(doc! {"id":id})
+            .find(doc! {"id":id,"archivedAtIso":null})
             .await?
             .try_collect()
             .await?)

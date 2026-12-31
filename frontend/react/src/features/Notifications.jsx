@@ -86,23 +86,27 @@ function NotificationList({ services, t, environment, open, user }) {
     return () => store.close();
   }, [store, user.id]);
 
-  async function select(action, item) {
-    if (action === 'markNotificationRead') {
-      if (item.readAtIso || store.isMarkReadPending(item.id)) return;
-      setFailed(false);
-      try {
-        const updated = await store.markRead(item.id);
-        if (user.id !== store.activeUserId() || workspace !== store.workspace()) return;
-        if (store.bucket() === 'new') list.current?.removeVisibleItemByIdentity(item.id, { totalDelta: -1 });
-        else list.current?.patchVisibleItem(item.id, () => updated);
-      } catch { setFailed(true); }
-    } else if (action === converter.targetActionId(item)) {
-      if (action === 'openNotificationChat') open('chat', { chatId: item.payload.chatId });
-      else {
-        const target = new URL(converter.roleTargetPath(item), location.origin);
-        open('operator', Object.fromEntries(target.searchParams));
-      }
+  async function markRead(item) {
+    if (item.readAtIso || store.isMarkReadPending(item.id)) return;
+    setFailed(false);
+    try {
+      const updated = await store.markRead(item.id);
+      if (user.id !== store.activeUserId() || workspace !== store.workspace()) return;
+      if (store.bucket() === 'new') list.current?.removeVisibleItemByIdentity(item.id, { totalDelta: -1 });
+      else list.current?.patchVisibleItem(item.id, () => updated);
+    } catch { setFailed(true); }
+  }
+
+  function select(action, item) {
+    if (action === 'markNotificationRead') return markRead(item);
+    if (action !== converter.targetActionId(item)) return;
+    if (action === 'openNotificationChat') return open('chat', { chatId: item.payload.chatId });
+    if (action === 'openNotificationChatRequests' || action === 'openNotificationChats') {
+      open('chat', action === 'openNotificationChatRequests' ? { chatRequests: 'incoming' } : {});
+      return markRead(item);
     }
+    const target = new URL(converter.roleTargetPath(item), location.origin);
+    open('operator', Object.fromEntries(target.searchParams));
   }
 
   async function toggle() {

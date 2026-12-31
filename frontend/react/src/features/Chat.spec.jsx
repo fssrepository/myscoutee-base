@@ -19,6 +19,13 @@ import { Chat } from './Chat';
 import { Calls, participantPages } from './Calls';
 import { applyReceipt, messageAttempt, useConversation } from './conversation';
 
+function chatAccess() {
+  return {
+    requestsOpen: signal(false), blockedOpen: signal(false),
+    incomingControl: signal({ id: 'chat-requests' }), blockedControl: signal({ id: 'chat-blocked' })
+  };
+}
+
 describe('Base conversations under the React runtime', () => {
   let scope;
   beforeEach(() => { scope = new Injector(); });
@@ -56,7 +63,7 @@ describe('Base conversations under the React runtime', () => {
     };
     const channels = { current: { patchVisibleItem: vi.fn() } };
     const list = {
-      itemsSnapshot: () => rows, upsertConvertedVisibleItem: vi.fn(), replaceVisibleItems: vi.fn()
+      visibleItemByKey: id => rows.find(row => row.id === id), upsertConvertedVisibleItem: vi.fn(), patchVisibleItemsByKey: vi.fn()
     };
     const input = {
       services: { chats, calls: { bindChat: async () => {} } }, chat, userId: 'user',
@@ -72,7 +79,8 @@ describe('Base conversations under the React runtime', () => {
       expect(chats.markChatRead).toHaveBeenCalledOnce();
       expect(chats.markChatRead).toHaveBeenCalledWith(chat, ['visible']);
       await act(async () => seen.resolve({ userId: 'user', messageIds: ['visible'], unread: 2 }));
-      expect(list.replaceVisibleItems.mock.calls[0][0][0].readBy[0].id).toBe('user');
+      expect(list.patchVisibleItemsByKey).toHaveBeenCalledExactlyOnceWith(['visible'], expect.any(Function));
+      expect(list.patchVisibleItemsByKey.mock.calls[0][1](rows[0]).readBy[0].id).toBe('user');
       expect(channels.current.patchVisibleItem.mock.calls[0][1]({ id: chat.id })).toMatchObject({ unread: 2 });
     } finally { act(() => root.unmount()); }
   });
@@ -95,7 +103,7 @@ describe('Base conversations under the React runtime', () => {
       })
     };
     const services = {
-      chats, runtime: { isDataSourceAvailable: signal(true) },
+      chats, chatAccess: chatAccess(), runtime: { isDataSourceAvailable: signal(true) },
       calls: { bindChat: async () => {}, available: signal(false) },
       notificationCenter: { captureUnreadSyncToken: () => null },
       profiles: { userProfilesByUserId: signal({}) }
@@ -288,11 +296,11 @@ describe('React conversation lifecycle', () => {
       updateChatMessage: vi.fn(async (_chat, id, updates) => ({ ...rows.find(row => row.id === id), ...updates }))
     };
     thread = { current: {
-      itemsSnapshot: () => rows, upsertConvertedVisibleItem: vi.fn(), replaceVisibleItems: vi.fn(), refreshVisibleItems: vi.fn()
+      visibleItemByKey: id => rows.find(row => row.id === id), upsertConvertedVisibleItem: vi.fn(), patchVisibleItemsByKey: vi.fn(), refreshVisibleItems: vi.fn()
     } };
     channels = { current: { patchVisibleItem: vi.fn() } };
     services = {
-      chats, runtime: { isDataSourceAvailable: signal(true) },
+      chats, chatAccess: chatAccess(), runtime: { isDataSourceAvailable: signal(true) },
       calls: { bindChat: async () => {}, available: signal(false) },
       notificationCenter: { captureUnreadSyncToken: () => 'revision', applyRealtimeUnreadCount: vi.fn() },
       profiles: { userProfilesByUserId: signal({}) }
@@ -323,7 +331,8 @@ describe('React conversation lifecycle', () => {
     expect(mine.readBy).toEqual([]);
     expect(channels.current.patchVisibleItem.mock.calls[0][1]({ id: chat.id })).toMatchObject({ unread: 2 });
     emit('read', { read: { userId: 'bob', messageIds: ['mine'] } });
-    expect(thread.current.replaceVisibleItems.mock.calls[0][0][0].readBy[0].id).toBe('bob');
+    expect(thread.current.patchVisibleItemsByKey).toHaveBeenCalledExactlyOnceWith(['mine'], expect.any(Function));
+    expect(thread.current.patchVisibleItemsByKey.mock.calls[0][1](mine).readBy[0].id).toBe('bob');
     expect(channels.current.patchVisibleItem).toHaveBeenCalledOnce();
   });
 
@@ -564,6 +573,21 @@ describe('React conversation lifecycle', () => {
     expect(chats.sendChatMessageWithAttachments).toHaveBeenCalledExactlyOnceWith(chat, 'Answer', [], 'mine', undefined);
   });
 
+  it('keeps reaction details on the live message and closes them after a deletion', async () => {
+    await renderChat();
+    await clickButton('[data-chat-message-id=peer] [aria-label="chat.reactions.title"]');
+    const details = () => host.querySelector('[role=dialog][aria-label="chat.reactions.title"]');
+    expect(details().textContent).toContain('Alice');
+    const changed = { ...peer, reactions: [{ userId:'bob', userName:'Bob', emoji:'❤️' }] };
+    emit('message', { message: changed });
+    expect(details().textContent).toContain('Bob');
+    expect(details().textContent).not.toContain('Alice');
+    emit('read', { read: { userId:'bob', messageIds:['missing','peer','mine','peer'] } });
+    expect(details().textContent).toContain('Bob');
+    emit('message', { message: { ...changed, deletedAtIso:chat.dateIso } });
+    expect(details()).toBeNull();
+  });
+
   it('discards a reply click when a deletion arrives before the selected bubble has repainted', async () => {
     await renderChat();
     await clickButton('[data-chat-message-id=peer] .message-bubble');
@@ -644,7 +668,7 @@ describe('React conversation lifecycle', () => {
     await mount();
     emit('ack');
     emit('read', { read: { userId: 'alice', messageIds: [peer.id] } });
-    expect(thread.current.replaceVisibleItems).not.toHaveBeenCalled();
+    expect(thread.current.patchVisibleItemsByKey.mock.calls[0][1](peer)).toBe(peer);
     await act(async () => current.visibleMessages([unread]));
     expect(current.error).toBe('chat.read.failed');
     emit('error');
@@ -710,7 +734,7 @@ describe('React conversation lifecycle', () => {
     emit('read', { read: { userId: 'alice', messageIds: [peer.id], unread: 2 } });
     emit('message', { message: mine });
     expect(channels.current.patchVisibleItem).toHaveBeenCalledWith(chat.id, expect.any(Function));
-    expect(previous.replaceVisibleItems).not.toHaveBeenCalled();
+    expect(previous.patchVisibleItemsByKey).not.toHaveBeenCalled();
     expect(previous.upsertConvertedVisibleItem).not.toHaveBeenCalled();
   });
 

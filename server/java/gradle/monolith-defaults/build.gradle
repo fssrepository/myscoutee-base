@@ -9,6 +9,7 @@ sourceSets.test {
         // These tests already run in their individual modules.
         exclude '**/common/config/mongo/MongoChangeStreamServiceTest.java'
         exclude '**/domain/accounts/controller/AuthProfileBindingTest.java'
+        exclude '**/domain/chat/api/ContactPermissionsTest.java'
         exclude '**/domain/chat/service/ChatStreamIsolationTest.java'
         exclude '**/domain/email/service/EmailTemplateRendererTest.java'
         exclude '**/domain/localization/**'

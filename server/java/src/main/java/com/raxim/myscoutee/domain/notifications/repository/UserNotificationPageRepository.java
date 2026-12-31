@@ -74,7 +74,7 @@ public class UserNotificationPageRepository {
         }
         return mongoTemplate.find(
                 Query.query(new Criteria().andOperator(
-                        Criteria.where("recipientUserId").is(recipientUserId),
+                        Criteria.where("recipientUserId").is(recipientUserId).and("hiddenByBlock").ne(true),
                         Criteria.where("_id").in(notificationIds))),
                 UserNotification.class);
     }
@@ -174,7 +174,7 @@ public class UserNotificationPageRepository {
             String readAtIso) {
         Criteria criteria = new Criteria().andOperator(
                 Criteria.where("_id").is(notificationId),
-                Criteria.where("recipientUserId").is(recipientUserId),
+                Criteria.where("recipientUserId").is(recipientUserId).and("hiddenByBlock").ne(true),
                 unreadCriteria());
         initializeMissingRevision(criteria);
         UserNotification updated = mongoTemplate.findAndModify(
@@ -197,7 +197,7 @@ public class UserNotificationPageRepository {
             String sourceId,
             String readAtIso) {
         Criteria criteria = new Criteria().andOperator(
-                Criteria.where("recipientUserId").is(recipientUserId),
+                Criteria.where("recipientUserId").is(recipientUserId).and("hiddenByBlock").ne(true),
                 Criteria.where("kind").is(kind),
                 Criteria.where("sourceType").is(sourceType),
                 Criteria.where("sourceId").is(sourceId),
@@ -223,7 +223,7 @@ public class UserNotificationPageRepository {
             return 0L;
         }
         Criteria criteria = new Criteria().andOperator(
-                Criteria.where("recipientUserId").is(recipientUserId),
+                Criteria.where("recipientUserId").is(recipientUserId).and("hiddenByBlock").ne(true),
                 Criteria.where("kind").is("chat-message"),
                 Criteria.where("sourceType").is("chat"),
                 Criteria.where("sourceId").is(chatId),
@@ -259,10 +259,10 @@ public class UserNotificationPageRepository {
 
     private Criteria recipientCriteria(String recipientUserId, boolean unreadOnly) {
         if (!unreadOnly) {
-            return Criteria.where("recipientUserId").is(recipientUserId);
+            return Criteria.where("recipientUserId").is(recipientUserId).and("hiddenByBlock").ne(true);
         }
         return new Criteria().andOperator(
-                Criteria.where("recipientUserId").is(recipientUserId),
+                Criteria.where("recipientUserId").is(recipientUserId).and("hiddenByBlock").ne(true),
                 unreadCriteria());
     }
 

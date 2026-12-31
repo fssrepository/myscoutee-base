@@ -13,6 +13,7 @@ require __DIR__ . "/../domain/platform/configuration.php";
 require __DIR__ . "/../domain/notifications/inbox.php";
 require __DIR__ . "/../domain/notifications/chat.php";
 require __DIR__ . "/../domain/chat/chats.php";
+require __DIR__ . "/../domain/chat/access.php";
 require __DIR__ . "/../domain/chat/messages.php";
 require __DIR__ . "/../domain/chat/socket.php";
 require __DIR__ . "/../domain/integrations/clients.php";

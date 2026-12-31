@@ -45,7 +45,7 @@ pub async fn purge_user_chat_activity<S: ObjectStore>(
                 doc! {"$set":{"ownerUserId":"deleted-user"}},
             )
             .await?;
-        let page = queries::message_page(db, &id, 0, 1).await?;
+        let page = queries::message_page(db, &id, "", None, 0, 1).await?;
         let sender = page
             .first()
             .and_then(|m| m.sender_avatar.as_ref())
@@ -127,6 +127,7 @@ fn scrub_message(m: &mut ChatMessage, user: &str, now: &str) -> bool {
         m.read_by.clear();
         m.reactions.clear();
         m.edited_at_iso.clear();
+        m.previous_text.clear();
         m.pinned_at_iso.clear();
         m.pinned_by_user_id.clear();
         if m.deleted_at_iso.trim().is_empty() {

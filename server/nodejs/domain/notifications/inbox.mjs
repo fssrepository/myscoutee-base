@@ -2,8 +2,10 @@ import { ObjectId } from 'mongodb';
 import { fail, integer, strings, text } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 const key = (value) => (ObjectId.isValid(value) ? new ObjectId(value) : value);
-export const unread = (db, recipientUserId) =>
-  db.collection('userNotifications').countDocuments({ recipientUserId, readAtIso: null });
+export const unread = (db, recipientUserId, session) =>
+  db
+    .collection('userNotifications')
+    .countDocuments({ recipientUserId, readAtIso: null, hiddenByBlock: { $ne: true } }, { session });
 async function records(db, rows) {
   const ids = [...new Set(rows.map((r) => r.senderUserId).filter(Boolean))];
   const senders = new Map();
@@ -36,7 +38,7 @@ export async function page(db, user, q, sync = false) {
   if (!['new', 'all'].includes(bucket)) fail(400);
   const rows = db.collection('userNotifications');
   const limit = Math.min(50, Math.max(1, integer(String(q?.limit ?? ''), 20)));
-  const query = { recipientUserId };
+  const query = { recipientUserId, hiddenByBlock: { $ne: true } };
   if (bucket === 'new') query.readAtIso = null;
   if (workspace && workspace !== 'all') query['payload.workspaceGroupId'] = workspace === 'main' ? null : workspace;
   const known = sync ? q?.knownItems || [] : [];
@@ -87,7 +89,7 @@ export function inbox(app) {
   app.post('/notifications/:id/read', async (req) => {
     const { userId } = await identify(req),
       rows = req.db.collection('userNotifications');
-    const query = { recipientUserId: userId, _id: key(req.params.id) },
+    const query = { recipientUserId: userId, hiddenByBlock: { $ne: true }, _id: key(req.params.id) },
       ts = new Date().toISOString();
     const update = [
       {
@@ -112,4 +114,17 @@ export function inbox(app) {
     await req.db.collection('users').updateOne({ userId }, { $set: { 'notificationPreferences.muted': muted } });
     return { muted };
   });
+}
+
+export async function hideSender(db, session, recipientUserId, senderUserId, hidden) {
+  const update = hidden ? { $set: { hiddenByBlock: true } } : { $unset: { hiddenByBlock: '' } };
+  const changed = await db
+    .collection('userNotifications')
+    .updateMany({ recipientUserId, senderUserId }, update, { session });
+  if (changed.matchedCount) {
+    const count = await unread(db, recipientUserId, session);
+    await db
+      .collection('users')
+      .updateOne({ userId: recipientUserId }, { $set: { 'activities.notifications': count } }, { session });
+  }
 }

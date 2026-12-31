@@ -43,7 +43,7 @@ public static class Messages
         }
         return items;
     }
-    static Doc Increments(Doc chat, int delta)
+    internal static Doc Increments(Doc chat, int delta)
     {
         var inc = new Doc { { "activities.chats", delta }, { "activities.chat.all", delta } };
         if (chat.Text("channelType") == "contact") inc.Add("activities.chat.contacts", delta);
@@ -67,17 +67,23 @@ public static class Messages
         }
         if (ids.Count == 0 && !whole) return null;
         var match = new Doc { { "chatId", id }, { "senderAvatar.id", new Doc("$ne", uid) }, { "messageReadByUserIds", new Doc("$ne", uid) }, { "deletedAtIso", new Doc("$in", new BsonArray { BsonNull.Value, "" }) } };
-        var alerts = new Doc { { "recipientUserId", uid }, { "kind", "chat-message" }, { "sourceType", "chat" }, { "sourceId", id }, { "readAtIso", BsonNull.Value } };
+        var recipient = user.Text("accountUserId") is { Length: > 0 } account ? account : uid;
+        var alerts = new Doc { { "recipientUserId", recipient }, { "hiddenByBlock", new Doc("$ne", true) }, { "kind", "chat-message" }, { "sourceType", "chat" }, { "sourceId", id }, { "readAtIso", BsonNull.Value } };
         if (!whole) match["id"] = alerts["payload.messageId"] = new Doc("$in", new BsonArray(ids));
         var seen = await db.Table("chatMessages").UpdateManyAsync(match, new Doc("$addToSet", new Doc { { "readBy", reader }, { "messageReadByUserIds", uid } }));
-        var readUpdate = new Doc { { "readAtIso", ts }, { "updatedDate", ts }, { "updatedUser", new Doc("$literal", uid) }, { "revision", new Doc("$add", new BsonArray { new Doc("$ifNull", new BsonArray { "$revision", 1 }), 1 }) } };
+        var readUpdate = new Doc { { "readAtIso", ts }, { "updatedDate", ts }, { "updatedUser", new Doc("$literal", recipient) }, { "revision", new Doc("$add", new BsonArray { new Doc("$ifNull", new BsonArray { "$revision", 1 }), 1 }) } };
         PipelineDefinition<Doc, Doc> readPipe = new Doc[] { new("$set", readUpdate) };
         var changed = await db.Table("userNotifications").UpdateManyAsync(alerts, Builders<Doc>.Update.Pipeline(readPipe));
         var counts = changed.ModifiedCount > 0 ? new Doc("activities.notifications", -changed.ModifiedCount) : new Doc();
+        if (counts.ElementCount > 0 && recipient != uid)
+        {
+            await db.Table("users").UpdateOneAsync(new Doc("userId", recipient), new Doc("$inc", counts));
+            counts = new Doc();
+        }
         BsonValue remaining = whole ? new BsonInt32(0) : new Doc("$max", new BsonArray { 0, new Doc("$subtract", new BsonArray { "$unread", seen.ModifiedCount }) });
         var revision = new Doc("$add", new BsonArray { new Doc("$max", new BsonArray { 1, "$revision" }), 1 });
         PipelineDefinition<Doc, Doc> update = new Doc[] { new("$set", new Doc { { "revision", revision }, { "unread", remaining } }) };
-        var prev = await db.Table("chats").FindOneAndUpdateAsync(new Doc { { "ownerUserId", uid }, { "id", id }, { "unread", new Doc("$gt", 0) } }, Builders<Doc>.Update.Pipeline(update));
+        var prev = await db.Table("chats").FindOneAndUpdateAsync(new Doc { { "ownerUserId", uid }, { "id", id }, { "archivedAtIso", BsonNull.Value }, { "unread", new Doc("$gt", 0) } }, Builders<Doc>.Update.Pipeline(update));
         var before = prev.CountOf("unread");
         var left = whole ? 0 : Math.Max(0, before - (int)seen.ModifiedCount);
         if (prev != null) counts.Merge(Increments(chat, left - before));
@@ -88,29 +94,52 @@ public static class Messages
         if (ids.Count > 0) await Publish(ctx, new View(details) { { "type", "read" }, { "chatId", id }, { "senderId", uid }, { "senderInitials", reader.Text("initials") }, { "senderGender", reader.Text("gender") }, { "senderImageUrl", image } });
         return new View(details) { { "userId", uid }, { "userInitials", reader.Text("initials") }, { "userGender", reader.Text("gender") }, { "userImageUrl", image } };
     }
+    static void ArchivedText(Doc row, DateTimeOffset cutoff)
+    {
+        if (row.Text("deletedAtIso") != "" || row.Text("editedAtIso") == "" ||
+            DateTimeOffset.TryParse(row.Text("editedAtIso"), out var edit) && edit <= cutoff) return;
+        var previous = row.List("previousText").OfType<Doc>().LastOrDefault(v =>
+            DateTimeOffset.TryParse(v.Text("editedAtIso") is { Length: > 0 } time ? time : row.Text("sentAtIso"), out var at) && at <= cutoff);
+        row["text"] = previous == null ? "Message unavailable" : previous.Text("text");
+        row["editedAtIso"] = previous.Text("editedAtIso");
+    }
+
     public static async Task<View> History(HttpContext ctx, Doc user, string id, bool reading = false)
     {
         var db = ctx.Db();
         var uid = user.Text("userId");
-        var (chat, _) = await Require(db, user, id);
+        var (chat, _) = await Require(db, user, id, history: true);
+        var match = new Doc("chatId", id);
+        var cutoff = chat.Text("archivedAtIso");
+        if (cutoff != "") match["sentAtIso"] = new Doc("$lte", cutoff);
         var (offset, size) = Bounds(ctx, 20);
         var target = ctx.Param("targetMessageId");
+        var anchor = ReadCursor(ctx.Param("cursor"));
         var rows = db.Table("chatMessages");
         if (target != "")
         {
-            var row = await rows.Find(new Doc { { "chatId", id }, { "id", target } }).Project<Doc>(new Doc("sentAtIso", 1)).FirstOrDefaultAsync() ?? throw Reject(404);
+            var row = await rows.Find(new Doc(match.Elements).Add("id", target)).Project<Doc>(new Doc("sentAtIso", 1)).FirstOrDefaultAsync() ?? throw Reject(404);
             if (ctx.Param("cursor") == "")
             {
                 var date = row.Text("sentAtIso");
                 var query = new Doc { { "chatId", id }, { "$or", new BsonArray { new Doc("sentAtIso", new Doc("$gt", date)), new Doc { { "sentAtIso", date }, { "id", new Doc("$gt", target) } } } } };
-                offset = (int)await rows.CountDocumentsAsync(query) / size * size;
+                if (cutoff != "") query["sentAtIso"] = match["sentAtIso"];
+                var newer = await rows.CountDocumentsAsync(query);
+                if (newer >= size)
+                {
+                    var boundary = await rows.Find(query).Sort(new Doc { { "sentAtIso", 1 }, { "id", 1 } })
+                        .Skip((int)(newer % size)).Project<Doc>(new Doc { { "id", 1 }, { "sentAtIso", 1 } }).FirstOrDefaultAsync();
+                    if (boundary != null) anchor = new Anchor(boundary.Text("id"), boundary.Text("sentAtIso"));
+                }
             }
         }
-        var (items, total) = await Fetch(rows, new Doc("chatId", id), Order, offset, size);
-        var read = reading && items.Count > 0 ? await Mark(ctx, user, chat, items, offset == 0 && target == "", target) : null;
-        var result = Page(await Project(db, items, uid), offset, total);
+        var (items, total, next) = await Fetch(rows, match, Order, offset, size, anchor);
+        if (DateTimeOffset.TryParse(cutoff, out var end))
+            foreach (var item in items) ArchivedText(item, end);
+        var read = cutoff == "" && reading && items.Count > 0 ? await Mark(ctx, user, chat, items, offset == 0 && target == "" && string.IsNullOrEmpty(anchor?.at), target) : null;
+        var result = new View { { "items", await Project(db, items, uid) }, { "total", total }, { "nextCursor", next } };
         result["read"] = read;
-        result["notificationUnread"] = await Inbox.Unread(db, uid);
+        result["notificationUnread"] = await Inbox.Unread(db, user.Text("accountUserId") is { Length: > 0 } account ? account : uid);
         return result;
     }
 
@@ -130,7 +159,7 @@ public static class Messages
         if (action == "send")
         {
             var members = viewer.List("memberIds").OfType<BsonString>().Select(s => s.Value).ToArray();
-            if (viewer.Text("channelType") == "contact" && members.Length == 2)
+            if (viewer.Text("channelType") == "contact" && !viewer.Flag("contactGroup") && members.Length == 2)
             {
                 await ApprovedPair(db, members);
             }
@@ -153,9 +182,13 @@ public static class Messages
             Doc change;
             switch (action)
             {
-                case "edit": change = new Doc { { "text", content }, { "editedAtIso", ts } }; break;
+                case "edit":
+                    var previous = msg.List("previousText");
+                    previous.Add(new Doc { { "text", msg.Text("text") }, { "editedAtIso", msg.Text("editedAtIso") } });
+                    change = new Doc { { "text", content }, { "editedAtIso", ts }, { "previousText", previous } };
+                    break;
                 case "delete":
-                    change = new Doc{{"text",""},{"deletedAtIso",ts},{"deletedByUserId",uid},{"deletedByName",user.Text("name")},{"attachments",new BsonArray()},
+                    change = new Doc{{"text",""},{"deletedAtIso",ts},{"previousText",new BsonArray()},{"deletedByUserId",uid},{"deletedByName",user.Text("name")},{"attachments",new BsonArray()},
                     {"replyTo",BsonNull.Value},{"editedAtIso",""},{"pinnedAtIso",""},{"pinnedByUserId",""}}; break;
                 case "pin": change = new Doc { { "pinnedAtIso", data.Flag("pinned") ? ts : "" }, { "pinnedByUserId", data.Flag("pinned") ? uid : "" } }; break;
                 case "attachments": change = new Doc("attachments", attachments); break;
@@ -179,11 +212,13 @@ public static class Messages
             var increment = new Doc("revision", 1);
             if (action == "send")
             {
-                if (sender) set["unread"] = 0; else increment["unread"] = 1;
-                var delta = sender ? -copy.CountOf("unread") : 1;
+                var previous = Math.Max(0, copy.CountOf("unread"));
+                var delta = sender ? -previous : previous < int.MaxValue ? 1 : 0;
+                if (sender) set["unread"] = 0;
+                else if (delta != 0) increment["unread"] = 1;
                 if (delta != 0) counts.Add(new UpdateOneModel<Doc>(new Doc("userId", copy["ownerUserId"]), new Doc("$inc", Increments(copy, delta))));
             }
-            updates.Add(new UpdateOneModel<Doc>(new Doc("_id", copy["_id"]), new Doc { { "$set", set }, { "$inc", increment } }));
+            updates.Add(new UpdateOneModel<Doc>(new Doc("_id", copy["_id"]).Add("archivedAtIso", BsonNull.Value), new Doc { { "$set", set }, { "$inc", increment } }));
         }
         await db.Table("chats").BulkWriteAsync(updates, new BulkWriteOptions { IsOrdered = false });
         if (counts.Count > 0) await db.Table("users").BulkWriteAsync(counts, new BulkWriteOptions { IsOrdered = false });

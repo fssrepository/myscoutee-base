@@ -34,6 +34,9 @@ public class Chat implements com.raxim.myscoutee.domain.chat.api.ChatDirectory.C
 
     @Indexed(name = "chat_owner_user")
     private String ownerUserId;
+    private String archivedAtIso;
+    private Boolean contactGroup;
+    private String invitedByUserId;
     private String supportBaseGroupId;
 
     private String avatar;

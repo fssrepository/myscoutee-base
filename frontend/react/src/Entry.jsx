@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { AppMenu, DeploymentBrand, Indicator, Popup } from '@fssrepository/myscoutee-components';
 import { demoAutoSelection, demoSelectorModes } from '@shared/ui/context/stores/app/demo-bootstrap-selector.store';
+import { automaticPrivacyConsentEnabled } from '@shared/core/base/services/help/privacy-policy.service';
 import { AppUtils } from '@shared/core/base/app-utils';
 import { frontendUnavailable } from '@shared/core/common/backend-connectivity';
 import { useSignal } from './runtime/reactive.js';
 import { Guide } from './Guide.jsx';
 import { Avatar } from './Avatar.jsx';
-import { acceptedEntry, recordEntry, DocumentContent } from './Documents.jsx';
+import { acceptedEntry, entryConsentNotice, recordEntry, DocumentContent } from './Documents.jsx';
 
 export function passwordState(value) {
   const minimumLength = value.length >= 8;
@@ -171,6 +172,21 @@ export function entryStep(action, localMode, authMode) {
   return authenticate ? 'login' : 'selector';
 }
 
+function ConsentBanner({ revision, privacy, t, busy, covered, updated, options, consent }) {
+  const version = useSignal(privacy.activeVersionLabel);
+  return <aside className="entry-consent" aria-labelledby="entry-consent-title" inert={covered}>
+    <div>
+      <h2 id="entry-consent-title">{revision.title || t('privacy.document.title')} <span>{version}</span></h2>
+      <p>{updated ? t('privacy.consent.updated') : revision.description}</p>
+    </div>
+    <div className="actions">
+      <button disabled={busy} onClick={options}>{t('privacy.consent.options')}</button>
+      <button disabled={busy} onClick={() => consent(false)}>{t('privacy.consent.reject.all')}</button>
+      <button className="primary" disabled={busy} onClick={() => consent(true)}>{t('privacy.consent.accept.all')}</button>
+    </div>
+  </aside>;
+}
+
 function EntryConsent({ revision, services, t, busy, consent }) {
   const [selected, setSelected] = useState(() => [...services.privacy.loadEntryOptionalApprovals(revision)]);
   return <>
@@ -192,6 +208,8 @@ export function Entry({ services, t, options, environment, onLogin, message, rou
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const revision = useSignal(privacy.activeRevision);
+  const [ready, setReady] = useState(false);
+  const [banner, setBanner] = useState();
   const online = useSignal(services.runtime.isOnline);
   const unavailable = useSignal(frontendUnavailable);
   const version = useSignal(services.pwa.appVersionLabel);
@@ -203,9 +221,13 @@ export function Entry({ services, t, options, environment, onLogin, message, rou
     return preparing.current;
   }, [privacy]);
   useEffect(() => {
-    void preparePrivacy().catch(() => setError('Privacy content is not available right now.'));
+    void preparePrivacy().then(() => setReady(true)).catch(() => setError('Privacy content is not available right now.'));
     if (environment.firebaseLoginEnabled) void firebase.ensureFirebaseRuntime().catch(() => session.setFirebaseRuntimeAvailable(false));
   }, [environment, firebase, preparePrivacy, session]);
+  useEffect(() => {
+    if (ready) setBanner(automaticPrivacyConsentEnabled() && revision?.sections.length
+      ? entryConsentNotice(services, revision) : null);
+  }, [ready, revision, services]);
   async function run(work) {
     if (busy) return;
     setBusy(true);
@@ -231,8 +253,9 @@ export function Entry({ services, t, options, environment, onLogin, message, rou
   const consent = (accepted, selected) => run(async () => {
     try { recordEntry(services, revision, accepted, selected); }
     catch { setError('Privacy choices could not be saved.'); return; }
-    if (accepted) await proceed(pending);
-    else setStep('');
+    setBanner(null);
+    if (accepted && pending) await proceed(pending);
+    else { setPending(''); setStep(''); }
   });
   // Only a host-provided request can preselect an account, and only in its original role.
   const selector = options.demoSelector?.mode === (pending === 'operator' ? 'operator' : 'member')
@@ -258,7 +281,9 @@ export function Entry({ services, t, options, environment, onLogin, message, rou
       {!step && status}
     </section>
     <small>{version}</small>
-    {!step && online && !unavailable && <Guide services={services} context="landing.entry" landing/>}
+    {banner && revision ? <ConsentBanner {...{ revision, privacy, t, busy, consent }}
+      updated={banner === 'updated'} covered={step === 'consent'} options={() => setStep('consent')}/>
+      : banner === null && !step && online && !unavailable && <Guide services={services} context="landing.entry" landing/>}
     {step && <Popup key={step} model={{
       title: { selector: selector?.title || 'select.demo.user', consent: 'privacy.document.title', login: 'login' }[step],
       subtitle: step === 'selector' ? selector?.subtitle || 'demo.selector.subtitle' : undefined,
@@ -266,6 +291,7 @@ export function Entry({ services, t, options, environment, onLogin, message, rou
       showClose: !busy, closeOnBackdrop: !busy && step !== 'consent'
     }} onClose={() => {
       setStep('');
+      setPending('');
       if (step === 'selector') selector?.onClose?.();
       void session.cancelFirebaseAccountLink();
     }}>

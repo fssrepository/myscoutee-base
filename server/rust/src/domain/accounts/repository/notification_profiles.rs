@@ -38,6 +38,7 @@ pub fn recipient(u: &Document) -> Recipient {
         account_user_id: field(u, "accountUserId").to_owned(),
         workspace_group_id: field(u, "workspaceGroupId").to_owned(),
         has_delivery_location: located,
+        blocked_user_ids: crate::domain::accounts::profile_strings(u, "blockedUserIds"),
         devices,
     }
 }
@@ -48,7 +49,7 @@ pub async fn recipients(db: &Database, ids: &[String]) -> mongodb::error::Result
         return Ok(rows);
     }
     let mut cursor=db.collection::<Document>("users").find(doc!{"userId":{"$in":ids}})
- .projection(doc!{"userId":1,"accountUserId":1,"workspaceGroupId":1,"devices":1,"locationCoordinates":1}).await?;
+ .projection(doc!{"userId":1,"accountUserId":1,"workspaceGroupId":1,"devices":1,"locationCoordinates":1,"blockedUserIds":1}).await?;
     while let Some(u) = cursor.try_next().await? {
         rows.push(recipient(&u));
     }
@@ -138,13 +139,26 @@ pub async fn increment_unread_counter(
     id: &str,
     delta: i32,
 ) -> mongodb::error::Result<()> {
+    increment_in_session(db, id, delta, None).await
+}
+
+pub(crate) async fn increment_in_session(
+    db: &Database,
+    id: &str,
+    delta: i32,
+    session: Option<&mut mongodb::ClientSession>,
+) -> mongodb::error::Result<()> {
     if delta != 0 {
-        db.collection::<Document>("users")
-            .update_one(
-                doc! {"userId":id},
-                doc! {"$inc":{"activities.notifications":delta}},
-            )
-            .await?;
+        let users = db.collection::<Document>("users");
+        let update = users.update_one(
+            doc! {"userId":id},
+            doc! {"$inc":{"activities.notifications":delta}},
+        );
+        if let Some(tx) = session {
+            update.session(tx).await?;
+        } else {
+            update.await?;
+        }
     }
     Ok(())
 }

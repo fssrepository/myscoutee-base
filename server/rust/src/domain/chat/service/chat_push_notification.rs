@@ -10,6 +10,63 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 impl Chats<'_> {
+    pub(super) async fn notify_access(
+        &self,
+        session: &mut mongodb::ClientSession,
+        actor: &str,
+        target: &str,
+        row: &crate::domain::chat::ContactChatAccess,
+    ) -> Result<(), Error> {
+        use crate::domain::notifications::service::notification_outbox::hash;
+        let version = row.version.ok_or("missing decision version")?;
+        let previous = if version == 0 {
+            "null".to_owned()
+        } else {
+            (version - 1).to_string()
+        };
+        let operation = format!("contact-access:{}", hash(&format!("{}@{previous}", row.id)));
+        let status = if row.status == "pending" {
+            "requested"
+        } else {
+            row.status.as_str()
+        };
+        let kind = format!("contact-chat-{status}");
+        let body = format!("notification.kind.{kind}.message");
+        let intent = NotificationIntent {
+            r#type: kind.clone(),
+            entity_type: "contact".into(),
+            entity_id: row.id.clone(),
+            recipient_scope: "users".into(),
+            recipient_user_ids: vec![target.into()],
+            tag: format!("{kind}-{}", row.id),
+            created_user: actor.into(),
+            body: body.clone(),
+            payload: BTreeMap::from([
+                ("notification_message_key".into(), body),
+                ("senderUserId".into(), actor.into()),
+                ("contactUserId".into(), actor.into()),
+                ("requestVersion".into(), version.to_string()),
+            ]),
+            ..Default::default()
+        };
+        let outbox = Outbox {
+            routing: self.notifications,
+            db: self.db,
+            demo: self.demo,
+            firebase: self.firebase,
+            group: None,
+        };
+        outbox
+            .enqueue_in_session(
+                Some(&operation),
+                &intent,
+                &self.notification_account(),
+                Some(session),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub(super) async fn notify_recipients(
         &self,
         records: &[Chat],

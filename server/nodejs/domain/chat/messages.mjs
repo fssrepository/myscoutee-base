@@ -1,3 +1,4 @@
+import { increments } from './access.mjs';
 import { notify } from '../notifications/chat.mjs';
 import { authorize, chatActions } from '../access/policy.mjs';
 import { nameUUID } from '../../common/bootstrap.mjs';
@@ -5,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { fail, text, strings } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { unread } from '../notifications/inbox.mjs';
-import { approvedPair, avatar, bounds, fetch, page, profiles, requireChat } from './chats.mjs';
+import { approvedPair, avatar, bounds, fetch, readCursor, profiles, requireChat } from './chats.mjs';
 
 export const stream = 'activities:chat:messages';
 const order = { sentAtIso: -1, id: -1 };
@@ -58,12 +59,7 @@ async function project(db, rows, uid) {
     };
   });
 }
-function increments(chat, delta) {
-  const inc = { 'activities.chats': delta, 'activities.chat.all': delta };
-  if (chat.channelType === 'contact') inc['activities.chat.contacts'] = delta;
-  else if (['appSupport', 'supportCase'].includes(chat.channelType)) inc['activities.chat.appSupport'] = delta;
-  return inc;
-}
+
 export async function mark(req, user, chat, rows, whole, target = '') {
   const db = req.db,
     userId = user.userId,
@@ -86,8 +82,10 @@ export async function mark(req, user, chat, rows, whole, target = '') {
     messageReadByUserIds: { $ne: userId },
     deletedAtIso: { $in: [null, ''] },
   };
+  const recipient = text(user, 'accountUserId') || userId;
   const alerts = {
-    recipientUserId: userId,
+    recipientUserId: recipient,
+    hiddenByBlock: { $ne: true },
     kind: 'chat-message',
     sourceType: 'chat',
     sourceId: chatId,
@@ -102,16 +100,21 @@ export async function mark(req, user, chat, rows, whole, target = '') {
       $set: {
         readAtIso: ts,
         updatedDate: ts,
-        updatedUser: { $literal: userId },
+        updatedUser: { $literal: recipient },
         revision: { $add: [{ $ifNull: ['$revision', 1] }, 1] },
       },
     },
   ]);
-  const counts = changed.modifiedCount ? { 'activities.notifications': -changed.modifiedCount } : {};
+  const counts = {};
+  if (changed.modifiedCount) {
+    const delta = { 'activities.notifications': -changed.modifiedCount };
+    if (recipient === userId) Object.assign(counts, delta);
+    else await db.collection('users').updateOne({ userId: recipient }, { $inc: delta });
+  }
   const remaining = whole ? 0 : { $max: [0, { $subtract: ['$unread', seen.modifiedCount] }] };
   const prev = await db
     .collection('chats')
-    .findOneAndUpdate({ ownerUserId: userId, id: chatId, unread: { $gt: 0 } }, [
+    .findOneAndUpdate({ ownerUserId: userId, id: chatId, archivedAtIso: null, unread: { $gt: 0 } }, [
       { $set: { unread: remaining, revision: { $add: [{ $max: [1, '$revision'] }, 1] } } },
     ]);
   const left = !prev || whole ? 0 : Math.max(0, prev.unread - seen.modifiedCount);
@@ -143,29 +146,56 @@ export async function mark(req, user, chat, rows, whole, target = '') {
     unread: left,
   };
 }
+function archivedText(row, cutoff) {
+  if (row.deletedAtIso || !row.editedAtIso || Date.parse(row.editedAtIso) <= cutoff) return;
+  const previous = row.previousText?.findLast((v) => Date.parse(v.editedAtIso || row.sentAtIso) <= cutoff);
+  row.text = previous?.text ?? 'Message unavailable';
+  row.editedAtIso = previous?.editedAtIso || '';
+}
+
 export async function history(req, user, chatId, q, reading = false) {
-  const { viewer } = await requireChat(req.db, user, chatId);
+  const { viewer } = await requireChat(req.db, user, chatId, true);
   const [offset, size] = bounds(q, 20);
-  let start = offset;
+  const start = offset;
+  let anchor = readCursor(q.cursor?.trim());
   const target = text(q, 'targetMessageId'),
     collection = req.db.collection('chatMessages');
+  const match = { chatId };
+  if (viewer.archivedAtIso) match.sentAtIso = { $lte: viewer.archivedAtIso };
   if (target) {
-    const row = await collection.findOne({ chatId, id: target }, { projection: { sentAtIso: 1 } });
+    const row = await collection.findOne({ ...match, id: target }, { projection: { sentAtIso: 1 } });
     if (!row) fail(404);
     if (!q.cursor) {
-      const newer = await collection.countDocuments({
-        chatId,
+      const matchNewer = {
+        ...match,
         $or: [{ sentAtIso: { $gt: row.sentAtIso } }, { sentAtIso: row.sentAtIso, id: { $gt: target } }],
-      });
-      start = Math.floor(newer / size) * size;
+      };
+      const newer = await collection.countDocuments(matchNewer);
+      if (newer >= size) {
+        const boundary = await collection.findOne(matchNewer, {
+          projection: { id: 1, sentAtIso: 1 },
+          sort: { sentAtIso: 1, id: 1 },
+          skip: newer % size,
+        });
+        if (boundary) anchor = { id: boundary.id, at: boundary.sentAtIso };
+      }
     }
   }
-  const { items, total } = await fetch(collection, { chatId }, order, start, size);
-  const read = items.length && reading ? await mark(req, user, viewer, items, start === 0 && !target, target) : null;
+  const { items, total, nextCursor } = await fetch(collection, match, order, start, size, anchor);
+  if (viewer.archivedAtIso) {
+    const cutoff = Date.parse(viewer.archivedAtIso);
+    for (const row of items) archivedText(row, cutoff);
+  }
+  const read =
+    items.length && reading && !viewer.archivedAtIso
+      ? await mark(req, user, viewer, items, start === 0 && !target && !anchor?.at, target)
+      : null;
   return {
-    ...page(await project(req.db, items, user.userId), start, total),
+    items: await project(req.db, items, user.userId),
+    total,
+    nextCursor,
     read,
-    notificationUnread: await unread(req.db, user.userId),
+    notificationUnread: await unread(req.db, text(user, 'accountUserId') || user.userId),
   };
 }
 
@@ -183,7 +213,7 @@ export async function write(req, user, chatId, data, action = 'send', id = '', c
   const rows = db.collection('chatMessages');
   let msg;
   if (action === 'send') {
-    if (viewer.channelType === 'contact' && viewer.memberIds?.length === 2) {
+    if (viewer.channelType === 'contact' && !viewer.contactGroup && viewer.memberIds?.length === 2) {
       await approvedPair(db, viewer.memberIds);
     }
     id = clientId ? nameUUID(uid + '\n' + clientId) : randomUUID();
@@ -220,12 +250,17 @@ export async function write(req, user, chatId, data, action = 'send', id = '', c
     let change;
     switch (action) {
       case 'edit':
-        change = { text: content, editedAtIso: ts };
+        change = {
+          text: content,
+          editedAtIso: ts,
+          previousText: [...(msg.previousText || []), { text: msg.text, editedAtIso: msg.editedAtIso || '' }],
+        };
         break;
       case 'delete':
         change = {
           text: '',
           deletedAtIso: ts,
+          previousText: [],
           deletedByUserId: uid,
           deletedByName: user.name,
           attachments: [],
@@ -273,15 +308,16 @@ export async function write(req, user, chatId, data, action = 'send', id = '', c
     const sender = copy.ownerUserId === uid;
     const update = { $set: { ...summary }, $inc: { revision: 1 } };
     if (action === 'send') {
+      const previous = Math.max(0, copy.unread || 0);
+      const delta = sender ? -previous : Number(previous < 2147483647);
       if (sender) update.$set.unread = 0;
-      else update.$inc.unread = 1;
-      const delta = sender ? -(copy.unread || 0) : 1;
+      else if (delta) update.$inc.unread = 1;
       if (delta)
         counters.push({
           updateOne: { filter: { userId: copy.ownerUserId }, update: { $inc: increments(copy, delta) } },
         });
     }
-    updates.push({ updateOne: { filter: { _id: copy._id }, update } });
+    updates.push({ updateOne: { filter: { _id: copy._id, archivedAtIso: null }, update } });
   }
   if (updates.length) await db.collection('chats').bulkWrite(updates, { ordered: false });
   if (counters.length) await db.collection('users').bulkWrite(counters, { ordered: false });
