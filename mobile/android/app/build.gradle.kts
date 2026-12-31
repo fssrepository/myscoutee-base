@@ -202,6 +202,7 @@ tasks.configureEach {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    implementation("androidx.webkit:webkit:1.14.0")
     implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
     implementation("com.google.firebase:firebase-auth")
     if (huawei) {

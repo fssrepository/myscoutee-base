@@ -30,17 +30,9 @@
                             <strong>{{ 'operator.configuration.tls' | i18n }}</strong>
                           </span>
                           <div class="operator-action-popup__tls-toggle-wrap">
-                            <button
-                              type="button"
-                              class="operator-action-popup__on-off-toggle"
-                              [class.is-on]="tlsDraft.enabled"
-                              [disabled]="configurationTlsDisabled()"
-                              (click)="toggleTlsEnabled($event)"
-                              [attr.aria-label]="'operator.configuration.tls.enabled' | i18n"
-                            >
-                              <mat-icon>{{ tlsDraft.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-                              <span>{{ (tlsDraft.enabled ? 'on' : 'off') | i18n }}</span>
-                            </button>
+                            <app-menu class="operator-action-popup__on-off-toggle" kind="inline" [disabled]="configurationTlsDisabled()"
+                              [items]="[{ id: 'tls', kind: 'toggle', toggleStyle: 'on-off', palette: 'blue', checked: tlsDraft.enabled, ariaLabel: 'operator.configuration.tls.enabled' }]"
+                              (itemSelect)="toggleTlsEnabled($event.sourceEvent)" />
                           </div>
                           @if (tlsDraft.enabled) {
                             <app-menu

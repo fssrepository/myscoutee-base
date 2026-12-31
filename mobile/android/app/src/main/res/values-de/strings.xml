@@ -2,4 +2,5 @@
     <string name="update_channel">App-Updates</string>
     <string name="update_available">Eine neue Version ist verfügbar</string>
     <string name="update_action">Tippe hier, um %1$s zu aktualisieren.</string>
+    <string name="paste_link_prompt">Link aus der Zwischenablage einfügen?</string>
 </resources>

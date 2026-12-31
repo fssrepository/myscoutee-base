@@ -23,7 +23,8 @@ app-menu { max-width: 100%; }
 .app-setup-action { justify-self: stretch; }
 .app-setup-next {
   --app-menu-row-width: 100%;
-  --app-menu-row-item-width: 100%;
+  --app-menu-row-justify: flex-end;
+  --app-menu-row-item-width: min(7rem, 100%);
   justify-self: stretch;
   border-top: 1px solid #dce3ed;
   padding-top: 0.8rem;

@@ -25,7 +25,7 @@ async function email(initial: OperatorEmailConfiguration | Error = config) {
   const view = fixture.componentInstance;
   const root = fixture.nativeElement as HTMLElement;
   const clickToggle = () => {
-    root.querySelector<HTMLButtonElement>('.operator-action-popup__on-off-toggle')!.click();
+    root.querySelector<HTMLButtonElement>('.operator-action-popup__on-off-toggle button')!.click();
     fixture.detectChanges();
   };
   const select = (id: string) => {

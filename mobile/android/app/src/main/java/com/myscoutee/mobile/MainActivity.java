@@ -1,6 +1,11 @@
 package com.myscoutee.mobile;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import android.Manifest;
 import android.app.NotificationManager;
 import android.content.pm.PackageManager;
@@ -56,6 +61,7 @@ public final class MainActivity extends Activity {
     private static volatile boolean appInForeground;
     private static java.lang.ref.WeakReference<MainActivity> current = new java.lang.ref.WeakReference<>(null);
     private WebView webView;
+    private AlertDialog pasteDialog;
     private AppUpdateNotification appUpdate;
     private Uri appOrigin;
     private FirebaseApp nativeFirebaseApp;
@@ -193,6 +199,7 @@ public final class MainActivity extends Activity {
             }
         });
         webView.addJavascriptInterface(new NativeShareBridge(), "MyScouteeNativeShare");
+        registerClipboardPaste();
         setContentView(webView);
         webView.loadUrl(BuildConfig.APP_ORIGIN + "/");
     }
@@ -256,6 +263,46 @@ public final class MainActivity extends Activity {
             return;
         }
         routeNavigation(uri);
+    }
+
+    private void registerClipboardPaste() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        WebViewCompat.addWebMessageListener(webView, "MyScouteeClipboard",
+                java.util.Collections.singleton(BuildConfig.APP_ORIGIN), (view, message, origin, mainFrame, reply) -> {
+            if (!mainFrame || !isApplicationOrigin(origin)
+                    || message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING) return;
+            String id = message.getData();
+            if (id == null || !id.matches("[0-9]{1,16}")) return;
+            if (!canPaste() || pasteDialog != null) {
+                reply.postMessage(id);
+                return;
+            }
+            // Never read (or preview) clipboard content before the user chooses Paste.
+            pasteDialog = new AlertDialog.Builder(this)
+                    .setMessage(R.string.paste_link_prompt)
+                    .setNegativeButton(android.R.string.cancel, (dialog, which) -> reply.postMessage(id))
+                    .setOnCancelListener(dialog -> reply.postMessage(id))
+                    .setPositiveButton(android.R.string.paste, (dialog, which) -> {
+                        CharSequence text = canPaste() ? clipboardText() : null;
+                        reply.postMessage(text == null ? id : id + ":" + text);
+                    })
+                    .setOnDismissListener(dialog -> pasteDialog = null)
+                    .show();
+        });
+    }
+
+    private boolean canPaste() {
+        return appInForeground && !isFinishing() && !isDestroyed() && isTrustedWebViewPage();
+    }
+
+    private CharSequence clipboardText() {
+        ClipboardManager manager = getSystemService(ClipboardManager.class);
+        try {
+            ClipData clip = manager == null ? null : manager.getPrimaryClip();
+            return clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
+        } catch (SecurityException denied) {
+            return null;
+        }
     }
 
     private final class NativeShareBridge {
@@ -683,6 +730,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (pasteDialog != null) pasteDialog.dismiss();
         if (current.get() == this) current.clear();
         ServiceWorkerController.getInstance().setServiceWorkerClient(null);
         for (GeolocationRequest request : pendingGeolocationRequests) {

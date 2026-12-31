@@ -17,12 +17,9 @@ import type { OperatorEmailConfiguration } from '@common/app/shared/core/contrac
   template: `
     <section class="operator-action-popup__configuration-group" data-palette="cyan">
       <header><span><strong>{{ 'operator.email.title' | i18n }}</strong></span>
-        <button type="button" class="operator-action-popup__on-off-toggle"
-          [class.is-on]="draft()?.enabled" [disabled]="busy() || !draft()?.availableProviders?.length"
-          [attr.aria-label]="'operator.email.enabled' | i18n" [attr.aria-pressed]="!!draft()?.enabled" (click)="toggle()">
-          <mat-icon>{{ draft()?.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-          <span>{{ (draft()?.enabled ? 'on' : 'off') | i18n }}</span>
-        </button>
+        <app-menu class="operator-action-popup__on-off-toggle" kind="inline" [disabled]="busy() || !draft()?.availableProviders?.length"
+          [items]="[{ id: 'email', kind: 'toggle', toggleStyle: 'on-off', palette: 'cyan', checked: !!draft()?.enabled, ariaLabel: 'operator.email.enabled' }]"
+          (itemSelect)="toggle()" />
       </header>
       @if (draft(); as config) {
         @if (config.availableProviders.length) {

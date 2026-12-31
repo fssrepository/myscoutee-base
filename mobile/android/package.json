@@ -1,6 +1,6 @@
 {
   "name": "@fssrepository/myscoutee-base-mobile",
-  "version": "1.6.2-snapshot-android",
+  "version": "1.6.2-android",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",

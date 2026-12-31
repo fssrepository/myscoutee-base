@@ -394,7 +394,7 @@ describe('Location choice is based on coordinates', () => {
 describe('A saved coordinate keeps setup on independently of native permission', () => {
   afterEach(() => { TestBed.resetTestingModule(); vi.unstubAllGlobals(); });
 
-  function setup(state: PermissionState, member = '') {
+  function setup(state: PermissionState, member = '', nativeContainer = false) {
     const permission = { state, onchange: null as (() => void) | null };
     vi.stubGlobal('navigator', { permissions: { query: vi.fn().mockResolvedValue(permission) } });
     const point = { latitude: 47, longitude: 19 };
@@ -405,8 +405,9 @@ describe('A saved coordinate keeps setup on independently of native permission',
     const requestEntryPermission = vi.fn();
     const setDeviceNotificationsEnabled = vi.fn();
     TestBed.configureTestingModule({ providers: [
-      { provide: PwaService, useValue: { dismissInstallPrompt: vi.fn() } },
+      { provide: PwaService, useValue: { nativeContainer, dismissInstallPrompt: vi.fn() } },
       { provide: AppLocationService, useValue: { browserCoordinates: signal(point), loadSavedCoordinates: vi.fn().mockResolvedValue(point),
+        hasSavedTrackingApproval: () => false,
         trackingEnabled: () => true, requestCurrentCoordinates, saveCurrentCoordinates, setTrackingEnabled } },
       { provide: FirebaseMessagingService, useValue: { deviceNotificationsEnabled: () => false, notificationsConfigured: true,
         notificationPermission, requestEntryPermission, setDeviceNotificationsEnabled,
@@ -417,6 +418,30 @@ describe('A saved coordinate keeps setup on independently of native permission',
     return {store: TestBed.inject(AppSetupStore), point, requestCurrentCoordinates, saveCurrentCoordinates,
       setTrackingEnabled, notificationPermission, permission, requestEntryPermission, setDeviceNotificationsEnabled};
   }
+
+  it.each([true, false])('keeps phone approval after logout and checks a fresh position only on Next (native=%s)', async native => {
+    const { store, point, requestCurrentCoordinates } = setup('granted', '', native);
+    if (!native) Object.assign(navigator, { userAgent: 'Mobile' });
+    const location = TestBed.inject(AppLocationService);
+    Object.assign(location, { browserCoordinates: signal(null), loadSavedCoordinates: async () => null });
+    store.open();
+    await store.refreshPermissions();
+    expect(store.locationSelected()).toBe(false);
+    store.close();
+    vi.spyOn(location, 'hasSavedTrackingApproval').mockReturnValue(true);
+    const check = vi.fn().mockResolvedValue(true);
+    const login = store.requestForLogin(check);
+    await store.refreshPermissions();
+    expect(store.locationSelected()).toBe(true);
+    expect(store.locationAvailable()).toBe(false);
+    expect(requestCurrentCoordinates).not.toHaveBeenCalled();
+    expect(store.loginNextEnabled()).toBe(true);
+    requestCurrentCoordinates.mockResolvedValue(point);
+    await store.allow('next');
+    expect(await login).toBe(true);
+    expect(requestCurrentCoordinates).toHaveBeenCalledOnce();
+    expect(check).toHaveBeenCalledExactlyOnceWith(point);
+  });
 
   it.each(['prompt', 'denied', 'granted'] as const)('opens on with coordinates while permission is %s', async state => {
     const {store, requestCurrentCoordinates} = setup(state);

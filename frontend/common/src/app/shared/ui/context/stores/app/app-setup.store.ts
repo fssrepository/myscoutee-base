@@ -45,7 +45,7 @@ export class AppSetupStore implements OnDestroy {
   readonly locationSetupMissing = computed(() => !this.locationAvailable() || !this.location.trackingEnabled());
   readonly loginNextEnabled = computed(() => this.isOpen() && this.loginRequested()
     && !this.actionPending() && !this.locationPermissionPending()
-    && this.locationSelected() && !this.locationSetupMissing()
+    && this.locationSelected() && this.canUseLocationChoice()
     && (!this.privacyMissing() || !automaticPrivacyConsentEnabled()));
   readonly missingCount = computed(() => Number(this.locationSetupMissing())
     + Number(this.messaging.notificationsConfigured && !this.messaging.deviceNotificationsEnabled())
@@ -84,6 +84,14 @@ export class AppSetupStore implements OnDestroy {
     if (!this.notificationsEdited()) this.notificationsSelected.set(enabled);
   }
 
+  private canUseLocationChoice(): boolean {
+    // Login consumes the anonymous sample. Keep the device choice, never another
+    // account's coordinates. Next acquires a new sample before checking eligibility.
+    return this.location.trackingEnabled() && (this.locationAvailable()
+      || ((this.pwa.nativeContainer || /Mobi/i.test(globalThis.navigator?.userAgent ?? ''))
+        && this.location.hasSavedTrackingApproval()));
+  }
+
   toggleLocation(): void {
     if (this.actionPending() || this.locationPermissionPending()) return;
     this.clearSaveFeedback();
@@ -107,7 +115,7 @@ export class AppSetupStore implements OnDestroy {
     this.clearSaveFeedback();
     this.error.set('');
     this.locationEdited.set(false);
-    this.locationSelected.set(this.locationAvailable() && this.location.trackingEnabled());
+    this.locationSelected.set(this.canUseLocationChoice());
     this.notificationsEdited.set(false);
     this.notificationsSelected.set(this.messaging.deviceNotificationsEnabled());
     // Show the popup immediately; only the controls that need async state wait.
@@ -117,7 +125,7 @@ export class AppSetupStore implements OnDestroy {
     this.isOpen.set(true);
     void this.location.loadSavedCoordinates().then(() => {
       if (generation === this.generation && !this.locationEdited()) {
-        this.locationSelected.set(this.locationAvailable() && this.location.trackingEnabled());
+        this.locationSelected.set(this.canUseLocationChoice());
       }
     });
     void this.refreshPermissions();
@@ -136,7 +144,6 @@ export class AppSetupStore implements OnDestroy {
     this.open();
     this.checkLocation = checkLocation;
     this.loginRequested.set(true);
-    this.locationSelected.set(this.locationAvailable() && this.location.trackingEnabled());
     return new Promise(resolve => { this.completeLogin = resolve; });
   }
 
