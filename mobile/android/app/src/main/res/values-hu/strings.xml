@@ -2,5 +2,4 @@
     <string name="update_channel">Alkalmazásfrissítések</string>
     <string name="update_available">Új verzió érhető el</string>
     <string name="update_action">Koppints a %1$s frissítéséhez.</string>
-    <string name="paste_link_prompt">Beilleszted a hivatkozást a vágólapról?</string>
 </resources>

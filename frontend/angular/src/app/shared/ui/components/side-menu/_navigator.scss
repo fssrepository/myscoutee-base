@@ -56,12 +56,10 @@
   }
 
   .explanation-guide-menu {
-    pointer-events: auto;
     --app-menu-draggable-cursor: pointer;
   }
 
   .notification-attention-menu {
-    pointer-events: auto;
     --notification-attention-corner-size: 1.22rem;
     --app-menu-counter-min-width: var(--notification-attention-corner-size);
     --app-menu-counter-height: var(--notification-attention-corner-size);
@@ -183,13 +181,9 @@
 
     .floating-launcher-rail {
       right: 1rem;
-      bottom: 1rem;
-    }
-
-    .floating-launcher-rail.is-chat-open,
-    .floating-launcher-rail.is-checkout-open,
-    .floating-launcher-rail.is-popup-open {
-      bottom: calc(3.6rem + 5px + env(safe-area-inset-bottom, 0px));
+      top: env(safe-area-inset-top, 0px);
+      bottom: env(safe-area-inset-bottom, 0px);
+      justify-content: center;
     }
 
     .user-menu-panel {

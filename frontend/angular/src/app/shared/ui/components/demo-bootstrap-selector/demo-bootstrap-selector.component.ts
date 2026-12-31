@@ -36,6 +36,7 @@ import {
 import { AppUtils } from '@common/app/shared/core/base/app-utils';
 import {
   IndicatorComponent,
+  scheduleAfterPaint,
   type AppMenuItem,
   type AppMenuTrigger,
   PopupComponent,
@@ -115,6 +116,7 @@ export class DemoBootstrapSelectorComponent {
   @Input() loadingLabel = "demo.bootstrap.loading";
   @Input() loadingStage: string = 'selector';
   protected loadingUserList = false;
+  protected renderingUsers = false;
   @Input() errorMessage = '';
   private readonly submittingState = signal(false);
   @Input() set submitting(value: boolean) { this.submittingState.set(value); }
@@ -337,6 +339,7 @@ export class DemoBootstrapSelectorComponent {
     this.contextSelectorSeedReady = false;
     this.commit(() => {
       this.open = true;
+      this.renderingUsers = false;
       this.selectedMode.set(request.mode);
       this.users = request.users?.map(user => ({ ...user })) ?? [];
       this.loading = true;
@@ -408,13 +411,14 @@ export class DemoBootstrapSelectorComponent {
       if (!this.currentContextRequest(requestToken)) {
         return;
       }
+      const autoSelectedUser = demoAutoSelection(users, mode, request);
       this.commit(() => {
         this.selectedMode.set(mode);
         this.users = users;
         this.errorMessage = '';
-        this.loadingUserList = false;
+        this.renderingUsers = autoSelectedUser === undefined && this.visibleUsers.length > 0;
+        if (!this.renderingUsers) this.loadingUserList = false;
       });
-      const autoSelectedUser = demoAutoSelection(users, mode, request);
       if (autoSelectedUser !== undefined) {
         if (!autoSelectedUser) {
           this.commit(() => {
@@ -430,7 +434,14 @@ export class DemoBootstrapSelectorComponent {
         this.selectContextUser(autoSelectedUser.id, requestToken);
         return;
       }
+      // commit() renders the complete grid behind the existing progress overlay.
+      if (this.renderingUsers && typeof requestAnimationFrame === 'function') {
+        await new Promise<void>(resolve => scheduleAfterPaint(resolve));
+        if (!this.currentContextRequest(requestToken)) return;
+      }
       this.commit(() => {
+        this.renderingUsers = false;
+        this.loadingUserList = false;
         this.loading = false;
       });
     } catch {
@@ -680,6 +691,7 @@ export class DemoBootstrapSelectorComponent {
     this.contextControlled = false;
     this.contextSelectorSeedReady = false;
     this.open = false;
+    this.renderingUsers = false;
     this.loading = false;
     this.loadingUserList = false;
     this.loadingProgress = 0;

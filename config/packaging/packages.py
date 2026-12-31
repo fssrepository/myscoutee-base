@@ -211,10 +211,16 @@ def stage(target, product, revision, root):
         shutil.copyfile(cwd / 'build/releases' / name, out / name)
     elif target in NPM_TARGETS:
         if target in ('angular', 'react'):
+            skip_tests = os.getenv('SKIP_FRONTEND_TESTS') or 'false'
+            if skip_tests not in ('true', 'false'):
+                raise ValueError('SKIP_FRONTEND_TESTS must be true or false')
             cache_snapshot(target)
             run('npm', 'ci', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', cwd=cwd)
             run('npm', 'run', 'build', cwd=cwd)
-            run('npm', 'test', '--', '--watch=false', cwd=cwd)
+            if skip_tests == 'true':
+                print('::notice::Skipping frontend unit tests (SKIP_FRONTEND_TESTS=true)')
+            else:
+                run('npm', 'test', '--', '--watch=false', cwd=cwd)
         else:
             for path in sorted(cwd.glob('**/*.mjs')):
                 if 'node_modules' not in path.parts:

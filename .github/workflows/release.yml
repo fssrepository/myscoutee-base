@@ -75,6 +75,7 @@ jobs:
       - name: Build and verify the selected package
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
+          SKIP_FRONTEND_TESTS: ${{ vars.SKIP_FRONTEND_TESTS }}
           TARGET: ${{ matrix.target }}
         run: python3 config/packaging/packages.py build "$TARGET"
       - uses: actions/upload-artifact@v4

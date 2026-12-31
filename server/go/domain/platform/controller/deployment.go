@@ -2,11 +2,9 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,6 +13,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/fssrepository/myscoutee-base/server/go/common/bootstrap"
+	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/api"
 	"github.com/fssrepository/myscoutee-base/server/go/domain/platform/service"
 )
 
@@ -161,14 +160,8 @@ func (c Config) Register(_ context.Context, mux *http.ServeMux, db bootstrap.Dat
 				public["paymentProviderId"] = value
 			}
 			if !client {
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Add("Vary", "User-Agent")
 				// Presentation only. Never copy arbitrary edge fields into the public response.
-				var entry struct {
-					Default   string   `json:"defaultWorkspaceType"`
-					Available []string `json:"availableWorkspaceTypes"`
-				}
-				if raw := r.Header.Get("X-MyScoutee-Landing"); raw != "" && json.Unmarshal([]byte(raw), &entry) == nil && slices.Contains(entry.Available, entry.Default) {
+				if entry, ok := api.LandingConfiguration(w, r); ok {
 					public["defaultWorkspaceType"] = entry.Default
 					public["availableWorkspaceTypes"] = entry.Available
 				}

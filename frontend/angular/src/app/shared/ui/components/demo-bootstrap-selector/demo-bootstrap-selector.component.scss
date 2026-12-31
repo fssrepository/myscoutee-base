@@ -26,11 +26,19 @@
 }
 
 .demo-user-grid-loading {
+  position: absolute;
+  inset: 0;
   grid-template-columns: minmax(0, 1fr);
   align-content: stretch;
   place-items: center;
   min-height: 0;
   overflow: hidden;
+}
+
+.demo-user-grid[inert] { opacity: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .demo-user-grid:not(.demo-user-grid-loading) { transition: opacity 180ms ease-out; }
 }
 
 .demo-user-loading-copy {

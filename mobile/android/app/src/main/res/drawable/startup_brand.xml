@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="46dp" android:height="46dp"
+        android:gravity="center" android:drawable="@drawable/startup_logo" />
+    <item android:width="112dp" android:height="20dp" android:top="128dp"
+        android:gravity="center" android:drawable="@drawable/startup_label" />
+</layer-list>

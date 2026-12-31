@@ -59,7 +59,8 @@
               </div>
             </div>
           </div>
-        } @else {
+        }
+        @if (!loading || renderingUsers) {
           @if (errorMessage) {
             <div class="demo-user-grid demo-user-grid-loading">
               <div class="demo-user-loading-shell">
@@ -79,7 +80,7 @@
               </div>
             </div>
           } @else if (visibleUsers.length > 0) {
-            <div class="demo-user-grid">
+            <div class="demo-user-grid" [inert]="renderingUsers" [attr.aria-busy]="renderingUsers || null">
               @for (row of visibleUsers; track row.user.id) {
                 @let user = row.user;
                 <button

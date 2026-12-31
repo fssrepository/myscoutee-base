@@ -3,7 +3,7 @@
     <a class="brand" href="./" [attr.aria-label]="deployment.branding().productName"><app-deployment-brand /></a>
     <nav class="entry-actions" data-guide-field="entry-login" [attr.aria-label]="'navigation.account.aria' | i18n">
       <button class="entry-auth-btn" type="button" matRipple [matRippleColor]="'rgba(255, 255, 255, 0.24)'"
-        [disabled]="busy()" (click)="requestEntry('login')">
+        [disabled]="entryDisabled()" [matRippleDisabled]="entryDisabled()" (click)="requestEntry('login')">
         <mat-icon>login</mat-icon><span>{{ 'landing.login' | i18n }}</span>
       </button>
     </nav>
@@ -26,13 +26,6 @@
 }
 @if (consentOpen()) {
   <ng-container #privacyDocumentHost />
-  @if (!documentViewerComponent()) {
-    <app-popup [model]="{ title: 'privacy.document.title', size: 'wide', height: 'full', headerLayout: 'document', closeOnBackdrop: false }" (closeRequested)="closeConsent()">
-      <div class="entry-consent-loading" role="status" [attr.aria-label]="'privacy.document.loading' | i18n">
-        <app-indicator kind="load-ring" state="loading" />
-      </div>
-    </app-popup>
-  }
 }
 <ng-container #authPopupHost />
 @if (authOpen() && !authPopupComponent()) {

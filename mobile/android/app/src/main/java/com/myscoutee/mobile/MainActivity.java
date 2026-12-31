@@ -1,11 +1,11 @@
 package com.myscoutee.mobile;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
+import androidx.webkit.WebViewStartUpConfig;
 import android.Manifest;
 import android.app.NotificationManager;
 import android.content.pm.PackageManager;
@@ -51,6 +51,7 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.concurrent.ForkJoinPool;
 
 public final class MainActivity extends Activity {
     private static final String AUTH_LOG_TAG = "MyScouteeAuth";
@@ -61,7 +62,7 @@ public final class MainActivity extends Activity {
     private static volatile boolean appInForeground;
     private static java.lang.ref.WeakReference<MainActivity> current = new java.lang.ref.WeakReference<>(null);
     private WebView webView;
-    private AlertDialog pasteDialog;
+    private Runnable removeSystemSplash;
     private AppUpdateNotification appUpdate;
     private Uri appOrigin;
     private FirebaseApp nativeFirebaseApp;
@@ -85,10 +86,47 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    @androidx.annotation.OptIn(markerClass = WebViewCompat.ExperimentalAsyncStartUp.class)
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Load Chromium in parallel with the launch layout and store lookup.
+        // AndroidX delivers completion on the main thread after onCreate.
+        WebViewStartUpConfig config = new WebViewStartUpConfig.Builder(ForkJoinPool.commonPool()).build();
+        WebViewCompat.startUpWebView(getApplicationContext(), config, result -> {
+            if (isFinishing() || isDestroyed()) return;
+            createWebView();
+        });
         current = new java.lang.ref.WeakReference<>(this);
         appOrigin = Uri.parse(BuildConfig.APP_ORIGIN);
+        appUpdate = new AppUpdateNotification(this);
+        // Show the app's branding on the first frame, before Chromium is ready.
+        setContentView(R.layout.startup);
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            // The system splash is centered in the window, while the activity
+            // content is inset by the status and navigation bars.
+            android.view.View mark = findViewById(R.id.startup_mark);
+            mark.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                android.graphics.Insets bars = v.getRootWindowInsets().getInsets(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                v.setTranslationX((bars.right - bars.left) / 2f);
+                v.setTranslationY((bars.bottom - bars.top) / 2f);
+            });
+            getSplashScreen().setOnExitAnimationListener(splash -> {
+                // Keep Android's animated surface independent of WebView's
+                // first GL frames. A static system image needs the local ring.
+                if (!mark.isAttachedToWindow() || !(splash.getIconView() instanceof android.view.SurfaceView)) {
+                    splash.remove();
+                    return;
+                }
+                removeSystemSplash = splash::remove;
+                startupRing().stop();
+                mark.setVisibility(android.view.View.INVISIBLE);
+            });
+        }
+        startupRing().start();
+    }
+
+    private void createWebView() {
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -98,7 +136,6 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        appUpdate = new AppUpdateNotification(this);
         settings.setUserAgentString(settings.getUserAgentString() + " MyScouteeApp/" + getPackageName() + " MyScouteeMobile/Android" + appUpdate.buildMarker());
         webView.addJavascriptInterface(new NativeAuthBridge(), "MyScouteeNativeAuth");
         CookieManager.getInstance().setAcceptCookie(true);
@@ -189,6 +226,21 @@ public final class MainActivity extends Activity {
         });
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                if (findViewById(R.id.startup) == null) return;
+                // Hosts with a warmup screen signal when real content or a retry
+                // page is ready. Other hosts hand off on their first visible page.
+                view.evaluateJavascript("window.__myscouteeWarmup?.nativeStartup", result -> {
+                    if (!"true".equals(result)) revealPage(view);
+                });
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                if (request.isForMainFrame()) removeStartup();
+            }
+
+            @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return interceptApplicationRequest(request);
             }
@@ -200,8 +252,38 @@ public final class MainActivity extends Activity {
         });
         webView.addJavascriptInterface(new NativeShareBridge(), "MyScouteeNativeShare");
         registerClipboardPaste();
-        setContentView(webView);
+        android.widget.FrameLayout root = findViewById(R.id.app_root);
+        root.addView(webView, 0);
         webView.loadUrl(BuildConfig.APP_ORIGIN + "/");
+    }
+
+    private void revealPage(WebView view) {
+        if (isDestroyed() || view != webView || findViewById(R.id.startup) == null) return;
+        view.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+            @Override
+            public void onComplete(long requestId) {
+                if (!isDestroyed() && view == webView) removeStartup();
+            }
+        });
+    }
+
+    private android.graphics.drawable.Animatable startupRing() {
+        android.graphics.drawable.LayerDrawable icon =
+                (android.graphics.drawable.LayerDrawable) findViewById(R.id.startup_mark).getBackground();
+        return (android.graphics.drawable.Animatable) icon.findDrawableByLayerId(R.id.startup_ring);
+    }
+
+    private void removeStartup() {
+        android.widget.FrameLayout root = findViewById(R.id.app_root);
+        android.view.View startup = findViewById(R.id.startup);
+        if (startup != null) {
+            startupRing().stop();
+            root.removeView(startup);
+        }
+        if (removeSystemSplash != null) {
+            removeSystemSplash.run();
+            removeSystemSplash = null;
+        }
     }
 
     @Override
@@ -273,26 +355,23 @@ public final class MainActivity extends Activity {
                     || message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING) return;
             String id = message.getData();
             if (id == null || !id.matches("[0-9]{1,16}")) return;
-            if (!canPaste() || pasteDialog != null) {
+            if (!canPaste()) {
                 reply.postMessage(id);
                 return;
             }
-            // Never read (or preview) clipboard content before the user chooses Paste.
-            pasteDialog = new AlertDialog.Builder(this)
-                    .setMessage(R.string.paste_link_prompt)
-                    .setNegativeButton(android.R.string.cancel, (dialog, which) -> reply.postMessage(id))
-                    .setOnCancelListener(dialog -> reply.postMessage(id))
-                    .setPositiveButton(android.R.string.paste, (dialog, which) -> {
-                        CharSequence text = canPaste() ? clipboardText() : null;
-                        reply.postMessage(text == null ? id : id + ":" + text);
-                    })
-                    .setOnDismissListener(dialog -> pasteDialog = null)
-                    .show();
+            // The link field's Paste button is the user action. Don't prompt again.
+            view.evaluateJavascript("navigator.userActivation.isActive", active ->
+                    reply.postMessage(pasteReply(id, "true".equals(active) && canPaste(), this::clipboardText)));
         });
     }
 
     private boolean canPaste() {
-        return appInForeground && !isFinishing() && !isDestroyed() && isTrustedWebViewPage();
+        return appInForeground && hasWindowFocus() && !isFinishing() && !isDestroyed() && isTrustedWebViewPage();
+    }
+
+    static String pasteReply(String id, boolean allowed, java.util.function.Supplier<CharSequence> read) {
+        CharSequence text = allowed ? read.get() : null;
+        return text == null || text.toString().trim().isEmpty() ? id : id + ":" + text;
     }
 
     private CharSequence clipboardText() {
@@ -325,6 +404,13 @@ public final class MainActivity extends Activity {
     }
 
     private final class NativeAuthBridge {
+        @JavascriptInterface
+        public void finishStartup() {
+            mainHandler.post(() -> {
+                if (isTrustedWebViewPage()) revealPage(webView);
+            });
+        }
+
         @JavascriptInterface
         public void checkAppUpdate() {
             mainHandler.post(() -> {
@@ -730,9 +816,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (pasteDialog != null) pasteDialog.dismiss();
+        removeStartup();
         if (current.get() == this) current.clear();
-        ServiceWorkerController.getInstance().setServiceWorkerClient(null);
         for (GeolocationRequest request : pendingGeolocationRequests) {
             request.callback.invoke(request.origin, false, false);
         }
@@ -742,6 +827,7 @@ public final class MainActivity extends Activity {
         }
         pendingMediaRequests.clear();
         if (webView != null) {
+            ServiceWorkerController.getInstance().setServiceWorkerClient(null);
             webView.destroy();
             webView = null;
         }

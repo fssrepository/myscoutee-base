@@ -193,21 +193,24 @@ $popup-close-wave-selector: ':where(button[class*="close" i], button[class*="bac
   justify-content: center;
 }
 
-// Start on pointerdown, even when WebView delays :active until the tap ends.
-// A held button stays down. A short tap springs back without delaying close.
+// Keep the hit area fixed between pointerdown and click. Only the glyph moves.
 @keyframes close-button-press {
   from { transform: scale(0.86); }
 }
 
 button:is(.user-menu-close-btn, .ui-popup__close, .popup-close, .ui-prompt__close, .explanation-guide-overlay__close):enabled:not([aria-disabled='true']):not(.motion-static):not([data-motion='none']) {
+  transform: none;
+
   &:active {
-    animation: none;
     transition-duration: 0s;
-    transform: scale(0.86);
     box-shadow: inset 0 2px 4px rgba(37, 62, 95, 0.22);
   }
 
-  &:has(> .app-global-action-wave) {
+  &:active > :is(mat-icon, .popup-close-glyph) {
+    transform: scale(0.86);
+  }
+
+  &:has(> .app-global-action-wave) > :is(mat-icon, .popup-close-glyph) {
     animation: close-button-press 140ms ease-out;
   }
 }

@@ -32,6 +32,7 @@ host.writeFile = (name, content, ...rest) => {
       return path.startsWith('.') ? path : './' + path;
     };
     content = content.replace(/(['"])@common\/([^'"]+)\1/g, (_, quote, ref) => quote + local(ref) + quote)
+      .replace(/(['"])@assets\/([^'"]+)\1/g, (_, quote, ref) => quote + local('../assets/' + ref) + quote)
       .replace(/(['"])@platform\/(\w+)\1/g, (_, quote, key) =>
         quote + (key === 'options' ? local('application') : runtime[key]) + quote);
   }

@@ -44,8 +44,7 @@
 @defer (when profile.settingsPopup()) { <app-profile-settings-popups/> }
 @defer (when notifications.isOpen()) { @if (notifications.isOpen()) { <app-notification-center-popup/> } }
 @if (profiles.activeUserId() && (notificationAttentionVisible() || guide.launcherVisible())) {
-<div class="floating-launcher-rail" [style.z-index]="floatingLauncherZIndex()"
-  [class.is-chat-open]="page() === 'chat'" [class.is-popup-open]="popups.visible()">
+<div class="floating-launcher-rail" [style.z-index]="floatingLauncherZIndex()">
   <div class="floating-launcher-slot floating-launcher-slot--guide">
     @if (guide.launcherVisible()) { <app-explanation-launcher [embedded]="true" /> }
   </div>

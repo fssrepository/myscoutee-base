@@ -18,6 +18,7 @@
     "rootDirs": ["./src", "../common/src"],
     "paths": {
       "@common/*": ["../common/src/*"],
+      "@assets/*": ["../common/assets/*"],
       "@platform/options": ["./src/application.ts"],
       "@platform/*": ["./src/platform/*"],
       "@angular/core": ["./node_modules/@angular/core/types/core.d.ts"],

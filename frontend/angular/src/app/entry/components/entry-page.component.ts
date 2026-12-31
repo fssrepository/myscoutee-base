@@ -57,11 +57,12 @@ export class EntryPageComponent implements OnInit {
   protected readonly consentBanner = signal<'missing' | 'updated' | null>(null);
   protected readonly consentOpen = signal(false);
   protected readonly busy = signal(false);
+  protected readonly entryDisabled = computed(() => this.busy() || !!this.consentBanner());
   protected readonly error = signal('');
   protected readonly localMode = environment.activitiesDataSource === 'local';
   protected readonly exploreItems = computed<readonly AppMenuItem[]>(() => [{
     id: 'explore', label: 'explore', icon: 'rocket_launch', kind: 'action',
-    layout: 'action', palette: 'brand', disabled: this.busy() || this.frontendOffline()
+    layout: 'action', palette: 'brand', disabled: this.entryDisabled() || this.frontendOffline()
   }]);
   private readonly runtime = inject(AppRuntimeStore);
   protected readonly frontendOffline = computed(() => !this.runtime.isOnline() || frontendUnavailable());
@@ -106,7 +107,10 @@ export class EntryPageComponent implements OnInit {
       if (!component) {
         void this.popupAdapters.load(POPUP_ADAPTER.DOCUMENT_VIEWER).then(module => {
           if (!this.destroyRef.destroyed) this.documentViewerComponent.set(module.DocumentViewerComponent);
-        }).catch(error => this.popupErrors.handleError(error));
+        }).catch(error => {
+          this.consentOpen.set(false);
+          this.popupErrors.handleError(error);
+        });
         return;
       }
       const ref = untracked(() => host.createComponent(component, { bindings: [

@@ -40,6 +40,10 @@ The release matrix uses the same package targets. Coordinate version changes
 through `config/packaging/packages.py set-version X.Y.Z` for the whole Base
 release. Each frontend declares its own compatible Components dependency.
 
+The GitHub Actions variable `SKIP_FRONTEND_TESTS` defaults to `false`. Setting
+it to `true` skips only `npm test` for Angular and React. Both packages still
+build and pass through the archive checks.
+
 For a focused local run in `frontend/angular`, use `npm run test:ui` for Angular
 or `npm run test:shared` for the common code. In `frontend/react`, use
 `npm run test:ui -- --reporter=default` or

@@ -1,4 +1,6 @@
-import { inject, provideEnvironmentInitializer } from '@angular/core';
+import { computed, inject, provideEnvironmentInitializer } from '@angular/core';
+import bundledLogo from '@assets/logo/heart.webp' with { loader: 'dataurl' };
+import { DEFAULT_DEPLOYMENT_BRANDING } from '@common/app/shared/core/contracts/platform/deployment-configuration.interface';
 import {
   DIALOG_TEXT, GUIDE_CONTEXT, OverlayNavigationStore, provideUiTranslations,
   UI_BRANDING, UI_IMAGE_UPLOAD
@@ -21,6 +23,15 @@ export const INTERACTION_PROVIDERS = [
   } },
   { provide: ACTIVE_PROFILE, useExisting: UserProfileStore },
   { provide: FIREBASE_DEPLOYMENT, useExisting: DeploymentConfigurationService },
-  { provide: UI_BRANDING, useFactory: () => inject(DeploymentConfigurationService).branding },
+  { provide: UI_BRANDING, useFactory: () => {
+    const branding = inject(DeploymentConfigurationService).branding;
+    // The logo replaces a letter, so it must be ready with the wordmark.
+    return computed(() => {
+      const current = branding();
+      return current.logoUrl === DEFAULT_DEPLOYMENT_BRANDING.logoUrl
+        ? { ...current, logoUrl: bundledLogo }
+        : current;
+    });
+  } },
   { provide: UI_IMAGE_UPLOAD, useExisting: MediaService }
 ];

@@ -1,3 +1,8 @@
+import java.awt.Color
+import java.awt.Font
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
 import java.net.URI
 import java.util.Properties
 
@@ -226,9 +231,53 @@ val syncFrontend by tasks.registering(Sync::class) {
 }
 
 val syncLauncher by tasks.registering(Sync::class) {
-    from(web.resolve("prod/assets/icon/android-chrome-512x512.png"))
+    val appName = config.getProperty("appName")
+    inputs.property("appName", appName)
+    from(web.resolve("prod/assets/icon/android-chrome-512x512.png")) {
+        rename { "ic_launcher.png" }
+    }
+    from(web.resolve("prod/assets/logo/heart.webp")) {
+        rename { "startup_logo.webp" }
+    }
     into(layout.buildDirectory.dir("generated/branding/drawable-nodpi"))
-    rename { "ic_launcher.png" }
+    // Android starts only a top-level Animatable on its splash screen. An
+    // animation-list can keep the bitmap still while rotating the same ring
+    // as the activity. The frames reference both assets without copying them.
+    doLast {
+        // The system splash accepts drawables only. Render the configured
+        // name once at 4x resolution and reuse it in both launch surfaces.
+        val label = BufferedImage(448, 80, BufferedImage.TYPE_INT_ARGB)
+        val graphics = label.createGraphics()
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            graphics.color = Color(0x1F3A63)
+            graphics.font = Font(Font.SANS_SERIF, Font.BOLD, 64)
+            val width = graphics.fontMetrics.stringWidth(appName)
+            if (width > label.width) graphics.font = graphics.font.deriveFont(64f * label.width / width)
+            val metrics = graphics.fontMetrics
+            graphics.drawString(appName, (label.width - metrics.stringWidth(appName)) / 2,
+                (label.height + metrics.ascent - metrics.descent) / 2)
+        } finally {
+            graphics.dispose()
+        }
+        ImageIO.write(label, "png", destinationDir.resolve("startup_label.png"))
+        destinationDir.resolve("launch_animation.xml").writeText(buildString {
+            appendLine("""<animation-list xmlns:android="http://schemas.android.com/apk/res/android" android:oneshot="false">""")
+            for (frame in 0 until 38) {
+                val angle = frame * 360f / 38
+                appendLine("""
+                  <item android:duration="25">
+                    <layer-list>
+                      <item android:width="86dp" android:height="86dp" android:gravity="center">
+                        <rotate android:fromDegrees="$angle" android:toDegrees="$angle" android:drawable="@drawable/startup_ring_art" />
+                      </item>
+                      <item android:drawable="@drawable/startup_brand" />
+                    </layer-list>
+                  </item>""")
+            }
+            appendLine("</animation-list>")
+        })
+    }
 }
 
 tasks.named("preBuild").configure {

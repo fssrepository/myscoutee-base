@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Draw the same centered logo on Android's 288dp launch canvas. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="288dp" android:height="288dp" android:drawable="@android:color/transparent" />
+    <item android:id="@+id/startup_ring" android:width="86dp" android:height="86dp"
+        android:gravity="center" android:drawable="@drawable/startup_ring" />
+    <item android:drawable="@drawable/startup_brand" />
+</layer-list>
