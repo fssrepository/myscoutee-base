@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from pymongo.errors import PyMongoError
-from base.domain.chat.socket import Rooms, connect, routes, stream
+from base.domain.chat.socket import Rooms, calls, connect, routes, stream
 from starlette.exceptions import HTTPException
 from base.domain.notifications.chat import offline
 
@@ -161,6 +161,22 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reader.cancelled())
         self.assertIsNone(self.rooms.reader)
         self.assertEqual(self.redis.zrem.await_count, 2)
+
+    async def test_revoked_call_closes_only_its_recipient_and_skips_untargeted_frames(self):
+        for error in (HTTPException(404), PyMongoError("read")):
+            denied = MagicMock(frame=AsyncMock(side_effect=error))
+            peer = MagicMock(send_json=AsyncMock())
+            packet = dict(chatId="room", frame=dict(kind="roster"))
+            active = MagicMock(frame=AsyncMock(side_effect=[None, packet["frame"]]))
+            clients = {self.ws: ("viewer", denied), peer: ("peer", active)}
+            for _ in range(2):
+                for ws, (uid, call) in list(clients.items()):
+                    await self.rooms._deliver(clients, ws, uid, call, calls.encode(), packet)
+            self.ws.send_json.assert_not_called()
+            self.ws.close.assert_awaited_with(code=1008)
+            denied.frame.assert_awaited_once_with(packet)
+            peer.send_json.assert_awaited_once_with(packet["frame"])
+            self.assertEqual(list(clients), [peer])
 
     async def test_stream_retries_and_isolates_sessions_and_failed_clients(self):
         rooms, redis = self.rooms, self.redis

@@ -351,6 +351,25 @@ public sealed class ChatSocketTest
     }
 
     [TestMethod]
+    public async Task CancelledReplyAbortsTheSocketAndReleasesPresence()
+    {
+        var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
+        var bundles = rooms.Related = new MongoRead.Script("i18n_bundles");
+        bundles.Related = new MongoRead.Script("i18n_messages") {
+            Rows = [new Doc("key", "chat.send.failed").Add("value", "failed")]
+        };
+        var presence = new List<string[]>();
+        using var services = ChatStreamTest.RecordingRedis([], presence: presence);
+        using var handler = new ChatRooms(services.GetRequiredService<Bootstrap.Store>());
+        var ws = new Socket { SendOverride = token => throw new OperationCanceledException(token) };
+        ws.Text("{");
+        await handler.Connect(Context(ws, rooms, services));
+        Assert.IsTrue(ws.Aborted.Task.IsCompletedSuccessfully);
+        Assert.AreEqual(2, presence.Count);
+        CollectionAssert.AreEqual(new[] { "leave", "viewer", presence[0][2] }, presence[1]);
+    }
+
+    [TestMethod]
     public async Task SocketRejectsBinaryAndOversizedMessagesAndReleasesPresence()
     {
         var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };

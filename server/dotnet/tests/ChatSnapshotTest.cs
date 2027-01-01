@@ -93,6 +93,33 @@ public sealed class ChatSnapshotTest
         await Check(503, "GET");
     }
 
+    [TestMethod]
+    public async Task MessageRoutesReturnTheStoredEditWithoutRepeatingSideEffects()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapMessages();
+        var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "b")] };
+        var users = rooms.Related = new MongoRead.Script("users") { Rows = [Owner()] };
+        var messages = users.Related = new MongoRead.Script("chatMessages") {
+            Rows = [new Doc("id", "m").Add("chatId", "room").Add("senderAvatar", new Doc("id", "b"))
+                .Add("clientId", "stored").Add("text", "same")]
+        };
+        messages.Related = new MongoRead.Script("accessPolicyDefinitions") {
+            Rows = [new Doc("permission", "chat.message.edit").Add("resourceType", "chat").Add("grants", new BsonArray())]
+        };
+        var ctx = await rooms.Request(app, "POST", "/activities/chats/{id}/messages/{key}/{action}", "?userId=b", Owner(), ctx => {
+            ctx.Request.RouteValues["id"] = "room";
+            ctx.Request.RouteValues["key"] = "m";
+            ctx.Request.RouteValues["action"] = "edit";
+            ctx.Request.Body = new System.IO.MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new { text = " same " }));
+        });
+        var result = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+        Assert.AreEqual("m", result.GetProperty("id").GetString());
+        Assert.AreEqual("stored", result.GetProperty("clientId").GetString());
+        Assert.AreEqual("same", result.GetProperty("text").GetString());
+        Assert.AreEqual(1, messages.Finds);
+    }
+
     static Doc Event(string id, string peer, string status = "pending") => new()
     {
         { "_id", id }, { "eventId", "e" }, { "leftUserId", peer }, { "rightUserId", "b" },
