@@ -18,16 +18,17 @@ presence($ctx, "room +", "join", "online", uuid());
 $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox = $db->userNotifications = new class {
     public array $inserted = [];
     public bool $fail = false;
+    public array $parent = ["userId" => "parent"];
     public string $space = "";
     public array $inbox = [];
-    public function findOne(array $q): array { return ["branding" => ["logoUrl" => "logo"]]; }
+    public function findOne(array $q): array { return ["branding" => ["logoUrl" => "logo"], "firebase" => ["active" => true]]; }
     public function find(array $q): array
     {
         return [
             ["userId" => "me", "blockedUserIds" => ["blocked"]], ["userId" => "blocked"],
             ["userId" => "other", "blockedUserIds" => ["me"]], ["userId" => "offline", "accountUserId" => "parent", "workspaceGroupId" => $this->space],
             ["userId" => "sibling", "accountUserId" => "parent", "workspaceGroupId" => "another"],
-            ["userId" => "online"],
+            ["userId" => "online"], $this->parent,
         ];
     }
     public function insertOne(array $doc): void
@@ -96,6 +97,24 @@ foreach ([" team + " => "team+%2B", "0" => "0"] as $space => $encoded) {
 notifyAccess($ctx, [], ["version" => 1, "status" => "approved", "decidedAtIso" => "decision"] + $invite, "me", ["userId" => "parent"]);
 if ($tables->inbox["createdDate"] !== "decision" || $tables->inbox["actionPath"] !== "/game") {
     throw new \RuntimeException("Unexpected workspace on approval");
+}
+$tables->parent += ["locationCoordinates" => ["latitude" => 0, "longitude" => 0], "devices" => [
+    ["notificationsEnabled" => true, "deviceId" => "0", "huaweiToken" => "one"],
+    ["notificationsEnabled" => true, "deviceId" => "web", "firebaseToken" => "two"],
+    ["notificationsEnabled" => true, "deviceId" => " ", "firebaseToken" => "unused"],
+]];
+if ((array) deliveryDevices($tables->parent, false, true) !== ["0" => hash("sha256", "hms:one")]
+    || (array) deliveryDevices($tables->parent, false, false) !== []) {
+    throw new \RuntimeException("Wrong device provider selected");
+}
+$real = snapshotContext(["userId" => "me"], "/chat", null, $db);
+$real->server->redis = $ctx->server->redis;
+foreach ([$rooms, [["ownerUserId" => "parent"]]] as $audience) {
+    notifyChat($real, "room +", $audience, $frame);
+    $row = end($tables->inserted);
+    if (!$row["firebaseDeliveryRequested"] || (array) $row["firebaseDevices"]->parent !== ["web" => hash("sha256", "two")]) {
+        throw new \RuntimeException("Invalid device snapshot for account");
+    }
 }
 $tables->fail = true;
 try {

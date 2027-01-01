@@ -1,7 +1,8 @@
 import unittest
-from unittest.mock import AsyncMock, MagicMock
+import hashlib
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from base.domain.notifications.chat import devices, notify, notify_access
+from base.domain.notifications.chat import delivery_devices, devices, notify, notify_access
 
 
 class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
@@ -70,6 +71,27 @@ class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(inbox()["kind"], "contact-chat-approved")
         self.assertEqual(inbox()["createdDate"], "decision")
         self.assertEqual(inbox()["actionPath"], "/game")
+
+    @patch.dict("os.environ", {"HUAWEI_PUSH_CLIENT_ID": ""})
+    async def test_device_snapshot_uses_only_registered_ids_and_enabled_providers(self):
+        parent = dict(userId="parent", locationCoordinates=dict(latitude=0, longitude=0), devices=[
+            dict(notificationsEnabled=True, deviceId="0", huaweiToken="one"),
+            dict(notificationsEnabled=True, deviceId="web", firebaseToken="two"),
+            dict(notificationsEnabled=True, deviceId=" ", firebaseToken="unused"),
+        ])
+        self.assertEqual(delivery_devices(parent, False, True), {"0": hashlib.sha256(b"hms:one").hexdigest()})
+        self.assertEqual(delivery_devices(parent, False, False), {})
+        self.db.users.find.return_value.__aiter__.return_value.append(parent)
+        self.db.deploymentConfigurations.find_one.return_value = {"firebase": {"active": True}}
+        await notify(self.req, "room", self.rooms, self.event)
+        self.assertEqual(self.insert.await_args.args[0]["firebaseDevices"], {"parent": {}})
+        self.req.app.state.real = self.db
+        self.req.headers.clear()
+        for rooms in [self.rooms, [dict(ownerUserId="parent")]]:
+            await notify(self.req, "room", rooms, self.event)
+            row = self.insert.await_args.args[0]
+            self.assertTrue(row["firebaseDeliveryRequested"])
+            self.assertEqual(row["firebaseDevices"], {"parent": {"web": hashlib.sha256(b"two").hexdigest()}})
 
     async def test_previews_and_offline_account_delivery(self):
         for text, preview in [

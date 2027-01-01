@@ -52,12 +52,7 @@ function notifyRelease(Server $server, Database $db, string $tag): void
             $db === $server->real &&
             ctype_digit((string) getenv("HUAWEI_PUSH_CLIENT_ID")) &&
             getenv("HUAWEI_PUSH_CLIENT_SECRET");
-        $snapshot = [];
-        foreach (pushDevices($user) as $k => $v) {
-            if (str_starts_with($v, "hms:") ? $huawei : $firebase) {
-                $snapshot[$k] = hash("sha256", $v);
-            }
-        }
+        $snapshot = deliveryDevices($user, $firebase, $huawei);
         $common = [
             "title" => $title,
             "payload" => $payload,
@@ -74,7 +69,7 @@ function notifyRelease(Server $server, Database $db, string $tag): void
             "recipientScope" => "app-admin:operator",
             "recipientUserIds" => [$uid],
             "deliveryStrategy" => "direct",
-            "firebaseDevices" => [$uid => (object) $snapshot],
+            "firebaseDevices" => [$uid => $snapshot],
             "firebaseDeliveryRequested" => $firebase || $huawei,
             "body" => $body,
             "clickUrl" => $fields["url"],

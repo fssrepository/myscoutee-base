@@ -131,6 +131,31 @@ public sealed class ChatNotificationTest
         await notifyAccess(ctx, null, invite, "me", new Doc("userId", "parent"));
         Assert.AreEqual("/game", latest.Text("actionPath"));
         Assert.AreEqual("decision", latest.Text("createdDate"));
+        var parent = new Doc("userId", "parent")
+            .Add("locationCoordinates", new Doc("latitude", 0).Add("longitude", 0))
+            .Add("devices", new BsonArray {
+                new Doc("notificationsEnabled", true).Add("deviceId", "0").Add("huaweiToken", "one"),
+                new Doc("notificationsEnabled", true).Add("deviceId", "web").Add("firebaseToken", "two"),
+                new Doc("notificationsEnabled", true).Add("deviceId", " ").Add("firebaseToken", "unused")
+            });
+        var snapshot = typeof(ChatAlerts).GetMethod("DeliveryDevices",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .CreateDelegate<Func<Doc, bool, bool, Doc>>();
+        string Digest(string value) => Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
+        Assert.AreEqual(new Doc("0", Digest("hms:one")), snapshot(parent, false, true));
+        Assert.AreEqual(new Doc(), snapshot(parent, false, false));
+        users.Rows.Add(parent);
+        deployment.Rows[0]["firebase"] = new Doc("active", true);
+        await ChatAlerts.Notify(ctx, "room", rooms, frame);
+        Assert.IsFalse(inserted[^1]["firebaseDeliveryRequested"].AsBoolean);
+        ctx.Request.Headers.Remove("X-App-Session-Kind");
+        foreach (var audience in new[] { rooms, new List<Doc> { new Doc("ownerUserId", "parent") } })
+        {
+            await ChatAlerts.Notify(ctx, "room", audience, frame);
+            Assert.IsTrue(inserted[^1]["firebaseDeliveryRequested"].AsBoolean);
+            Assert.AreEqual(new Doc("parent", new Doc("web", Digest("two"))), inserted[^1].Object("firebaseDevices"));
+        }
         outbox.Insert = _ => throw new MongoException("offline");
         await Assert.ThrowsAsync<MongoException>(() => ChatAlerts.Notify(ctx, "room", rooms, frame));
     }

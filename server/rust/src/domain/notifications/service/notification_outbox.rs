@@ -195,6 +195,7 @@ fn delivery_devices(user: Option<&Recipient>, firebase: bool, huawei: bool) -> D
     let mut devices = Document::new();
     if let Some(u) = user {
         each_address(u, |id, address| {
+            let id = id.trim();
             let is_huawei = address.starts_with("hms:");
             if !id.is_empty() && if is_huawei { huawei } else { firebase } {
                 devices.insert(id, hash(address));
@@ -653,6 +654,20 @@ mod tests {
         assert_eq!(row.get_array("recipientUserIds").unwrap(), &vec![Bson::String("parent".into())]);
         assert!(!row.get_document("payload").unwrap().contains_key("workspaceGroupId"));
         assert_eq!(row.get_str("clickUrl").unwrap(), "/game");
+    }
+
+    #[test]
+    fn snapshots_only_include_registered_devices_for_enabled_providers() {
+        let device = |id: &str, token: &str| crate::domain::accounts::Device {
+            device_id: id.into(), token: token.into(), enabled: true,
+        };
+        let user = Recipient { has_delivery_location: true,
+            devices: vec![device("0", "hms:one"), device("web", "two"), device(" ", "unused"),
+                device("ios", "ios:native"), device("empty", "")], ..Default::default() };
+        assert_eq!(delivery_devices(Some(&user), false, true), doc!{"0":hash("hms:one")});
+        assert_eq!(delivery_devices(Some(&user), true, false), doc!{"web":hash("two"),"ios":hash("ios:native")});
+        assert!(delivery_devices(Some(&user), false, false).is_empty());
+        assert!(delivery_devices(None, true, true).is_empty());
     }
 
     #[test]

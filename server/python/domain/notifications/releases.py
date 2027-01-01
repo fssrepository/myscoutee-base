@@ -5,7 +5,7 @@ from pathlib import Path
 
 from base.domain.integrations import events, settings
 
-from .chat import devices, digest
+from .chat import delivery_devices
 
 fields = json.loads((Path(__file__).resolve().parents[3] / "resources/platform/release-notification.json").read_text())
 emails = list(
@@ -48,7 +48,7 @@ async def notify(state, db, tag):
             and os.getenv("HUAWEI_PUSH_CLIENT_ID", "").isdigit()
             and bool(os.getenv("HUAWEI_PUSH_CLIENT_SECRET"))
         )
-        snapshot = {k: digest(v) for k, v in devices(user) if (huawei if v.startswith("hms:") else firebase)}
+        snapshot = delivery_devices(user, firebase, huawei)
         common = dict(
             title=title, payload=payload, createdDate=ts, updatedDate=ts, createdUser="operator", updatedUser="operator"
         )

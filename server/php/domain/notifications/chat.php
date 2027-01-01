@@ -58,6 +58,17 @@ function pushDevices(array $user): \Generator
         }
     }
 }
+function deliveryDevices(array $user, bool $firebase, bool $huawei): object
+{
+    $snapshot = [];
+    foreach (pushDevices($user) as $key => $token) {
+        if ($key !== "" && (str_starts_with($token, "hms:") ? $huawei : $firebase)) {
+            $snapshot[$key] = hash("sha256", $token);
+        }
+    }
+    return (object) $snapshot;
+}
+
 function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
 {
     $sender = text($v, "senderId");
@@ -186,13 +197,7 @@ function chatDeliverySettings(Context $ctx, array $ids, array $opts, string $sen
             if (!isset($snapshot[$u["userId"]])) {
                 continue;
             }
-            $tokens = [];
-            foreach (pushDevices($u) as $key => $token) {
-                if (str_starts_with($token, "hms:") ? $huawei : $firebase) {
-                    $tokens[$key] = hash("sha256", $token);
-                }
-            }
-            $snapshot[$u["userId"]] = (object) $tokens;
+            $snapshot[$u["userId"]] = deliveryDevices($u, $firebase, $huawei);
         }
     }
     return [$brand, $snapshot, $firebase || $huawei, count($spaces) === 1 ? current($spaces) : ""];

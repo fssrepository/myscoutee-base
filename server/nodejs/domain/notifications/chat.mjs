@@ -28,6 +28,11 @@ export function* devices(user) {
     if (token) yield [text(d, 'deviceId'), token];
   }
 }
+export function deliveryDevices(user, firebase, huawei) {
+  return Object.fromEntries([...devices(user)]
+    .filter(([id, token]) => id && (token.startsWith('hms:') ? huawei : firebase))
+    .map(([id, token]) => [id, digest(token)]));
+}
 export async function notify(req, cid, copies, v) {
   const sender = text(v, 'senderId');
   if (text(v, 'senderGender').toLowerCase() === 'system') return;
@@ -107,11 +112,7 @@ async function delivery(req, ids, session, sender) {
     const missing = new Set(accounts);
     const add = (u) => {
       if (!missing.delete(u.userId)) return;
-      snapshot[u.userId] = Object.fromEntries(
-        [...devices(u)]
-          .filter(([, token]) => (token.startsWith('hms:') ? huawei : firebase))
-          .map(([id, t]) => [id, digest(t)]),
-      );
+      snapshot[u.userId] = deliveryDevices(u, firebase, huawei);
     };
     profiles.forEach(add);
     if (missing.size) (await deliveryUsers(db, [...missing], sender, true, session)).forEach(add);

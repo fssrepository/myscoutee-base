@@ -68,6 +68,14 @@ def devices(user):
             yield text(d, "deviceId"), token
 
 
+def delivery_devices(user, firebase, huawei):
+    return {
+        key: digest(token)
+        for key, token in devices(user)
+        if key and (huawei if token.startswith("hms:") else firebase)
+    }
+
+
 async def notify(req, cid, copies, v):
     sender = text(v, "senderId")
     if text(v, "senderGender").lower() == "system":
@@ -167,9 +175,7 @@ async def delivery_settings(req, ids, session=None, sender=None):
             profiles.extend(await delivery_users(database, list(missing), sender, True, session))
         for u in profiles:
             if u["userId"] in snapshot:
-                snapshot[u["userId"]] = {
-                    k: digest(token) for k, token in devices(u) if (huawei if token.startswith("hms:") else firebase)
-                }
+                snapshot[u["userId"]] = delivery_devices(u, firebase, huawei)
     return brand, snapshot, firebase or huawei, spaces.pop() if len(spaces) == 1 else ""
 
 

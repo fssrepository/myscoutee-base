@@ -115,6 +115,42 @@ class NotificationOutboxServiceTest {
     }
 
     @Test
+    void deviceSnapshotsRequireAnEnabledProviderAndDeviceIdAndKeepTopicsFirebaseOnly() {
+        var repository = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        when(repository.insert(any(NotificationOutboxItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        var accounts = org.mockito.Mockito.mock(AccountNotifications.class);
+        var config = org.mockito.Mockito.mock(AuthenticationMode.class);
+        var huawei = org.mockito.Mockito.mock(HuaweiPushDelivery.class);
+        var service = new NotificationOutboxService(repository);
+        service.configureDelivery(config, accounts, null);
+        service.setHuaweiPushDelivery(huawei);
+        var devices = List.of(new Device("0", "hms:one", true), new Device("web", "two", true),
+                new Device(" ", "unused", true), new Device("ios", "ios:native", true));
+        var owner = new Recipient("owner", "", "", true, devices);
+        var missingLocation = new Recipient("unknown", "", "", false, devices);
+        var ids = List.of("owner", "unknown", "missing");
+        when(accounts.recipients(List.of("owner", "unknown", "missing", "a")))
+                .thenReturn(List.of(owner, missingLocation));
+        var intent = topicIntent("news", "", ids, Map.of());
+        var disabled = service.enqueueOnce("disabled", intent).orElseThrow();
+        assertThat(disabled.getFirebaseDeliveryRequested()).isFalse();
+        when(huawei.available()).thenReturn(true);
+        var hms = service.enqueueOnce("hms", intent).orElseThrow();
+        assertThat(hms.getFirebaseDevices()).isEqualTo(Map.of(
+                "owner", Map.of("0", NotificationOutbox.sha256("hms:one")), "unknown", Map.of(), "missing", Map.of()));
+        var broadcast = topicIntent("news", "topic:news", ids, Map.of("topicThreshold", "1"));
+        assertThat(service.enqueueOnce("hms-only", broadcast).orElseThrow().getFirebaseDeliveryRequested()).isFalse();
+        when(config.isFirebaseEnabled()).thenReturn(true);
+        when(huawei.available()).thenReturn(false);
+        var firebase = service.enqueueOnce("firebase", intent).orElseThrow();
+        assertThat(firebase.getFirebaseDevices().get("owner")).isEqualTo(Map.of(
+                "web", NotificationOutbox.sha256("two"), "ios", NotificationOutbox.sha256("ios:native")));
+        var topic = service.enqueueOnce("both", broadcast).orElseThrow();
+        assertThat(topic.getFirebaseDeliveryRequested()).isTrue();
+        assertThat(topic.getFirebaseDevices().get("owner")).isEmpty();
+    }
+
+    @Test
     void topicsRequireStableNamesAndRespectTheRecipientThreshold() {
         var repository = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
         when(repository.save(any(NotificationOutboxItem.class))).thenAnswer(invocation -> invocation.getArgument(0));

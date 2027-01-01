@@ -23,8 +23,7 @@ static class ReleaseAlerts
             var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc("firebase.active", 1)).FirstOrDefaultAsync();
             var firebase = db == store.Real && (cfg.Object("firebase").Flag("active") || Env("FIREBASE_ENABLED") == "true");
             var huawei = db == store.Real && Regex.IsMatch(Env("HUAWEI_PUSH_CLIENT_ID"), "^[0-9]+$") && Env("HUAWEI_PUSH_CLIENT_SECRET") != "";
-            var snapshot = new Doc();
-            foreach (var (id, token) in ChatAlerts.Devices(user)) if (token.StartsWith("hms:") ? huawei : firebase) snapshot[id] = ChatAlerts.Digest(token);
+            var snapshot = ChatAlerts.DeliveryDevices(user, firebase, huawei);
             var common = new Doc { { "title", title }, { "payload", payload }, { "createdDate", ts }, { "updatedDate", ts }, { "createdUser", "operator" }, { "updatedUser", "operator" } };
             var item = new Doc(common) { { "syncKey", key }, { "notificationType", Fields["type"] }, { "entityType", "operator" }, { "entityId", tag }, { "recipientScope", "app-admin:operator" }, { "recipientUserIds", new BsonArray { uid } }, { "deliveryStrategy", "direct" }, { "firebaseDevices", new Doc(uid, snapshot) }, { "firebaseDeliveryRequested", firebase || huawei }, { "body", body }, { "clickUrl", Fields["url"] }, { "tag", payload["tag"] }, { "collapseKey", key }, { "status", "pending" }, { "pendingCounterTracked", true }, { "retryCount", 0 }, { "nextRetryAt", ts }, { "tokenSuccessCount", 0 }, { "tokenFailureCount", 0 } };
             var options = new UpdateOptions { IsUpsert = true };

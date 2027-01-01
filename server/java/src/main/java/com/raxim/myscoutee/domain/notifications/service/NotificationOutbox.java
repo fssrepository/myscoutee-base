@@ -401,12 +401,11 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
         for (String recipientId : recipients) {
             Recipient user = profiles.get(recipientId);
             if (user == null || !user.hasDeliveryLocation()) continue;
-            Map<String, String> devices = result.get(safeText(user.userId()));
-            if (devices == null || user.devices() == null) continue;
+            Map<String, String> devices = result.get(recipientId);
             if ("chat-message".equals(item.getNotificationType()) && chatWebSocketSessionRegistry != null
                     && chatWebSocketSessionRegistry.isUserConnected(item.getEntityId(), user.userId())) continue;
             for (Device device : user.devices()) {
-                if (device != null && device.enabled()
+                if (device.enabled()
                         && StringUtils.hasText(device.deviceId()) && StringUtils.hasText(device.token())) {
                     boolean isHuawei = PushDestination.fromAddress(device.token()).provider() == PushDestination.Provider.HUAWEI;
                     if (isHuawei ? hms : firebase) {

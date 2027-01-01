@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { devices, notify, notifyAccess } from '../domain/notifications/chat.mjs';
+import { createHash } from 'node:crypto';
+import { deliveryDevices, devices, notify, notifyAccess } from '../domain/notifications/chat.mjs';
 
 function fixture() {
   const inserted = [], inbox = [], updates = [];
@@ -98,6 +99,33 @@ test('workspace links follow the child profile before resolving its inbox accoun
   assert.equal(inbox[3].kind, 'contact-chat-approved');
   assert.equal(inbox[3].createdDate, 'decision');
   assert.equal(inbox[3].actionPath, '/game');
+});
+
+test('device snapshots select enabled providers and the parent registration, excluding blank IDs', async () => {
+  const { req, inserted, users, tables } = fixture();
+  const active = { notificationsEnabled: true };
+  const parent = {
+    userId: 'parent', locationCoordinates: { latitude: 0, longitude: 0 },
+    devices: [
+      { ...active, deviceId: '0', huaweiToken: 'one' },
+      { ...active, deviceId: 'web', firebaseToken: 'two' },
+      { ...active, deviceId: ' ', firebaseToken: 'unused' },
+    ],
+  };
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  assert.deepEqual(deliveryDevices(parent, false, true), { '0': digest('hms:one') });
+  assert.deepEqual(deliveryDevices(parent, false, false), {});
+  users.push(parent);
+  tables.deploymentConfigurations.findOne = async () => ({ firebase: { active: true } });
+  await notify(req, 'room', rooms, event);
+  assert.deepEqual(inserted[0].firebaseDevices, { parent: {} });
+  req.demo = false;
+  await notify(req, 'room', rooms, event);
+  await notify(req, 'room', [{ ownerUserId: 'parent' }], event);
+  for (const row of inserted.slice(1)) {
+    assert.equal(row.firebaseDeliveryRequested, true);
+    assert.deepEqual(row.firebaseDevices, { parent: { web: digest('two') } });
+  }
 });
 
 test('only valid destinations with finite coordinates reach delivery', () => {

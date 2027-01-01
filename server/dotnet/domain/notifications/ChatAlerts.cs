@@ -65,6 +65,15 @@ public static class ChatAlerts
             if (token != "") yield return (d.Text("deviceId"), token);
         }
     }
+    internal static Doc DeliveryDevices(Doc user, bool firebase, bool huawei)
+    {
+        var devices = new Doc();
+        foreach (var (id, token) in Devices(user))
+            if (id != "" && (token.StartsWith("hms:", StringComparison.Ordinal) ? huawei : firebase))
+                devices[id] = Digest(token);
+        return devices;
+    }
+
     public static async Task Notify(HttpContext ctx, string cid, List<Doc> copies, View v)
     {
         string Field(string k) => v.GetValueOrDefault(k)?.ToString()?.Trim() ?? "";
@@ -134,7 +143,7 @@ public static class ChatAlerts
             foreach (var u in profiles.Values)
             {
                 if (!snapshot.Contains(u.Text("userId"))) continue;
-                foreach (var (id, token) in Devices(u)) if (token.StartsWith("hms:") ? huawei : firebase) snapshot.Object(u.Text("userId"))[id] = Digest(token);
+                snapshot[u.Text("userId")] = DeliveryDevices(u, firebase, huawei);
             }
         }
         return (brand, snapshot, firebase || huawei, spaces.Length == 1 ? spaces[0] : "");

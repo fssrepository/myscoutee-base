@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { devices } from './chat.mjs';
+import { deliveryDevices } from './chat.mjs';
 import { load } from '../localization/bundle.mjs';
 import { enqueue } from '../integrations/events.mjs';
 import { demoRealm } from '../integrations/settings.mjs';
@@ -34,9 +33,7 @@ export async function notify(app, db, tag) {
     const firebase = db === app.realDB && (cfg?.firebase?.active || process.env.FIREBASE_ENABLED === 'true');
     const huawei =
       db === app.realDB && /^\d+$/.test(process.env.HUAWEI_PUSH_CLIENT_ID) && !!process.env.HUAWEI_PUSH_CLIENT_SECRET;
-    const snapshot = {};
-    for (const [k, v] of devices(user))
-      if (v.startsWith('hms:') ? huawei : firebase) snapshot[k] = createHash('sha256').update(v).digest('hex');
+    const snapshot = deliveryDevices(user, firebase, huawei);
     const common = {
       title,
       payload,
