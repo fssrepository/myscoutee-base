@@ -86,6 +86,13 @@ public static partial class ChatAccess
     {
         var user = await Session.Identify(ctx);
         var actor = user.Text("accountUserId") is { Length: > 0 } account ? account : user.Text("userId");
+        if (actor is "" or "anonymousUser") throw Reject(401);
+        try { return await LeaveRoom(ctx, actor, id); }
+        catch (MongoException) { throw Reject(503); }
+    }
+
+    static async Task<IResult> LeaveRoom(HttpContext ctx, string actor, string id)
+    {
         var db = ctx.Db();
         using var session = await db.Client.StartSessionAsync(cancellationToken: ctx.RequestAborted);
         return await session.WithTransactionAsync(async (tx, token) =>

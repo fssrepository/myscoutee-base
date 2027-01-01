@@ -387,8 +387,8 @@ async function personalBlock(db, session, users, actor, target, block) {
 }
 
 export async function leave(db, user, id) {
-  const actor = text(user, 'accountUserId') || user.userId;
-  if (!actor) fail(401);
+  const actor = text(user, 'accountUserId') || text(user, 'userId');
+  if (!actor || actor === 'anonymousUser') fail(401);
   try {
     return await db.client.withSession((session) =>
       session.withTransaction(async () => {

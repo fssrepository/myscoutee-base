@@ -300,7 +300,9 @@ async def personal_block(database, session, people, actor, target, block):
 
 
 async def leave(database, user, room_id):
-    actor = text(user, "accountUserId") or user["userId"]
+    actor = text(user, "accountUserId") or text(user, "userId")
+    if not actor or actor == "anonymousUser":
+        raise HTTPException(401)
 
     async def write(session):
         query = {"id": room_id, "ownerUserId": actor, "channelType": "contact"}

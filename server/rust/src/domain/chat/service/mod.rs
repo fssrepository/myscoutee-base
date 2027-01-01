@@ -17,3 +17,19 @@ pub mod chat_push_notification;
 pub mod chat_socket;
 pub mod chat_stream_publisher;
 pub mod chat_web_socket_session_registry;
+
+#[cfg(test)]
+mod test_support {
+    use super::chat::Chats;
+    use crate::{common::redis::Client, mongo_test::Mongo};
+    use mongodb::bson::Document;
+
+    pub(super) fn chats<'a>(mongo: &'a Mongo, profile: &'a Document, redis: &'a Client) -> Chats<'a> {
+        Chats {
+            #[cfg(feature = "transport")]
+            inbox_client: None,
+            notifications: Default::default(), sessions: Default::default(), firebase: false,
+            demo: false, redis, db: &mongo.db, profile, presentation: Default::default(),
+        }
+    }
+}

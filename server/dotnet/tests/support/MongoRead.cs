@@ -53,7 +53,7 @@ public class MongoRead : DispatchProxy
         public string Failure;
         public Script Related;
         public Func<BsonDocument, BsonDocument, UpdateResult> Update;
-        public Func<BsonDocument, BsonDocument, FindOneAndUpdateOptions<BsonDocument, BsonDocument>, BsonDocument> FindAndUpdate;
+        public Func<BsonDocument, BsonValue, FindOneAndUpdateOptions<BsonDocument, BsonDocument>, BsonDocument> FindAndUpdate;
         public int Finds;
         public int Counts;
         public BsonDocument Filter;
@@ -68,11 +68,12 @@ public class MongoRead : DispatchProxy
             {
                 case "get_DocumentSerializer": return BsonDocumentSerializer.Instance;
                 case "get_Settings": return new MongoCollectionSettings();
+                case "UpdateManyAsync" when Update != null:
                 case "UpdateOneAsync" when Update != null:
                 case "FindOneAndUpdateAsync" when FindAndUpdate != null:
                     var filter = ((FilterDefinition<BsonDocument>)args[0]).Render(Render);
-                    var change = ((UpdateDefinition<BsonDocument>)args[1]).Render(Render).AsBsonDocument;
-                    if (method.Name == "UpdateOneAsync") return Task.FromResult(Update(filter, change));
+                    var change = ((UpdateDefinition<BsonDocument>)args[1]).Render(Render);
+                    if (method.Name != "FindOneAndUpdateAsync") return Task.FromResult(Update(filter, change.AsBsonDocument));
                     return Task.FromResult(FindAndUpdate(filter, change,
                         (FindOneAndUpdateOptions<BsonDocument, BsonDocument>)args[2]));
                 case "FindAsync":

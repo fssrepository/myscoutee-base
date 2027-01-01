@@ -175,14 +175,7 @@ mod tests {
     use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
     use mongodb::bson::doc;
 
-    fn chats<'a>(mongo: &'a Mongo, profile: &'a Document, redis: &'a Client) -> Chats<'a> {
-        Chats {
-            #[cfg(feature = "transport")]
-            inbox_client: None,
-            notifications: Default::default(), sessions: Default::default(), firebase: false,
-            demo: false, redis, db: &mongo.db, profile, presentation: Default::default(),
-        }
-    }
+    use super::super::test_support::chats;
 
     fn event(id: &str, peer: &str) -> Document {
         doc! {"_id": id, "eventId": "e", "leftUserId": peer, "rightUserId": "b",

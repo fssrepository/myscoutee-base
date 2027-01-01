@@ -47,6 +47,11 @@ import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import com.mongodb.client.FindIterable;
+import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoCursor;
+import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.result.UpdateResult;
 
 import com.raxim.myscoutee.domain.chat.document.Chat;
@@ -233,6 +238,95 @@ class ChatServiceTest {
         assertThat(ChatAccessService.available(null, new Document("userId", "a"), java.util.Set.of())).isFalse();
         assertThat(controller.snapshot()).containsEntry("records", List.of()).containsEntry("pendingCount", 0)
                 .containsEntry("blockedCount", 0).doesNotContainKey("chat");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void chatLeaveUsesTheAuthenticatedAccountAndOnlyRelatedPermissions() {
+        var db = mock(MongoDatabase.class);
+        MongoCollection<Document> rooms = mock(MongoCollection.class);
+        MongoCollection<Document> access = mock(MongoCollection.class);
+        MongoCollection<Document> users = mock(MongoCollection.class);
+        when(db.getCollection("chats")).thenReturn(rooms);
+        when(db.getCollection("chatAccess")).thenReturn(access);
+        when(db.getCollection("users")).thenReturn(users);
+        var profile = mock(Users.class);
+        when(profile.getAccountUserId()).thenReturn("me");
+        when(usersRepository.findByUserId("profile")).thenReturn(Optional.of(profile));
+        when(selectedProfile.resolveSelectedUserId(null)).thenReturn("profile");
+        var room = new Document("_id", "mine").append("id", "room").append("ownerUserId", "me")
+                .append("memberIds", List.of("me", "peer")).append("contactGroup", true)
+                .append("pendingMemberIds", List.of("other"));
+        FindIterable<Document> copies = mock(FindIterable.class);
+        when(rooms.find(new Document("id", "room").append("ownerUserId", "me").append("channelType", "contact")
+                .append("memberIds", "me"))).thenReturn(copies);
+        when(copies.first()).thenReturn(room).thenReturn(new Document(room).append("archivedAtIso", "2026-03-09"));
+        FindIterable<Document> records = mock(FindIterable.class);
+        MongoCursor<Document> cursor = mock(MongoCursor.class);
+        when(access.find(any(Document.class))).thenReturn(records);
+        when(records.iterator()).thenReturn(cursor);
+        when(cursor.hasNext()).thenReturn(true, true, true, false);
+        when(cursor.next()).thenReturn(
+                new Document("_id", "direct").append("leftUserId", "me").append("rightUserId", "peer").append("status", "approved"),
+                new Document("_id", "incoming").append("groupChatId", "room").append("requestedBy", "other").append("status", "pending"),
+                new Document("_id", "current").append("groupChatId", "room").append("status", "approved").append("version", 1));
+        when(access.updateOne(any(Document.class), any(Document.class))).thenReturn(UpdateResult.acknowledged(1, 1L, null));
+        when(rooms.findOneAndUpdate(any(Document.class), any(Document.class), any(FindOneAndUpdateOptions.class)))
+                .thenReturn(new Document("unread", 2));
+        var counters = new UserChatCountersDto(3, 1, null, 2);
+        when(homeUserProfileService.queryMenuCounters("me")).thenReturn(new UserMenuCountersDto(3, counters, 0));
+        var controller = new ChatAccessController(new ChatAccessService(service, contactPermissions));
+        try (var changes = mockConstruction(ChatAccessChanges.class, (change, context) ->
+                when(change.transaction(any())).thenAnswer(call -> {
+                    java.util.function.Function<MongoDatabase, ?> write = call.getArgument(0);
+                    return write.apply(db);
+                }))) {
+            for (int attempt = 0; attempt < 2; attempt++)
+                assertThat(controller.leave("room")).containsEntry("chats", 3).containsEntry("chatCounters", counters);
+        }
+        var filter = ArgumentCaptor.forClass(Document.class);
+        verify(access).find(filter.capture());
+        assertThat(filter.getValue().get("_id", Document.class).getList("$in", String.class))
+                .containsExactlyInAnyOrder("2:mepeer", "room:2:mepeer", "2:meother", "room:2:meother");
+        var change = ArgumentCaptor.forClass(Document.class);
+        verify(access).updateOne(eq(new Document("_id", "current").append("version", 1).append("status", "approved")), change.capture());
+        assertThat(change.getValue().get("$set", Document.class)).containsEntry("status", "archived").containsEntry("version", 2L);
+        verify(rooms).updateMany(eq(new Document("id", "room").append("ownerUserId", new Document("$ne", "me"))
+                .append("memberIds", "me").append("archivedAtIso", null)), eq(new Document("$pull", new Document("memberIds", "me"))
+                .append("$inc", new Document("revision", 1))));
+        verify(rooms).findOneAndUpdate(any(Document.class), any(Document.class), any(FindOneAndUpdateOptions.class));
+        verify(users).updateOne(new Document("userId", "me"), new Document("$inc", new Document("activities.chats", -2)
+                .append("activities.chat.all", -2).append("activities.chat.contacts", -2)));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void chatLeaveMissingRoomAndLastMember() {
+        var db = mock(MongoDatabase.class);
+        MongoCollection<Document> rooms = mock(MongoCollection.class);
+        when(db.getCollection("chats")).thenReturn(rooms);
+        FindIterable<Document> copies = mock(FindIterable.class);
+        when(rooms.find(any(Document.class))).thenReturn(copies);
+        when(copies.first()).thenReturn(null).thenReturn(new Document("_id", "mine").append("memberIds", List.of("me")));
+        var membership = new ChatMembership(db, "me");
+        assertThatThrownBy(() -> membership.leave("room")).hasMessageContaining("404");
+        membership.leave("room");
+        verify(db, never()).getCollection("chatAccess");
+        verify(db, never()).getCollection("users");
+        verify(rooms).updateMany(any(Document.class), any(Document.class));
+    }
+
+    @Test
+    void chatLeaveDoesNotReturnStaleCountersOnStorageFailure() throws Exception {
+        when(selectedProfile.resolveSelectedUserId(null)).thenReturn("anonymousUser", "me");
+        var mvc = MockMvcBuilders.standaloneSetup(new ChatAccessController(new ChatAccessService(service, contactPermissions))).build();
+        var leave = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/activities/chats/room/leave");
+        mvc.perform(leave).andExpect(status().isUnauthorized());
+        try (var changes = mockConstruction(ChatAccessChanges.class, (change, context) ->
+                when(change.transaction(any())).thenThrow(new DataAccessResourceFailureException("storage")))) {
+            mvc.perform(leave).andExpect(status().isServiceUnavailable());
+        }
+        verify(homeUserProfileService, never()).queryMenuCounters(anyString());
     }
 
     @Test

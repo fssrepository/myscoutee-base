@@ -367,7 +367,8 @@ function pendingCounter(Database $db, array $opts, string $uid, int $delta): int
 
 function invitationId(array $row): string
 {
-    return $row["groupChatId"] ?? requestRoomId(
+    $group = text($row, "groupChatId");
+    return $group !== "" ? $group : requestRoomId(
         [$row["leftUserId"], $row["rightUserId"]], $row["version"] ?? null, $row["status"] === "pending",
     );
 }
@@ -473,53 +474,66 @@ function personalBlock(Database $db, array $opts, array $users, string $actor, s
 function leaveChat(Context $ctx, string $id): array
 {
     $user = identify($ctx);
-    $actor = text($user, "accountUserId") ?: $user["userId"];
+    $actor = text($user, "accountUserId");
+    if ($actor === "") {
+        $actor = text($user, "userId");
+    }
+    if ($actor === "" || $actor === "anonymousUser") {
+        reject(401);
+    }
     $db = $ctx->db;
-    $session = $db->getManager()->startSession();
     try {
-        with_transaction($session, function ($session) use ($db, $id, $actor, &$counts) {
-            $opts = ["session" => $session];
-            $room = $db->chats->findOne(["id" => $id, "ownerUserId" => $actor, "channelType" => "contact"], $opts);
-            if (!$room || !in_array($actor, $room["memberIds"] ?? [], true)) {
-                reject(404);
-            }
-            if (empty($room["archivedAtIso"])) {
-                $stamp = now();
-                $keys = [];
-                foreach (array_merge($room["memberIds"], $room["pendingMemberIds"] ?? []) as $peer) {
-                    if ($peer === $actor) {
-                        continue;
-                    }
-                    [, $pair] = contactPair([$actor, $peer]);
-                    $keys[] = $pair;
-                    if ($room["contactGroup"] ?? false) {
-                        $keys[] = $id . ":" . $pair;
-                    }
-                }
-                if ($keys) {
-                    $filter = ["_id" => ['$in' => $keys], "status" => ['$in' => ["pending", "approved"]]];
-                    foreach ($db->chatAccess->find($filter, $opts) as $row) {
-                        if (invitationId($row) === $id && ($row["status"] !== "pending" || $row["requestedBy"] === $actor)) {
-                            retireAccess($db, $opts, $row, $actor, $stamp);
-                        }
-                    }
-                }
-                $db->chats->updateMany(
-                    ["id" => $id, "ownerUserId" => ['$ne' => $actor], "archivedAtIso" => null, "memberIds" => $actor],
-                    ['$pull' => ["memberIds" => $actor], '$inc' => ["revision" => 1]], $opts,
-                );
-                archiveMember($db, $opts, $room, $stamp);
-            }
-            $updated = $db->users->findOne(["userId" => $actor], $opts + ["projection" => ["activities" => 1]]);
-            if (!$updated) {
-                reject(503);
-            }
-            $counts = menu($updated);
+        $session = $db->getManager()->startSession();
+        with_transaction($session, function ($session) use ($db, $id, $actor, &$result) {
+            $result = leaveRoom($db, ["session" => $session], $actor, $id);
         });
-        return ["chats" => $counts["chats"], "chatCounters" => $counts["chat"]];
-    } catch (\MongoDB\Driver\Exception\Exception $e) {
+        return $result;
+    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
         reject(503);
     } finally {
-        $session->endSession();
+        if (isset($session)) {
+            $session->endSession();
+        }
     }
+}
+
+function leaveRoom(Database $db, array $opts, string $actor, string $id): array
+{
+    $room = $db->chats->findOne(["id" => $id, "ownerUserId" => $actor, "channelType" => "contact"], $opts);
+    if (!$room || !in_array($actor, $room["memberIds"] ?? [], true)) {
+        reject(404);
+    }
+    if (empty($room["archivedAtIso"])) {
+        $stamp = now();
+        $keys = [];
+        foreach (array_merge($room["memberIds"], $room["pendingMemberIds"] ?? []) as $peer) {
+            if ($peer === $actor) {
+                continue;
+            }
+            [, $pair] = contactPair([$actor, $peer]);
+            $keys[] = $pair;
+            if ($room["contactGroup"] ?? false) {
+                $keys[] = $id . ":" . $pair;
+            }
+        }
+        if ($keys) {
+            $filter = ["_id" => ['$in' => $keys], "status" => ['$in' => ["pending", "approved"]]];
+            foreach ($db->chatAccess->find($filter, $opts) as $row) {
+                if (invitationId($row) === $id && ($row["status"] !== "pending" || $row["requestedBy"] === $actor)) {
+                    retireAccess($db, $opts, $row, $actor, $stamp);
+                }
+            }
+        }
+        $db->chats->updateMany(
+            ["id" => $id, "ownerUserId" => ['$ne' => $actor], "archivedAtIso" => null, "memberIds" => $actor],
+            ['$pull' => ["memberIds" => $actor], '$inc' => ["revision" => 1]], $opts,
+        );
+        archiveMember($db, $opts, $room, $stamp);
+    }
+    $updated = $db->users->findOne(["userId" => $actor], $opts + ["projection" => ["activities" => 1]]);
+    if (!$updated) {
+        reject(503);
+    }
+    $counts = menu($updated);
+    return ["chats" => $counts["chats"], "chatCounters" => $counts["chat"]];
 }
