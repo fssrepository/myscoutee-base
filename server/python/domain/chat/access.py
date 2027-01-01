@@ -124,8 +124,8 @@ async def apply_invitation(database, session, row, users):
             creation = dict(contactGroup=True, groupCreatedBy=creator, groupCreatedAtIso=row["decidedAtIso"])
             await rooms.update_many({**active, "contactGroup": {"$ne": True}}, {"$set": creation}, session=session)
             room.update(creation)
-    state = dict(memberIds=room["memberIds"], dateIso=room["dateIso"], invitedByUserId=creator,
-                 invitedAtIso=sent, **strings(room, "lastMessageId lastMessage lastSenderId"))
+    state = dict(memberIds=room["memberIds"], invitedByUserId=creator,
+                 invitedAtIso=sent, **strings(room, "dateIso lastMessageId lastMessage lastSenderId"))
     if group:
         state["pendingMemberIds"] = room.get("pendingMemberIds") or []
     fields = {**base, **state, "contactGroup": group, "ownerUserId": peer,

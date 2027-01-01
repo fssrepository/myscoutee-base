@@ -49,6 +49,7 @@ class ChatInvitationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(copy["id"], fields["id"])
         self.assertEqual(copy["title"], "Alice")
         self.assertEqual(copy["lastMessage"], "Third")
+        self.assertEqual(copy["dateIso"], "now")
         self.assertNotIn("createdBy", copy)
         await self.apply(dict(self.approved, status="rejected"))
         self.assertEqual(self.rooms.update_many.await_args.args[1], {"$pull": {"pendingMemberIds": "b"}})
@@ -168,3 +169,10 @@ class ChatInvitationTests(unittest.IsolatedAsyncioTestCase):
         for channel in ("appSupport", "supportCase"):
             self.assertEqual(increments({"channelType": channel}, -2), {**totals, "activities.chat.appSupport": -2})
         self.assertEqual(increments({"channelType": "event"}, -2), totals)
+
+    async def test_old_room_without_preview_timestamp(self):
+        del self.room["dateIso"]
+        await self.apply(self.approved)
+        copy = self.rooms.update_one.await_args.args[1]["$setOnInsert"]
+        self.assertEqual(copy["dateIso"], "")
+        self.assertEqual(copy["lastMessage"], "Third")

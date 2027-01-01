@@ -10,6 +10,7 @@ final class SnapshotRows
     public array $queries = [];
     public array $rows = [];
     public bool $failed = false;
+    public bool $libraryFailure = false;
     public function findOne(array $query): ?array
     {
         return $this->find($query)[0] ?? null;
@@ -17,6 +18,9 @@ final class SnapshotRows
     public function find(array $query, array $options = []): array
     {
         $this->queries[] = $query;
+        if ($this->libraryFailure) {
+            throw new \MongoDB\Exception\InvalidArgumentException("read");
+        }
         if ($this->failed) {
             throw new \MongoDB\Driver\Exception\RuntimeException("read");
         }
@@ -102,6 +106,9 @@ $ctx->db->chatAccess->failed = true;
 rejectedSnapshot(503, $ctx);
 $ctx->db->chatAccess->failed = false;
 $ctx->db->users->failed = true;
+rejectedSnapshot(503, $ctx);
+rejectedSnapshot(503, $ctx, true);
+$ctx->db->users->libraryFailure = true;
 rejectedSnapshot(503, $ctx);
 rejectedSnapshot(503, $ctx, true);
 echo "PASS anonymous access and failed reads\n";

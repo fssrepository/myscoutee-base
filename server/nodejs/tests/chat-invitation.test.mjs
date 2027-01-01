@@ -112,6 +112,7 @@ test('reverse request uses the creator id when unnamed and empty preview when mi
   assert.equal(copy.id, requestRoomId(['a', 'b'], 2));
   assert.equal(copy.lastMessage, '');
   assert.equal(copy.lastSenderId, '');
+  assert.equal(copy.dateIso, '');
 });
 
 test('rejects missing profiles, overflowing versions and missing pending counters', async () => {
