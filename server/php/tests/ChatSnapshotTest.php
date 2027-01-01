@@ -186,6 +186,19 @@ expectRoomStatus(401, fn() => requireChat($db, [], "room"));
 expectRoomStatus(404, fn() => requireChat($db, $me, " "));
 $db->chats->rows = [];
 expectRoomStatus(404, fn() => requireChat($db, $me, "room", true));
+$archive = ["ownerUserId" => "b", "memberIds" => ["a", "b"]];
+foreach (["bad", "2026-01-03", "2026-01-03T08:00:00", "2026-02-31T08:00:00Z"] as $stamp) {
+    $db->chats->archive = $archive + ["archivedAtIso" => $stamp];
+    expectRoomStatus(404, fn() => requireChat($db, $me, "room", true));
+}
+$db->chats->archive = $archive + ["archivedAtIso" => "2026-01-03T08:00:00+02:00"];
+expectRoomStatus(404, fn() => requireChat($db, $me, "room"));
+[$history, $copies] = requireChat($db, $me, "room", true);
+if ($history["memberIds"] !== [] || $copies !== [] || $db->chats->archive["memberIds"] !== ["a", "b"]) {
+    throw new \RuntimeException("History must not expose the live roster");
+}
+$db->chats->archive["ownerUserId"] = "a";
+expectRoomStatus(404, fn() => requireChat($db, $me, "room", true));
 echo "PASS owner copy and workspace scope\n";
 
 function openContext(string $target = " a "): Context

@@ -127,8 +127,8 @@ impl Chats<'_> {
     async fn actor(&self, id: &str) -> Result<Document, StatusCode> {
         let parent = text(self.profile, "accountUserId");
         if !parent.is_empty()
-            && Directory(self.db)
-                .find_by_owner_user_id_and_chat_id(parent, id)
+            && self.db.collection::<Chat>(Chat::COLLECTION)
+                .find_one(doc! {"ownerUserId":parent, "id":id, "channelType":"contact"})
                 .await
                 .map_err(|_| STORAGE)?
                 .is_some_and(|c| c.channel_type == "contact")
@@ -213,11 +213,15 @@ impl Chats<'_> {
             }
         }
         if viewer.is_none() && history {
-            let room = self.db.collection::<Chat>(Chat::COLLECTION)
+            let mut room = self.db.collection::<Chat>(Chat::COLLECTION)
                 .find_one(doc!{"id":id,"ownerUserId":user,"archivedAtIso":{"$ne":null}})
                 .await.map_err(|_| STORAGE)?
                 .filter(|r| crate::common::parse_instant(&r.archived_at_iso).is_some())
                 .ok_or(StatusCode::NOT_FOUND)?;
+            if room.owner_user_id != user || !self.access(&room, &actor).await? {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            room.member_ids.clear();
             return Ok((Snapshot { actor, records: vec![room], viewer: 0 }, None));
         }
         let viewer = viewer.ok_or(StatusCode::NOT_FOUND)?;
@@ -530,6 +534,42 @@ mod tests {
         assert_eq!(service.resolve_room("room", true).await.err(), Some(StatusCode::NOT_FOUND));
         assert_eq!(service.resolve_room("room", true).await.unwrap().chat().archived_at_iso, "2026-01-03T08:00:00Z");
         assert_eq!(mongo.commands().len(), 8);
+    }
+
+    #[tokio::test]
+    async fn archived_contact_uses_account_and_checks_restrictions_before_hiding_members() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {"userId":"child","accountUserId":"b"};
+        let owner = doc! {"userId":"b"};
+        let mut archive = room();
+        archive.insert("archivedAtIso", "2026-01-03T08:00:00Z");
+        for (allowed, archived_owner) in [(true, "b"), (false, "b"), (true, "a")] {
+            let mut row = archive.clone();
+            row.insert("ownerUserId", archived_owner);
+            let mongo = Mongo::new(vec![
+                cursor("chats", vec![archive.clone()]), cursor("users", vec![owner.clone()]),
+                cursor("chats", vec![]), cursor("chats", vec![row]),
+            ]).await;
+            let mut service = chats(&mongo, &profile, &redis);
+            if !allowed {
+                service.presentation.restrict = Some(|_, room, _| Box::pin(async move {
+                    assert_eq!(room.member_ids.len(), 2);
+                    Ok(false)
+                }));
+            }
+            let result = service.resolve_room("room", true).await;
+            if allowed && archived_owner == "b" {
+                let snapshot = result.unwrap();
+                assert_eq!(snapshot.actor, owner);
+                assert!(snapshot.chat().member_ids.is_empty());
+            } else {
+                assert_eq!(result.err(), Some(StatusCode::NOT_FOUND));
+            }
+            let commands = mongo.commands();
+            assert_eq!(commands[0].get_document("filter").unwrap(),
+                &doc! {"ownerUserId":"b","id":"room","channelType":"contact"});
+            assert_eq!(commands[3].get_document("filter").unwrap().get_str("ownerUserId").unwrap(), "b");
+        }
     }
 
     #[tokio::test]

@@ -132,12 +132,10 @@ async def resolve_room(database, user, chat_id, history=False):
         )
     if not viewer and history:
         archived = await database.chats.find_one({"id": chat_id, "ownerUserId": uid, "archivedAtIso": {"$ne": None}})
-        if archived:
-            try:
-                datetime.fromisoformat(archived["archivedAtIso"])
-                return archived, [], None
-            except (TypeError, ValueError):
-                pass
+        if archived and archived.get("ownerUserId") == uid and page_instants(
+            {"cutoff": text(archived, "archivedAtIso")}, require_zone=True
+        ):
+            return dict(archived, memberIds=[]), [], None
     if not viewer:
         raise HTTPException(404)
     peers = None
@@ -225,13 +223,15 @@ def is_chat_admin(user):
     )
 
 
-def page_instants(dates):
+def page_instants(dates, require_zone=False):
     instants = {}
     for op, value in dates.items():
         if not re.fullmatch(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)?)?)?", value):
             continue
         try:
             dt = datetime.fromisoformat(value)
+            if require_zone and dt.tzinfo is None:
+                continue
             utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
             iso = utc.isoformat(timespec="milliseconds")
             if dt.tzinfo is not None or iso != "1970-01-01T00:00:00.000+00:00":

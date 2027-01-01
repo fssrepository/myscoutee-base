@@ -206,11 +206,16 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
         await missing(self.owner, room=" ")
         await missing({}, status=401)
         await missing(self.owner, True)
-        rooms.find_one.return_value = dict(mine, archivedAtIso="invalid")
-        await missing(self.owner, True)
-        rooms.find_one.return_value["archivedAtIso"] = "2026-01-03T08:00:00Z"
+        archive = rooms.find_one.return_value = dict(mine, memberIds=["a", "b"])
+        for stamp in ("invalid", "2026-01-03", "2026-01-03T08:00:00", "2026-02-31T08:00:00Z"):
+            archive["archivedAtIso"] = stamp
+            await missing(self.owner, True)
+        archive["archivedAtIso"] = "2026-01-03T08:00:00+02:00"
         await missing(self.owner)
-        self.assertEqual(await require(self.database, self.owner, "room", True), (rooms.find_one.return_value, []))
+        self.assertEqual(await require(self.database, self.owner, "room", True), (dict(archive, memberIds=[]), []))
+        self.assertEqual(archive["memberIds"], ["a", "b"])
+        archive["ownerUserId"] = "a"
+        await missing(self.owner, True)
 
     async def open_contact(self, target=" a "):
         req = self.request()

@@ -511,7 +511,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         }
         String normalizedUserId = normalizeId(userId);
         if (normalizedUserId.equals(normalizeId(chat.getOwnerUserId()))) {
-            return !directChatBlocked(chat);
+            return StringUtils.hasText(chat.getArchivedAtIso()) || !directChatBlocked(chat);
         }
         ProfileSummary admin = isSupportCaseChat(chat) ? findUser(normalizedUserId) : null;
         if (admin != null && isAdminUser(admin)) {

@@ -173,11 +173,16 @@ test('room selection prefers owner, honors scoped support and limits archives to
   await assert.rejects(requireChat(db, me, ' '), { statusCode: 404 });
   await assert.rejects(read({}), { statusCode: 401 });
   await assert.rejects(read(me, true), { statusCode: 404 });
-  archive = { ...mine, archivedAtIso: 'bad' };
-  await assert.rejects(read(me, true), { statusCode: 404 });
+  for (const archivedAtIso of ['bad', '2026-01-03', '2026-01-03T08:00:00', '2026-02-31T08:00:00Z']) {
+    archive = { ...mine, archivedAtIso };
+    await assert.rejects(read(me, true), { statusCode: 404 });
+  }
   archive.archivedAtIso = '2026-01-03T08:00:00Z';
   await assert.rejects(read(), { statusCode: 404 });
-  assert.deepEqual(await read(me, true), { viewer: archive, copies: [] });
+  assert.deepEqual(await read(me, true), { viewer: { ...archive, memberIds: [] }, copies: [] });
+  assert.deepEqual(archive.memberIds, ['b']);
+  archive.ownerUserId = 'a';
+  await assert.rejects(read(me, true), { statusCode: 404 });
 });
 
 test('contact opens only a shared room and returns fresh counters without overwriting messages', async t => {

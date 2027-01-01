@@ -1413,7 +1413,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             String id = normalizeId(chatId);
             var room = mongoTemplate.findOne(Query.query(Criteria.where("chatId").is(id)
                     .and("ownerUserId").is(userId).and("archivedAtIso").ne(null)), Chat.class);
-            if (room == null || instant(room.getArchivedAtIso()) == null) throw missing;
+            if (room == null || !userId.equals(room.getOwnerUserId()) || instant(room.getArchivedAtIso()) == null
+                    || !hasChatAccess(room, userId)) throw missing;
+            room.setMemberIds(List.of());
             return new ChatDocumentsSnapshot(id, room, List.of());
         }
     }

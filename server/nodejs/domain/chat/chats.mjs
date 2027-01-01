@@ -88,7 +88,9 @@ export async function requireChat(db, user, id, history = false) {
     const archived = await db
       .collection('chats')
       .findOne({ id, ownerUserId: user.userId, archivedAtIso: { $ne: null } });
-    if (archived && Number.isFinite(Date.parse(archived.archivedAtIso))) return { viewer: archived, copies: [] };
+    if (archived?.ownerUserId === user.userId &&
+        pageInstants({ cutoff: archived.archivedAtIso }, true).cutoff !== undefined)
+      return { viewer: { ...archived, memberIds: [] }, copies: [] };
   }
   if (!viewer) fail(404);
   if (viewer.channelType !== 'contact' || viewer.contactGroup || viewer.memberIds?.length !== 2)
@@ -174,11 +176,11 @@ export function isChatAdmin(user) {
   );
 }
 
-function pageInstants(date) {
+function pageInstants(date, requireZone = false) {
   const instants = {};
   for (const [op, value] of Object.entries(date)) {
     const match = /^(\d{4}-\d\d-\d\d)(?:T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$/.exec(value);
-    if (!match) continue;
+    if (!match || (requireZone && !match[3])) continue;
     const time = Date.parse(match[3] || !match[2] ? value : value + 'Z');
     if (!Number.isFinite(time) || (!time && !match[3])) continue;
     if (new Date(match[1]).toISOString().slice(0, 10) === match[1]) instants[op] = time;

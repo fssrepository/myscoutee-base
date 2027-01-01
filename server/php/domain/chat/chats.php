@@ -139,8 +139,10 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
     }
     if (!$viewer && $history) {
         $archived = $db->chats->findOne(["id" => $id, "ownerUserId" => $u["userId"], "archivedAtIso" => ['$ne' => null]]);
-        if ($archived && strtotime(text($archived, "archivedAtIso")) !== false) {
-            return [$archived, []];
+        if ($archived && text($archived, "ownerUserId") === $u["userId"]
+            && pageInstants(["cutoff" => text($archived, "archivedAtIso")], true)) {
+            $archived["memberIds"] = [];
+            return [$archived, [], null];
         }
     }
     if (!$viewer) {
@@ -268,12 +270,13 @@ function isChatAdmin(array $u): bool
         strtolower(text($u, "statusText")) === "admin workspace" ||
         in_array($u["userId"], ["admin-demo-ava", "admin-demo-noel"], true);
 }
-function pageInstants(array $dates): array
+function pageInstants(array $dates, bool $requireZone = false): array
 {
     $instants = [];
     $utc = new \DateTimeZone("UTC");
     foreach ($dates as $op => $value) {
-        if (!preg_match('/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$/D', $value, $parts)) {
+        if (!preg_match('/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$/D', $value, $parts)
+            || ($requireZone && !isset($parts[1]))) {
             continue;
         }
         try {

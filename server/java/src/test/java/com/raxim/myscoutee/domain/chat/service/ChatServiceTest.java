@@ -414,6 +414,57 @@ class ChatServiceTest {
     }
 
     @Test
+    void archivedHistoryRejectsMissingForeignAndUndatedRooms() {
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        var room = chat("chat-1", "sender", 0);
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of());
+        when(mongoTemplate.findOne(any(Query.class), eq(Chat.class))).thenReturn(null, room);
+        for (String stamp : List.of("", "2026-01-03T08:00:00Z", " ", "2026-01-03T08:00:00")) {
+            room.setArchivedAtIso(stamp);
+            assertThatThrownBy(() -> service.queryMessagesPage("chat-1", "viewer", 10, null))
+                    .hasMessageContaining("404");
+            if (!stamp.isEmpty()) room.setOwnerUserId("viewer");
+        }
+        verify(mongoTemplate, never()).count(any(Query.class), eq(ChatMessage.class));
+    }
+
+    @Test
+    void archivedHistoryOnlyShowsTextAtDepartureWithoutMarkingRead() {
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        String sent = "2026-01-03T08:00:00Z";
+        String first = "2026-01-03T08:00:01.100Z";
+        String last = "2026-01-03T08:00:02Z";
+        var room = chat("chat-1", "viewer", 7);
+        room.setChannelType("contact");
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of());
+        when(mongoTemplate.findOne(any(Query.class), eq(Chat.class))).thenReturn(room);
+        when(mongoTemplate.count(any(Query.class), eq(ChatMessage.class))).thenReturn(1L);
+        when(mongoTemplate.find(any(Query.class), eq(ChatMessage.class))).thenAnswer(invocation -> {
+            Query query = invocation.getArgument(0);
+            assertThat(query.getQueryObject()).containsEntry("chatId", "chat-1")
+                    .containsEntry("sentAtIso", new Document("$lte", room.getArchivedAtIso()));
+            var item = message("m1", "sender", "sender", sent);
+            item.setText("last");
+            item.setEditedAtIso(last);
+            item.setPreviousText(List.of(new ChatMessage.TextVersion("original", null),
+                    new ChatMessage.TextVersion("first", first)));
+            return List.of(item);
+        });
+        for (var entry : java.util.Map.of(sent, "original", first, "first",
+                "2026-01-03T08:00:01.100000001Z", "first", last, "last").entrySet()) {
+            room.setArchivedAtIso(entry.getKey());
+            var page = service.queryMessagesPage("chat-1", "viewer", 10, null);
+            assertThat(page.items().getFirst().text()).isEqualTo(entry.getValue());
+            assertThat(room.getMemberIds()).isEmpty();
+            assertThat(page.read()).isNull();
+        }
+        verify(userNotificationService, never()).markChatRead(anyString(), anyString());
+        verify(mongoTemplate, never()).updateMulti(any(Query.class), any(), eq(ChatMessage.class));
+    }
+
+    @Test
     void queryMessagesPageReusesUserLookupCacheForRepeatedParticipants() {
         when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(user("sender", "Sender User", "SU"), user("viewer", "Viewer User", "VU")));
         Chat viewerChat = chat("chat-1", "viewer", 0);

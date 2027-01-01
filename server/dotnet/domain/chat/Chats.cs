@@ -99,7 +99,9 @@ public static class Chats
         if (viewer == null && history)
         {
             var archived = await db.Table("chats").Find(new Doc { { "id", id }, { "ownerUserId", uid }, { "archivedAtIso", new Doc("$ne", BsonNull.Value) } }).FirstOrDefaultAsync();
-            if (archived != null && DateTimeOffset.TryParse(archived.Text("archivedAtIso"), out _)) return (archived, [], null);
+            if (archived?.Text("ownerUserId") == uid &&
+                PageInstants(new Doc("cutoff", archived.Text("archivedAtIso")), requireZone: true).Contains("cutoff"))
+                return (new Doc(archived) { ["memberIds"] = new BsonArray() }, [], null);
         }
         if (viewer == null) throw Reject(404);
         if (viewer.Text("channelType") != "contact" || viewer.Flag("contactGroup") ||
@@ -171,7 +173,7 @@ public static class Chats
         user.Text("statusText").Equals("admin workspace", StringComparison.OrdinalIgnoreCase) ||
         user.Text("userId") is "admin-demo-ava" or "admin-demo-noel";
 
-    static Doc PageInstants(Doc dates)
+    static Doc PageInstants(Doc dates, bool requireZone = false)
     {
         var bounds = new Doc();
         foreach (var date in dates)
@@ -179,7 +181,8 @@ public static class Chats
             var raw = date.Value.AsString;
             var match = System.Text.RegularExpressions.Regex.Match(raw,
                 @"^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$");
-            if (!match.Success || !DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var instant))
+            if (!match.Success || (requireZone && !match.Groups[1].Success) ||
+                !DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var instant))
                 continue;
             if (instant.ToUnixTimeMilliseconds() != 0 || match.Groups[1].Success)
                 bounds[date.Name] = instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);

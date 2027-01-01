@@ -7,6 +7,7 @@ final class SnapshotRows
     public array $queries = [];
     public array $writes = [];
     public ?array $latest = null;
+    public ?array $archive = null;
     public int $failWrite = 0;
     public function updateOne(array $key, array $update, array $options): void
     {
@@ -20,7 +21,8 @@ final class SnapshotRows
     public bool $libraryFailure = false;
     public function findOne(array $query): ?array
     {
-        return $this->find($query)[0] ?? null;
+        $rows = $this->find($query);
+        return isset($query["archivedAtIso"]) ? $this->archive : ($rows[0] ?? null);
     }
     public function find(array $query, array $options = []): \ArrayObject
     {

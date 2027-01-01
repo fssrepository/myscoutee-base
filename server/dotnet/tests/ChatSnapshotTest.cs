@@ -438,13 +438,21 @@ public sealed class ChatSnapshotTest
         rooms.Rows.Clear();
         await Denied(Owner(), history: true);
         rooms.SelectRows = filter => filter["archivedAtIso"].IsBsonNull ? [] : [mine];
-        mine.Add("archivedAtIso", "bad");
-        await Denied(Owner(), history: true);
+        mine.Add("memberIds", new BsonArray { "a", "b" });
+        foreach (var stamp in new[] { "bad", "2026-01-03", "2026-01-03T08:00:00", "2026-02-31T08:00:00Z" })
+        {
+            mine["archivedAtIso"] = stamp;
+            await Denied(Owner(), history: true);
+        }
         mine["archivedAtIso"] = "2026-01-03T08:00:00Z";
         await Denied(Owner());
         var archived = await Chats.Require(db, Owner(), "room", true);
-        Assert.AreSame(mine, archived.viewer);
+        Assert.AreEqual(mine["archivedAtIso"], archived.viewer["archivedAtIso"]);
+        Assert.AreEqual(0, archived.viewer["memberIds"].AsBsonArray.Count);
+        Assert.AreEqual(2, mine["memberIds"].AsBsonArray.Count);
         Assert.AreEqual(0, archived.copies.Count);
+        mine["ownerUserId"] = "a";
+        await Denied(Owner(), history: true);
     }
 
     static async Task<JsonElement> OpenContact(MongoRead.Script db, WebApplication app, Doc owner, string target)
