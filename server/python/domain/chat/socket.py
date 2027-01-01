@@ -161,7 +161,7 @@ class Rooms:
 async def receive(ws, user, cid, data):
     action = text(data, "type").lower()
     if action in ("typing", "read"):
-        chat, _, _, user = await resolve_room(db(ws), user, cid)
+        chat, copies, _, user = await resolve_room(db(ws), user, cid)
         if action == "typing":
             await publish(
                 ws,
@@ -174,12 +174,13 @@ async def receive(ws, user, cid, data):
                     "senderGender": text(user, "gender"),
                     "typing": data.get("typing") is True,
                 },
+                copies,
             )
         else:
             ids = [v for v in data.get("messageIds") or [] if isinstance(v, str) and v]
             if ids:
                 rows = await db(ws).chatMessages.find({"chatId": cid, "id": {"$in": ids}}).to_list()
-                await mark(ws, user, chat, rows, False)
+                await mark(ws, user, chat, rows, False, copies=copies)
     elif action in ("", "message", "edit", "delete", "pin", "reaction", "attachments"):
         if action in ("", "message"):
             action = "send"

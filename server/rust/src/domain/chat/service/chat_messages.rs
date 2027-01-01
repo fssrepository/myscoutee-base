@@ -293,7 +293,7 @@ impl Chats<'_> {
         }
         let avatar = mapper::avatar(viewer, &reader.initials, &reader.gender, Some(u));
         if !ids.is_empty() {
-            self.publish(json!({"type":"read","chatId":id,"senderId":viewer,"senderInitials":avatar["initials"],"senderGender":avatar["gender"],"senderImageUrl":avatar["imageUrl"],"messageIds":ids,"readAtIso":now,"unread":unread})).await;
+            self.publish_activity(&snapshot.records, json!({"type":"read","chatId":id,"senderId":viewer,"senderInitials":avatar["initials"],"senderGender":avatar["gender"],"senderImageUrl":avatar["imageUrl"],"messageIds":ids,"readAtIso":now,"unread":unread})).await;
         }
         Ok(
             json!({"userId":viewer,"userInitials":avatar["initials"],"userGender":avatar["gender"],"userImageUrl":avatar["imageUrl"],"messageIds":ids,"readAtIso":now,"unread":unread}),

@@ -97,7 +97,7 @@ impl Chats<'_> {
                 } else {
                     let u = &snap.actor;
                     let name = nullable(text(u, "name")).unwrap_or(&s.user);
-                    self.publish(json!({"type":"typing","chatId":id,"senderId":s.user,"senderName":name,"senderInitials":nullable(text(u,"initials")).map(str::to_owned).unwrap_or_else(||message_initials(name)),"senderGender":gender(text(u,"gender")),"typing":req.typing.unwrap_or(false)})).await;
+                    self.publish_activity(&snap.records, json!({"type":"typing","chatId":id,"senderId":s.user,"senderName":name,"senderInitials":nullable(text(u,"initials")).map(str::to_owned).unwrap_or_else(||message_initials(name)),"senderGender":gender(text(u,"gender")),"typing":req.typing.unwrap_or(false)})).await;
                 }
                 return;
             }

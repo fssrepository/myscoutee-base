@@ -62,3 +62,40 @@ if (count($users->queries) !== 1 || count($users->queries[0]["userId"]['$in']) !
 if (isset($ordinary["viewerMessages"]) || isset($ordinary["recipientIds"])) {
     throw new \RuntimeException("Unexpected delivery restrictions");
 }
+
+$rooms = array_map(fn($id) => ["ownerUserId" => $id, "channelType" => "contact"], ["s", "a", "b", "c"]);
+$users->queries = [];
+$users->rows = [["userId" => "s", "blockedUserIds" => ["a"]], ["userId" => "b", "blockedUserIds" => ["s"]]];
+if (activityRecipients($db, [], "s") !== []
+    || activityRecipients($db, array_slice($rooms, 0, 2), "s") !== ["s" => true, "a" => true] || $users->queries
+    || activityRecipients($db, $rooms, "s") !== ["s" => true, "c" => true]
+    || $users->queries[0]['$or'][1] !== ["userId" => ['$in' => ["s", "a", "b", "c"]], "blockedUserIds" => "s"]) {
+    throw new \RuntimeException("Activity must exclude both block directions");
+}
+$rooms[0]["contactGroup"] = true;
+if (activityRecipients($db, array_slice($rooms, 0, 2), "s") !== ["s" => true]) {
+    throw new \RuntimeException("Two-person groups require a fresh block check");
+}
+$rooms[0]["channelType"] = "event";
+$users->failed = true;
+if (activityRecipients($db, $rooms, "s") !== []) throw new \RuntimeException("Activity must fail closed");
+
+$ctx = snapshotContext(["userId" => "s"], "/chat?sessionKind=demo", null, $db);
+$ctx->server->redis = new class extends \Redis {
+    public array $commands = [];
+    public function rawCommand(string $command, mixed ...$args): mixed
+    {
+        $this->commands[] = [$command, ...$args];
+        return "1-0";
+    }
+};
+$activity = ["type" => "typing", "chatId" => "room", "senderId" => "s"];
+publish($ctx, $activity, $rooms);
+$users->failed = false;
+publish($ctx, $activity, $rooms);
+publish($ctx, ["type" => "message"]);
+$commands = $ctx->server->redis->commands;
+if (count($commands) !== 2 || $commands[0][0] !== "XADD" || $commands[0][1] !== STREAM
+    || $commands[0][9] !== "true" || json_decode($commands[0][7], true) !== $activity + ["recipientIds" => ["s" => true, "c" => true]]) {
+    throw new \RuntimeException("Publish must scope the event before writing to Redis");
+}

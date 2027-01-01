@@ -22,7 +22,26 @@ stream = "activities:chat:messages"
 order = [("sentAtIso", -1), ("id", -1)]
 
 
-async def publish(req, event):
+async def activity_recipients(database, copies, sender):
+    owners = {c["ownerUserId"] for c in copies if c.get("ownerUserId")}
+    if copies and not (copies[0].get("channelType") == "contact" and not copies[0].get("contactGroup") and len(copies) <= 2):
+        query = {"$or": [{"userId": sender}, {"userId": {"$in": list(owners)}, "blockedUserIds": sender}]}
+        try:
+            async for user in database.users.find(query, {"userId": 1, "blockedUserIds": 1}):
+                if user["userId"] == sender:
+                    owners.difference_update(blocked_ids(user))
+                else:
+                    owners.discard(user["userId"])
+        except PyMongoError:
+            return {}
+    return dict.fromkeys(owners, True)
+
+
+async def publish(req, event, copies=None):
+    if copies is not None:
+        event["recipientIds"] = await activity_recipients(db(req), copies, event["senderId"])
+        if not event["recipientIds"]:
+            return
     redis = req.app.state.redis
     await redis.xadd(
         stream,
@@ -163,7 +182,7 @@ def _render_messages(rows, user, room, people):
     return items
 
 
-async def mark(req, user, chat, rows, whole, target=""):
+async def mark(req, user, chat, rows, whole, target="", copies=None):
     database, uid, cid = db(req), user["userId"], chat["id"]
     reader, ts = avatar(user), now()
     ids = [
@@ -238,6 +257,7 @@ async def mark(req, user, chat, rows, whole, target=""):
                 "readAtIso": ts,
                 "unread": left,
             },
+            [chat] if copies is None else copies,
         )
     return {
         "userId": uid,
@@ -266,7 +286,7 @@ def archived_text(row, cutoff):
 
 async def messages(req, user, cid, q, reading, database=None):
     database = db(req) if database is None else database
-    chat, _, _, user = await resolve_room(database, user, cid, history=True)
+    chat, copies, _, user = await resolve_room(database, user, cid, history=True)
     uid = user["userId"]
     match = {"chatId": cid}
     if chat.get("archivedAtIso"):
@@ -294,7 +314,7 @@ async def messages(req, user, cid, q, reading, database=None):
         cutoff = message_instant(chat["archivedAtIso"])
         for row in rows:
             archived_text(row, cutoff)
-    read = await mark(req, user, chat, rows, start == 0 and not target and not anchor.get("at"), target) if rows and reading and not chat.get("archivedAtIso") else None
+    read = await mark(req, user, chat, rows, start == 0 and not target and not anchor.get("at"), target, copies) if rows and reading and not chat.get("archivedAtIso") else None
     return {
         "items": await project(database, rows, user, chat), "total": total, "nextCursor": cursor,
         "read": read,

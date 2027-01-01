@@ -6,8 +6,36 @@ public static class Messages
 {
     public const string Stream = "activities:chat:messages";
     static readonly Doc Order = new() { { "sentAtIso", -1 }, { "id", -1 } };
-    public static async Task Publish(HttpContext ctx, View chatEvent)
+    public static async Task<Dictionary<string, bool>> ActivityRecipients(IMongoDatabase db, List<Doc> copies, string sender)
     {
+        var owners = copies.Select(c => c.Text("ownerUserId")).Where(id => id.Length > 0).ToHashSet();
+        if (copies.Count > 0 && !(copies[0].Text("channelType") == "contact" && !copies[0].Flag("contactGroup") && copies.Count <= 2))
+        {
+            var filter = new Doc("$or", new BsonArray {
+                new Doc("userId", sender),
+                new Doc("userId", new Doc("$in", new BsonArray(owners))).Add("blockedUserIds", sender)
+            });
+            try
+            {
+                var users = await db.Table("users").Find(filter).Project<Doc>(new Doc("userId", 1).Add("blockedUserIds", 1)).ToListAsync();
+                foreach (var user in users)
+                    if (user.Text("userId") == sender) owners.ExceptWith(ChatAccess.BlockedIds(user));
+                    else owners.Remove(user.Text("userId"));
+            }
+            catch (MongoException) { return []; }
+        }
+        return owners.ToDictionary(id => id, _ => true);
+    }
+
+    public static async Task Publish(HttpContext ctx, View chatEvent, List<Doc>? copies = null)
+    {
+        if (copies != null)
+        {
+            if (chatEvent["senderId"] is not string sender) return;
+            var recipients = await ActivityRecipients(ctx.Db(), copies, sender);
+            if (recipients.Count == 0) return;
+            chatEvent["recipientIds"] = recipients;
+        }
         var floor = DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeMilliseconds() + "-0";
         await ctx.Databases().Redis.GetDatabase().ExecuteAsync("XADD", Stream, "MINID", "~", floor, "*", "payload", JsonSerializer.Serialize(chatEvent), "demo", ctx.IsDemo() ? "true" : "false");
     }
@@ -150,7 +178,7 @@ public static class Messages
         else if (chat.Text("channelType") is "appSupport" or "supportCase") inc.Add("activities.chat.appSupport", delta);
         return inc;
     }
-    public static async Task<View?> Mark(HttpContext ctx, Doc user, Doc chat, List<Doc> rows, bool whole, string target = "")
+    public static async Task<View?> Mark(HttpContext ctx, Doc user, Doc chat, List<Doc> rows, bool whole, string target = "", List<Doc>? copies = null)
     {
         var db = ctx.Db();
         var uid = user.Text("userId");
@@ -191,7 +219,7 @@ public static class Messages
         if (seen.ModifiedCount == 0 && prev == null) return null;
         var image = user.List("images").FirstOrDefault()?.AsString ?? "";
         var details = new View { { "messageIds", ids }, { "readAtIso", ts }, { "unread", left } };
-        if (ids.Count > 0) await Publish(ctx, new View(details) { { "type", "read" }, { "chatId", id }, { "senderId", uid }, { "senderInitials", reader.Text("initials") }, { "senderGender", reader.Text("gender") }, { "senderImageUrl", image } });
+        if (ids.Count > 0) await Publish(ctx, new View(details) { { "type", "read" }, { "chatId", id }, { "senderId", uid }, { "senderInitials", reader.Text("initials") }, { "senderGender", reader.Text("gender") }, { "senderImageUrl", image } }, copies ?? [chat]);
         return new View(details) { { "userId", uid }, { "userInitials", reader.Text("initials") }, { "userGender", reader.Text("gender") }, { "userImageUrl", image } };
     }
     static void ArchivedText(Doc row, string cutoff)
@@ -207,7 +235,7 @@ public static class Messages
     public static async Task<View> History(HttpContext ctx, Doc user, string id, bool reading = false)
     {
         var db = ctx.Db();
-        (var chat, _, _, user) = await ResolveRoom(db, user, id, history: true);
+        (var chat, var copies, _, user) = await ResolveRoom(db, user, id, history: true);
         var uid = user.Text("userId");
         var match = new Doc("chatId", id);
         var cutoff = chat.Text("archivedAtIso");
@@ -236,7 +264,7 @@ public static class Messages
         var (items, total, next) = await Fetch(rows, match, Order, offset, size, anchor);
         if (ChatInstant(cutoff) is string end)
             foreach (var item in items) ArchivedText(item, end);
-        var read = cutoff == "" && reading && items.Count > 0 ? await Mark(ctx, user, chat, items, offset == 0 && target == "" && string.IsNullOrEmpty(anchor?.at), target) : null;
+        var read = cutoff == "" && reading && items.Count > 0 ? await Mark(ctx, user, chat, items, offset == 0 && target == "" && string.IsNullOrEmpty(anchor?.at), target, copies) : null;
         var result = new View { { "items", await Project(db, items, user, chat) }, { "total", total }, { "nextCursor", next } };
         result["read"] = read;
         result["notificationUnread"] = await Inbox.Unread(db, user.Text("accountUserId") is { Length: > 0 } account ? account : uid);

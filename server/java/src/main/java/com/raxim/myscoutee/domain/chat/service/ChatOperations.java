@@ -367,7 +367,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         String userId = resolveChatActor(chatId, requireResolvedUserId(requestedUserId));
         ChatDocumentsSnapshot snapshot = requireChat(chatId, userId);
         ProfileSummary user = findUser(userId);
-        publishChatEvent(ChatStreamEvent.typing(
+        publishActivity(snapshot, ChatStreamEvent.typing(
                 snapshot.chatId(),
                 userId,
                 resolveUserName(user, userId),
@@ -774,6 +774,26 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 readUpdate.readMessageIds(),
                 readUpdate.readAtIso(),
                 readUpdate.unread());
+    }
+
+    void publishActivity(ChatDocumentsSnapshot snapshot, ChatStreamEvent event) {
+        var recipients = new LinkedHashMap<String, Boolean>();
+        for (var room : snapshot.chatDocuments()) {
+            if (room != null && !StringUtils.hasText(room.getArchivedAtIso()) && StringUtils.hasText(room.getOwnerUserId())) {
+                recipients.put(room.getOwnerUserId(), true);
+            }
+        }
+        var viewer = snapshot.viewerChat();
+        boolean direct = "contact".equals(viewer.getChannelType()) && !Boolean.TRUE.equals(viewer.getContactGroup())
+                && snapshot.chatDocuments().size() <= 2;
+        if (!direct && !recipients.isEmpty()) {
+            try {
+                recipients.keySet().removeAll(hiddenPeers(event.senderId(), recipients.keySet()));
+            } catch (org.springframework.dao.DataAccessException unavailable) {
+                return;
+            }
+        }
+        if (!recipients.isEmpty()) publishChatEvent(event.forRecipients(null, recipients));
     }
 
     void publishChatEvent(ChatStreamEvent streamEvent) {
@@ -1605,7 +1625,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                         ? markChannelRead(snapshot, userId, messages, recipient)
                         : markMessagesRead(snapshot, userId, loadedMessageIds, messages, recipient);
         if (readUpdate != null && readUpdate.changed() && !readUpdate.readMessageIds().isEmpty()) {
-            publishChatEvent(toReadEvent(snapshot.chatId(), readUpdate));
+            publishActivity(snapshot, toReadEvent(snapshot.chatId(), readUpdate));
         }
         List<ChatMessageDto> items = messagesForViewer(messages, userId, snapshot.viewerChat());
         return new ChatMessagesPageResponseDto(
@@ -1621,7 +1641,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         ChatDocumentsSnapshot snapshot = requireChat(chatId, userId);
         ChatReadUpdate readUpdate = markMessagesRead(snapshot, userId, messageIds);
         if (!readUpdate.readMessageIds().isEmpty()) {
-            publishChatEvent(toReadEvent(snapshot.chatId(), readUpdate));
+            publishActivity(snapshot, toReadEvent(snapshot.chatId(), readUpdate));
         }
     }
 

@@ -1,5 +1,11 @@
 using System.Text.Json;
 using System.Linq;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using StackExchange.Redis;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
@@ -66,6 +72,72 @@ public sealed class ChatStreamTest
         }
         Assert.IsNull(ChatRooms.Frame(message, "c"));
         Assert.IsNull(ChatRooms.Frame(message, "other"));
+    }
+
+    [TestMethod]
+    public async Task ActivityChecksBothBlockDirectionsAndFailsClosed()
+    {
+        var users = new MongoRead.Script("users")
+        {
+            Rows = [new Doc("userId", "s").Add("blockedUserIds", new BsonArray { "a" }),
+                new Doc("userId", "b").Add("blockedUserIds", new BsonArray { "s" })]
+        };
+        var db = users.Database();
+        var rooms = new[] { "s", "a", "b", "c" }.Select(id => new Doc("ownerUserId", id).Add("channelType", "contact")).ToList();
+        Assert.AreEqual(0, (await Messages.ActivityRecipients(db, [], "s")).Count);
+        Assert.AreEqual(2, (await Messages.ActivityRecipients(db, rooms[..2], "s")).Count);
+        Assert.AreEqual(0, users.Finds);
+        var visible = await Messages.ActivityRecipients(db, rooms, "s");
+        CollectionAssert.AreEquivalent(new[] { "s", "c" }, visible.Keys.ToArray());
+        var filter = users.Filter["$or"][1];
+        Assert.AreEqual("s", filter["blockedUserIds"].AsString);
+        Assert.AreEqual(4, filter["userId"]["$in"].AsBsonArray.Count);
+        rooms[0]["contactGroup"] = true;
+        Assert.AreEqual("s", (await Messages.ActivityRecipients(db, rooms[..2], "s")).Keys.Single());
+        rooms[0]["channelType"] = "event";
+        users.Failure = "find";
+        Assert.AreEqual(0, (await Messages.ActivityRecipients(db, rooms, "s")).Count);
+    }
+
+    [TestMethod]
+    public async Task PublishChecksTheAudienceBeforeWritingToRedis()
+    {
+        var users = new MongoRead.Script("users")
+        {
+            Rows = [new Doc("userId", "a").Add("blockedUserIds", new BsonArray { "s" })]
+        };
+        var writes = new List<object[]>();
+        var redis = MongoRead.Mock<IDatabase>((method, args) =>
+        {
+            Assert.AreEqual("ExecuteAsync", method.Name);
+            Assert.AreEqual("XADD", args[0]);
+            writes.Add((object[])args[1]);
+            return Task.FromResult<RedisResult>(null);
+        });
+        var connection = MongoRead.Mock<IConnectionMultiplexer>((method, _) =>
+        {
+            Assert.AreEqual("GetDatabase", method.Name);
+            return redis;
+        });
+        var store = (Bootstrap.Store)RuntimeHelpers.GetUninitializedObject(typeof(Bootstrap.Store));
+        typeof(Bootstrap.Store).GetField("<Redis>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance)
+            .SetValue(store, connection);
+        using var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        ctx.Items[typeof(Clients)] = users.Database();
+        ctx.Request.Headers["X-App-Session-Kind"] = "demo";
+        var rooms = new List<Doc> { new("ownerUserId", "s"), new("ownerUserId", "a") };
+        var activity = new Dictionary<string, object> { ["type"] = "typing", ["chatId"] = "room", ["senderId"] = "s" };
+        await Messages.Publish(ctx, activity, rooms);
+        users.Failure = "find";
+        await Messages.Publish(ctx, activity, rooms);
+        await Messages.Publish(ctx, new() { ["senderId"] = null }, rooms);
+        await Messages.Publish(ctx, new() { ["type"] = "message" });
+        Assert.AreEqual(2, writes.Count);
+        Assert.AreEqual(Messages.Stream, writes[0][0]);
+        Assert.AreEqual("true", writes[0][8]);
+        var payload = Doc.Parse((string)writes[0][6]);
+        Assert.AreEqual(new Doc("s", true), payload["recipientIds"]);
     }
 
     [TestMethod]

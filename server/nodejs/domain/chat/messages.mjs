@@ -13,7 +13,30 @@ import { approvedPair, avatar, bounds, chatInitials, fetch, messageInstant, read
 
 export const stream = 'activities:chat:messages';
 const order = { sentAtIso: -1, id: -1 };
-export async function publish(req, event) {
+export async function activityRecipients(db, copies, sender) {
+  const owners = new Set(copies.map(c => c.ownerUserId).filter(Boolean));
+  const first = copies[0];
+  if (first && !(first.channelType === 'contact' && !first.contactGroup && copies.length <= 2)) {
+    const filter = { $or: [{ userId: sender }, { userId: { $in: [...owners] }, blockedUserIds: sender }] };
+    try {
+      for await (const user of db.collection('users').find(filter, { projection: { userId: 1, blockedUserIds: 1 } })) {
+        if (user.userId === sender) {
+          for (const id of blockedIds(user)) owners.delete(id);
+        } else owners.delete(user.userId);
+      }
+    } catch (error) {
+      if (error instanceof MongoError) return {};
+      throw error;
+    }
+  }
+  return Object.fromEntries([...owners].map(id => [id, true]));
+}
+
+export async function publish(req, event, copies) {
+  if (copies) {
+    event.recipientIds = await activityRecipients(req.db, copies, event.senderId);
+    if (!Object.keys(event.recipientIds).length) return;
+  }
   await req.server.redis.sendCommand([
     'XADD',
     stream,
@@ -138,7 +161,7 @@ function renderMessages(rows, user, room, people) {
   });
 }
 
-export async function mark(req, user, chat, rows, whole, target = '') {
+export async function mark(req, user, chat, rows, whole, target = '', copies = [chat]) {
   const db = req.db,
     userId = user.userId,
     chatId = chat.id,
@@ -213,7 +236,7 @@ export async function mark(req, user, chat, rows, whole, target = '') {
       messageIds,
       readAtIso: ts,
       unread: left,
-    });
+    }, copies);
   return {
     userId,
     userInitials: reader.initials,
@@ -236,7 +259,7 @@ function archivedText(row, cutoff) {
 }
 
 export async function history(req, profile, chatId, q, reading = false) {
-  const { viewer, actor: user } = await requireChat(req.db, profile, chatId, true);
+  const { viewer, copies, actor: user } = await requireChat(req.db, profile, chatId, true);
   const [offset, size] = bounds(q, 20);
   const start = offset;
   let anchor = readCursor(q.cursor?.trim());
@@ -270,7 +293,7 @@ export async function history(req, profile, chatId, q, reading = false) {
   }
   const read =
     items.length && reading && !viewer.archivedAtIso
-      ? await mark(req, user, viewer, items, start === 0 && !target && !anchor?.at, target)
+      ? await mark(req, user, viewer, items, start === 0 && !target && !anchor?.at, target, copies)
       : null;
   return {
     items: await project(req.db, items, user, viewer),

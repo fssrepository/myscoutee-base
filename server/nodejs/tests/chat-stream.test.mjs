@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './support/chat-rooms.mjs';
-import { messageDelivery } from '../domain/chat/messages.mjs';
+import { MongoServerError } from 'mongodb';
+import { activityRecipients, messageDelivery, publish } from '../domain/chat/messages.mjs';
 import { frame } from '../domain/chat/socket.mjs';
 
 test('private views stay separate from cached sender and recipient frames', () => {
@@ -52,4 +53,26 @@ test('delivery projects each direction of a block without leaking the actor view
   const ordinary = await messageDelivery(db, message, rows.users[2], []);
   assert.equal(ordinary.event.viewerMessages, undefined);
   assert.equal(ordinary.event.recipientIds, undefined);
+});
+
+test('activity excludes current blocks and skips a failed audience check', async t => {
+  const { db, rows, reads } = fixture(t);
+  rows.users = [{ userId: 's', blockedUserIds: ['a'] }, { userId: 'b', blockedUserIds: ['s'] }];
+  const rooms = ['s', 'a', 'b', 'c'].map(ownerUserId => ({ ownerUserId, channelType: 'contact' }));
+  assert.deepEqual(await activityRecipients(db, [], 's'), {});
+  assert.deepEqual(await activityRecipients(db, rooms.slice(0, 2), 's'), { s: true, a: true });
+  assert.equal(reads.length, 0);
+  const sent = [];
+  const req = { db, server: { redis: { sendCommand: args => sent.push(JSON.parse(args[7])) } } };
+  await publish(req, { type: 'read', senderId: 's' }, rooms);
+  assert.deepEqual(sent[0].recipientIds, { s: true, c: true });
+  assert.deepEqual(reads[0][1].$or[1], { userId: { $in: ['s', 'a', 'b', 'c'] }, blockedUserIds: 's' });
+  rooms[0].contactGroup = true;
+  assert.deepEqual(await activityRecipients(db, rooms.slice(0, 2), 's'), { s: true });
+  rooms[0].channelType = 'event';
+  rows.users = new MongoServerError({ message: 'read' });
+  await publish(req, { type: 'typing', senderId: 's' }, rooms);
+  assert.equal(sent.length, 1);
+  rows.users = new Error('unexpected');
+  await assert.rejects(activityRecipients(db, rooms, 's'), /unexpected/);
 });

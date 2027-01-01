@@ -720,6 +720,35 @@ class ChatServiceTest {
     }
 
     @Test
+    void chatActivitySkipsBothBlockDirectionsAndFailedLookups() {
+        var rooms = List.of("s", "a", "b", "c").stream().map(owner ->
+                chat("room", owner, 0, "2026-01-03T08:00:00Z", "contact")).toList();
+        var viewer = rooms.getFirst();
+        var typing = ChatStreamEvent.typing("room", "s", "Sender", "S", "man", true);
+        var pair = new ChatOperations.ChatDocumentsSnapshot("room", viewer, rooms.subList(0, 2));
+        service.publishActivity(pair, typing);
+        verify(mongoTemplate, never()).find(any(Query.class), eq(Document.class), eq("users"));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(List.of(new Document("userId", "s").append("blockedUserIds", List.of("a")),
+                        new Document("userId", "b")))
+                .thenReturn(List.of(new Document("userId", "s").append("blockedUserIds", List.of("a"))))
+                .thenThrow(new DataAccessResourceFailureException("read"));
+        var group = new ChatOperations.ChatDocumentsSnapshot("room", viewer, rooms);
+        service.publishActivity(group, typing);
+        viewer.setContactGroup(true);
+        service.publishActivity(pair, typing);
+        viewer.setChannelType("event");
+        service.publishActivity(group, typing);
+        service.publishActivity(new ChatOperations.ChatDocumentsSnapshot("room", viewer, List.of()), typing);
+        var capture = ArgumentCaptor.forClass(ChatStreamEvent.class);
+        verify(chatStreamPublisher, times(3)).publish(capture.capture());
+        var events = capture.getAllValues();
+        assertThat(events.get(0).recipientIds()).containsOnlyKeys("s", "a");
+        assertThat(events.get(1).recipientIds()).containsOnlyKeys("s", "c");
+        assertThat(events.get(2).recipientIds()).containsOnlyKeys("s");
+    }
+
+    @Test
     void messageDeliveryIsolatesBothBlockDirectionsAndLimitsContactRecipients() {
         var sent = "2026-01-03T08:00:00Z";
         var rooms = List.of("a", "b", "c").stream().map(owner -> {

@@ -1,6 +1,7 @@
 import unittest
-from unittest.mock import MagicMock
-from base.domain.chat.messages import message_delivery
+from unittest.mock import AsyncMock, MagicMock
+from pymongo.errors import OperationFailure
+from base.domain.chat.messages import activity_recipients, message_delivery, publish
 
 from base.domain.chat.socket import frame
 
@@ -50,3 +51,43 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         _, event = await message_delivery(db, message, users[2], [])
         self.assertNotIn("viewerMessages", event)
         self.assertNotIn("recipientIds", event)
+
+    async def test_activity_excludes_both_block_directions_and_fails_closed(self):
+        db = MagicMock()
+        rooms = [dict(ownerUserId=uid, channelType="contact") for uid in "sabc"]
+        db.users.find.return_value.__aiter__.return_value = [
+            dict(userId="s", blockedUserIds=["a"]), dict(userId="b", blockedUserIds=["s"]),
+        ]
+        self.assertEqual(await activity_recipients(db, [], "s"), {})
+        self.assertEqual(await activity_recipients(db, rooms[:2], "s"), dict(s=True, a=True))
+        db.users.find.assert_not_called()
+        self.assertEqual(await activity_recipients(db, rooms, "s"), dict(s=True, c=True))
+        condition = db.users.find.call_args.args[0]["$or"][1]
+        self.assertEqual(condition["blockedUserIds"], "s")
+        self.assertCountEqual(condition["userId"]["$in"], "sabc")
+        rooms[0]["contactGroup"] = True
+        self.assertEqual(await activity_recipients(db, rooms[:2], "s"), dict(s=True))
+        rooms[0]["channelType"] = "event"
+        db.users.find.side_effect = OperationFailure("read")
+        self.assertEqual(await activity_recipients(db, rooms, "s"), {})
+
+    async def test_publish_checks_current_activity_before_writing_the_stream(self):
+        import json
+        req = MagicMock(headers={}, query_params={"sessionKind": "demo"})
+        req.app.state.redis.xadd = AsyncMock()
+        users = req.app.state.demo.users
+        users.find.return_value.__aiter__.return_value = [dict(userId="a", blockedUserIds=["s"])]
+        rooms = [dict(ownerUserId=uid) for uid in "as"]
+        event = dict(chatId="room", type="typing", senderId="s")
+        await publish(req, dict(event), rooms)
+        write = req.app.state.redis.xadd
+        write.assert_awaited_once()
+        key, fields = write.await_args.args
+        self.assertEqual(key, "activities:chat:messages")
+        self.assertEqual(fields["demo"], "true")
+        self.assertEqual(json.loads(fields["payload"]), dict(event, recipientIds=dict(s=True)))
+        users.find.side_effect = OperationFailure("read")
+        await publish(req, dict(event), rooms)
+        write.assert_awaited_once()
+        await publish(req, dict(type="message"))
+        self.assertEqual(write.await_count, 2)

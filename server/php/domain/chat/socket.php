@@ -97,7 +97,7 @@ final class Rooms
     {
         $action = strtolower(text($data, "type"));
         if ($action === "typing" || $action === "read") {
-            [$chat, , , $u] = requireChat($ctx->db, $u, $cid);
+            [$chat, $copies, , $u] = requireChat($ctx->db, $u, $cid);
             if ($action === "typing") {
                 publish($ctx, [
                     "type" => "typing",
@@ -107,12 +107,12 @@ final class Rooms
                     "senderInitials" => text($u, "initials"),
                     "senderGender" => text($u, "gender"),
                     "typing" => ($data["typing"] ?? false) === true,
-                ]);
+                ], $copies);
             } else {
                 $ids = array_values(array_filter($data["messageIds"] ?? [], "is_string"));
                 if ($ids) {
                     $rows = $ctx->db->chatMessages->find(["chatId" => $cid, "id" => ['$in' => $ids]])->toArray();
-                    mark($ctx, $u, $chat, $rows, false);
+                    mark($ctx, $u, $chat, $rows, false, copies: $copies);
                 }
             }
         } elseif (in_array($action, ["", "message", "edit", "delete", "reaction", "pin", "attachments"], true)) {

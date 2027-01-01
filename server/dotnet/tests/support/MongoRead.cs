@@ -23,7 +23,7 @@ public class MongoRead : DispatchProxy
     Func<MethodInfo, object[], object> invoke;
     protected override object Invoke(MethodInfo method, object[] args) => invoke(method, args);
 
-    static T Mock<T>(Func<MethodInfo, object[], object> handler) where T : class
+    internal static T Mock<T>(Func<MethodInfo, object[], object> handler) where T : class
     {
         var proxy = Create<T, MongoRead>();
         ((MongoRead)(object)proxy).invoke = handler;

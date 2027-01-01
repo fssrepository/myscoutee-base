@@ -52,7 +52,7 @@ export function frame(event, uid, variants = new Map()) {
 async function receive(req, user, chatId, data) {
   let action = text(data, 'type').toLowerCase();
   if (['typing', 'read'].includes(action)) {
-    const { viewer, actor } = await requireChat(req.db, user, chatId);
+    const { viewer, copies, actor } = await requireChat(req.db, user, chatId);
     user = actor;
     if (action === 'typing')
       await publish(req, {
@@ -63,7 +63,7 @@ async function receive(req, user, chatId, data) {
         senderInitials: user.initials,
         senderGender: user.gender,
         typing: data.typing === true,
-      });
+      }, copies);
     else {
       const ids = Array.isArray(data.messageIds) ? data.messageIds.filter((v) => typeof v === 'string' && v) : [];
       if (ids.length) {
@@ -71,7 +71,7 @@ async function receive(req, user, chatId, data) {
           .collection('chatMessages')
           .find({ chatId, id: { $in: ids } })
           .toArray();
-        await mark(req, user, viewer, rows, false);
+        await mark(req, user, viewer, rows, false, '', copies);
       }
     }
   } else if (['', 'message', 'edit', 'delete', 'pin', 'reaction', 'attachments'].includes(action)) {

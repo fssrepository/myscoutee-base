@@ -100,18 +100,18 @@ public sealed class ChatRooms(Store store) : BackgroundService
         var action = data.Text("type").ToLowerInvariant();
         if (action is "typing" or "read")
         {
-            (var chat, _, _, user) = await Chats.ResolveRoom(ctx.Db(), user, id, false);
+            (var chat, var copies, _, user) = await Chats.ResolveRoom(ctx.Db(), user, id, false);
             if (action == "typing")
             {
                 await Messages.Publish(ctx, new View{{"type","typing"},{"chatId",id},{"senderId",user.Text("userId")},{"senderName",user.Text("name")},
-                    {"senderInitials",user.Text("initials")},{"senderGender",user.Text("gender")},{"typing",data.Flag("typing")}});
+                    {"senderInitials",user.Text("initials")},{"senderGender",user.Text("gender")},{"typing",data.Flag("typing")}}, copies);
             }
             else
             {
                 var ids = new BsonArray(data.List("messageIds").OfType<BsonString>());
                 if (ids.Count == 0) return;
                 var rows = await ctx.Db().Table("chatMessages").Find(new Doc { { "chatId", id }, { "id", new Doc("$in", ids) } }).ToListAsync();
-                await Messages.Mark(ctx, user, chat, rows, false);
+                await Messages.Mark(ctx, user, chat, rows, false, copies: copies);
             }
         }
         else if (action is "" or "message" or "edit" or "delete" or "reaction" or "attachments" or "pin")

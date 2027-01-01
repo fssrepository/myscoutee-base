@@ -8,8 +8,35 @@ use MongoDB\Driver\Exception\BulkWriteException;
 const STREAM = "activities:chat:messages";
 const MESSAGE_ORDER = ["sentAtIso" => -1, "id" => -1];
 
-function publish(Context $ctx, array $event): void
+function activityRecipients(Database $db, array $copies, string $sender): array
 {
+    $owners = array_fill_keys(array_column($copies, "ownerUserId"), true);
+    unset($owners[""]);
+    if ($copies && !(($copies[0]["channelType"] ?? "") === "contact" && empty($copies[0]["contactGroup"]) && count($copies) <= 2)) {
+        $filter = ['$or' => [["userId" => $sender],
+            ["userId" => ['$in' => array_map("strval", array_keys($owners))], "blockedUserIds" => $sender]]];
+        try {
+            foreach ($db->users->find($filter, ["projection" => ["userId" => 1, "blockedUserIds" => 1]]) as $user) {
+                if ($user["userId"] === $sender) {
+                    foreach (blockedIds($user) as $peer) unset($owners[$peer]);
+                } else {
+                    unset($owners[$user["userId"]]);
+                }
+            }
+        } catch (\MongoDB\Driver\Exception\Exception) {
+            return [];
+        }
+    }
+    return $owners;
+}
+
+function publish(Context $ctx, array $event, ?array $copies = null): void
+{
+    if ($copies !== null) {
+        $recipients = activityRecipients($ctx->db, $copies, $event["senderId"]);
+        if (!$recipients) return;
+        $event["recipientIds"] = (object) $recipients;
+    }
     $ctx->server->redis->rawCommand(
         "XADD",
         STREAM,
@@ -194,7 +221,7 @@ function increments(array $chat, int $delta): array
     }
     return $inc;
 }
-function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, string $target = ""): ?array
+function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, string $target = "", ?array $copies = null): ?array
 {
     $db = $ctx->db;
     $uid = $u["userId"];
@@ -283,6 +310,7 @@ function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, st
                 "senderGender" => $reader["gender"],
                 "senderImageUrl" => $image,
             ],
+            $copies ?? [$chat],
         );
     }
     return $details + [
@@ -312,7 +340,7 @@ function archivedText(array $row, string $cutoff): array
 function history(Context $ctx, array $u, string $cid, array $q, bool $reading = false): array
 {
     $db = $ctx->db;
-    [$chat, , , $u] = requireChat($db, $u, $cid, true);
+    [$chat, $copies, , $u] = requireChat($db, $u, $cid, true);
     $match = ["chatId" => $cid];
     if (!empty($chat["archivedAtIso"])) {
         $match["sentAtIso"] = ['$lte' => $chat["archivedAtIso"]];
@@ -349,7 +377,7 @@ function history(Context $ctx, array $u, string $cid, array $q, bool $reading = 
         $cutoff = chatInstant($chat["archivedAtIso"]);
         $rows = array_map(fn($row) => archivedText($row, $cutoff), $rows);
     }
-    $read = $reading && $rows && empty($chat["archivedAtIso"]) ? mark($ctx, $u, $chat, $rows, !$offset && !$target && empty($anchor["at"]), $target) : null;
+    $read = $reading && $rows && empty($chat["archivedAtIso"]) ? mark($ctx, $u, $chat, $rows, !$offset && !$target && empty($anchor["at"]), $target, $copies) : null;
     return [
         "items" => messageViews($db, $rows, $u, $chat),
         "total" => $total,
