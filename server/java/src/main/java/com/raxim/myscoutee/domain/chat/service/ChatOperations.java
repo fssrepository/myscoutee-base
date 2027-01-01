@@ -391,19 +391,19 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     public boolean hasChatAccess(String chatId, String userId) {
+        return authorizedChatActor(chatId, userId) != null;
+    }
+
+    String authorizedChatActor(String chatId, String userId) {
         String normalizedChatId = normalizeId(chatId);
-        String normalizedUserId = resolveChatActor(normalizedChatId, normalizeId(userId));
-        if (!StringUtils.hasText(normalizedChatId) || !StringUtils.hasText(normalizedUserId)) {
-            return false;
+        String actor = resolveChatActor(normalizedChatId, normalizeId(userId));
+        if (!StringUtils.hasText(normalizedChatId) || !StringUtils.hasText(actor)) {
+            return null;
         }
-        Chat viewerChat = chatsRepository
-                .findByOwnerUserIdAndChatId(normalizedUserId, normalizedChatId)
-                .orElse(null);
-        if (viewerChat != null) {
-            return hasChatAccess(viewerChat, normalizedUserId);
-        }
-        return chatsRepository.findByChatId(normalizedChatId).stream()
-                .anyMatch(chat -> hasChatAccess(chat, normalizedUserId));
+        Chat viewerChat = chatsRepository.findByOwnerUserIdAndChatId(actor, normalizedChatId).orElse(null);
+        boolean allowed = viewerChat != null ? hasChatAccess(viewerChat, actor)
+                : chatsRepository.findByChatId(normalizedChatId).stream().anyMatch(chat -> hasChatAccess(chat, actor));
+        return allowed ? actor : null;
     }
 
     static PushDestination destination(String firebaseToken, String huaweiToken) {

@@ -126,7 +126,7 @@ class ChatStreamIsolationTest {
 
     @Test
     void callUpdatesRecheckAccessInEachSessionModeBeforeDelivery() throws Exception {
-        var access = mock(com.raxim.myscoutee.domain.chat.api.ChatSocketActions.class);
+        var access = roomAccess();
         var registry = mock(ChatWebSocketSessionRegistry.class);
         var calls = new ChatCallSignalingService(access, registry, "", "unused", 3478, 3478);
         var viewer = socket("viewer");
@@ -173,7 +173,7 @@ class ChatStreamIsolationTest {
 
     @Test
     void callDiscoveryUsesTheSocketHostOnlyForDefaultNodes() throws Exception {
-        var access = mock(com.raxim.myscoutee.domain.chat.api.ChatSocketActions.class);
+        var access = roomAccess();
         var registry = mock(ChatWebSocketSessionRegistry.class);
         when(access.hasChatAccess("room", "viewer")).thenReturn(true);
         var calls = new ChatCallSignalingService(access, registry, "", "unused", 3478, 3479);
@@ -203,7 +203,7 @@ class ChatStreamIsolationTest {
 
     @Test
     void callAvailabilityRequiresACompleteMatchingBindingResponse() throws Exception {
-        var access = mock(com.raxim.myscoutee.domain.chat.api.ChatSocketActions.class);
+        var access = roomAccess();
         var registry = mock(ChatWebSocketSessionRegistry.class);
         var calls = new ChatCallSignalingService(access, registry, "", "127.0.0.1", 3478, 3478);
         var viewer = socket("viewer");
@@ -245,8 +245,14 @@ class ChatStreamIsolationTest {
         }
     }
 
+    private static ChatSocketActions roomAccess() {
+        var access = mock(ChatSocketActions.class);
+        doCallRealMethod().when(access).authorizedSocketActor(anyString(), anyString());
+        return access;
+    }
+
     private static final class CallRoom implements AutoCloseable {
-        final ChatSocketActions access = mock(ChatSocketActions.class);
+        final ChatSocketActions access = roomAccess();
         final ChatWebSocketSessionRegistry registry = spy(new ChatWebSocketSessionRegistry(new ObjectMapper()));
         final ChatCallSignalingService calls = new ChatCallSignalingService(access, registry, "stun:a,stun:b", "unused", 3478, 3478);
         final String id = UUID.randomUUID().toString();
@@ -289,6 +295,19 @@ class ChatStreamIsolationTest {
         @Override public void close() {
             registry.shutdownBroadcastExecutor();
             MongoSessionModeContext.clear();
+        }
+    }
+
+    @Test
+    void callUsesTheRoomOwnerAndRejectsAnActorChangeOnTheSameSocket() throws Exception {
+        try (var r = new CallRoom()) {
+            doReturn("host", "peer").when(r.access).authorizedSocketActor("room", "child");
+            r.calls.handle(r.host, "room", "child", r.join());
+            assertThat(r.events.stream().filter(e -> e.kind().equals("roster")).findFirst()
+                    .orElseThrow().participants()).extracting(ChatCallSignalingService.Participant::userId)
+                    .containsExactly("host");
+            assertThatThrownBy(() -> r.calls.handle(r.host, "room", "child", r.frame("configuration", null, null, null, null)))
+                    .isInstanceOf(IllegalArgumentException.class);
         }
     }
 

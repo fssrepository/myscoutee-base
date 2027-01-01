@@ -130,6 +130,7 @@ class ChatWebSocketHandlerTest {
 
     @Test
     void registrationUsesAuthenticatedProfileAndRestoresContext() throws Exception {
+        doCallRealMethod().when(actions).authorizedSocketActor(anyString(), anyString());
         when(config.isFirebaseEnabled()).thenReturn(true);
         attrs.put(ChatHandshakeInterceptor.SESSION_KIND_ATTRIBUTE, "real");
         var auth = mock(Authentication.class);
@@ -161,6 +162,17 @@ class ChatWebSocketHandlerTest {
         handler.afterConnectionEstablished(session);
         receive("{}");
         verify(session, times(5)).close(CloseStatus.NOT_ACCEPTABLE);
+    }
+
+    @Test
+    void registersTheAccountThatOwnsTheRoomWithoutChangingTheSelectedProfile() throws Exception {
+        when(actions.authorizedSocketActor("room", "viewer")).thenReturn("owner");
+        handler.afterConnectionEstablished(session);
+        verify(registry).register("room", "owner", session);
+        receive("""
+                {"type":"typing","typing":true}
+                """);
+        verify(actions).sendTypingSignal("room", "viewer", true);
     }
 
     @Test

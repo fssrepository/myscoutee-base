@@ -83,9 +83,10 @@ public class ChatCallSignalingService {
         if (count > 512) throw new IllegalArgumentException("Call signaling rate exceeded.");
     }
 
-    public synchronized void handle(WebSocketSession session, String chatId, String userId, Request request) throws IOException {
+    public synchronized void handle(WebSocketSession session, String chatId, String profileId, Request request) throws IOException {
         checkRate(session.getAttributes(), System.currentTimeMillis() / 60000);
-        if (request == null || !chats.hasChatAccess(chatId, userId)
+        String userId = request == null ? null : chats.authorizedSocketActor(chatId, profileId);
+        if (userId == null
                 || !sessions.isRegistered(chatId, userId, session)) {
             throw new IllegalArgumentException("Chat call access denied.");
         }

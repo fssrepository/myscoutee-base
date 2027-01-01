@@ -99,11 +99,13 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         runWithSessionMode(session, () -> {
             String chatId = resolveChatId(session);
             String userId = resolveViewerUserId(session);
-            if (!StringUtils.hasText(chatId) || !StringUtils.hasText(userId) || !chatService.hasChatAccess(chatId, userId)) {
+            String actor = StringUtils.hasText(chatId) && StringUtils.hasText(userId)
+                    ? chatService.authorizedSocketActor(chatId, userId) : null;
+            if (!StringUtils.hasText(actor)) {
                 session.close(CloseStatus.NOT_ACCEPTABLE);
                 return;
             }
-            sessionRegistry.register(chatId, userId, session);
+            sessionRegistry.register(chatId, actor, session);
             session.setTextMessageSizeLimit(65536);
         });
     }

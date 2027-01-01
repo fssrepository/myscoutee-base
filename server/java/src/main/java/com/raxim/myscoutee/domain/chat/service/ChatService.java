@@ -426,6 +426,11 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         return new InitialSystemMessageResult(chatMessageMapper.toDto(message, ""), true);
     }
 
+    @Override
+    public String authorizedSocketActor(String chatId, String profileId) {
+        return authorizedChatActor(chatId, profileId);
+    }
+
     /** Reuse the chat's existing app-admin or resource-member management authority. */
     public boolean canModerateCall(String chatId, String userId) {
         String actor = resolveChatActor(normalizeId(chatId), normalizeId(userId));

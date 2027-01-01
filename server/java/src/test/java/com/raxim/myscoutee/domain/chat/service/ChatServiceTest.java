@@ -2524,6 +2524,24 @@ class ChatServiceTest {
     }
 
     @Test
+    void directRoomSocketActorMatchesTheOwnerOnlyWhileAccessIsAllowed() {
+        var room = chat("room", "viewer", 7, "2026-01-03T08:00:00Z", "contact");
+        when(accessControlService.resolveChatActorUserId("room", "child")).thenReturn("viewer");
+        when(chatsRepository.findByOwnerUserIdAndChatId("viewer", "room"))
+                .thenReturn(Optional.of(room)).thenReturn(Optional.empty());
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room), List.of());
+        var viewer = new Document("userId", "viewer");
+        var sender = new Document("userId", "sender");
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of(viewer, sender));
+        assertThat(service.authorizedSocketActor(" room ", " child ")).isEqualTo("viewer");
+        assertThat(service.authorizedSocketActor("room", "child")).isEqualTo("viewer");
+        assertThat(service.authorizedSocketActor("room", "child")).isNull();
+        when(chatsRepository.findByOwnerUserIdAndChatId("viewer", "room")).thenReturn(Optional.of(room));
+        sender.put("blockedUserIds", List.of("viewer"));
+        assertThat(service.authorizedSocketActor("room", "child")).isNull();
+    }
+
+    @Test
     void directRoomRechecksBlocksBeforeReadsHeaderAndCopyRepair() {
         var room = chat("room", "viewer", 7, "2026-01-03T08:00:00Z", "contact");
         var other = chat("room", "sender", 0, "2026-01-03T08:00:00Z", "contact");

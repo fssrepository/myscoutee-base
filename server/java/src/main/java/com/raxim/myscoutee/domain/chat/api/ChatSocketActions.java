@@ -8,6 +8,9 @@ import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageReplyDto;
 /** Application-owned chat rules used by the shared WebSocket and call handlers. */
 public interface ChatSocketActions {
     boolean hasChatAccess(String chatId, String userId);
+    default String authorizedSocketActor(String chatId, String profileId) {
+        return hasChatAccess(chatId, profileId) ? profileId : null;
+    }
     boolean canModerateCall(String chatId, String userId);
     void sendTypingSignal(String chatId, String userId, Boolean typing);
     void markMessagesRead(String chatId, String userId, List<String> messageIds);
