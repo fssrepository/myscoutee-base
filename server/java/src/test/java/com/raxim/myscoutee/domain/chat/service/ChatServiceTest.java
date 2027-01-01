@@ -629,6 +629,14 @@ class ChatServiceTest {
         verify(chatMessagesRepository, never()).redactReplies(any(), any(), any(), any());
         service.saveChange(version, message, true);
         verify(chatMessagesRepository).redactReplies("room", List.of("original"), "Deleted user", "Message unavailable");
+        var archived = ArgumentCaptor.forClass(Query.class);
+        var hidden = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).updateMulti(archived.capture(), hidden.capture(), eq(Chat.class));
+        assertThat(archived.getValue().getQueryObject()).isEqualTo(new Document("chatId", "room")
+                .append("archivedAtIso", new Document("$ne", null)).append("lastMessageId", "original"));
+        var change = hidden.getValue().getUpdateObject();
+        assertThat(change.get("$set")).isEqualTo(new Document("lastMessage", "Message unavailable").append("lastSenderId", ""));
+        assertThat(change.get("$unset", Document.class)).containsKey("lastSubjectUserId");
         verify(chatMessagesRepository, never()).save(any(ChatMessage.class));
     }
 

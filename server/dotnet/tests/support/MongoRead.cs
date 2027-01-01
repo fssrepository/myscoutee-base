@@ -72,6 +72,7 @@ public class MongoRead : DispatchProxy
             if (transaction) args = args[1..];
             switch (method.Name)
             {
+                case "get_Database": return Database();
                 case "get_DocumentSerializer": return BsonDocumentSerializer.Instance;
                 case "get_Settings": return new MongoCollectionSettings();
                 case "InsertOneAsync" when Insert != null:

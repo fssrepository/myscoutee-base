@@ -58,8 +58,9 @@ test('changes require the original room, version and unredacted quote', async ()
         if (statusCode === 503) throw new MongoServerError({ message: 'write' });
         return { matchedCount: Number(statusCode === 200), modifiedCount: 0 };
       } };
-      if (statusCode === 200) await saveChange(rows, message, change);
-      else await assert.rejects(saveChange(rows, message, change), { statusCode });
+      const db = { collection: () => rows };
+      if (statusCode === 200) await saveChange(db, message, change);
+      else await assert.rejects(saveChange(db, message, change), { statusCode });
       assert.equal(message.text, statusCode === 200 ? 'updated' : 'old');
     }
   }
@@ -114,9 +115,18 @@ test('purge hides the source before removing text and identities from every pend
   const quote = calls[1];
   calls.length = 0;
   const message = { _id: 'key', chatId: 'room', id: 'original' };
-  await saveChange(rows, message, { deletedAtIso: 'now' });
+  const db = { collection: name => name === 'chatMessages' ? rows : {
+    updateMany(filter, update) {
+      assert.equal(name, 'chats');
+      calls.push([filter, update]);
+    },
+  } };
+  await saveChange(db, message, { deletedAtIso: 'now' });
   assert.deepEqual(calls[0][1].$set, {
     deletedAtIso: 'now', readBy: [], messageReadByUserIds: [], reactions: [], messageReactionUserIds: [],
   });
   assert.deepEqual(calls[1], quote);
+  assert.deepEqual(calls[2], [{ id: 'room', archivedAtIso: { $ne: null }, lastMessageId: 'original' }, {
+    $set: { lastMessage: 'Message unavailable', lastSenderId: '' }, $unset: { lastSubjectUserId: '' },
+  }]);
 });

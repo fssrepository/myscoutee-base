@@ -379,7 +379,8 @@ def message_preview(latest):
     }
 
 
-async def save_change(rows, message, change):
+async def save_change(database, message, change):
+    rows = database.chatMessages
     match = {"_id": message["_id"], "chatId": message["chatId"]}
     for field in ("editedAtIso", "deletedAtIso"):
         match[field] = message.get(field) or {"$in": [None, ""]}
@@ -393,6 +394,10 @@ async def save_change(rows, message, change):
             raise HTTPException(409)
         if change.get("deletedAtIso"):
             await redact_replies(rows, message)
+            await database.chats.update_many(
+                {"id": message["chatId"], "archivedAtIso": {"$ne": None}, "lastMessageId": message["id"]},
+                {"$set": {"lastMessage": "Message unavailable", "lastSenderId": ""}, "$unset": {"lastSubjectUserId": ""}},
+            )
     except PyMongoError as error:
         raise HTTPException(503) from error
     message.update(change)
@@ -508,7 +513,7 @@ async def write(req, user, cid, data, action="send", key="", client=""):
             change = {"reactions": reactions}
         else:
             raise HTTPException(404)
-        await save_change(rows, msg, change)
+        await save_change(database, msg, change)
     latest = msg if action == "send" else await rows.find_one({"chatId": cid}, sort=order)
     summary = message_preview(latest)
     changes, updates = [], []

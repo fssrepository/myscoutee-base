@@ -68,7 +68,7 @@ foreach ([
     foreach ([409, 503, 200] as $status) {
         $rows->status = $status;
         try {
-            $saved = saveMessageChange($rows, $message, ["text" => "updated"]);
+            $saved = saveMessageChange((object) ["chatMessages" => $rows], $message, ["text" => "updated"]);
             if ($status !== 200 || $saved["text"] !== "updated") throw new \RuntimeException("Unexpected change");
         } catch (Rejected $error) {
             if ($status === 200 || $error->getCode() !== $status) throw $error;
@@ -150,8 +150,11 @@ if (empty($writes[0][1]['$set']["deletedAtIso"]) || $writes[1] !== [
 }
 $rows = $database->chatMessages;
 $rows->writes = [];
-saveMessageChange($rows, $identity + ["id" => "original"], ["deletedAtIso" => "now"]);
+saveMessageChange($database, $identity + ["id" => "original"], ["deletedAtIso" => "now"]);
 if ($rows->writes[0][1]['$set'] !== ["deletedAtIso" => "now", "readBy" => [], "messageReadByUserIds" => [],
-    "reactions" => [], "messageReactionUserIds" => []] || $rows->writes[1] !== $writes[1]) {
+    "reactions" => [], "messageReactionUserIds" => []] || $rows->writes[1] !== $writes[1] || $rows->writes[2] !== [
+        ["id" => "room", "archivedAtIso" => ['$ne' => null], "lastMessageId" => "original"],
+        ['$set' => ["lastMessage" => "Message unavailable", "lastSenderId" => ""], '$unset' => ["lastSubjectUserId" => ""]],
+    ]) {
     throw new \RuntimeException("Deleting an individual message must clear reactions, receipts and quotes");
 }

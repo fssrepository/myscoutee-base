@@ -15,7 +15,7 @@ import com.raxim.myscoutee.domain.media.api.MediaCleanup;
 @Service
 public class ChatPrivacyService implements ChatPrivacy {
     private static final String DELETED_SENDER = "Deleted user";
-    private static final String UNAVAILABLE = "Message unavailable";
+    static final String UNAVAILABLE = "Message unavailable";
     private final SharedChatsRepository chatsRepository;
     private final ChatMessagesRepository chatMessagesRepository;
     private final MediaCleanup mediaStorageService;

@@ -418,8 +418,9 @@ function finishReply(object $rows, array $message, array $input): array
     return $result->getMatchedCount() ? $reply : $unavailable;
 }
 
-function saveMessageChange(object $rows, array $message, array $change): array
+function saveMessageChange(object $db, array $message, array $change): array
 {
+    $rows = $db->chatMessages;
     $match = ["_id" => $message["_id"], "chatId" => $message["chatId"]];
     foreach (["editedAtIso", "deletedAtIso"] as $field) {
         $match[$field] = ($message[$field] ?? "") !== "" ? $message[$field] : ['$in' => [null, ""]];
@@ -437,6 +438,10 @@ function saveMessageChange(object $rows, array $message, array $change): array
         }
         if (isset($change["deletedAtIso"])) {
             redactReplies($rows, $message);
+            $db->chats->updateMany(
+                ["id" => $message["chatId"], "archivedAtIso" => ['$ne' => null], "lastMessageId" => $message["id"]],
+                ['$set' => ["lastMessage" => "Message unavailable", "lastSenderId" => ""], '$unset' => ["lastSubjectUserId" => ""]],
+            );
         }
     } catch (\MongoDB\Driver\Exception\Exception) {
         reject(503);
@@ -601,7 +606,7 @@ function writeMessage(
             default:
                 reject(404);
         }
-        $msg = saveMessageChange($rows, $msg, $change);
+        $msg = saveMessageChange($db, $msg, $change);
     }
     $latest = $action === "send" ? $msg : $rows->findOne(["chatId" => $cid], ["sort" => MESSAGE_ORDER]);
     $summary = messagePreview($latest);

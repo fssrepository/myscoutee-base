@@ -358,7 +358,18 @@ public static class Messages
                     change[key] = new BsonArray();
             var result = await rows.UpdateOneAsync(match, new Doc("$set", change));
             if (result.MatchedCount == 0) throw Reject(409);
-            if (deleting) await Purge.RedactReplies(rows, message);
+            if (deleting)
+            {
+                await Purge.RedactReplies(rows, message);
+                var archived = new Doc {
+                    { "id", message["chatId"] }, { "archivedAtIso", new Doc("$ne", BsonNull.Value) },
+                    { "lastMessageId", message["id"] }
+                };
+                await rows.Database.Table("chats").UpdateManyAsync(archived, new Doc {
+                    { "$set", new Doc("lastMessage", "Message unavailable").Add("lastSenderId", "") },
+                    { "$unset", new Doc("lastSubjectUserId", "") }
+                });
+            }
         }
         catch (MongoException) { throw Reject(503); }
         message.Merge(change, true);

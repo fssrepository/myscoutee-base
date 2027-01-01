@@ -294,6 +294,11 @@ impl Chats<'_> {
             super::chat_privacy::redact_replies(&rows, &message.chat_id, std::slice::from_ref(&message.id))
                 .await
                 .map_err(|_| STORAGE)?;
+            self.db.collection::<Chat>(Chat::COLLECTION).update_many(
+                doc! {"id":&message.chat_id,"archivedAtIso":{"$ne":null},"lastMessageId":&message.id},
+                doc! {"$set":{"lastMessage":super::chat_privacy::UNAVAILABLE_QUOTE,"lastSenderId":""},
+                    "$unset":{"lastSubjectUserId":""}},
+            ).await.map_err(|_| STORAGE)?;
         }
         Ok(())
     }
@@ -588,8 +593,9 @@ mod tests {
             (vec![updated()], false, Ok(())),
             (vec![unchanged()], true, Err(StatusCode::CONFLICT)),
             (vec![failure.clone()], true, Err(STORAGE)),
-            (vec![updated(), failure], true, Err(STORAGE)),
-            (vec![updated(), updated()], true, Ok(())),
+            (vec![updated(), failure.clone()], true, Err(STORAGE)),
+            (vec![updated(), updated(), failure], true, Err(STORAGE)),
+            (vec![updated(), updated(), updated()], true, Ok(())),
         ] {
             let count = script.len();
             let mongo = Mongo::new(script).await;
@@ -597,7 +603,17 @@ mod tests {
             assert_eq!(service.save_change(version.clone(), &message, deleting).await, expected);
             let calls = mongo.commands();
             assert_eq!(calls.len(), count);
-            if count == 2 {
+            if count == 3 {
+                assert_eq!(calls[2].get_str("update").unwrap(), "chats");
+                let preview = update(&calls[2]);
+                assert_eq!(preview.get_document("q").unwrap(), &doc! {
+                    "id":"room","archivedAtIso":{"$ne":null},"lastMessageId":"original"
+                });
+                assert_eq!(preview.get_document("u").unwrap(), &doc! {
+                    "$set":{"lastMessage":"Message unavailable","lastSenderId":""},"$unset":{"lastSubjectUserId":""}
+                });
+            }
+            if count >= 2 {
                 let redacted = update(&calls[1]);
                 assert_eq!(redacted.get_document("q").unwrap(), &doc! {"chatId":"room","replyTo.id":{"$in":["original"]}});
                 assert_eq!(redacted.get_document("u").unwrap(), &doc! {

@@ -59,10 +59,10 @@ class ChatReplyTests(unittest.IsolatedAsyncioTestCase):
             rows.update_one = AsyncMock(side_effect=[MagicMock(matched_count=0), OperationFailure("write"), MagicMock(matched_count=1)])
             for status in (409, 503):
                 with self.assertRaises(HTTPException) as result:
-                    await save_change(rows, message, dict(text="updated"))
+                    await save_change(SimpleNamespace(chatMessages=rows), message, dict(text="updated"))
                 self.assertEqual(result.exception.status_code, status)
                 self.assertEqual(message["text"], "old")
-            await save_change(rows, message, dict(text="updated"))
+            await save_change(SimpleNamespace(chatMessages=rows), message, dict(text="updated"))
             rows.update_one.assert_awaited_with(dict(identity, **expected), {"$set": dict(text="updated")})
             self.assertEqual(message["text"], "updated")
 
@@ -112,8 +112,13 @@ class ChatReplyTests(unittest.IsolatedAsyncioTestCase):
         quote = writes[1]
         writes.clear()
         rows.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
-        await save_change(rows, dict(_id="key", chatId="room", id="original"), dict(deletedAtIso="now"))
+        db.chats.update_many.reset_mock()
+        await save_change(db, dict(_id="key", chatId="room", id="original"), dict(deletedAtIso="now"))
         self.assertEqual(rows.update_one.await_args.args[1]["$set"], dict(
             deletedAtIso="now", readBy=[], messageReadByUserIds=[], reactions=[], messageReactionUserIds=[],
         ))
         self.assertEqual(writes, [quote])
+        db.chats.update_many.assert_awaited_once_with(
+            {"id": "room", "archivedAtIso": {"$ne": None}, "lastMessageId": "original"},
+            {"$set": {"lastMessage": "Message unavailable", "lastSenderId": ""}, "$unset": {"lastSubjectUserId": ""}},
+        )

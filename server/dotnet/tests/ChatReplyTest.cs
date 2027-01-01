@@ -118,6 +118,10 @@ public sealed class ChatReplyTest
         foreach (var key in new[] { "reactions", "messageReactionUserIds", "readBy", "messageReadByUserIds" })
             Assert.AreEqual(new BsonArray(), writes[0].Change["$set"][key].AsBsonArray);
         Assert.AreEqual(quote, writes[1]);
+        Assert.AreEqual(new Doc("id", "room").Add("archivedAtIso", new Doc("$ne", BsonNull.Value))
+            .Add("lastMessageId", "original"), writes[2].Filter);
+        Assert.AreEqual(new Doc("$set", new Doc("lastMessage", "Message unavailable").Add("lastSenderId", ""))
+            .Add("$unset", new Doc("lastSubjectUserId", "")), writes[2].Change);
     }
 
     [TestMethod]

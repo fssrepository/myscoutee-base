@@ -366,7 +366,8 @@ export function messagePreview(latest) {
   };
 }
 
-export async function saveChange(rows, message, change) {
+export async function saveChange(db, message, change) {
+  const rows = db.collection('chatMessages');
   const match = { _id: message._id, chatId: message.chatId };
   for (const field of ['editedAtIso', 'deletedAtIso']) match[field] = message[field] || { $in: [null, ''] };
   if (message.replyTo) match['replyTo.text'] = message.replyTo.text ?? null;
@@ -376,7 +377,13 @@ export async function saveChange(rows, message, change) {
     });
     const result = await rows.updateOne(match, { $set: change });
     if (!result.matchedCount) fail(409);
-    if (change.deletedAtIso) await redactReplies(rows, message);
+    if (change.deletedAtIso) {
+      await redactReplies(rows, message);
+      await db.collection('chats').updateMany(
+        { id: message.chatId, archivedAtIso: { $ne: null }, lastMessageId: message.id },
+        { $set: { lastMessage: 'Message unavailable', lastSenderId: '' }, $unset: { lastSubjectUserId: '' } },
+      );
+    }
   } catch (error) {
     if (error instanceof MongoError) fail(503);
     throw error;
@@ -490,7 +497,7 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
       default:
         fail(404);
     }
-    await saveChange(rows, msg, change);
+    await saveChange(db, msg, change);
   }
   const latest = action === 'send' ? msg : await rows.findOne({ chatId }, { sort: order });
   const summary = messagePreview(latest);

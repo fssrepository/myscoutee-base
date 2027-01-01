@@ -604,7 +604,14 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             if (mongoTemplate.replace(version, message).getMatchedCount() == 0) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "The message changed before it could be saved.");
             }
-            if (deleting) ChatPrivacyService.redactReplies(chatMessagesRepository, message.getChatId(), List.of(message.getId()));
+            if (deleting) {
+                ChatPrivacyService.redactReplies(chatMessagesRepository, message.getChatId(), List.of(message.getId()));
+                Query archived = Query.query(Criteria.where("chatId").is(message.getChatId())
+                        .and("archivedAtIso").ne(null).and("lastMessageId").is(message.getId()));
+                Update hide = new Update().set("lastMessage", ChatPrivacyService.UNAVAILABLE)
+                        .set("lastSenderId", "").unset("lastSubjectUserId");
+                mongoTemplate.updateMulti(archived, hide, Chat.class);
+            }
         } catch (org.springframework.dao.DataAccessException error) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Message storage unavailable.", error);
         }
