@@ -36,7 +36,7 @@ pub struct SessionRegistry {
 impl SessionRegistry {
     pub fn start(client: Client) -> Arc<Self> {
         let registry = Arc::new(Self::default());
-        registry.check_calls();
+        registry.check_calls(crate::common::bootstrap::env_or("CHAT_CALL_STUN_HEALTH_HOST", "stun"), 3478);
         let weak = Arc::downgrade(&registry);
         tokio::spawn(async move {
             let ms = std::env::var("CHAT_STREAM_BLOCK_MS")

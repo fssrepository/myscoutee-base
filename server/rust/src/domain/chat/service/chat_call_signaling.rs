@@ -99,10 +99,9 @@ fn configured_nodes(host: &str, endpoints: &str, port: &str) -> Option<Vec<Value
     Some(result)
 }
 
-async fn probe() -> std::io::Result<bool> {
-    let host = std::env::var("CHAT_CALL_STUN_HEALTH_HOST").unwrap_or_else(|_| "stun".into());
+async fn probe(host: &str, port: u16) -> std::io::Result<bool> {
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
-    socket.connect((host.as_str(), 3478)).await?;
+    socket.connect((host, port)).await?;
     let mut request = [0u8; 20];
     request[..8].copy_from_slice(&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]);
     if SystemRandom::new().fill(&mut request[8..]).is_err() {
@@ -121,12 +120,12 @@ fn binding_response(request: &[u8; 20], reply: &[u8]) -> bool {
         && reply[4..20] == request[4..20]
 }
 impl SessionRegistry {
-    pub(super) fn check_calls(self: &Arc<Self>) {
+    pub(super) fn check_calls(self: &Arc<Self>, host: String, port: u16) {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             while weak.strong_count() > 0 {
                 let available = matches!(
-                    timeout(Duration::from_millis(800), probe()).await,
+                    timeout(Duration::from_millis(800), probe(&host, port)).await,
                     Ok(Ok(true))
                 );
                 if let Some(registry) = weak.upgrade() {
@@ -494,6 +493,62 @@ mod tests {
         assert!(registry.calls.rooms.lock().unwrap().is_empty());
         assert!(service.call(&peer, join()).await.is_none());
         assert_eq!(mongo.commands().len(), 15);
+    }
+
+    #[tokio::test]
+    async fn binding_probe_only_updates_registered_sockets() {
+        let mock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = mock.local_addr().unwrap().port();
+        let registry = Arc::new(SessionRegistry::default());
+        let (s, mut events) = registry.register(false, "room", "host");
+        registry.check_calls("127.0.0.1".into(), port);
+        let mut reply = [0; 20];
+        let (size, from) = timeout(Duration::from_secs(2), mock.recv_from(&mut reply))
+            .await.unwrap().unwrap();
+        assert_eq!(size, 20);
+        assert_eq!(reply[..8], [0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]);
+        reply[0] = 1;
+        mock.send_to(&reply, from).await.unwrap();
+        let message = timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&message).unwrap(),
+            json!({"type":"call","kind":"availability","chatId":"room","available":true}));
+        registry.unregister(&s);
+        registry.publish_availability(false);
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn capacity_and_node_conflicts_preserve_existing_members() {
+        let mongo = database(19).await;
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {"userId":"host"};
+        let service = chats(&mongo, &profile, &redis);
+        let registry = &service.sessions;
+        registry.publish_availability(true);
+        let mut members = vec![];
+        let first = join();
+        for index in 0..17 {
+            let (mut session, events) = registry.register(false, "room", "host");
+            session.host = "host.example".into();
+            let request = if index == 0 { first.clone() } else { join() };
+            assert_eq!(service.call(&session, request).await.is_some(), index < 16);
+            members.push((session, events));
+        }
+        let host = &members[0].0;
+        service.call(host, first.clone()).await.unwrap();
+        {
+            let mut calls = registry.calls.rooms.lock().unwrap();
+            let room = calls.get_mut(&host.room).unwrap();
+            assert_eq!(room.participants.len(), 16);
+            room.node = "owned-1".into();
+            room.roster(&HashMap::new());
+        }
+        assert!(service.call(host, first).await.is_none());
+        for (session, _) in &members[..16] {
+            registry.unregister(session);
+        }
+        assert!(registry.calls.rooms.lock().unwrap().is_empty());
+        assert_eq!(mongo.commands().len(), 19);
     }
 
     #[test]
