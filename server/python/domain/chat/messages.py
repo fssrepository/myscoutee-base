@@ -462,6 +462,10 @@ async def _write(req, user, cid, data, action, key, client):
         raise HTTPException(404)
     if action != "send" and not key:
         raise HTTPException(400)
+    if data.get("pinned") is not None and not isinstance(data["pinned"], bool):
+        raise HTTPException(400)
+    if any(data.get(k) is not None and not isinstance(data[k], str) for k in ("text", "emoji")):
+        raise HTTPException(400)
     content = text(data, "text")
     values = data.get("attachments")
     attachments = normalize_attachments([] if values is None else values)
@@ -611,7 +615,7 @@ async def handle(req):
     if req.path_params.get("action") == "send":
         raise HTTPException(404)
     action = req.path_params.get("action", "send")
-    data = {} if action == "delete" else await body(req)
+    data = {} if action == "delete" else await body(req, allow_null=True)
     return JSONResponse(await write(req, user, cid, data, action, req.path_params.get("id", "")))
 
 

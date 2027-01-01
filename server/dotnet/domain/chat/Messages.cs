@@ -456,6 +456,9 @@ public static class Messages
         var db = ctx.Db();
         if (!Policy.ChatActions.TryGetValue(action, out var policy)) throw Reject(404);
         if (action != "send" && key == "") throw Reject(400);
+        if (data.GetValue("pinned", BsonNull.Value) is not (BsonBoolean or BsonNull)
+            || data.GetValue("text", BsonNull.Value) is not (BsonString or BsonNull)
+            || data.GetValue("emoji", BsonNull.Value) is not (BsonString or BsonNull)) throw Reject(400);
         var content = data.Text("text");
         var attachments = NormalizeAttachments(data);
         if (content == "" && (action == "edit" || action == "send" && attachments.Count == 0)) throw Reject(400);
@@ -569,12 +572,12 @@ public static class Messages
     {
         const string path = Root + "/{id}/messages";
         app.MapGet(path, async (HttpContext ctx, string id) => Results.Json(await History(ctx, await Actor(ctx), id, true))).AddEndpointFilter(ReadChat);
-        app.MapPost(path, async (HttpContext ctx, string id) => Results.Json(await Write(ctx, await Session.Identify(ctx), id, await ctx.Body())));
+        app.MapPost(path, async (HttpContext ctx, string id) => Results.Json(await Write(ctx, await Session.Identify(ctx), id, await ctx.Body(allowNull: true))));
         app.MapPost(path + "/{key}/{action}", async (HttpContext ctx, string id, string key, string action) =>
         {
             var actor = await Session.Identify(ctx);
             if (action == "send") throw Reject(404);
-            return Results.Json(await Write(ctx, actor, id, action == "delete" ? new Doc() : await ctx.Body(), action, key));
+            return Results.Json(await Write(ctx, actor, id, action == "delete" ? new Doc() : await ctx.Body(allowNull: true), action, key));
         });
     }
 }

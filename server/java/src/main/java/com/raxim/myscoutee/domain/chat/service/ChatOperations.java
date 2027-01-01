@@ -1602,15 +1602,17 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     public ChatMessagesPageResponseDto queryMessagesPage(
             String chatId, String requestedUserId, Integer limit, String cursor,
             String targetMessageId, boolean markViewed) {
+        String id = normalizeId(chatId);
+        if (!StringUtils.hasText(id)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         var identity = selectedProfile.resolveSelectedIdentity(requestedUserId);
         String profile = resolvedUserId(requestedUserId, identity == null ? null : identity.userId());
         if (!StringUtils.hasText(profile)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-        String userId = resolveChatActor(chatId, profile);
+        String userId = resolveChatActor(id, profile);
+        if (!StringUtils.hasText(userId)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         String recipient = identity != null && userId.equals(profile) && StringUtils.hasText(identity.accountUserId())
                 ? identity.accountUserId().trim() : userId;
         // The live directory deliberately omits archived contacts. Resolve those only for a history read.
-        String id = normalizeId(chatId);
-        Chat accountArchive = recipient.equals(userId) || !StringUtils.hasText(id) ? null
+        Chat accountArchive = recipient.equals(userId) ? null
                 : mongoTemplate.findOne(Query.query(Criteria.where("chatId").is(id)
                         .and("ownerUserId").is(recipient).and("channelType").is("contact")
                         .and("archivedAtIso").ne(null)), Chat.class);
@@ -1620,7 +1622,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             userId = recipient;
             snapshot = archivedSnapshot(id, userId, accountArchive);
         } else {
-            snapshot = history(chatId, userId);
+            snapshot = history(id, userId);
         }
         String cutoff = snapshot.viewerChat() == null ? null : snapshot.viewerChat().getArchivedAtIso();
         String targetId = normalizeId(targetMessageId);

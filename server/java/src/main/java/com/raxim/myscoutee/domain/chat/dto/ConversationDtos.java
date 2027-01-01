@@ -1,6 +1,8 @@
 package com.raxim.myscoutee.domain.chat.dto;
 
 import java.util.List;
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageAttachmentDto;
 import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageDto;
 import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageReplyDto;
@@ -48,6 +50,21 @@ public final class ConversationDtos {
             String text,
             ChatMessageReplyDto replyTo,
             List<ChatMessageAttachmentDto> attachments) {
+        @JsonCreator
+        static ChatPostMessageRequestDto read(
+                @JsonProperty("text") Object text, @JsonProperty("pinned") Object pinned,
+                @JsonProperty("emoji") Object emoji, @JsonProperty("replyTo") ChatMessageReplyDto replyTo,
+                @JsonProperty("attachments") List<ChatMessageAttachmentDto> attachments) {
+            validateMessageFields(text, pinned, emoji);
+            return new ChatPostMessageRequestDto((String) text, replyTo, attachments);
+        }
+    }
+
+    private static void validateMessageFields(Object text, Object pinned, Object emoji) {
+        if ((text != null && !(text instanceof String)) || (pinned != null && !(pinned instanceof Boolean))
+                || (emoji != null && !(emoji instanceof String))) {
+            throw new IllegalArgumentException("Invalid message field type");
+        }
     }
 
     public record ChatMessageMutationRequestDto(
@@ -55,6 +72,13 @@ public final class ConversationDtos {
             Boolean pinned,
             String emoji,
             List<ChatMessageAttachmentDto> attachments) {
+        @JsonCreator
+        static ChatMessageMutationRequestDto read(
+                @JsonProperty("text") Object text, @JsonProperty("pinned") Object pinned,
+                @JsonProperty("emoji") Object emoji, @JsonProperty("attachments") List<ChatMessageAttachmentDto> attachments) {
+            validateMessageFields(text, pinned, emoji);
+            return new ChatMessageMutationRequestDto((String) text, (Boolean) pinned, (String) emoji, attachments);
+        }
     }
 
     public record ChatDeviceUpsertRequestDto(

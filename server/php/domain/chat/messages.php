@@ -572,6 +572,10 @@ function persistMessage(
     $db = $ctx->db;
     if (!isset(CHAT_ACTIONS[$action])) reject(404);
     if ($action !== "send" && $id === "") reject(400);
+    if (isset($data["pinned"]) && !is_bool($data["pinned"])) reject(400);
+    foreach (["text", "emoji"] as $field) {
+        if (isset($data[$field]) && !is_string($data[$field])) reject(400);
+    }
     $content = text($data, "text");
     $attachments = normalizeMessageAttachments($data["attachments"] ?? []);
     if ($content === "" && ($action === "edit" || ($action === "send" && !$attachments))) {
@@ -734,18 +738,26 @@ function persistMessage(
     }
     return $view;
 }
+function messageBody(Context $ctx): array
+{
+    $raw = ltrim($ctx->request->rawBody());
+    if (trim($raw) === "null") return [];
+    if (!str_starts_with($raw, "{")) reject(400);
+    return $ctx->body();
+}
+
 function messages(Server $app): void
 {
     $path = "/activities/chats/{id}/messages";
     chatReadRoute($app, $path, fn(Context $ctx, string $id) => history($ctx, chatActor($ctx), $id, $ctx->query, true));
-    $app->route("POST", $path, fn(Context $ctx, string $id) => writeMessage($ctx, identify($ctx), $id, $ctx->body()));
+    $app->route("POST", $path, fn(Context $ctx, string $id) => writeMessage($ctx, identify($ctx), $id, messageBody($ctx)));
     $app->route(
         "POST",
         $path . "/{message}/{action}",
         function (Context $ctx, string $id, string $key, string $action) {
             $actor = identify($ctx);
             if ($action === "send") reject(404);
-            return writeMessage($ctx, $actor, $id, $action === "delete" ? [] : $ctx->body(), $action, $key);
+            return writeMessage($ctx, $actor, $id, $action === "delete" ? [] : messageBody($ctx), $action, $key);
         },
     );
 }

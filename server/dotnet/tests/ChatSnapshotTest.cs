@@ -79,10 +79,14 @@ public sealed class ChatSnapshotTest
         }
         await Check(400, "GET", query: "");
         await Check(404, "POST", "send");
+        foreach (var raw in new[] { "", "[]", """{"pinned":"false"}""", """{"pinned":1}""", """{"text":7}""", """{"emoji":false}""" })
+            await Check(400, "POST", "pin", raw);
         await Check(400, "POST", "edit", "{}");
         await Check(400, "POST", body: "{}");
         Assert.AreEqual(0, rooms.Finds);
         await Check(403, "POST", body: """{"text":"hello"}""");
+        foreach (var raw in new[] { """{"pinned":false}""", """{"pinned":true}""", """{"pinned":null}""", "null" })
+            await Check(403, "POST", "pin", raw);
         await Check(403, "POST", "delete");
         await Check(404, "GET");
         rooms.Failure = "find";

@@ -393,12 +393,16 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
 
         await reject("GET", 400, query=b"")
         await reject("POST", 404, "send")
+        for raw in [b"", b"[]", b'{"pinned":"false"}', b'{"pinned":1}', b'{"text":7}', b'{"emoji":false}']:
+            await reject("POST", 400, "pin", raw)
         await reject("POST", 400, "edit", b'{"text":" "}')
         await reject("POST", 400, payload=b"{}")
         self.database.chats.find.assert_not_called()
         self.database.chats.find.return_value.to_list = AsyncMock(return_value=[])
         self.database.chats.find_one = AsyncMock(return_value=None)
         await reject("POST", 403, payload=b'{"text":"hello"}')
+        for raw in [b'{"pinned":false}', b'{"pinned":true}', b'{"pinned":null}', b"null"]:
+            await reject("POST", 403, "pin", raw)
         await reject("POST", 403, "delete")
         await reject("GET", 404)
         self.database.chats.find.side_effect = OperationFailure("read")

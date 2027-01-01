@@ -370,6 +370,15 @@ $roomRequest(400, "", null, false, "");
 $roomRequest(404, "/m/send", ["text" => "hello"]);
 $roomRequest(400, "/m/edit", ["text" => " "]);
 $roomRequest(400, "", ["text" => ""]);
+foreach ([[], ["pinned" => "false"], ["pinned" => 1], ["text" => 7], ["emoji" => false]] as $body) {
+    $roomRequest(400, "/m/pin", $body);
+}
+foreach ([true, false, null] as $pinned) {
+    $roomRequest(403, "/m/pin", ["pinned" => $pinned]);
+}
+$ctx = snapshotContext(["userId" => "b"], method: "POST", body: " null ");
+messages($ctx->server);
+expectRoomStatus(403, fn() => readRoom($ctx, $messagePath . "/m/pin", "POST"));
 $roomRequest(403, "", ["text" => "hello"]);
 $roomRequest(403, "/m/delete", []);
 $roomRequest(404, "", null);

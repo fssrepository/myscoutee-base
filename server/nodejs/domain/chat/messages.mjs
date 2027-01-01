@@ -434,6 +434,13 @@ async function writeMessage(req, profile, chatId, data, action, id, clientId) {
   const db = req.db;
   if (!Object.hasOwn(chatActions, action)) fail(404);
   if (action !== 'send' && !id) fail(400);
+  if (action !== 'delete') {
+    if (data === undefined || (data !== null && typeof data !== 'object') || Array.isArray(data)) fail(400);
+    if (data?.pinned != null && typeof data.pinned !== 'boolean') fail(400);
+    for (const field of ['text', 'emoji']) {
+      if (data?.[field] != null && typeof data[field] !== 'string') fail(400);
+    }
+  }
   const content = text(data, 'text');
   let attachments = normalizeAttachments(data?.attachments ?? []);
   if (!content && (action === 'edit' || (action === 'send' && !attachments.length)))

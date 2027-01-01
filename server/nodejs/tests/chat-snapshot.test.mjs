@@ -343,11 +343,15 @@ test('message routes separate new sends, edits, missing rooms and failed reads',
   assert.equal((await app.inject(url)).statusCode, 400);
   assert.equal((await app.inject({ method: 'POST', url: url + '/m/send',
     headers: { 'content-type': 'application/json' }, payload: '{' })).statusCode, 404);
+  for (const payload of [undefined, [], { pinned: 'false' }, { pinned: 1 }, { text: 7 }, { emoji: false }])
+    assert.equal((await post('/m/pin', payload)).statusCode, 400);
   assert.equal((await post('/m/edit', { text: ' ' })).statusCode, 400);
   assert.equal((await post('', {})).statusCode, 400);
   assert.deepEqual(reads, []);
   rows.chats = [];
   assert.equal((await post('', { text: 'hello' })).statusCode, 403);
+  for (const pinned of [false, true, null])
+    assert.equal((await post('/m/pin', { pinned })).statusCode, 403);
   assert.equal((await post('/m/delete')).statusCode, 403);
   assert.equal((await app.inject(url + '?userId=b')).statusCode, 404);
   rows.chats = new MongoServerError({ message: 'read' });

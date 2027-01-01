@@ -473,6 +473,57 @@ class ChatServiceTest {
     }
 
     @Test
+    void archivedHistoryValidatesTheRoomBeforeLookingForAnAccountCopy() throws Exception {
+        var controller = new ChatsController(service);
+        assertThatThrownBy(() -> controller.queryMessagesPage(" ", "child", null, 10, null)).hasMessageContaining("404");
+        org.mockito.Mockito.verifyNoInteractions(selectedProfile, accessControlService, chatsRepository, mongoTemplate);
+        when(selectedProfile.resolveSelectedIdentity("child")).thenReturn(null,
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("child", "parent", null));
+        when(accessControlService.resolveChatActorUserId("room", "child")).thenReturn(null);
+        for (int i = 0; i < 2; i++)
+            assertThatThrownBy(() -> controller.queryMessagesPage(" room ", "child", null, 10, null)).hasMessageContaining("401");
+        verify(accessControlService).resolveChatActorUserId("room", "child");
+        org.mockito.Mockito.verifyNoInteractions(chatsRepository, chatMessagesRepository, mongoTemplate);
+    }
+
+    @Test
+    void messageRoutesRejectCoercedFieldsAndForwardTypedMutations() throws Exception {
+        var rooms = mock(ChatService.class);
+        var controller = new ChatsController(rooms);
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        var path = "/activities/chats/room/messages";
+        var type = "application/json";
+        for (var raw : List.of("", "[]", "{\"pinned\":\"false\"}", "{\"pinned\":1}", "{\"text\":7}", "{\"emoji\":false}")) {
+            mvc.perform(post(path + "/m/pin").contentType(type).content(raw)).andExpect(status().isBadRequest());
+            mvc.perform(post(path).contentType(type).content(raw)).andExpect(status().isBadRequest());
+        }
+        assertThat(controller.sendMessage("room", null, "b")).isNull();
+        org.mockito.Mockito.verifyNoInteractions(rooms);
+        mvc.perform(post(path).param("userId", "b").contentType(type).content("{\"text\":\"hello\"}")).andExpect(status().isOk());
+        verify(rooms).sendMessage("room", "b", "hello", null, null, null);
+        for (var raw : List.of("true", "false", "null"))
+            mvc.perform(post(path + "/m/pin").contentType(type).content("{\"pinned\":" + raw + "}")).andExpect(status().isOk());
+        verify(rooms).pinMessage("room", null, "m", true);
+        verify(rooms, times(2)).pinMessage("room", null, "m", false);
+        mvc.perform(post(path + "/m/edit").contentType(type).content("{\"text\":\"new\"}")).andExpect(status().isOk());
+        mvc.perform(post(path + "/m/reaction").contentType(type).content("{\"emoji\":\"🙂\"}")).andExpect(status().isOk());
+        mvc.perform(post(path + "/m/attachments").contentType(type).content("{\"attachments\":[]}")).andExpect(status().isOk());
+        mvc.perform(post(path + "/m/delete").contentType(type).content("{")).andExpect(status().isOk());
+        verify(rooms).editMessage("room", null, "m", "new");
+        verify(rooms).reactToMessage("room", null, "m", "🙂");
+        verify(rooms).updateMessageAttachments("room", null, "m", List.of());
+        verify(rooms).deleteMessage("room", null, "m");
+        controller.editMessage("room", "m", null, "b");
+        controller.reactToMessage("room", "m", null, "b");
+        controller.pinMessage("room", "m", null, "b");
+        controller.updateMessageAttachments("room", "m", null, "b");
+        verify(rooms).editMessage("room", "b", "m", "");
+        verify(rooms).reactToMessage("room", "b", "m", "");
+        verify(rooms).pinMessage("room", "b", "m", false);
+        verify(rooms).updateMessageAttachments("room", "b", "m", null);
+    }
+
+    @Test
     void archivedHistoryResolvesAccountOnlyForPrivateContacts() {
         when(selectedProfile.resolveSelectedIdentity("child")).thenReturn(
                 new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("child", " viewer ", null));

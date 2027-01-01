@@ -259,14 +259,25 @@ struct Subject {
     user_id: Option<String>,
 }
 
+// Flattening requires named fields. A positional JSON array must not mutate a message.
+#[derive(Deserialize)]
+struct MessageBody {
+    #[serde(flatten)]
+    request: MessageRequest,
+}
+
+fn message_request(body: Result<Json<Option<MessageBody>>, JsonRejection>) -> Result<MessageRequest, StatusCode> {
+    Ok(body.map_err(|_| StatusCode::BAD_REQUEST)?.0.map(|input| input.request).unwrap_or_default())
+}
+
 async fn send(
     a: Authenticated,
     Extension(p): Extension<ChatState>,
     Path(id): Path<String>,
     Query(subject): Query<Subject>,
-    body: Result<Json<MessageRequest>, JsonRejection>,
+    body: Result<Json<Option<MessageBody>>, JsonRejection>,
 ) -> Result<Json<Value>, StatusCode> {
-    let req = body.map_err(|_| StatusCode::BAD_REQUEST)?.0;
+    let req = message_request(body)?;
     Ok(Json(
         chats(&a, p)?
             .write_message(
@@ -286,7 +297,7 @@ async fn mutate(
     Extension(p): Extension<ChatState>,
     Path((id, key, action)): Path<(String, String, String)>,
     Query(subject): Query<Subject>,
-    body: Result<Json<MessageRequest>, JsonRejection>,
+    body: Result<Json<Option<MessageBody>>, JsonRejection>,
 ) -> Result<Json<Value>, StatusCode> {
     if action == "send" {
         return Err(StatusCode::NOT_FOUND);
@@ -294,7 +305,7 @@ async fn mutate(
     let req = if action == "delete" {
         MessageRequest::default()
     } else {
-        body.map_err(|_| StatusCode::BAD_REQUEST)?.0
+        message_request(body)?
     };
     Ok(Json(
         chats(&a, p)?
@@ -413,10 +424,24 @@ mod tests {
         for (action, body, expected) in [
             ("send", "{", StatusCode::NOT_FOUND), ("unknown", "{}", StatusCode::NOT_FOUND),
             ("edit", "{", bad), ("edit", "{}", bad),
+            ("pin", "[]", bad), ("pin", r#"["text",true]"#, bad),
+            ("pin", r#"{"pinned":"false"}"#, bad), ("pin", r#"{"pinned":1}"#, bad),
+            ("pin", r#"{"emoji":false}"#, bad), ("pin", r#"{"text":7}"#, bad),
         ] {
             assert_eq!(mutate(me(), state(), path(action), query(""), Json::from_bytes(body.as_bytes())).await.unwrap_err(), expected);
         }
         assert!(mongo.commands().is_empty());
+    }
+
+    #[test]
+    fn only_a_boolean_true_pins_the_message() {
+        for (body, pinned) in [
+            ("null", false), ("{}", false), (r#"{"pinned":null}"#, false),
+            (r#"{"pinned":false}"#, false), (r#"{"pinned":true}"#, true),
+        ] {
+            let req = message_request(Json::from_bytes(body.as_bytes())).unwrap();
+            assert_eq!(req.pinned, pinned);
+        }
     }
 
     #[tokio::test]
