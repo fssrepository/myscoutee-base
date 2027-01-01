@@ -157,6 +157,7 @@ public class UserNotificationPageRepository {
                 .set("updatedDate", notification.getUpdatedDate())
                 .set("updatedUser", notification.getUpdatedUser())
                 .unset("readAtIso")
+                .unset("hiddenByBlock")
                 .inc("occurrenceCount", 1)
                 .inc("revision", 1L);
         UserNotification previous = mongoTemplate.findAndModify(
@@ -165,7 +166,7 @@ public class UserNotificationPageRepository {
                 FindAndModifyOptions.options().upsert(true).returnNew(false),
                 UserNotification.class);
         boolean inserted = previous == null;
-        boolean becameUnread = inserted
+        boolean becameUnread = inserted || previous.isHiddenByBlock()
                 || (previous.getReadAtIso() != null && !previous.getReadAtIso().isBlank());
         return new AggregatedNotificationUpsert(inserted, becameUnread);
     }
@@ -181,11 +182,7 @@ public class UserNotificationPageRepository {
         initializeMissingRevision(criteria);
         UserNotification updated = mongoTemplate.findAndModify(
                 Query.query(criteria),
-                new Update()
-                        .set("readAtIso", readAtIso)
-                        .set("updatedDate", readAtIso)
-                        .set("updatedUser", recipientUserId)
-                        .inc("revision", 1L),
+                readUpdate(recipientUserId, readAtIso),
                 FindAndModifyOptions.options().returnNew(true),
                 UserNotification.class);
         notifyUnreadChange(updated, -1);
@@ -204,16 +201,7 @@ public class UserNotificationPageRepository {
                 Criteria.where("sourceType").is(sourceType),
                 Criteria.where("sourceId").is(sourceId),
                 unreadCriteria());
-        initializeMissingRevision(criteria);
-        UpdateResult result = mongoTemplate.updateMulti(
-                Query.query(criteria),
-                new Update()
-                        .set("readAtIso", readAtIso)
-                        .set("updatedDate", readAtIso)
-                        .set("updatedUser", recipientUserId)
-                        .inc("revision", 1L),
-                UserNotification.class);
-        return result.getModifiedCount();
+        return markMatchingUnread(criteria, recipientUserId, readAtIso);
     }
 
     public long markUnreadChatMessagesRead(
@@ -231,16 +219,21 @@ public class UserNotificationPageRepository {
                 Criteria.where("sourceId").is(chatId),
                 Criteria.where("payload.messageId").in(messageIds),
                 unreadCriteria());
+        return markMatchingUnread(criteria, recipientUserId, readAtIso);
+    }
+
+    private long markMatchingUnread(Criteria criteria, String recipientUserId, String readAtIso) {
         initializeMissingRevision(criteria);
-        UpdateResult result = mongoTemplate.updateMulti(
-                Query.query(criteria),
-                new Update()
-                        .set("readAtIso", readAtIso)
-                        .set("updatedDate", readAtIso)
-                        .set("updatedUser", recipientUserId)
-                        .inc("revision", 1L),
-                UserNotification.class);
-        return result.getModifiedCount();
+        return mongoTemplate.updateMulti(Query.query(criteria),
+                readUpdate(recipientUserId, readAtIso), UserNotification.class).getModifiedCount();
+    }
+
+    private Update readUpdate(String recipientUserId, String readAtIso) {
+        return new Update()
+                .set("readAtIso", readAtIso)
+                .set("updatedDate", readAtIso)
+                .set("updatedUser", recipientUserId)
+                .inc("revision", 1L);
     }
 
     private Criteria pageCriteria(

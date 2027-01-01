@@ -49,6 +49,9 @@ public class UserNotification {
     private Integer occurrenceCount;
     private Long revision;
     private String readAtIso;
+    @org.springframework.data.annotation.ReadOnlyProperty
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean hiddenByBlock;
     private String createdDate;
     private String createdUser;
     private String updatedDate;

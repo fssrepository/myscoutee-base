@@ -3,7 +3,10 @@ package com.raxim.myscoutee.domain.notifications.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
@@ -22,6 +25,8 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
 import com.mongodb.client.result.UpdateResult;
+import com.raxim.myscoutee.domain.notifications.api.NotificationUnreadObserver;
+import org.springframework.dao.DuplicateKeyException;
 import com.raxim.myscoutee.domain.notifications.document.UserNotification;
 import com.raxim.myscoutee.domain.notifications.repository.UserNotificationPageRepository.UserNotificationCursor;
 import com.raxim.myscoutee.domain.notifications.repository.UserNotificationPageRepository.UserNotificationSlice;
@@ -220,6 +225,56 @@ class UserNotificationPageRepositoryTest {
     }
 
     @Test
+    void emptyMessageSelectionCannotAcknowledgeAWholeRoom() {
+        assertThat(repository.markUnreadChatMessagesRead("owner", "room", null, "date")).isZero();
+        assertThat(repository.markUnreadChatMessagesRead("owner", "room", List.of(), "date")).isZero();
+        verifyNoInteractions(mongoTemplate);
+    }
+
+    @Test
+    void onlySuccessfulInsertAndFirstReadNotifyObservers() {
+        var observer = mock(NotificationUnreadObserver.class);
+        var page = new UserNotificationPageRepository(mongoTemplate, List.of(observer));
+        var item = notification("n", "date");
+        item.setSourceType("chat");
+        item.setSourceId("room");
+        when(mongoTemplate.insert(item)).thenReturn(item).thenThrow(new DuplicateKeyException("retry"));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(UserNotification.class))).thenReturn(item).thenReturn(null);
+        assertThat(page.insertIfAbsent(null)).isFalse();
+        assertThat(page.insertIfAbsent(item)).isTrue();
+        assertThat(page.insertIfAbsent(item)).isFalse();
+        assertThat(page.markRead("n", "viewer-1", "now")).contains(item);
+        assertThat(page.markRead("n", "viewer-1", "later")).isEmpty();
+        verify(observer).onUnreadChange("chat", "room", "viewer-1", item.getPayload(), 1);
+        verify(observer).onUnreadChange("chat", "room", "viewer-1", item.getPayload(), -1);
+        verifyNoMoreInteractions(observer);
+    }
+
+    @Test
+    void aggregatedUpsertRequiresAKeyAndReopensReadOrHiddenRows() {
+        var item = notification("n", "date");
+        assertThat(repository.upsertAggregated(null).inserted()).isFalse();
+        assertThat(repository.upsertAggregated(item).becameUnread()).isFalse();
+        item.setAggregationKey(" ");
+        assertThat(repository.upsertAggregated(item).inserted()).isFalse();
+        verifyNoInteractions(mongoTemplate);
+        item.setAggregationKey("group");
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(UserNotification.class))).thenReturn(item);
+        assertThat(repository.upsertAggregated(item).becameUnread()).isFalse();
+        item.setHiddenByBlock(true);
+        assertThat(repository.upsertAggregated(item).becameUnread()).isTrue();
+        item.setHiddenByBlock(false);
+        item.setReadAtIso(" ");
+        assertThat(repository.upsertAggregated(item).becameUnread()).isFalse();
+        item.setReadAtIso("read");
+        var reopened = repository.upsertAggregated(item);
+        assertThat(reopened.inserted()).isFalse();
+        assertThat(reopened.becameUnread()).isTrue();
+    }
+
+    @Test
     void aggregatedUpsertLetsIncInitializeRevisionWithoutAConflictingSetOnInsert() {
         UserNotification notification = notification("notification-1", "2026-07-27T19:00:00Z");
         notification.setAggregationKey("viewer-1:event-ticket-replay:ticket-1");
@@ -236,6 +291,7 @@ class UserNotificationPageRepositoryTest {
         Document updateDocument = update.getValue().getUpdateObject();
         assertThat((Document) updateDocument.get("$setOnInsert"))
                 .doesNotContainKey("revision");
+        assertThat((Document) updateDocument.get("$unset")).containsKeys("readAtIso", "hiddenByBlock");
         assertThat((Document) updateDocument.get("$inc"))
                 .containsEntry("occurrenceCount", 1)
                 .containsEntry("revision", 1L);

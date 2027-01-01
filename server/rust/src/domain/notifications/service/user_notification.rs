@@ -588,6 +588,13 @@ fn internal_path(raw: &str) -> String {
     )
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviousDelivery {
+    read_at_iso: Option<String>,
+    hidden_by_block: Option<bool>,
+}
+
 impl super::notification_outbox::Outbox<'_> {
     pub(super) async fn materialize(
         &self,
@@ -601,9 +608,7 @@ impl super::notification_outbox::Outbox<'_> {
             error::{ErrorKind, WriteFailure},
         };
         let field = |k: &str| i.payload.get(k).map(|s| s.trim()).unwrap_or_default();
-        let rows = self
-            .db
-            .collection::<UserNotification>(UserNotification::COLLECTION);
+        let rows = self.db.collection::<PreviousDelivery>(UserNotification::COLLECTION);
         for recipient in &i.recipient_user_ids {
             let key = format!(
                 "{}:{recipient}",
@@ -615,9 +620,20 @@ impl super::notification_outbox::Outbox<'_> {
             "createdDate":&i.created_date,"createdUser":&i.created_user,"updatedDate":now,"updatedUser":&i.created_user};
             let group = field("notification_aggregation_key");
             let increment = if !group.is_empty() {
-                let previous=rows.find_one_and_update(doc!{"aggregationKey":format!("{recipient}:{group}")},
- doc!{"$setOnInsert":{"syncKey":key,"recipientUserId":recipient},"$set":message,"$inc":{"occurrenceCount":1,"revision":1i64},"$unset":{"readAtIso":""}}).upsert(true).await?;
-                previous.is_none_or(|n| !n.read_at_iso.is_empty())
+                let write = rows.find_one_and_update(doc!{"aggregationKey":format!("{recipient}:{group}")}, doc! {
+                        "$setOnInsert":{"syncKey":key,"recipientUserId":recipient},
+                        "$set":message,
+                        "$inc":{"occurrenceCount":1,"revision":1i64},
+                        "$unset":{"readAtIso":"","hiddenByBlock":""},
+                    })
+                    .projection(doc!{"_id":0, "readAtIso":1, "hiddenByBlock":1})
+                    .upsert(true);
+                let previous = match session.as_deref_mut() {
+                    Some(tx) => write.session(tx).await?,
+                    None => write.await?,
+                };
+                previous.is_none_or(|row| row.hidden_by_block == Some(true)
+                    || row.read_at_iso.is_some_and(|date| !date.is_empty()))
             } else {
                 message.insert("recipientUserId", recipient);
                 message.insert("occurrenceCount", 1);
@@ -626,23 +642,170 @@ impl super::notification_outbox::Outbox<'_> {
                     .update_one(doc! {"syncKey":key}, doc! {"$setOnInsert":message})
                     .upsert(true);
                 if let Some(tx) = session.as_deref_mut() {
-                    if write.session(&mut *tx).await?.upserted_id.is_some() {
-                        profiles::increment_in_session(self.db, recipient, 1, Some(tx)).await?;
+                    write.session(tx).await?.upserted_id.is_some()
+                } else {
+                    match write.await {
+                        Ok(r) => r.upserted_id.is_some(),
+                        Err(e) if matches!(e.kind.as_ref(), ErrorKind::Write(WriteFailure::WriteError(w)) if w.code == 11000) => false,
+                        Err(e) => return Err(e.into()),
                     }
-                    continue;
-                }
-                match write.await {
-                    Ok(r) => r.upserted_id.is_some(),
-                    Err(e) if matches!(e.kind.as_ref(),ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000) => {
-                        false
-                    }
-                    Err(e) => return Err(e.into()),
                 }
             };
             if increment {
-                account.increment(self.db, recipient, 1).await?;
+                if let Some(tx) = session.as_deref_mut() {
+                    profiles::increment_in_session(self.db, recipient, 1, Some(tx)).await?;
+                } else {
+                    account.increment(self.db, recipient, 1).await?;
+                }
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::notification_outbox::Outbox;
+    use crate::mongo_test::Mongo;
+
+    fn outbox(mongo: &Mongo) -> Outbox<'_> {
+        Outbox { db: &mongo.db, routing: Default::default(), firebase: false, demo: false, group: None }
+    }
+
+    fn item(aggregate: bool) -> NotificationOutboxItem {
+        let mut item = NotificationOutboxItem {
+            id: "stored".into(), recipient_user_ids: vec!["owner".into()],
+            notification_type: "chat".into(), created_user: "actor".into(),
+            ..Default::default()
+        };
+        if aggregate {
+            item.payload.insert("notification_aggregation_key".into(), " chat ".into());
+        }
+        item
+    }
+
+    fn modified(n: i64) -> Document {
+        doc!{"ok":1,"n":n,"nModified":n}
+    }
+
+    fn inserted() -> Document {
+        doc!{"ok":1,"n":1,"nModified":0,"upserted":[{"index":0,"_id":"n"}]}
+    }
+
+    fn update(command: &Document) -> &Document {
+        command.get_array("updates").unwrap()[0].as_document().unwrap()
+    }
+
+    #[tokio::test]
+    async fn aggregate_reopens_hidden_and_read_rows_but_does_not_double_count() {
+        for (prior, increment) in [
+            (doc!{"ok":1, "value":null}, true),
+            (doc!{"ok":1, "value":{"readAtIso":"yesterday"}}, true),
+            (doc!{"ok":1, "value":{"hiddenByBlock":true}}, true),
+            (doc!{"ok":1, "value":{"readAtIso":""}}, false),
+            (doc!{"ok":1, "value":{}}, false),
+        ] {
+            let mut replies = vec![prior];
+            if increment { replies.push(modified(1)); }
+            let mongo = Mongo::new(replies).await;
+            outbox(&mongo).materialize(&item(true), "now", &false.into(), None).await.unwrap();
+            let commands = mongo.commands();
+            assert_eq!(commands.len(), if increment { 2 } else { 1 });
+            let command = &commands[0];
+            assert_eq!(command.get_document("query").unwrap(), &doc!{"aggregationKey":"owner:chat"});
+            assert!(command.get_bool("upsert").unwrap());
+            let update_doc = command.get_document("update").unwrap();
+            assert_eq!(update_doc.get_document("$unset").unwrap(), &doc!{"readAtIso":"","hiddenByBlock":""});
+            assert_eq!(update_doc.get_document("$inc").unwrap(), &doc!{"occurrenceCount":1,"revision":1_i64});
+            assert_eq!(update_doc.get_document("$setOnInsert").unwrap(),
+                &doc!{"syncKey":"stored:owner","recipientUserId":"owner"});
+            if increment {
+                let change = update(&commands[1]);
+                assert_eq!(change.get_document("q").unwrap(), &doc!{"userId":"owner"});
+                assert_eq!(change.get_document("u").unwrap(), &doc!{"$inc":{"activities.notifications":1}});
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn inbox_and_counter_writes_share_the_callers_transaction() {
+        for (aggregate, result, changed) in [
+            (true, doc!{"ok":1,"value":{"hiddenByBlock":true}}, true),
+            (false, inserted(), true), (false, modified(0), false),
+        ] {
+            let mut replies = vec![result];
+            if changed { replies.push(modified(1)); }
+            replies.push(doc!{"ok":1});
+            let mongo = Mongo::new(replies).await;
+            let mut tx = mongo.db.client().start_session().await.unwrap();
+            tx.start_transaction().await.unwrap();
+            outbox(&mongo).materialize(&item(aggregate), "now", &false.into(), Some(&mut tx)).await.unwrap();
+            tx.commit_transaction().await.unwrap();
+            let commands = mongo.commands();
+            assert_eq!(commands.len(), if changed { 3 } else { 2 });
+            assert!(commands[0].get_bool("startTransaction").unwrap());
+            assert!(commands.last().unwrap().contains_key("commitTransaction"));
+            for command in &commands {
+                assert_eq!(command.get("txnNumber"), commands[0].get("txnNumber"));
+                assert_eq!(command.get("lsid"), commands[0].get("lsid"));
+                assert!(!command.get_bool("autocommit").unwrap());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_delivery_increments_only_for_a_new_row_and_propagates_storage_errors() {
+        let failed = doc!{"ok":0,"code":13,"errmsg":"denied"};
+        let duplicate = doc!{"ok":1,"n":0,"nModified":0,"writeErrors":[{"index":0,"code":11000,"errmsg":"duplicate"}]};
+        for (aggregate, replies, error) in [
+            (false, vec![inserted(), modified(1)], false), (false, vec![modified(0)], false),
+            (false, vec![duplicate], false), (false, vec![failed.clone()], true),
+            (false, vec![inserted(), failed.clone()], true), (true, vec![failed], true),
+        ] {
+            let size = replies.len();
+            let mongo = Mongo::new(replies).await;
+            let result = outbox(&mongo).materialize(&item(aggregate), "now", &false.into(), None).await;
+            assert_eq!(result.is_err(), error);
+            let commands = mongo.commands();
+            assert_eq!(commands.len(), size);
+            if !aggregate {
+                let change = update(&commands[0]);
+                assert_eq!(change.get_document("q").unwrap(), &doc!{"syncKey":"stored:owner"});
+                let row = change.get_document("u").unwrap().get_document("$setOnInsert").unwrap();
+                assert_eq!(row.get_str("recipientUserId").unwrap(), "owner");
+                assert_eq!(row.get_str("senderUserId").unwrap(), "actor");
+                assert_eq!(row.get_str("category").unwrap(), "chat");
+                assert_eq!(row.get_str("actionPath").unwrap(), "/game");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_matching_unread_sources_decrement_the_counter() {
+        let mongo = Mongo::new(vec![modified(2), modified(1), modified(0), modified(1), modified(1)]).await;
+        let mut inbox = Inbox { db: mongo.db.clone(), recipient: String::new(), account: false.into(), community: false };
+        inbox.mark_chat_read("room", None).await.unwrap();
+        inbox.mark_event_invitation_resolved("event").await.unwrap();
+        inbox.recipient = "owner".into();
+        inbox.mark_chat_read("", None).await.unwrap();
+        inbox.mark_chat_read("room", Some(&[])).await.unwrap();
+        inbox.mark_event_invitation_resolved("").await.unwrap();
+        inbox.mark_chat_read("room", Some(&["m1".into(), "m2".into()])).await.unwrap();
+        inbox.mark_chat_read("room", None).await.unwrap();
+        inbox.mark_event_invitation_resolved("event").await.unwrap();
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 5);
+        for (n, kind) in [(0, "chat-message"), (2, "chat-message"), (3, "event-invite")] {
+            let query = update(&commands[n]).get_document("q").unwrap();
+            assert_eq!(query.get_str("kind").unwrap(), kind);
+            assert_eq!(query.get_str("recipientUserId").unwrap(), "owner");
+            assert!(query.is_null("readAtIso"));
+            assert_eq!(query.get_document("hiddenByBlock").unwrap(), &doc!{"$ne":true});
+            assert_eq!(query.contains_key("payload.messageId"), n == 0);
+        }
+        for (index, delta) in [(1, -2), (4, -1)] {
+            assert_eq!(update(&commands[index]).get_document("u").unwrap(), &doc!{"$inc":{"activities.notifications":delta}});
+        }
     }
 }

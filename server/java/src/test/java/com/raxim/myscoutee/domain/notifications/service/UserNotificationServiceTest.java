@@ -339,6 +339,22 @@ class UserNotificationServiceTest {
     }
 
     @Test
+    void readingMessagesSkipsEmptyOwnersRoomsAndSelectionsAndUnchangedReceipts() {
+        when(accounts.notificationAccountId("missing")).thenReturn("");
+        when(accounts.notificationAccountId("child")).thenReturn("owner");
+        assertThat(service.markChatMessagesRead("missing", "room", List.of("m"))).isZero();
+        assertThat(service.markChatMessagesRead("child", " ", List.of("m"))).isZero();
+        assertThat(service.markChatMessagesRead("child", "room", null)).isZero();
+        assertThat(service.markChatMessagesRead("child", "room", List.of())).isZero();
+        assertThat(service.markChatRead("missing", "room")).isZero();
+        assertThat(service.markChatRead("child", " ")).isZero();
+        org.mockito.Mockito.verifyNoInteractions(userNotificationPageRepository);
+        assertThat(service.markChatMessagesRead("child", "room", List.of("m", " m ", ""))).isZero();
+        verify(userNotificationPageRepository).markUnreadChatMessagesRead(eq("owner"), eq("room"), eq(List.of("m")), any());
+        verify(accounts, org.mockito.Mockito.never()).incrementUnreadCounter(eq("owner"), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
     void readingChatMessagesReadsOnlyTheirNotificationsAndDecrementsOnce() {
         when(accounts.notificationAccountId("viewer-1")).thenReturn("viewer-1");
         when(userNotificationPageRepository.markUnreadChatMessagesRead(
