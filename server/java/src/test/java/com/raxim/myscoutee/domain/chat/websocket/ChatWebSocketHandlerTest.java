@@ -88,6 +88,47 @@ class ChatWebSocketHandlerTest {
     }
 
     @Test
+    void roomAccessAndUpgradeAreCheckedInTheAuthenticatedSessionBeforeRegistration() throws Exception {
+        var access = handler.roomHandshake();
+        var request = mock(ServerHttpRequest.class);
+        var response = mock(ServerHttpResponse.class);
+        var headers = new HttpHeaders();
+        when(request.getHeaders()).thenReturn(headers);
+        when(config.isFirebaseEnabled()).thenReturn(true);
+        assertThat(access.beforeHandshake(request, response, handler, attrs)).isFalse();
+        verify(response).setStatusCode(HttpStatus.UNAUTHORIZED);
+
+        var auth = mock(Authentication.class);
+        var principal = mock(AuthenticatedActor.class);
+        when(request.getPrincipal()).thenReturn(auth);
+        when(auth.getPrincipal()).thenReturn(principal);
+        when(principal.getUserId()).thenReturn("owner");
+        attrs.put(ChatHandshakeInterceptor.SESSION_KIND_ATTRIBUTE, "demo");
+        when(actions.hasChatAccess("room", "owner"))
+                .thenReturn(false)
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("offline"))
+                .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN))
+                .thenAnswer(call -> {
+                    assertThat(MongoSessionModeContext.currentMode()).isEqualTo(MongoSessionMode.DEMO);
+                    return true;
+                });
+        for (var status : List.of(HttpStatus.NOT_FOUND, HttpStatus.SERVICE_UNAVAILABLE,
+                HttpStatus.FORBIDDEN, HttpStatus.UPGRADE_REQUIRED)) {
+            assertThat(access.beforeHandshake(request, response, handler, attrs)).isFalse();
+            verify(response).setStatusCode(status);
+            assertThat(MongoSessionModeContext.currentMode()).isEqualTo(MongoSessionMode.REAL);
+        }
+        headers.setUpgrade("WebSocket");
+        assertThat(access.beforeHandshake(request, response, handler, attrs)).isFalse();
+        verify(response, times(2)).setStatusCode(HttpStatus.UPGRADE_REQUIRED);
+        headers.setConnection(List.of("keep-alive", "Upgrade"));
+        assertThat(access.beforeHandshake(request, response, handler, attrs)).isTrue();
+        access.afterHandshake(request, response, handler, null);
+        assertThat(MongoSessionModeContext.currentMode()).isEqualTo(MongoSessionMode.REAL);
+        verifyNoInteractions(registry);
+    }
+
+    @Test
     void registrationUsesAuthenticatedProfileAndRestoresContext() throws Exception {
         when(config.isFirebaseEnabled()).thenReturn(true);
         attrs.put(ChatHandshakeInterceptor.SESSION_KIND_ATTRIBUTE, "real");

@@ -50,6 +50,7 @@ public class ChatWebSocketConfig implements WebSocketConfigurer {
                 .addInterceptors(chatHandshakeInterceptor)
                 .setAllowedOriginPatterns(allowedOriginPatterns());
         if (transportInterceptor != null) registration.addInterceptors(transportInterceptor);
+        registration.addInterceptors(chatWebSocketHandler.roomHandshake());
     }
 
     private String[] allowedOriginPatterns() {

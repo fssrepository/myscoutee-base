@@ -13,6 +13,8 @@ class ChatWebSocketConfigTest {
     @Test
     void registersTheDecoratedTransportWithBothInterceptors() {
         var chat = mock(ChatWebSocketHandler.class);
+        var access = mock(org.springframework.web.socket.server.HandshakeInterceptor.class);
+        when(chat.roomHandshake()).thenReturn(access);
         var interceptor = mock(ChatHandshakeInterceptor.class);
         var transport = mock(org.springframework.web.socket.server.HandshakeInterceptor.class);
         var decorated = mock(org.springframework.web.socket.WebSocketHandler.class);
@@ -31,11 +33,14 @@ class ChatWebSocketConfigTest {
         order.verify(registration).addInterceptors(interceptor);
         order.verify(registration).setAllowedOriginPatterns("https://app.example");
         order.verify(registration).addInterceptors(transport);
+        order.verify(registration).addInterceptors(access);
     }
 
     @Test
     void preservesChatHandlerAndExplicitOriginPolicyWithoutPlatformImplementation() {
         var chat = mock(ChatWebSocketHandler.class);
+        var access = mock(org.springframework.web.socket.server.HandshakeInterceptor.class);
+        when(chat.roomHandshake()).thenReturn(access);
         var interceptor = mock(ChatHandshakeInterceptor.class);
         var registry = mock(WebSocketHandlerRegistry.class);
         var chatRegistration = mock(WebSocketHandlerRegistration.class, RETURNS_SELF);
@@ -47,6 +52,7 @@ class ChatWebSocketConfigTest {
 
         for (var registration : new WebSocketHandlerRegistration[]{chatRegistration}) {
             verify(registration).addInterceptors(interceptor);
+            verify(registration).addInterceptors(access);
             verify(registration).setAllowedOriginPatterns("https://app.example", "http://localhost:18080", "https://another.example");
         }
         verifyNoMoreInteractions(chatRegistration);

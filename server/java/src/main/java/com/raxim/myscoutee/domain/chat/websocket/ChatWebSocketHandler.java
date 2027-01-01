@@ -1,6 +1,14 @@
 package com.raxim.myscoutee.domain.chat.websocket;
 
+import java.security.Principal;
+import java.util.Map;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.server.ServerHttpRequest;
+import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.stereotype.Component;
+import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.server.HandshakeInterceptor;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.util.StringUtils;
@@ -47,6 +55,43 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         this.sessionRegistry = sessionRegistry;
         this.configProperties = configProperties;
         this.calls = calls;
+    }
+
+    /** Check room access before upgrading, then recheck on registration in case it changed. */
+    public HandshakeInterceptor roomHandshake() {
+        return new HandshakeInterceptor() {
+            @Override
+            public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
+                    WebSocketHandler handler, Map<String, Object> attributes) {
+                var previous = MongoSessionModeContext.currentMode();
+                MongoSessionModeContext.set(resolveSessionMode(attributes));
+                try {
+                    var chatId = (String) attributes.get(ChatHandshakeInterceptor.CHAT_ID_ATTRIBUTE);
+                    var viewer = resolveViewerUserId(request.getPrincipal(), attributes);
+                    if (!StringUtils.hasText(viewer)) {
+                        response.setStatusCode(HttpStatus.UNAUTHORIZED);
+                    } else if (!chatService.hasChatAccess(chatId, viewer)) {
+                        response.setStatusCode(HttpStatus.NOT_FOUND);
+                    } else if (!"websocket".equalsIgnoreCase(request.getHeaders().getUpgrade())
+                            || request.getHeaders().getConnection().stream().noneMatch("upgrade"::equalsIgnoreCase)) {
+                        response.setStatusCode(HttpStatus.UPGRADE_REQUIRED);
+                    } else {
+                        return true;
+                    }
+                } catch (ResponseStatusException denied) {
+                    response.setStatusCode(denied.getStatusCode());
+                } catch (DataAccessException offline) {
+                    response.setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+                } finally {
+                    MongoSessionModeContext.set(previous);
+                }
+                return false;
+            }
+
+            @Override
+            public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
+                    WebSocketHandler handler, Exception exception) { }
+        };
     }
 
     @Override
@@ -177,13 +222,13 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         return value instanceof String chatId ? chatId : null;
     }
 
-    private String resolveRequestedUserId(WebSocketSession session) {
-        Object value = session.getAttributes().get(ChatHandshakeInterceptor.USER_ID_ATTRIBUTE);
+    private String resolveRequestedUserId(Map<String, Object> attributes) {
+        Object value = attributes.get(ChatHandshakeInterceptor.USER_ID_ATTRIBUTE);
         return value instanceof String userId ? userId : null;
     }
 
-    private MongoSessionMode resolveSessionMode(WebSocketSession session) {
-        Object value = session.getAttributes().get(ChatHandshakeInterceptor.SESSION_KIND_ATTRIBUTE);
+    private MongoSessionMode resolveSessionMode(Map<String, Object> attributes) {
+        Object value = attributes.get(ChatHandshakeInterceptor.SESSION_KIND_ATTRIBUTE);
         return value instanceof String sessionKind && DemoSessionRequestSupport.isDemoSessionKind(sessionKind)
                 ? MongoSessionMode.DEMO
                 : MongoSessionMode.REAL;
@@ -196,7 +241,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         if (session.getPrincipal() instanceof Authentication authentication) {
             socketSecurityContext.setAuthentication(authentication);
         }
-        MongoSessionModeContext.set(resolveSessionMode(session));
+        MongoSessionModeContext.set(resolveSessionMode(session.getAttributes()));
         SecurityContextHolder.setContext(socketSecurityContext);
         try {
             operation.run();
@@ -207,7 +252,11 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     }
 
     private String resolveViewerUserId(WebSocketSession session) {
-        AuthenticatedActor principal = resolvePrincipal(session);
+        return resolveViewerUserId(session.getPrincipal(), session.getAttributes());
+    }
+
+    private String resolveViewerUserId(Principal source, Map<String, Object> attributes) {
+        AuthenticatedActor principal = resolvePrincipal(source);
         if (principal != null) {
             ProfileIdentityDto user = principal.getProfileIdentity();
             String principalUserId = user != null && StringUtils.hasText(user.userId())
@@ -217,14 +266,14 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                 return principalUserId;
             }
         }
-        if (configProperties.isFirebaseEnabled() && resolveSessionMode(session) != MongoSessionMode.DEMO) {
+        if (configProperties.isFirebaseEnabled() && resolveSessionMode(attributes) != MongoSessionMode.DEMO) {
             return null;
         }
-        return resolveRequestedUserId(session);
+        return resolveRequestedUserId(attributes);
     }
 
-    private AuthenticatedActor resolvePrincipal(WebSocketSession session) {
-        if (!(session.getPrincipal() instanceof org.springframework.security.core.Authentication authentication)) {
+    private AuthenticatedActor resolvePrincipal(Principal source) {
+        if (!(source instanceof Authentication authentication)) {
             return null;
         }
         Object principal = authentication.getPrincipal();
