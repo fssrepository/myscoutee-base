@@ -33,21 +33,16 @@ origins = set(
 )
 
 
+def socket_frame(kind, cid):
+    return dict(type=kind, chatId=cid, read=None, typing=None, message=None, messageId=None, clientId=None, error=None)
+
+
 def frame(event, uid):
     allowed = event.get("recipientIds")
     if allowed is not None and allowed.get(uid) is not True:
         return None
     kind = event["type"]
-    result = dict(
-        type=kind,
-        chatId=event["chatId"],
-        read=None,
-        typing=None,
-        message=None,
-        messageId=None,
-        clientId=None,
-        error=None,
-    )
+    result = socket_frame(kind, event["chatId"])
     if kind in ("read", "typing"):
         data = {
             "userId": event["senderId"],
@@ -127,11 +122,12 @@ class Rooms:
                 if len(raw.encode()) > 65536:
                     await ws.close(code=1009)
                     return
+                data = {}
                 try:
                     data = json.loads(raw)
                     if not isinstance(data, dict):
                         raise ValueError()
-                    if data.get("type") == "call":
+                    if text(data, "type").lower() == "call":
                         if not await call.receive(data.get("call")):
                             await ws.send_json(
                                 {
@@ -142,9 +138,15 @@ class Rooms:
                                 }
                             )
                     else:
-                        await receive(ws, profile, cid, data)
-                except (ValueError, HTTPException):
-                    await ws.send_json({"type": "error", "chatId": cid, "error": await message(ws, "chat.send.failed")})
+                        ack = await receive(ws, profile, cid, data)
+                        if ack:
+                            await ws.send_json(ack)
+                except (ValueError, HTTPException, PyMongoError):
+                    error = socket_frame("error", cid)
+                    if isinstance(data, dict):
+                        error.update(messageId=text(data, "messageId") or None, clientId=text(data, "clientId") or None)
+                    error["error"] = await message(ws, "chat.send.failed")
+                    await ws.send_json(error)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -188,8 +190,11 @@ async def receive(ws, user, cid, data):
                 await mark(ws, user, chat, rows, False, copies=copies)
     elif action in ("", "message", "edit", "delete", "pin", "reaction", "attachments"):
         if action in ("", "message"):
+            if not text(data, "text") and not data.get("attachments"):
+                return
             action = "send"
-        await write(ws, user, cid, data, action, text(data, "messageId"), text(data, "clientId"))
+        saved = await write(ws, user, cid, data, action, text(data, "messageId"), text(data, "clientId"))
+        return dict(socket_frame("ack", cid), message=saved, messageId=saved["id"], clientId=saved["clientId"])
 
 
 rooms = Rooms()

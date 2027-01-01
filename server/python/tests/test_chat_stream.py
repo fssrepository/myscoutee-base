@@ -6,7 +6,7 @@ from pymongo.errors import DuplicateKeyError, OperationFailure
 from starlette.exceptions import HTTPException
 from base.domain.chat.messages import activity_recipients, mark, message_delivery, publish, write
 
-from base.domain.chat.socket import frame
+from base.domain.chat.socket import frame, receive
 
 
 class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
@@ -229,7 +229,12 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         rows.find_one = AsyncMock(side_effect=previous)
         async def retry(client):
             return await write(req, viewer, "room", dict(text="retry"), client=client)
-        original = await retry(" client ")
+        for data in ({}, dict(type="message", text=" "), dict(type="unknown")):
+            self.assertIsNone(await receive(req, viewer, "room", data))
+        ack = await receive(req, viewer, "room", dict(type=" MESSAGE ", text="retry", clientId=" client "))
+        original = ack["message"]
+        self.assertEqual(ack, dict(type="ack", chatId="room", message=original, messageId=original["id"],
+                                   clientId="client", read=None, typing=None, error=None))
         self.assertEqual((original["text"], original["senderName"], original["mine"]), ("original", "v", True))
         self.assertEqual(rows.insert_one.await_args.args[0]["clientId"], "client")
         rows.find_one.side_effect = [None, OperationFailure("read")]

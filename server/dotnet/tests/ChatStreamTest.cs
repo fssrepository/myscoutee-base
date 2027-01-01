@@ -362,7 +362,18 @@ public sealed class ChatStreamTest
         ctx.Items[typeof(Clients)] = messages.Database();
         async Task<JsonElement> Retry(string client) => JsonSerializer.SerializeToElement(
             await Messages.Write(ctx, owner, "room", new Doc("text", "retry"), client: client));
-        var original = await Retry(" client ");
+        foreach (var data in new[] { new Doc(), new Doc("type", "message").Add("text", " "), new Doc("type", "unknown") })
+            Assert.IsNull(await ChatRooms.Receive(ctx, owner, "room", data));
+        var ack = await ChatRooms.Receive(ctx, owner, "room",
+            new Doc("type", " MESSAGE ").Add("text", "retry").Add("clientId", " client "));
+        var original = JsonSerializer.SerializeToElement(ack["message"]);
+        Assert.AreEqual("ack", ack["type"]);
+        Assert.AreEqual("room", ack["chatId"]);
+        Assert.AreEqual(original.GetProperty("id").GetString(), ack["messageId"]);
+        Assert.AreEqual("client", ack["clientId"]);
+        Assert.IsNull(ack["read"]);
+        Assert.IsNull(ack["typing"]);
+        Assert.IsNull(ack["error"]);
         Assert.AreEqual("original", original.GetProperty("text").GetString());
         Assert.IsTrue(original.GetProperty("mine").GetBoolean());
         Assert.AreEqual("v", original.GetProperty("senderName").GetString());

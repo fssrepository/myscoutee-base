@@ -4,7 +4,7 @@ import { nameUUID } from '../common/bootstrap.mjs';
 import { fixture } from './support/chat-rooms.mjs';
 import { MongoServerError } from 'mongodb';
 import { activityRecipients, mark, messageDelivery, publish, write } from '../domain/chat/messages.mjs';
-import { frame } from '../domain/chat/socket.mjs';
+import { frame, receive } from '../domain/chat/socket.mjs';
 
 test('private views stay separate from cached sender and recipient frames', () => {
   const hidden = { senderHidden: true, text: 'masked', mine: false };
@@ -284,7 +284,14 @@ test('only stable sends can replay the stored result without another notificatio
     },
   };
   const retry = client => write({ db, query: {} }, viewer, 'room', { text: 'retry' }, 'send', '', client);
-  const original = await retry(' client ');
+  for (const data of [{}, { type: 'message', text: ' ' }, { type: 'unknown' }])
+    assert.equal(await receive({ db }, viewer, 'room', data), undefined);
+  const ack = await receive({ db, query: {} }, viewer, 'room', { type: ' MESSAGE ', text: 'retry', clientId: ' client ' });
+  const original = ack.message;
+  assert.deepEqual(ack, {
+    type: 'ack', chatId: 'room', message: original, messageId: original.id, clientId: 'client',
+    read: null, typing: null, error: null,
+  });
   assert.equal(original.text, 'original');
   assert.equal(original.mine, true);
   assert.equal(original.senderName, 'v');

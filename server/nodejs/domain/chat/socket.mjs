@@ -16,22 +16,17 @@ const origins = new Set(
   ).split(/[,; ]+/),
 );
 const room = (demo, chatId) => String(demo) + ':' + chatId;
+function socketFrame(type, chatId) {
+  return { type, chatId, read: null, typing: null, message: null, messageId: null, clientId: null, error: null };
+}
+
 export function frame(event, uid, variants = new Map()) {
   const { type, chatId, viewerMessages, recipientIds, ...message } = event;
   if (recipientIds && recipientIds[uid] !== true) return null;
   const mine = uid === event.senderId;
   const custom = viewerMessages && Object.hasOwn(viewerMessages, uid);
   if (!custom && variants.has(mine)) return variants.get(mine);
-  const result = {
-    type,
-    chatId,
-    read: null,
-    typing: null,
-    message: null,
-    messageId: null,
-    clientId: null,
-    error: null,
-  };
+  const result = socketFrame(type, chatId);
   if (['read', 'typing'].includes(type)) {
     const data = { userId: event.senderId, userInitials: event.senderInitials, userGender: event.senderGender };
     result[type] =
@@ -49,7 +44,7 @@ export function frame(event, uid, variants = new Map()) {
   if (!custom) variants.set(mine, encoded);
   return encoded;
 }
-async function receive(req, user, chatId, data) {
+export async function receive(req, user, chatId, data) {
   let action = text(data, 'type').toLowerCase();
   if (['typing', 'read'].includes(action)) {
     const { viewer, copies, actor } = await requireChat(req.db, user, chatId);
@@ -75,8 +70,12 @@ async function receive(req, user, chatId, data) {
       }
     }
   } else if (['', 'message', 'edit', 'delete', 'pin', 'reaction', 'attachments'].includes(action)) {
-    if (action === '' || action === 'message') action = 'send';
-    await write(req, user, chatId, data, action, text(data, 'messageId'), text(data, 'clientId'));
+    if (action === '' || action === 'message') {
+      if (!text(data, 'text') && !data.attachments?.length) return;
+      action = 'send';
+    }
+    const saved = await write(req, user, chatId, data, action, text(data, 'messageId'), text(data, 'clientId'));
+    return { ...socketFrame('ack', chatId), message: saved, messageId: saved.id, clientId: saved.clientId };
   }
 }
 export function socket(app) {
@@ -152,10 +151,12 @@ export function socket(app) {
       let next = join();
       ws.on('message', (raw) => {
         if (raw.length > 65536) return ws.close(1009);
+        let data;
         next = next
           .then(async () => {
-            const data = JSON.parse(raw.toString());
-            if (data?.type === 'call') {
+            data = JSON.parse(raw.toString());
+            if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400);
+            if (text(data, 'type').toLowerCase() === 'call') {
               if (!(await call.receive(data.call)) && ws.readyState === 1)
                 ws.send(
                   JSON.stringify({
@@ -165,11 +166,19 @@ export function socket(app) {
                     error: await message(req, 'chat.call.error.signaling'),
                   }),
                 );
-            } else await receive(req, req.chatProfile, chatId, data);
+            } else {
+              const ack = await receive(req, req.chatProfile, chatId, data);
+              if (ack && ws.readyState === 1) ws.send(JSON.stringify(ack));
+            }
           })
           .catch(async () => {
             if (ws.readyState === 1)
-              ws.send(JSON.stringify({ type: 'error', chatId, error: await message(req, 'chat.send.failed') }));
+              ws.send(JSON.stringify({
+                ...socketFrame('error', chatId),
+                clientId: text(data, 'clientId') || null,
+                messageId: text(data, 'messageId') || null,
+                error: await message(req, 'chat.send.failed'),
+              }));
           });
       });
       ws.on('close', () => {

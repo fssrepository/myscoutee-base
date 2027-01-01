@@ -59,19 +59,16 @@ final class Rooms
         );
     }
 
+    private function socketFrame(string $kind, string $cid): array
+    {
+        return ["type" => $kind, "chatId" => $cid, "read" => null, "typing" => null, "message" => null,
+            "messageId" => null, "clientId" => null, "error" => null];
+    }
+
     private function frame(array $e, bool $mine, ?array $custom): array
     {
         $kind = $e["type"];
-        $frame = [
-            "type" => $kind,
-            "chatId" => $e["chatId"],
-            "read" => null,
-            "typing" => null,
-            "message" => null,
-            "messageId" => null,
-            "clientId" => null,
-            "error" => null,
-        ];
+        $frame = $this->socketFrame($kind, $e["chatId"]);
         if ($kind === "read" || $kind === "typing") {
             $data = [
                 "userId" => $e["senderId"],
@@ -98,7 +95,7 @@ final class Rooms
         return $frame;
     }
 
-    private function receive(Context $ctx, array $u, string $cid, array $data): void
+    private function receive(Context $ctx, array $u, string $cid, array $data): ?array
     {
         $action = strtolower(text($data, "type"));
         if ($action === "typing" || $action === "read") {
@@ -122,10 +119,14 @@ final class Rooms
             }
         } elseif (in_array($action, ["", "message", "edit", "delete", "reaction", "pin", "attachments"], true)) {
             if (!$action || $action === "message") {
+                if (text($data, "text") === "" && empty($data["attachments"])) return null;
                 $action = "send";
             }
-            writeMessage($ctx, $u, $cid, $data, $action, text($data, "messageId"), text($data, "clientId"));
+            $saved = writeMessage($ctx, $u, $cid, $data, $action, text($data, "messageId"), text($data, "clientId"));
+            return ["message" => $saved, "messageId" => $saved["id"], "clientId" => $saved["clientId"]]
+                + $this->socketFrame("ack", $cid);
         }
+        return null;
     }
     public function connect(Context $ctx): void
     {
@@ -204,7 +205,7 @@ final class Rooms
                 if (!is_array($data)) {
                     reject(400);
                 }
-                if (($data["type"] ?? null) === "call") {
+                if (strtolower(text($data, "type")) === "call") {
                     if (!$call->receive($data["call"] ?? null)) {
                         $conn->send(
                             json_encode([
@@ -216,12 +217,19 @@ final class Rooms
                         );
                     }
                 } else {
-                    $this->receive($ctx, $profile, $cid, $data);
+                    $ack = $this->receive($ctx, $profile, $cid, $data);
+                    if ($ack !== null) $conn->send(json_encode($ack, JSON_THROW_ON_ERROR));
                 }
             } catch (\Throwable) {
-                $conn->send(
-                    json_encode(["type" => "error", "chatId" => $cid, "error" => message($ctx, "chat.send.failed")]),
-                );
+                $error = $this->socketFrame("error", $cid);
+                if (is_array($data)) {
+                    foreach (["messageId", "clientId"] as $field) {
+                        $id = text($data, $field);
+                        if ($id !== "") $error[$field] = $id;
+                    }
+                }
+                $error["error"] = message($ctx, "chat.send.failed");
+                $conn->send(json_encode($error));
             }
         };
         $connection->maxPackageSize = 65536;

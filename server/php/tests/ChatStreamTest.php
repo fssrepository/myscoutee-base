@@ -319,7 +319,17 @@ $retryRows = $db->chatMessages = new class {
 $viewer = ["userId" => "v"];
 $people->rows = [$viewer];
 $retry = fn($client) => writeMessage($ctx, $viewer, "room", ["text" => "retry"], "send", "", $client);
-$original = $retry(" client ");
+$sessions = new Rooms();
+$receive = (new \ReflectionMethod($sessions, "receive"))->getClosure($sessions);
+foreach ([[], ["type" => "message", "text" => " "], ["type" => "unknown"]] as $data) {
+    if ($receive($ctx, $viewer, "room", $data) !== null) throw new \RuntimeException("Unexpected acknowledgement");
+}
+$ack = $receive($ctx, $viewer, "room", ["type" => " MESSAGE ", "text" => "retry", "clientId" => " client "]);
+$original = $ack["message"];
+if ($ack["type"] !== "ack" || $ack["chatId"] !== "room" || $ack["messageId"] !== $original["id"]
+    || $ack["clientId"] !== "client" || $ack["error"] !== null || $ack["read"] !== null || $ack["typing"] !== null) {
+    throw new \RuntimeException("Acknowledgement did not identify the stored message");
+}
 if ($original["text"] !== "original" || !$original["mine"] || $original["senderName"] !== "v"
     || $retryRows->inserted["clientId"] !== "client") throw new \RuntimeException("Wrong stored message");
 foreach ([["client", 11000], ["client", 11000], [" ", 11000], ["client", 121]] as [$client, $code]) {

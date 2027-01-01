@@ -24,11 +24,16 @@ public sealed class ChatRooms(Store store) : BackgroundService
     static readonly HashSet<string> Origins = new(Env("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS", Production ?
         "https://localhost,https://127.0.0.1,http://localhost:8080,http://127.0.0.1:8080" :
         "http://localhost,http://localhost:4200,https://localhost,https://localhost:4200").Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries));
+    static View SocketFrame(string kind, string id) => new() {
+        { "type", kind }, { "chatId", id }, { "message", null }, { "read", null }, { "typing", null },
+        { "error", null }, { "messageId", null }, { "clientId", null }
+    };
+
     public static View? Frame(Doc e, string uid)
     {
         if (e.GetValue("recipientIds", BsonNull.Value) is Doc recipients && !recipients.Flag(uid)) return null;
         var kind = e.Text("type");
-        var frame = new View { { "type", kind }, { "chatId", e.Text("chatId") }, { "message", null }, { "read", null }, { "typing", null }, { "error", null }, { "messageId", null }, { "clientId", null } };
+        var frame = SocketFrame(kind, e.Text("chatId"));
         if (kind is "read" or "typing")
         {
             var details = new View { { "userId", e.Text("senderId") }, { "userInitials", e.Text("senderInitials") }, { "userGender", e.Text("senderGender") } };
@@ -99,7 +104,7 @@ public sealed class ChatRooms(Store store) : BackgroundService
         }
     }
 
-    static async Task Receive(HttpContext ctx, Doc user, string id, Doc data)
+    public static async Task<View?> Receive(HttpContext ctx, Doc user, string id, Doc data)
     {
         var action = data.Text("type").ToLowerInvariant();
         if (action is "typing" or "read")
@@ -113,16 +118,26 @@ public sealed class ChatRooms(Store store) : BackgroundService
             else
             {
                 var ids = new BsonArray(data.List("messageIds").OfType<BsonString>());
-                if (ids.Count == 0) return;
+                if (ids.Count == 0) return null;
                 var rows = await ctx.Db().Table("chatMessages").Find(new Doc { { "chatId", id }, { "id", new Doc("$in", ids) } }).ToListAsync();
                 await Messages.Mark(ctx, user, chat, rows, false, copies: copies);
             }
         }
         else if (action is "" or "message" or "edit" or "delete" or "reaction" or "attachments" or "pin")
         {
-            if (action is "" or "message") action = "send";
-            await Messages.Write(ctx, user, id, data, action, data.Text("messageId"), data.Text("clientId"));
+            if (action is "" or "message")
+            {
+                if (data.Text("text") == "" && data.List("attachments").Count == 0) return null;
+                action = "send";
+            }
+            var saved = await Messages.Write(ctx, user, id, data, action, data.Text("messageId"), data.Text("clientId"));
+            var ack = SocketFrame("ack", id);
+            ack["message"] = saved;
+            ack["messageId"] = saved["id"];
+            ack["clientId"] = saved["clientId"];
+            return ack;
         }
+        return null;
     }
     public async Task Connect(HttpContext ctx)
     {
@@ -160,20 +175,25 @@ public sealed class ChatRooms(Store store) : BackgroundService
                     }
                     length += result.Count;
                 } while (!result.EndOfMessage);
+                Doc? data = null;
                 try
                 {
                     using var doc = JsonDocument.Parse(buffer.AsMemory(0, length));
-                    var data = ReadValue(doc.RootElement) as Doc ?? throw Reject(400);
-                    if (data.Text("type") == "call")
+                    data = ReadValue(doc.RootElement) as Doc ?? throw Reject(400);
+                    if (data.Text("type").Equals("call", StringComparison.OrdinalIgnoreCase))
                     {
                         if (!await call.Receive(data.Object("call"))) await client.Send(JsonSerializer.SerializeToUtf8Bytes(new { type = "call", kind = "error", chatId = id, error = await Catalog.Message(ctx, "chat.call.error.signaling") }));
                     }
-                    else await Receive(ctx, profile, id, data);
+                    else if (await Receive(ctx, profile, id, data) is { } ack)
+                        await client.Send(JsonSerializer.SerializeToUtf8Bytes(ack));
                 }
-                catch (Exception e) when (e is JsonException or FormatException or BadHttpRequestException)
+                catch (Exception e) when (e is JsonException or FormatException or BadHttpRequestException or MongoException)
                 {
-                    var error = JsonSerializer.SerializeToUtf8Bytes(new { type = "error", chatId = id, error = await Catalog.Message(ctx, "chat.send.failed") });
-                    await client.Send(error);
+                    var error = SocketFrame("error", id);
+                    error["error"] = await Catalog.Message(ctx, "chat.send.failed");
+                    if (data.Text("messageId") is { Length: > 0 } key) error["messageId"] = key;
+                    if (data.Text("clientId") is { Length: > 0 } clientId) error["clientId"] = clientId;
+                    await client.Send(JsonSerializer.SerializeToUtf8Bytes(error));
                 }
             }
         }
