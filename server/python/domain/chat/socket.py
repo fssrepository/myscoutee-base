@@ -16,7 +16,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from .calls import Call
 from .calls import stream as calls
-from .chats import require
+from .chats import resolve_room
 from .messages import mark, publish, stream, write
 
 origins = set(
@@ -100,8 +100,8 @@ class Rooms:
         if not cid or origin and origin not in origins:
             return await ws.close(code=1008)
         try:
-            user = await identify(ws)
-            await require(db(ws), user, cid)
+            profile = await identify(ws)
+            _, _, _, user = await resolve_room(db(ws), profile, cid)
         except HTTPException:
             return await ws.close(code=1008)
         key = is_demo(ws), cid
@@ -133,7 +133,7 @@ class Rooms:
                                 }
                             )
                     else:
-                        await receive(ws, user, cid, data)
+                        await receive(ws, profile, cid, data)
                 except (ValueError, HTTPException):
                     await ws.send_json({"type": "error", "chatId": cid, "error": await message(ws, "chat.send.failed")})
         finally:
@@ -157,7 +157,7 @@ class Rooms:
 async def receive(ws, user, cid, data):
     action = text(data, "type").lower()
     if action in ("typing", "read"):
-        chat, _ = await require(db(ws), user, cid)
+        chat, _, _, user = await resolve_room(db(ws), user, cid)
         if action == "typing":
             await publish(
                 ws,

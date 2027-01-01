@@ -93,7 +93,7 @@ public sealed class ChatRooms(Store store) : BackgroundService
         var action = data.Text("type").ToLowerInvariant();
         if (action is "typing" or "read")
         {
-            var (chat, _) = await Chats.Require(ctx.Db(), user, id);
+            (var chat, _, _, user) = await Chats.ResolveRoom(ctx.Db(), user, id, false);
             if (action == "typing")
             {
                 await Messages.Publish(ctx, new View{{"type","typing"},{"chatId",id},{"senderId",user.Text("userId")},{"senderName",user.Text("name")},
@@ -118,8 +118,8 @@ public sealed class ChatRooms(Store store) : BackgroundService
         if (ctx.Header("Origin") is { Length: > 0 } origin && !Origins.Contains(origin)) throw Reject(403);
         var id = ctx.Param("chatId");
         if (id == "" || !ctx.WebSockets.IsWebSocketRequest) throw Reject(400);
-        var user = await Session.Identify(ctx);
-        await Chats.Require(ctx.Db(), user, id);
+        var profile = await Session.Identify(ctx);
+        var (_, _, _, user) = await Chats.ResolveRoom(ctx.Db(), profile, id, false);
         using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
         var call = new Call(ctx, user, id);
         var client = new Client(ws, user.Text("userId"), ctx.IsDemo(), id, call);
@@ -157,7 +157,7 @@ public sealed class ChatRooms(Store store) : BackgroundService
                     {
                         if (!await call.Receive(data.Object("call"))) await client.Send(JsonSerializer.SerializeToUtf8Bytes(new { type = "call", kind = "error", chatId = id, error = await Catalog.Message(ctx, "chat.call.error.signaling") }));
                     }
-                    else await Receive(ctx, user, id, data);
+                    else await Receive(ctx, profile, id, data);
                 }
                 catch (Exception e) when (e is JsonException or FormatException or BadHttpRequestException)
                 {

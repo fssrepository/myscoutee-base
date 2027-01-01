@@ -11,6 +11,10 @@ export function fixture(t) {
   const db = {
     client: { withSession: run => run({ withTransaction: write => write({}) }) },
     collection: name => ({
+      aggregate(pipeline) {
+        reads.push([name, pipeline]);
+        return { next: async () => rows[name][0] };
+      },
       find(query, options) {
         reads.push([name, query]);
         if (rows[name] instanceof Error) throw rows[name];
@@ -37,7 +41,7 @@ export function fixture(t) {
         if (rows[name] instanceof Error) throw rows[name];
         if (name === 'chatAccess') return rows.current;
         if (name === 'users') return rows.users.find(u =>
-          u.userId === query.userId && !u.blockedUserIds?.includes(query.blockedUserIds.$ne));
+          u.userId === query.userId && !u.blockedUserIds?.includes(query.blockedUserIds?.$ne));
         if (rows.chats instanceof Error) throw rows.chats;
         return rows.chats.find(r => r.id === query.id);
       },
@@ -45,5 +49,5 @@ export function fixture(t) {
   };
   app.addHook('onRequest', async req => { req.db = db; req.delegated = owner; });
   chats(app);
-  return { app, owner, rows, reads };
+  return { app, owner, rows, reads, db };
 }

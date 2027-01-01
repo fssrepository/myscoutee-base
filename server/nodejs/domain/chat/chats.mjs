@@ -73,6 +73,14 @@ export async function fetch(rows, match, sort, skip, limit, anchor, projection) 
 export async function requireChat(db, user, id, history = false) {
   id = id.trim();
   if (!id) fail(404);
+  const parent = text(user, 'accountUserId');
+  if (parent && parent !== user.userId) {
+    const room = await db.collection('chats').findOne({ ownerUserId: parent, id, channelType: 'contact' });
+    if (room?.channelType === 'contact') {
+      user = await db.collection('users').findOne({ userId: parent });
+      if (user?.userId !== parent) fail(401);
+    }
+  }
   if (!user.userId) fail(401);
   const copies = await db.collection('chats').find({ id, archivedAtIso: null }).toArray();
   const viewer =
@@ -90,11 +98,11 @@ export async function requireChat(db, user, id, history = false) {
       .findOne({ id, ownerUserId: user.userId, archivedAtIso: { $ne: null } });
     if (archived?.ownerUserId === user.userId &&
         pageInstants({ cutoff: archived.archivedAtIso }, true).cutoff !== undefined)
-      return { viewer: { ...archived, memberIds: [] }, copies: [] };
+      return { viewer: { ...archived, memberIds: [] }, copies: [], actor: user };
   }
   if (!viewer) fail(404);
   if (viewer.channelType !== 'contact' || viewer.contactGroup || viewer.memberIds?.length !== 2)
-    return { viewer, copies };
+    return { viewer, copies, actor: user };
   const [a, b] = viewer.memberIds;
   let peers;
   try {
@@ -104,7 +112,7 @@ export async function requireChat(db, user, id, history = false) {
     throw error;
   }
   if (blockedIds(peers.get(a) || {}).includes(b) || blockedIds(peers.get(b) || {}).includes(a)) fail(404);
-  return { viewer, copies, peers };
+  return { viewer, copies, peers, actor: user };
 }
 
 export async function profiles(db, ids, extra = {}) {
@@ -265,8 +273,8 @@ export async function listing(db, user, q, simple = false) {
   };
 }
 export async function byId(db, user, id) {
-  const { viewer, peers } = await requireChat(db, user, id);
-  return chat(viewer, peers || await profiles(db, roomProfiles(viewer), accessFields), user);
+  const { viewer, peers, actor } = await requireChat(db, user, id);
+  return chat(viewer, peers || await profiles(db, roomProfiles(viewer), accessFields), actor);
 }
 
 export async function approvedPair(db, members) {
@@ -443,8 +451,7 @@ export function chats(app) {
   app.get(root + '/page', accessRead(async (req) => listing(req.db, await actor(req), req.query)));
   app.get(root + '/by-id/:id', accessRead(async (req) => byId(req.db, await actor(req), req.params.id)));
   app.get(root + '/:id/members/page', accessRead(async (req) => {
-    const user = await actor(req);
-    const { viewer } = await requireChat(req.db, user, req.params.id);
+    const { viewer, actor: user } = await requireChat(req.db, await actor(req), req.params.id);
     const [offset, size] = bounds(req.query);
     const ids = [...new Set(profileStrings(viewer.memberIds))];
     if (!ids.length || req.query.pendingOnly === 'true') return page([], offset, 0);
@@ -460,8 +467,7 @@ export function chats(app) {
     return { items: items.map(member), total: Math.min(total, 2147483647), nextCursor };
   }));
   app.get(root + '/:id/header-sync', accessRead(async (req) => {
-    const user = await actor(req),
-      { viewer, peers } = await requireChat(req.db, user, req.params.id),
+    const { viewer, peers, actor: user } = await requireChat(req.db, await actor(req), req.params.id),
       counts = menu(user);
     if (viewer.ownerUserId !== user.userId) fail(404);
     const { revision, ownerStatus, unread, lastMessage, dateIso, contextStartAtIso, contextEndAtIso } =

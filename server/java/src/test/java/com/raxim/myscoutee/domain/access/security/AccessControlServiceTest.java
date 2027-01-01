@@ -70,6 +70,23 @@ class AccessControlServiceTest {
         clearInvocations(grants, definitions, profiles, chats);
     }
 
+    @Test void contactActorUsesAccountOnlyForOwnedPrivateRooms() {
+        var child = mock(com.raxim.myscoutee.domain.accounts.api.WorkspaceProfile.class);
+        when(child.getAccountUserId()).thenReturn(" alice ");
+        doReturn(Optional.of(child)).when(profiles).findByUserId("child");
+        var room = new Chat();
+        room.setOwnerUserId("alice");
+        room.setChannelType("contact");
+        doReturn(Optional.of(room)).when(chats).findByOwnerUserIdAndChatId("alice", "room");
+        assertThat(access.resolveChatActorUserId(" room ", " child ")).isEqualTo("alice");
+        room.setChannelType("event");
+        assertThat(access.resolveChatActorUserId("room", "child")).isEqualTo("child");
+        room.setChannelType("contact");
+        room.setOwnerUserId("other");
+        assertThat(access.resolveChatActorUserId("room", "child")).isEqualTo("child");
+        assertThat(access.resolveChatActorUserId("missing", "child")).isEqualTo("child");
+    }
+
     @Test void ownProfileAndConsentUseCachedPoliciesWithoutAdditionalQueries() {
         for (int i = 0; i < 100; i++) {
             assertThat(access.can("user.profile.edit", "alice", "alice", "alice")).isTrue();

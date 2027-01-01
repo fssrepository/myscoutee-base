@@ -46,7 +46,8 @@ function frame(event, uid) {
 async function receive(req, user, chatId, data) {
   let action = text(data, 'type').toLowerCase();
   if (['typing', 'read'].includes(action)) {
-    const { viewer } = await requireChat(req.db, user, chatId);
+    const { viewer, actor } = await requireChat(req.db, user, chatId);
+    user = actor;
     if (action === 'typing')
       await publish(req, {
         type: 'typing',
@@ -122,9 +123,9 @@ export function socket(app) {
       websocket: true,
       preValidation: async (req) => {
         if (req.headers.origin && !origins.has(req.headers.origin)) fail(403);
-        req.chatUser = await identify(req);
+        req.chatProfile = await identify(req);
         if (!text(req.query, 'chatId')) fail(400);
-        await requireChat(req.db, req.chatUser, req.query.chatId);
+        req.chatUser = (await requireChat(req.db, req.chatProfile, req.query.chatId)).actor;
       },
     },
     (ws, req) => {
@@ -154,7 +155,7 @@ export function socket(app) {
                     error: await message(req, 'chat.call.error.signaling'),
                   }),
                 );
-            } else await receive(req, user, chatId, data);
+            } else await receive(req, req.chatProfile, chatId, data);
           })
           .catch(async () => {
             if (ws.readyState === 1)

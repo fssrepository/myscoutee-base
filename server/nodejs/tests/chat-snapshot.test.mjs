@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './support/chat-rooms.mjs';
 import { MongoServerError } from 'mongodb';
+import { write } from '../domain/chat/messages.mjs';
 import { requireChat } from '../domain/chat/chats.mjs';
 
 const path = '/navigator/chat-access';
@@ -146,6 +147,32 @@ test('personal blocks revoke direct reads, including header sync on an open sess
   assert.deepEqual((await app.inject(view)).json().members, []);
 });
 
+test('account owns contact headers and message grants while event rooms keep the selected profile', async t => {
+  const { app, owner, rows, reads, db } = fixture(t);
+  Object.assign(owner, { userId: 'child', accountUserId: ' b ' });
+  const header = '/activities/chats/room/header-sync?userId=child';
+  const room = { id: 'room', ownerUserId: 'b', channelType: 'contact', unread: 7 };
+  rows.chats = [room];
+  assert.equal((await app.inject(header)).statusCode, 401);
+  assert.deepEqual(reads, [
+    ['chats', { ownerUserId: 'b', id: 'room', channelType: 'contact' }],
+    ['users', { userId: 'b' }],
+  ]);
+  rows.users = new MongoServerError({ message: 'account' });
+  assert.equal((await app.inject(header)).statusCode, 503);
+  rows.users = [{ userId: 'b' }];
+  assert.equal((await app.inject(header)).json().unread, 7);
+  rows.accessPolicyDefinitions = [{ permission: 'chat.message.create', resourceType: 'chat', grants: [] }];
+  for (const [userId, statusCode] of [['child', 400], ['b', 400], ['other', 403]]) {
+    await assert.rejects(write({ db, query: { userId } }, owner, 'room', {}), { statusCode });
+    assert.equal(reads.at(-1)[1][2].$lookup.pipeline[0].$match.subjectUserId, 'b');
+  }
+  rows.chats = [{ ...room, channelType: 'event', ownerUserId: 'child', unread: 3 }];
+  assert.equal((await app.inject(header)).json().unread, 3);
+  assert.equal(owner.userId, 'child');
+  assert.deepEqual(rows.writes, []);
+});
+
 test('room selection prefers owner, honors scoped support and limits archives to history', async () => {
   const room = { id: 'room', ownerUserId: 'a', memberIds: ['b'], channelType: 'event' };
   const me = { userId: 'b' };
@@ -179,7 +206,7 @@ test('room selection prefers owner, honors scoped support and limits archives to
   }
   archive.archivedAtIso = '2026-01-03T08:00:00Z';
   await assert.rejects(read(), { statusCode: 404 });
-  assert.deepEqual(await read(me, true), { viewer: { ...archive, memberIds: [] }, copies: [] });
+  assert.deepEqual(await read(me, true), { viewer: { ...archive, memberIds: [] }, copies: [], actor: me });
   assert.deepEqual(archive.memberIds, ['b']);
   archive.ownerUserId = 'a';
   await assert.rejects(read(me, true), { statusCode: 404 });

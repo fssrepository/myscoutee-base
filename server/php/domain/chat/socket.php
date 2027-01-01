@@ -83,7 +83,7 @@ final class Rooms
     {
         $action = strtolower(text($data, "type"));
         if ($action === "typing" || $action === "read") {
-            [$chat] = requireChat($ctx->db, $u, $cid);
+            [$chat, , , $u] = requireChat($ctx->db, $u, $cid);
             if ($action === "typing") {
                 publish($ctx, [
                     "type" => "typing",
@@ -129,8 +129,8 @@ final class Rooms
         if (!$cid) {
             reject(400);
         }
-        $u = identify($ctx);
-        requireChat($ctx->db, $u, $cid);
+        $profile = identify($ctx);
+        [, , , $u] = requireChat($ctx->db, $profile, $cid);
         $connection = $ctx->connection;
         $room = ($ctx->demo ? "true:" : "false:") . $cid;
         if (!$this->timer) {
@@ -179,7 +179,7 @@ final class Rooms
                 $this->timer = null;
             }
         };
-        $connection->onMessage = function (TcpConnection $conn, string $raw) use ($ctx, $u, $cid, $call) {
+        $connection->onMessage = function (TcpConnection $conn, string $raw) use ($ctx, $profile, $cid, $call) {
             try {
                 $data = json_decode($raw, true);
                 if (!is_array($data)) {
@@ -197,7 +197,7 @@ final class Rooms
                         );
                     }
                 } else {
-                    $this->receive($ctx, $u, $cid, $data);
+                    $this->receive($ctx, $profile, $cid, $data);
                 }
             } catch (\Throwable) {
                 $conn->send(

@@ -118,6 +118,16 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
     if ($id === "") {
         reject(404);
     }
+    $parent = text($u, "accountUserId");
+    if ($parent !== "" && $parent !== ($u["userId"] ?? "")) {
+        $room = $db->chats->findOne(["ownerUserId" => $parent, "id" => $id, "channelType" => "contact"]);
+        if (($room["channelType"] ?? "") === "contact") {
+            $u = $db->users->findOne(["userId" => $parent]);
+            if (($u["userId"] ?? "") !== $parent) {
+                reject(401);
+            }
+        }
+    }
     if (text($u, "userId") === "") {
         reject(401);
     }
@@ -142,7 +152,7 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
         if ($archived && text($archived, "ownerUserId") === $u["userId"]
             && pageInstants(["cutoff" => text($archived, "archivedAtIso")], true)) {
             $archived["memberIds"] = [];
-            return [$archived, [], null];
+            return [$archived, [], null, $u];
         }
     }
     if (!$viewer) {
@@ -161,7 +171,7 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
             reject(404);
         }
     }
-    return [$viewer, $copies, $peers];
+    return [$viewer, $copies, $peers, $u];
 }
 function profiles(Database $db, array $ids, array $fields = PROFILE_FIELDS): array
 {
@@ -506,7 +516,7 @@ function openContactChat(Database $db, string $actor, string $target): array
 
 function chatById(Database $db, array $user, string $id): array
 {
-    [$row, , $peers] = requireChat($db, $user, $id);
+    [$row, , $peers, $user] = requireChat($db, $user, $id);
     return chatView($row, $peers ?? profiles($db, roomProfiles($row), ACCESS_FIELDS), $user);
 }
 
@@ -533,8 +543,7 @@ function chats(Server $app): void
         return chatById($ctx->db, chatActor($ctx), $id);
     });
     $read($path . "/{id}/members/page", function (Context $ctx, string $id) {
-        $user = chatActor($ctx);
-        [$r] = requireChat($ctx->db, $user, $id);
+        [$r, , , $user] = requireChat($ctx->db, chatActor($ctx), $id);
         [$offset, $size] = bounds($ctx->query);
         $ids = array_values(array_unique(profileStrings($r["memberIds"] ?? null)));
         if (!$ids || ($ctx->query["pendingOnly"] ?? "") === "true") {
@@ -552,8 +561,7 @@ function chats(Server $app): void
         return ["items" => array_map(member(...), $items), "total" => min($total, 2147483647), "nextCursor" => $cursor];
     });
     $read($path . "/{id}/header-sync", function (Context $ctx, string $id) {
-        $user = chatActor($ctx);
-        [$r, , $peers] = requireChat($ctx->db, $user, $id);
+        [$r, , $peers, $user] = requireChat($ctx->db, chatActor($ctx), $id);
         if ($r["ownerUserId"] !== $user["userId"]) {
             reject(404);
         }

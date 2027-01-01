@@ -82,15 +82,26 @@ public static class Chats
 
     public static async Task<(Doc viewer, List<Doc> copies)> Require(IMongoDatabase db, Doc user, string id, bool history = false)
     {
-        var (viewer, copies, _) = await ResolveRoom(db, user, id, history);
+        var (viewer, copies, _, _) = await ResolveRoom(db, user, id, history);
         return (viewer, copies);
     }
 
-    static async Task<(Doc viewer, List<Doc> copies, Dictionary<string, Doc>? peers)> ResolveRoom(
+    internal static async Task<(Doc viewer, List<Doc> copies, Dictionary<string, Doc>? peers, Doc actor)> ResolveRoom(
         IMongoDatabase db, Doc user, string id, bool history)
     {
         id = id.Trim();
         if (id == "") throw Reject(404);
+        var parent = user.Text("accountUserId");
+        if (parent != "" && parent != user.Text("userId"))
+        {
+            var key = new Doc("ownerUserId", parent).Add("id", id).Add("channelType", "contact");
+            var room = await db.Table("chats").Find(key).FirstOrDefaultAsync();
+            if (room?.Text("channelType") == "contact")
+            {
+                user = await db.Table("users").Find(new Doc("userId", parent)).FirstOrDefaultAsync();
+                if (user?.Text("userId") != parent) throw Reject(401);
+            }
+        }
         var uid = user.Text("userId");
         if (uid == "") throw Reject(401);
         var copies = await db.Table("chats").Find(new Doc { { "id", id }, { "archivedAtIso", BsonNull.Value } }).ToListAsync();
@@ -101,17 +112,17 @@ public static class Chats
             var archived = await db.Table("chats").Find(new Doc { { "id", id }, { "ownerUserId", uid }, { "archivedAtIso", new Doc("$ne", BsonNull.Value) } }).FirstOrDefaultAsync();
             if (archived?.Text("ownerUserId") == uid &&
                 PageInstants(new Doc("cutoff", archived.Text("archivedAtIso")), requireZone: true).Contains("cutoff"))
-                return (new Doc(archived) { ["memberIds"] = new BsonArray() }, [], null);
+                return (new Doc(archived) { ["memberIds"] = new BsonArray() }, [], null, user);
         }
         if (viewer == null) throw Reject(404);
         if (viewer.Text("channelType") != "contact" || viewer.Flag("contactGroup") ||
-            Ids(viewer).ToArray() is not [var a, var b]) return (viewer, copies, null);
+            Ids(viewer).ToArray() is not [var a, var b]) return (viewer, copies, null, user);
         Dictionary<string, Doc> peers;
         try { peers = await Profiles(db, [a, b], access: true); }
         catch (MongoException) { throw Reject(503); }
         if (peers.TryGetValue(a, out var first) && ChatAccess.BlockedIds(first).Contains(b) ||
             peers.TryGetValue(b, out var second) && ChatAccess.BlockedIds(second).Contains(a)) throw Reject(404);
-        return (viewer, copies, peers);
+        return (viewer, copies, peers, user);
     }
     public static async Task<Dictionary<string, Doc>> Profiles(IMongoDatabase db, IEnumerable<string> ids, bool access = false)
     {
@@ -264,8 +275,8 @@ public static class Chats
     }
     public static async Task<View> ById(IMongoDatabase db, Doc user, string id)
     {
-        var (row, _, peers) = await ResolveRoom(db, user, id, false);
-        return Chat(row, peers ?? await Profiles(db, RoomProfiles(row), access: true), user);
+        var (row, _, peers, actor) = await ResolveRoom(db, user, id, false);
+        return Chat(row, peers ?? await Profiles(db, RoomProfiles(row), access: true), actor);
     }
     public static async Task<Doc> Actor(HttpContext ctx)
     {
@@ -364,8 +375,7 @@ public static class Chats
         app.MapGet(Root + "/by-id/{id}", async (HttpContext ctx, string id) => Results.Json(await ById(ctx.Db(), await Actor(ctx), id))).AddEndpointFilter(Read);
         app.MapGet(Root + "/{id}/members/page", async (HttpContext ctx, string id) =>
         {
-            var user = await Actor(ctx);
-            var (row, _) = await Require(ctx.Db(), user, id);
+            var (row, _, _, user) = await ResolveRoom(ctx.Db(), await Actor(ctx), id, false);
             var (start, size) = Bounds(ctx);
             var ids = ChatAccess.ProfileStrings(row, "memberIds").Distinct().ToArray();
             if (ids.Length == 0 || ctx.Param("pendingOnly") == "true") return Results.Json(Page([], start, 0));
@@ -376,8 +386,7 @@ public static class Chats
         }).AddEndpointFilter(Read);
         app.MapGet(Root + "/{id}/header-sync", async (HttpContext ctx, string id) =>
         {
-            var user = await Actor(ctx);
-            var (row, _, peers) = await ResolveRoom(ctx.Db(), user, id, false);
+            var (row, _, peers, user) = await ResolveRoom(ctx.Db(), await Actor(ctx), id, false);
             var uid = user.Text("userId");
             if (row.Text("ownerUserId") != uid) throw Reject(404);
             var chat = Chat(row, [], user);

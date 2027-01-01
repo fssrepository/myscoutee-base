@@ -408,6 +408,54 @@ public sealed class ChatSnapshotTest
     }
 
     [TestMethod]
+    public async Task ContactHeadersAndMessageGrantsUseAccountButEventsKeepProfile()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        app.MapMessages();
+        var profile = new Doc("userId", "child").Add("accountUserId", " b ");
+        var room = new Doc("id", "room").Add("ownerUserId", "b").Add("channelType", "contact").Add("unread", 7);
+        var policies = new MongoRead.Script("accessPolicyDefinitions") {
+            Rows = [new Doc("permission", "chat.message.create").Add("resourceType", "chat").Add("grants", new BsonArray())]
+        };
+        var users = new MongoRead.Script("users") { Related = policies };
+        var rooms = new MongoRead.Script("chats") { Rows = [room], Related = users };
+        async Task<int> Header()
+        {
+            var ctx = await rooms.Get(app, "/activities/chats/{id}/header-sync", "?userId=child", profile,
+                req => req.Request.RouteValues["id"] = "room");
+            return (await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body)).GetProperty("unread").GetInt32();
+        }
+        foreach (var status in new[] { 401, 503 })
+        {
+            try { await Header(); Assert.Fail("Unexpected room access"); }
+            catch (BadHttpRequestException e) { Assert.AreEqual(status, e.StatusCode); }
+            Assert.AreEqual(new Doc("ownerUserId", "b").Add("id", "room").Add("channelType", "contact"), rooms.Filter);
+            Assert.AreEqual(new Doc("userId", "b"), users.Filter);
+            users.Failure = "find";
+        }
+        users.Failure = null;
+        users.Rows = [Owner()];
+        Assert.AreEqual(7, await Header());
+        foreach (var (subject, status) in new[] { ("child", 400), ("b", 400), ("other", 403) })
+        {
+            try
+            {
+                await rooms.Request(app, "POST", "/activities/chats/{id}/messages", "?userId=" + subject, profile, ctx => {
+                    ctx.Request.RouteValues["id"] = "room";
+                    ctx.Request.Body = new System.IO.MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new { }));
+                });
+                Assert.Fail("Unexpected write");
+            }
+            catch (BadHttpRequestException e) { Assert.AreEqual(status, e.StatusCode); }
+            Assert.AreEqual("b", policies.Pipeline[2]["$lookup"]["pipeline"][0]["$match"]["subjectUserId"].AsString);
+        }
+        rooms.Rows = [new Doc("ownerUserId", "child").Add("channelType", "event").Add("unread", 3)];
+        Assert.AreEqual(3, await Header());
+        Assert.AreEqual("child", profile["userId"].AsString);
+    }
+
+    [TestMethod]
     public async Task RoomSelectionRespectsOwnerSupportWorkspaceAndHistory()
     {
         var other = new Doc("ownerUserId", "a").Add("memberIds", new BsonArray { "b" });

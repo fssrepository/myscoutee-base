@@ -153,8 +153,8 @@ function archivedText(row, cutoff) {
   row.editedAtIso = previous?.editedAtIso || '';
 }
 
-export async function history(req, user, chatId, q, reading = false) {
-  const { viewer } = await requireChat(req.db, user, chatId, true);
+export async function history(req, profile, chatId, q, reading = false) {
+  const { viewer, actor: user } = await requireChat(req.db, profile, chatId, true);
   const [offset, size] = bounds(q, 20);
   const start = offset;
   let anchor = readCursor(q.cursor?.trim());
@@ -199,12 +199,12 @@ export async function history(req, user, chatId, q, reading = false) {
   };
 }
 
-export async function write(req, user, chatId, data, action = 'send', id = '', clientId = '') {
-  const db = req.db,
-    uid = user.userId;
-  const { viewer, copies } = await requireChat(db, user, chatId);
+export async function write(req, profile, chatId, data, action = 'send', id = '', clientId = '') {
+  const db = req.db;
+  const { viewer, copies, actor: user } = await requireChat(db, profile, chatId);
+  const uid = user.userId;
   await authorize(db, chatActions[action], uid, uid, chatId, { actorCanAccessChat: true });
-  if (req.query.userId && req.query.userId !== uid) fail(403);
+  if (req.query.userId && req.query.userId !== uid && req.query.userId !== profile.userId) fail(403);
   const ts = new Date().toISOString(),
     content = text(data, 'text'),
     attachments = data?.attachments || [];

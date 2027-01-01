@@ -1413,11 +1413,15 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             String id = normalizeId(chatId);
             var room = mongoTemplate.findOne(Query.query(Criteria.where("chatId").is(id)
                     .and("ownerUserId").is(userId).and("archivedAtIso").ne(null)), Chat.class);
-            if (room == null || !userId.equals(room.getOwnerUserId()) || instant(room.getArchivedAtIso()) == null
-                    || !hasChatAccess(room, userId)) throw missing;
-            room.setMemberIds(List.of());
-            return new ChatDocumentsSnapshot(id, room, List.of());
+            return archivedSnapshot(id, userId, room);
         }
+    }
+
+    private ChatDocumentsSnapshot archivedSnapshot(String id, String owner, Chat room) {
+        if (room == null || !owner.equals(room.getOwnerUserId()) || instant(room.getArchivedAtIso()) == null
+                || !hasChatAccess(room, owner)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found.");
+        room.setMemberIds(List.of());
+        return new ChatDocumentsSnapshot(id, room, List.of());
     }
 
     private static Instant instant(String value) {
@@ -1454,8 +1458,21 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (!StringUtils.hasText(profile)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         String userId = resolveChatActor(chatId, profile);
         String recipient = identity != null && userId.equals(profile) && StringUtils.hasText(identity.accountUserId())
-                ? identity.accountUserId() : userId;
-        ChatDocumentsSnapshot snapshot = history(chatId, userId);
+                ? identity.accountUserId().trim() : userId;
+        // The live directory deliberately omits archived contacts. Resolve those only for a history read.
+        String id = normalizeId(chatId);
+        Chat accountArchive = recipient.equals(userId) || !StringUtils.hasText(id) ? null
+                : mongoTemplate.findOne(Query.query(Criteria.where("chatId").is(id)
+                        .and("ownerUserId").is(recipient).and("channelType").is("contact")
+                        .and("archivedAtIso").ne(null)), Chat.class);
+        ChatDocumentsSnapshot snapshot;
+        if (accountArchive != null && "contact".equals(accountArchive.getChannelType())) {
+            if (findUser(recipient) == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            userId = recipient;
+            snapshot = archivedSnapshot(id, userId, accountArchive);
+        } else {
+            snapshot = history(chatId, userId);
+        }
         String cutoff = snapshot.viewerChat() == null ? null : snapshot.viewerChat().getArchivedAtIso();
         String targetId = normalizeId(targetMessageId);
         ChatMessage target = StringUtils.hasText(targetId)

@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .access import increments
-from .chats import approved_pair, avatar, bounds, fetch, read_cursor, profiles, require
+from .chats import approved_pair, avatar, bounds, fetch, read_cursor, profiles, resolve_room
 
 stream = "activities:chat:messages"
 order = [("sentAtIso", -1), ("id", -1)]
@@ -176,8 +176,9 @@ def archived_text(row, cutoff):
 
 
 async def messages(req, user, cid, q, reading, database=None):
-    database, uid = db(req) if database is None else database, user["userId"]
-    chat, _ = await require(database, user, cid, history=True)
+    database = db(req) if database is None else database
+    chat, _, _, user = await resolve_room(database, user, cid, history=True)
+    uid = user["userId"]
     match = {"chatId": cid}
     if chat.get("archivedAtIso"):
         match["sentAtIso"] = {"$lte": chat["archivedAtIso"]}
@@ -213,10 +214,11 @@ async def messages(req, user, cid, q, reading, database=None):
 
 
 async def write(req, user, cid, data, action="send", key="", client=""):
-    database, uid = db(req), user["userId"]
-    chat, copies = await require(database, user, cid)
+    database, profile_id = db(req), user["userId"]
+    chat, copies, _, user = await resolve_room(database, user, cid)
+    uid = user["userId"]
     await authorize(database, chat_actions.get(action), uid, uid, cid, actorCanAccessChat=True)
-    if req.query_params.get("userId", uid) != uid:
+    if req.query_params.get("userId", uid) not in (uid, profile_id):
         raise HTTPException(403)
     ts, content = now(), text(data, "text")
     attachments = data.get("attachments") or []

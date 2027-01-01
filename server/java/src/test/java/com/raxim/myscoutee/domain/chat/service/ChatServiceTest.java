@@ -414,6 +414,34 @@ class ChatServiceTest {
     }
 
     @Test
+    void archivedHistoryResolvesAccountOnlyForPrivateContacts() {
+        when(selectedProfile.resolveSelectedIdentity("child")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("child", " viewer ", null));
+        var contact = chat("chat-1", "viewer", 7);
+        contact.setChannelType("contact");
+        contact.setArchivedAtIso("2026-01-03T08:00:00Z");
+        when(mongoTemplate.findOne(any(Query.class), eq(Chat.class))).thenAnswer(invocation -> {
+            Query query = invocation.getArgument(0);
+            assertThat(query.getQueryObject()).containsEntry("chatId", "chat-1")
+                    .containsEntry("ownerUserId", "viewer").containsEntry("channelType", "contact")
+                    .containsEntry("archivedAtIso", new Document("$ne", null));
+            return contact;
+        });
+        assertThatThrownBy(() -> service.queryMessagesPage("chat-1", "child", 10, null))
+                .hasMessageContaining("401");
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(user("viewer", "Viewer", "V")));
+        var page = service.queryMessagesPage("chat-1", "child", 10, null);
+        assertThat(page.read()).isNull();
+        assertThat(contact.getMemberIds()).isEmpty();
+        verify(userNotificationService).currentUnreadCount("viewer");
+        verify(chatsRepository, never()).findByChatId(anyString());
+        contact.setChannelType("event");
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", "child", 0)));
+        assertThat(service.queryMessagesPage("chat-1", "child", 10, null).total()).isZero();
+        verify(chatMessagesRepository).countByChatId("chat-1");
+    }
+
+    @Test
     void archivedHistoryRejectsMissingForeignAndUndatedRooms() {
         when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
                 new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));

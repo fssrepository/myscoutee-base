@@ -5,6 +5,10 @@ namespace MyScoutee;
 final class SnapshotRows
 {
     public array $queries = [];
+    public function aggregate(array $pipeline): \ArrayObject
+    {
+        return $this->find($pipeline);
+    }
     public array $writes = [];
     public ?array $latest = null;
     public ?array $archive = null;
@@ -44,12 +48,13 @@ function snapshotContext(array $owner, string $path = "/navigator/chat-access", 
 {
     $app = new Server();
     $app->real = $app->demo = $database ?? new class extends \MongoDB\Database {
-        public SnapshotRows $users, $chatAccess, $chats;
+        public SnapshotRows $users, $chatAccess, $chats, $accessPolicyDefinitions;
         public function __construct()
         {
             $this->users = new SnapshotRows();
             $this->chatAccess = new SnapshotRows();
             $this->chats = new SnapshotRows();
+            $this->accessPolicyDefinitions = new SnapshotRows();
         }
     };
     $connection = new class extends \Workerman\Connection\TcpConnection {

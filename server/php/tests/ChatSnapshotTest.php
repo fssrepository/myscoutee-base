@@ -201,6 +201,38 @@ $db->chats->archive["ownerUserId"] = "a";
 expectRoomStatus(404, fn() => requireChat($db, $me, "room", true));
 echo "PASS owner copy and workspace scope\n";
 
+$child = ["userId" => "child", "accountUserId" => " b "];
+$ctx = snapshotContext($child, $header . "?userId=child");
+chats($ctx->server);
+$db = $ctx->db;
+$db->chats->rows = [["id" => "room", "ownerUserId" => "b", "channelType" => "contact", "unread" => 7]];
+expectRoomStatus(401, fn() => readRoom($ctx, $header));
+if ($db->chats->queries !== [["ownerUserId" => "b", "id" => "room", "channelType" => "contact"]]
+    || $db->users->queries !== [["userId" => "b"]]) {
+    throw new \RuntimeException("Unexpected account lookup");
+}
+$db->users->failed = true;
+expectRoomStatus(503, fn() => readRoom($ctx, $header));
+$db->users->failed = false;
+$db->users->rows = [["userId" => "b"]];
+if (readRoom($ctx, $header)["unread"] !== 7) {
+    throw new \RuntimeException("Missing parent header");
+}
+$db->accessPolicyDefinitions->rows = [["permission" => "chat.message.create", "resourceType" => "chat", "grants" => []]];
+foreach (["child" => 400, "b" => 400, "other" => 403] as $subject => $status) {
+    $request = snapshotContext($child, "/activities/chats/room/messages?userId=$subject", [], $db);
+    expectRoomStatus($status, fn() => writeMessage($request, $child, "room", []));
+    $pipeline = array_pop($db->accessPolicyDefinitions->queries);
+    if ($pipeline[2]['$lookup']["pipeline"][0]['$match']["subjectUserId"] !== "b") {
+        throw new \RuntimeException("Wrong permission subject");
+    }
+}
+$db->chats->rows = [["ownerUserId" => "child", "channelType" => "event", "unread" => 3]];
+if (readRoom($ctx, $header)["unread"] !== 3 || $ctx->delegated !== $child) {
+    throw new \RuntimeException("Event profile changed");
+}
+echo "PASS account ownership for contact headers and message grants\n";
+
 function openContext(string $target = " a "): Context
 {
     $ctx = snapshotContext(["userId" => "child", "accountUserId" => "b"], "/activities/chats/contact",

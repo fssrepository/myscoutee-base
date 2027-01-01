@@ -196,7 +196,7 @@ function archivedText(array $row, \DateTimeImmutable $cutoff): array
 function history(Context $ctx, array $u, string $cid, array $q, bool $reading = false): array
 {
     $db = $ctx->db;
-    [$chat] = requireChat($db, $u, $cid, true);
+    [$chat, , , $u] = requireChat($db, $u, $cid, true);
     $match = ["chatId" => $cid];
     if (!empty($chat["archivedAtIso"])) {
         $match["sentAtIso"] = ['$lte' => $chat["archivedAtIso"]];
@@ -252,10 +252,11 @@ function writeMessage(
     string $client = "",
 ): array {
     $db = $ctx->db;
+    $profileId = $u["userId"];
+    [$viewer, $copies, , $u] = requireChat($db, $u, $cid);
     $uid = $u["userId"];
-    [$viewer, $copies] = requireChat($db, $u, $cid);
     requirePermission($db, CHAT_ACTIONS[$action] ?? "", $uid, $uid, $cid, ["actorCanAccessChat" => true]);
-    if (($ctx->query["userId"] ?? $uid) !== $uid) {
+    if (!in_array($ctx->query["userId"] ?? $uid, [$uid, $profileId], true)) {
         reject(403);
     }
     $ts = now();

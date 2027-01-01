@@ -103,7 +103,7 @@ async def fetch(rows, query, sort, offset, limit, anchor, projection=None):
 
 
 async def require(database, user, chat_id, history=False):
-    viewer, records, _ = await resolve_room(database, user, chat_id, history)
+    viewer, records, _, _ = await resolve_room(database, user, chat_id, history)
     return viewer, records
 
 
@@ -111,6 +111,13 @@ async def resolve_room(database, user, chat_id, history=False):
     chat_id = chat_id.strip()
     if not chat_id:
         raise HTTPException(404)
+    parent = text(user, "accountUserId")
+    if parent and parent != user.get("userId"):
+        room = await database.chats.find_one({"ownerUserId": parent, "id": chat_id, "channelType": "contact"})
+        if room and room.get("channelType") == "contact":
+            user = await database.users.find_one({"userId": parent})
+            if not user or user.get("userId") != parent:
+                raise HTTPException(401)
     uid = user.get("userId")
     if not uid:
         raise HTTPException(401)
@@ -135,7 +142,7 @@ async def resolve_room(database, user, chat_id, history=False):
         if archived and archived.get("ownerUserId") == uid and page_instants(
             {"cutoff": text(archived, "archivedAtIso")}, require_zone=True
         ):
-            return dict(archived, memberIds=[]), [], None
+            return dict(archived, memberIds=[]), [], None, user
     if not viewer:
         raise HTTPException(404)
     peers = None
@@ -148,7 +155,7 @@ async def resolve_room(database, user, chat_id, history=False):
         a, b = ids
         if b in blocked_ids(peers.get(a, {})) or a in blocked_ids(peers.get(b, {})):
             raise HTTPException(404)
-    return viewer, records, peers
+    return viewer, records, peers, user
 
 
 async def profiles(database, ids, fields=profile_fields):
@@ -335,7 +342,7 @@ async def read_chat(req):
         return JSONResponse(result["items"] if simple else result)
     if not req.url.path.endswith(("/members/page", "/header-sync")):
         return await chat_by_id(database, user, chat_id)
-    row, _, peers = await resolve_room(database, user, chat_id)
+    row, _, peers, user = await resolve_room(database, user, chat_id)
     if req.url.path.endswith("/members/page"):
         start, size = bounds(q)
         ids = list(dict.fromkeys(profile_strings(row.get("memberIds"))))
@@ -373,7 +380,7 @@ async def read_chat(req):
 
 
 async def chat_by_id(database, user, chat_id):
-    row, _, peers = await resolve_room(database, user, chat_id)
+    row, _, peers, user = await resolve_room(database, user, chat_id)
     if peers is None:
         peers = await profiles(database, room_profiles(row), access_fields)
     return JSONResponse(chat(row, peers, user))

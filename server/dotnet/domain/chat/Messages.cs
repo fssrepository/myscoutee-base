@@ -107,8 +107,8 @@ public static class Messages
     public static async Task<View> History(HttpContext ctx, Doc user, string id, bool reading = false)
     {
         var db = ctx.Db();
+        (var chat, _, _, user) = await ResolveRoom(db, user, id, history: true);
         var uid = user.Text("userId");
-        var (chat, _) = await Require(db, user, id, history: true);
         var match = new Doc("chatId", id);
         var cutoff = chat.Text("archivedAtIso");
         if (cutoff != "") match["sentAtIso"] = new Doc("$lte", cutoff);
@@ -146,10 +146,11 @@ public static class Messages
     public static async Task<View> Write(HttpContext ctx, Doc user, string id, Doc data, string action = "send", string key = "", string client = "")
     {
         var db = ctx.Db();
+        var profileId = user.Text("userId");
+        (var viewer, var copies, _, user) = await ResolveRoom(db, user, id, false);
         var uid = user.Text("userId");
-        var (viewer, copies) = await Require(db, user, id);
         await Policy.Authorize(db, Policy.ChatActions[action], uid, uid, id, "actorCanAccessChat");
-        if (ctx.Param("userId") is { Length: > 0 } subject && subject != uid) throw Reject(403);
+        if (ctx.Param("userId") is { Length: > 0 } subject && subject != uid && subject != profileId) throw Reject(403);
         var ts = Iso();
         var content = data.Text("text");
         var attachments = data.List("attachments");

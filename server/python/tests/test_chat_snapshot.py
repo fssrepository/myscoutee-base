@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
+from base.domain.chat.messages import write
 from base.domain.chat.chats import access_snapshot, blocked_page, contact, require, view
 
 
@@ -180,6 +181,39 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await read("room/header-sync"))["unread"], 7)
         users.side_effect = None
         self.assertEqual((await read("by-id/room"))["members"][0]["name"], "Alice")
+
+    async def test_parent_owns_contact_headers_and_grants_but_not_event_rooms(self):
+        self.owner.update(userId="child", accountUserId=" b ")
+        room = dict(id="room", ownerUserId="b", channelType="contact", unread=7)
+        rooms = self.database.chats
+        rooms.find.return_value.to_list = AsyncMock(return_value=[room])
+        rooms.find_one = AsyncMock(return_value=room)
+        users = self.database.users.find_one = AsyncMock(return_value=None)
+        req = self.request(b"userId=child")
+        req.scope.update(path="/activities/chats/room/header-sync", path_params={"chat_id": "room"})
+        with self.assertRaises(HTTPException) as error:
+            await view(req)
+        self.assertEqual(error.exception.status_code, 401)
+        rooms.find_one.assert_awaited_once_with({"ownerUserId": "b", "id": "room", "channelType": "contact"})
+        users.assert_awaited_once_with({"userId": "b"})
+        users.side_effect = OperationFailure("account")
+        with self.assertRaises(HTTPException) as error:
+            await view(req)
+        self.assertEqual(error.exception.status_code, 503)
+        users.side_effect = None
+        users.return_value = {"userId": "b"}
+        self.assertEqual(json.loads((await view(req)).body)["unread"], 7)
+        policies = self.database.accessPolicyDefinitions.aggregate = AsyncMock()
+        policies.return_value.to_list.return_value = [dict(permission="chat.message.create", resourceType="chat", grants=[])]
+        for subject, status in [(b"child", 400), (b"b", 400), (b"other", 403)]:
+            with self.assertRaises(HTTPException) as error:
+                await write(self.request(b"userId=" + subject), self.owner, "room", {})
+            self.assertEqual(error.exception.status_code, status)
+            match = policies.await_args.args[0][2]["$lookup"]["pipeline"][0]["$match"]
+            self.assertEqual(match["subjectUserId"], "b")
+        room.update(ownerUserId="child", channelType="event", unread=3)
+        self.assertEqual(json.loads((await view(req)).body)["unread"], 3)
+        self.assertEqual(self.owner["userId"], "child")
 
     async def test_room_selection_and_archived_history(self):
         rooms = self.database.chats
