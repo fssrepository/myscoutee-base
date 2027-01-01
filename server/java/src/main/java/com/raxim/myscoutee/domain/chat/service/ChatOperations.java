@@ -825,7 +825,8 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             }
         }
         var viewer = snapshot.viewerChat();
-        boolean direct = "contact".equals(viewer.getChannelType()) && !Boolean.TRUE.equals(viewer.getContactGroup())
+        // Access through a member copy does not establish a direct pair for this viewer.
+        boolean direct = viewer != null && "contact".equals(viewer.getChannelType()) && !Boolean.TRUE.equals(viewer.getContactGroup())
                 && snapshot.chatDocuments().size() <= 2;
         if (!direct && !recipients.isEmpty()) {
             try {

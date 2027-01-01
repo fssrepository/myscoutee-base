@@ -1535,6 +1535,103 @@ class ChatServiceTest {
     }
 
     @Test
+    void systemMessagesSkipMissingInputsAndNeverWriteAnUnknownRoom() {
+        for (String id : List.of(" ", "missing")) {
+            assertThat(service.postSystemMessage(id, "notice", null)).isNull();
+            assertThat(service.ensureInitialSystemMessage(id, "welcome", null)).isNull();
+        }
+        assertThat(service.postSystemMessage("room", " ", null)).isNull();
+        assertThat(service.ensureInitialSystemMessage("room", null, null)).isNull();
+        verify(chatsRepository, times(2)).findByChatId("missing");
+        org.mockito.Mockito.verifyNoMoreInteractions(chatsRepository);
+        org.mockito.Mockito.verifyNoInteractions(chatMessagesRepository, chatStreamPublisher, chatPushNotificationService);
+    }
+
+    @Test
+    void systemMessageStoresTheSameIdAsThePreviewAndPublishesOneNotice() {
+        var room = chat("room", "viewer", 2, "2026-01-03T08:00:00Z", "supportCase");
+        room.setMemberIds(List.of("viewer"));
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room));
+        when(mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Chat.class)).thenReturn(bulkOperations);
+        when(mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Users.class)).thenReturn(userCounterBulkOperations);
+        var result = service.postSystemMessage(" room ", " Notice ", " ");
+        var saved = ArgumentCaptor.forClass(ChatMessage.class);
+        verify(chatMessagesRepository).save(saved.capture());
+        var message = saved.getValue();
+        assertThat(message.getId()).isEqualTo(result.id());
+        assertThat(message.getMongoId()).isEqualTo(ChatMessage.buildMongoId("room", result.id()));
+        assertThat(message.getChatId()).isEqualTo("room");
+        assertThat(result.text()).isEqualTo("Notice");
+        assertThat(result.clientId()).isEqualTo("system");
+        assertThat(result.senderGender()).isEqualTo("system");
+        assertThat(result.senderId()).isEmpty();
+        var preview = ArgumentCaptor.forClass(Update.class);
+        verify(bulkOperations).updateOne(any(Query.class), preview.capture());
+        assertThat(preview.getValue().getUpdateObject().get("$set", Document.class))
+                .containsEntry("lastMessageId", result.id()).containsEntry("unread", 3);
+        verify(userCounterBulkOperations).execute();
+        var stream = ArgumentCaptor.forClass(ChatStreamEvent.class);
+        verify(chatStreamPublisher).publishAsync(stream.capture(), any());
+        assertThat(stream.getValue().id()).isEqualTo(result.id());
+        verify(chatPushNotificationService).notifyRecipients(any(), eq(stream.getValue()));
+        verify(adminTelemetryService).record("chat.message.system", "chats", "room", "system");
+    }
+
+    @Test
+    void initialSystemMessageRaceOnlyReplaysTheCommittedWinner() {
+        var room = chat("room", "viewer", 0);
+        room.setMemberIds(List.of("viewer"));
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room));
+        var winner = service.buildSystemMessage("original", "welcome");
+        winner.setId("system:welcome");
+        when(chatMessagesRepository.findByChatIdAndMessageId("room", "system:welcome"))
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(winner)).thenReturn(Optional.empty());
+        var collision = new org.springframework.dao.DuplicateKeyException("already inserted");
+        when(chatMessagesRepository.insert(any(ChatMessage.class))).thenThrow(collision);
+        assertThat(service.ensureInitialSystemMessage("room", "duplicate", null).text()).isEqualTo("original");
+        assertThatThrownBy(() -> service.ensureInitialSystemMessage("room", "missing", null)).isSameAs(collision);
+        verify(chatMessagesRepository, times(4)).findByChatIdAndMessageId("room", "system:welcome");
+        org.mockito.Mockito.verifyNoInteractions(mongoTemplate, chatStreamPublisher, chatPushNotificationService, adminTelemetryService);
+    }
+
+    @Test
+    void typingAndCallModerationRequireLiveRoomAccessAndResolvedIdentity() {
+        var user = user("viewer", " Viewer Alex ", "");
+        user.setGender("Female");
+        assertThat(service.hasChatAccess(" ", "viewer")).isFalse();
+        assertThat(service.hasChatAccess("room", " ")).isFalse();
+        assertThat(service.canModerateCall("missing", "viewer")).isFalse();
+        assertThatThrownBy(() -> service.sendTypingSignal("room", "viewer", true)).hasMessageContaining("401");
+        when(selectedProfile.resolveSelectedUserId("child")).thenReturn(" viewer ");
+        assertThatThrownBy(() -> service.sendTypingSignal(" ", "child", true)).hasMessageContaining("404");
+        var room = chat("room", "sender", 0);
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room));
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(user));
+        when(adminMenuCounterService.isAdminUser(user)).thenReturn(false, true);
+        assertThat(service.canModerateCall("room", "viewer")).isFalse();
+        assertThat(service.canModerateCall("room", "viewer")).isTrue();
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(List.of()).thenReturn(List.of())
+                .thenReturn(List.of(new Document("userId", "viewer").append("blockedUserIds", List.of("sender"))))
+                .thenThrow(new DataAccessResourceFailureException("offline"));
+        service.sendTypingSignal("room", "child", true);
+        service.sendTypingSignal("room", "child", null);
+        service.sendTypingSignal("room", "child", true);
+        service.sendTypingSignal("room", "child", true);
+        var published = ArgumentCaptor.forClass(ChatStreamEvent.class);
+        verify(chatStreamPublisher, times(2)).publish(published.capture());
+        assertThat(published.getAllValues()).extracting(ChatStreamEvent::typing).containsExactly(true, false);
+        assertThat(published.getAllValues()).allSatisfy(event -> {
+            assertThat(event.senderId()).isEqualTo("viewer");
+            assertThat(event.senderName()).isEqualTo("Viewer Alex");
+            assertThat(event.senderInitials()).isEqualTo("VA");
+            assertThat(event.senderGender()).isEqualTo("woman");
+            assertThat(event.recipientIds()).containsOnlyKeys("sender");
+        });
+        verify(chatsRepository, never()).save(any());
+    }
+
+    @Test
     void initialSystemMessageIsStoredOnceAndIncrementsEveryParticipantChatCounterOnce() {
         Chat first = chat("random-room-1", "user-1", 0, "2026-05-26T08:00:00Z", "contact");
         Chat second = chat("random-room-1", "user-2", 0, "2026-05-26T08:00:00Z", "contact");
