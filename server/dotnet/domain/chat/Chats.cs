@@ -86,6 +86,16 @@ public static class Chats
         return (viewer, copies);
     }
 
+    static bool CanViewCopy(Doc row, Doc user)
+    {
+        var channel = row.Text("channelType");
+        var support = channel.Equals("supportCase", StringComparison.OrdinalIgnoreCase) ||
+            row.GetValue("supportCase", BsonNull.Value) is Doc || row.Text("id").StartsWith("c-support-admin-", StringComparison.Ordinal);
+        if (support && (user.Flag("admin") || IsChatAdmin(user)) || channel == "appSupport" && user.Flag("admin"))
+            return user.Text("workspaceGroupId") == row.Text("supportBaseGroupId");
+        return ChatAccess.ProfileStrings(row, "memberIds").Contains(user.Text("userId"));
+    }
+
     internal static async Task<(Doc viewer, List<Doc> copies, Dictionary<string, Doc>? peers, Doc actor)> ResolveRoom(
         IMongoDatabase db, Doc user, string id, bool history)
     {
@@ -105,8 +115,7 @@ public static class Chats
         var uid = user.Text("userId");
         if (uid == "") throw Reject(401);
         var copies = await db.Table("chats").Find(new Doc { { "id", id }, { "archivedAtIso", BsonNull.Value } }).ToListAsync();
-        var viewer = copies.FirstOrDefault(c => c.Text("ownerUserId") == uid) ?? copies.FirstOrDefault(c => c.List("memberIds").Contains(uid) ||
-            user.Flag("admin") && (c.Text("channelType") is "appSupport" or "supportCase") && user.Text("workspaceGroupId") == c.Text("supportBaseGroupId"));
+        var viewer = copies.FirstOrDefault(c => c.Text("ownerUserId") == uid) ?? copies.FirstOrDefault(c => CanViewCopy(c, user));
         if (viewer == null && history)
         {
             var archived = await db.Table("chats").Find(new Doc { { "id", id }, { "ownerUserId", uid }, { "archivedAtIso", new Doc("$ne", BsonNull.Value) } }).FirstOrDefaultAsync();

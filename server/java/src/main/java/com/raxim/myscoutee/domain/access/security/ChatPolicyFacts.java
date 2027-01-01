@@ -71,7 +71,7 @@ public class ChatPolicyFacts {
         }
         return isAdminUser(normalizedActorUserId)
                 && safeChats(chatsRepository.findByChatId(normalizedChatId)).stream()
-                        .anyMatch(chat -> isSupportCaseChat(chat) && sameSupportBase(chat, normalizedActorUserId));
+                        .anyMatch(chat -> ChatDirectory.isSupportCase(chat) && sameSupportBase(chat, normalizedActorUserId));
     }
 
     private boolean hasChatAccess(Chat chat, String actorUserId) {
@@ -86,7 +86,7 @@ public class ChatPolicyFacts {
         if (normalizedActorUserId.equals(normalizeId(chat.getOwnerUserId()))) {
             return true;
         }
-        if (isSupportCaseChat(chat) && isAdminUser(normalizedActorUserId)) {
+        if (ChatDirectory.isSupportCase(chat) && isAdminUser(normalizedActorUserId)) {
             return sameSupportBase(chat, normalizedActorUserId);
         }
         return chat.getMemberIds() != null
@@ -98,16 +98,6 @@ public class ChatPolicyFacts {
     private boolean sameSupportBase(Chat chat, String actorId) {
         WorkspaceProfile actor = usersRepository.findByUserId(actorId).orElse(null);
         return actor != null && java.util.Objects.equals(actor.getWorkspaceGroupId(), chat.getSupportBaseGroupId());
-    }
-
-    private boolean isSupportCaseChat(Chat chat) {
-        if (chat == null) {
-            return false;
-        }
-        String chatId = normalizeId(chat.getChatId());
-        return "supportCase".equalsIgnoreCase(safeText(chat.getChannelType()))
-                || StringUtils.hasText(safeText(chat.getSupportCase() == null ? null : chat.getSupportCase().getStatus()))
-                || (StringUtils.hasText(chatId) && chatId.startsWith("c-support-admin-"));
     }
 
     private boolean isAdminUser(String userId) {

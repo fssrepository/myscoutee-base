@@ -182,6 +182,23 @@ expectRoomStatus(404, fn() => requireChat($db, $admin + ["workspaceGroupId" => "
 if (requireChat($db, $admin, "room")[0]["ownerUserId"] !== "a") {
     throw new \RuntimeException("Missing local support case");
 }
+foreach ([["channelType" => " SupportCASE "], ["supportCase" => []], ["id" => "c-support-admin-42"]] as $shape) {
+    $case = $shape + ["ownerUserId" => "a", "memberIds" => [" b "], "supportBaseGroupId" => "g"];
+    $db->chats->rows = [$case];
+    foreach ([$me, ["userId" => "admin-demo-ava"], ["userId" => "ops", "statusText" => "Admin workspace"]] as $person) {
+        if (requireChat($db, $person + ["workspaceGroupId" => "g"], "room")[0] !== $case) {
+            throw new \RuntimeException("Missing local case");
+        }
+    }
+    foreach ([$admin, $me + ["hostTier" => "Admin"]] as $foreign) {
+        expectRoomStatus(404, fn() => requireChat($db, $foreign + ["workspaceGroupId" => "other"], "room"));
+    }
+}
+$db->chats->rows = [["ownerUserId" => "a", "channelType" => "appSupport"]];
+expectRoomStatus(404, fn() => requireChat($db, $me + ["hostTier" => "Admin"], "room"));
+if (requireChat($db, $admin, "room")[0]["ownerUserId"] !== "a") {
+    throw new \RuntimeException("Expected configured support administrator");
+}
 expectRoomStatus(401, fn() => requireChat($db, [], "room"));
 expectRoomStatus(404, fn() => requireChat($db, $me, " "));
 $db->chats->rows = [];

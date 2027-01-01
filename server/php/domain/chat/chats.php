@@ -112,6 +112,17 @@ function fetchPage(
     }
     return [$items, $total, $cursor];
 }
+function canViewChatCopy(array $row, array $user): bool
+{
+    $channel = text($row, "channelType");
+    $support = strtolower($channel) === "supportcase" || isset($row["supportCase"])
+        || str_starts_with(text($row, "id"), "c-support-admin-");
+    if (($support && (!empty($user["admin"]) || isChatAdmin($user))) || ($channel === "appSupport" && !empty($user["admin"]))) {
+        return text($user, "workspaceGroupId") === text($row, "supportBaseGroupId");
+    }
+    return in_array($user["userId"], profileStrings($row["memberIds"] ?? null), true);
+}
+
 function requireChat(Database $db, array $u, string $id, bool $history = false): array
 {
     $id = trim($id);
@@ -138,12 +149,7 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
             $viewer = $r;
             break;
         }
-        if (
-            in_array($u["userId"], $r["memberIds"] ?? [], true) ||
-            (($u["admin"] ?? false) &&
-                in_array($r["channelType"], ["appSupport", "supportCase"], true) &&
-                ($u["workspaceGroupId"] ?? null) === ($r["supportBaseGroupId"] ?? null))
-        ) {
+        if (canViewChatCopy($r, $u)) {
             $viewer ??= $r;
         }
     }

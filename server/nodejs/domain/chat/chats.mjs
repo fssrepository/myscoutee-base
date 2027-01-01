@@ -70,6 +70,15 @@ export async function fetch(rows, match, sort, skip, limit, anchor, projection) 
   }
   return { items, total, nextCursor };
 }
+function canViewCopy(row, user) {
+  const channel = text(row, 'channelType');
+  const support = channel.toLowerCase() === 'supportcase' || row.supportCase != null ||
+    text(row, 'id').startsWith('c-support-admin-');
+  if ((support && (user.admin || isChatAdmin(user))) || (channel === 'appSupport' && user.admin))
+    return text(user, 'workspaceGroupId') === text(row, 'supportBaseGroupId');
+  return profileStrings(row.memberIds).includes(user.userId);
+}
+
 export async function requireChat(db, user, id, history = false) {
   id = id.trim();
   if (!id) fail(404);
@@ -85,13 +94,7 @@ export async function requireChat(db, user, id, history = false) {
   const copies = await db.collection('chats').find({ id, archivedAtIso: null }).toArray();
   const viewer =
     copies.find((c) => c.ownerUserId === user.userId) ||
-    copies.find(
-      (c) =>
-        c.memberIds?.includes(user.userId) ||
-        (user.admin &&
-          ['appSupport', 'supportCase'].includes(c.channelType) &&
-          (user.workspaceGroupId ?? null) === (c.supportBaseGroupId ?? null)),
-    );
+    copies.find((c) => canViewCopy(c, user));
   if (!viewer && history) {
     const archived = await db
       .collection('chats')

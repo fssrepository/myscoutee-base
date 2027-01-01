@@ -70,6 +70,30 @@ class AccessControlServiceTest {
         clearInvocations(grants, definitions, profiles, chats);
     }
 
+    @Test void supportAdminCannotUseMembershipToBypassWorkspaceScope() {
+        var admin = mock(com.raxim.myscoutee.domain.accounts.api.WorkspaceProfile.class);
+        when(admin.getHostTier()).thenReturn("Admin");
+        when(admin.getWorkspaceGroupId()).thenReturn("g");
+        doReturn(Optional.of(admin)).when(profiles).findByUserId("ops");
+        var room = new Chat();
+        room.setOwnerUserId("other");
+        room.setMemberIds(List.of("ops"));
+        room.setSupportBaseGroupId("foreign");
+        doReturn(List.of(room)).when(chats).findByChatId("room");
+        assertThat(ChatDirectory.isSupportCase(null)).isFalse();
+        assertThat(access.canAccessChat("room", "ops")).isTrue();
+        room.setChatId("c-support-admin-42");
+        assertThat(access.canAccessChat("room", "ops")).isFalse();
+        room.setChatId("room");
+        room.setSupportCase(new Chat.SupportCaseRecord());
+        assertThat(access.canAccessChat("room", "ops")).isFalse();
+        room.setSupportCase(null);
+        room.setChannelType(" SupportCASE ");
+        assertThat(access.canAccessChat("room", "ops")).isFalse();
+        room.setSupportBaseGroupId("g");
+        assertThat(access.canAccessChat("room", "ops")).isTrue();
+    }
+
     @Test void contactActorUsesAccountOnlyForOwnedPrivateRooms() {
         var child = mock(com.raxim.myscoutee.domain.accounts.api.WorkspaceProfile.class);
         when(child.getAccountUserId()).thenReturn(" alice ");

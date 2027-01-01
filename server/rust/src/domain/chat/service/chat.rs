@@ -442,6 +442,17 @@ mod tests {
             assert_eq!(service.header("room", None).await.unwrap()["unread"], 7);
             assert_eq!(mongo.commands().len(), 2);
         }
+        for mut room in [
+            doc! {"channelType":" SupportCASE "}, doc! {"supportCase":{}}, doc! {"id":"c-support-admin-42"},
+        ] {
+            room.extend(doc! {"ownerUserId":"a","supportBaseGroupId":"g","memberIds":[" b "]});
+            let mongo = Mongo::new(vec![cursor("chats", vec![room.clone()]), cursor("chats", vec![room])]).await;
+            let member = doc! {"userId":"b"};
+            let admin = doc! {"userId":"b","hostTier":"Admin","workspaceGroupId":"foreign"};
+            assert!(chats(&mongo, &member, &redis).require("room").await.is_ok());
+            assert_eq!(chats(&mongo, &admin, &redis).require("room").await.err(), Some(StatusCode::NOT_FOUND));
+            assert_eq!(mongo.commands().len(), 2);
+        }
         let support = cursor("chats", vec![doc! {"ownerUserId":"a","channelType":"supportCase","supportBaseGroupId":"g"}]);
         for (owner, allowed) in [
             (doc! {"userId":"b"}, false),

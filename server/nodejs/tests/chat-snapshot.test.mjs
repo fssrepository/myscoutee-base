@@ -224,6 +224,18 @@ test('room selection prefers owner, honors scoped support and limits archives to
   await assert.rejects(read(), { statusCode: 404 });
   await assert.rejects(read({ ...me, admin: true, workspaceGroupId: 'foreign' }), { statusCode: 404 });
   assert.equal((await read({ ...me, admin: true })).viewer, copies[0]);
+  for (const shape of [{ channelType: ' SupportCASE ' }, { supportCase: {} }, { id: 'c-support-admin-42' }]) {
+    const support = { ...shape, ownerUserId: 'a', memberIds: [' b '], supportBaseGroupId: 'g' };
+    copies = [support];
+    assert.equal((await read()).viewer, support);
+    await assert.rejects(read({ ...me, admin: true, workspaceGroupId: 'other' }), { statusCode: 404 });
+    await assert.rejects(read({ ...me, hostTier: 'Admin', workspaceGroupId: 'other' }), { statusCode: 404 });
+    assert.equal((await read({ userId: 'admin-demo-ava', workspaceGroupId: 'g' })).viewer, support);
+    assert.equal((await read({ userId: 'ops', statusText: 'Admin workspace', workspaceGroupId: 'g' })).viewer, support);
+  }
+  copies = [{ ownerUserId: 'a', channelType: 'appSupport', supportBaseGroupId: 'g' }];
+  assert.equal((await read({ ...me, admin: true, workspaceGroupId: 'g' })).viewer, copies[0]);
+  await assert.rejects(read({ ...me, hostTier: 'admin', workspaceGroupId: 'g' }), { statusCode: 404 });
   copies = [];
   await assert.rejects(requireChat(db, me, ' '), { statusCode: 404 });
   await assert.rejects(read({}), { statusCode: 401 });

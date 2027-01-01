@@ -260,6 +260,16 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
         await missing(self.owner)
         await missing(dict(self.owner, admin=True, workspaceGroupId="foreign"))
         self.assertEqual((await require(self.database, dict(self.owner, admin=True), "room"))[0], support)
+        for shape in [dict(channelType=" SupportCASE "), dict(supportCase={}), dict(id="c-support-admin-42")]:
+            case = dict(shape, ownerUserId="a", memberIds=[" b "], supportBaseGroupId="g")
+            rows.return_value = [case]
+            self.assertEqual((await require(self.database, self.owner, "room"))[0], case)
+            await missing(dict(self.owner, admin=True, workspaceGroupId="other"))
+            await missing(dict(self.owner, hostTier="Admin", workspaceGroupId="other"))
+            for admin in [dict(userId="admin-demo-ava"), dict(userId="ops", statusText="Admin workspace")]:
+                self.assertEqual((await require(self.database, dict(admin, workspaceGroupId="g"), "room"))[0], case)
+        rows.return_value = [support]
+        await missing(dict(self.owner, hostTier="admin"))
         rows.return_value = []
         await missing(self.owner, room=" ")
         await missing({}, status=401)

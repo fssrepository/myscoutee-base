@@ -39,6 +39,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionMode;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionModeContext;
+import com.raxim.myscoutee.domain.chat.api.ChatDirectory;
 import com.raxim.myscoutee.domain.chat.document.Chat;
 import com.raxim.myscoutee.domain.chat.document.ChatMessage;
 import com.raxim.myscoutee.domain.accounts.api.ProfileSummary;
@@ -1170,12 +1171,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     boolean isSupportCaseChat(Chat chat) {
-        if (chat == null) {
-            return false;
-        }
-        return "supportCase".equalsIgnoreCase(safeText(chat.getChannelType()))
-                || StringUtils.hasText(supportStatus(chat))
-                || normalizeId(chat.getChatId()).startsWith("c-support-admin-");
+        return ChatDirectory.isSupportCase(chat);
     }
 
     SupportCaseRecord copySupportCase(SupportCaseRecord source) {

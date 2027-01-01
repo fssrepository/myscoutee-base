@@ -1260,8 +1260,17 @@ class ChatServiceTest {
         room.setSupportBaseGroupId("g");
         assertThat(service.hasChatAccess(room, "admin")).isFalse();
         assertThat(service.hasChatAccess(room, "admin")).isTrue();
+        room.setMemberIds(List.of("admin"));
         room.setSupportBaseGroupId("other");
         assertThat(service.hasChatAccess(room, "admin")).isFalse();
+        room.setChannelType("event");
+        room.setSupportCase(new Chat.SupportCaseRecord());
+        assertThat(service.hasChatAccess(room, "admin")).isFalse();
+        room.setSupportCase(null);
+        room.setChatId("c-support-admin-42");
+        assertThat(service.hasChatAccess(room, "admin")).isFalse();
+        room.setChatId(null);
+        assertThat(service.hasChatAccess(room, "admin")).isTrue();
     }
 
     @Test

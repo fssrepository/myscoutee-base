@@ -107,6 +107,15 @@ async def require(database, user, chat_id, history=False):
     return viewer, records
 
 
+def can_view_copy(row, user):
+    channel = text(row, "channelType")
+    support = (channel.lower() == "supportcase" or row.get("supportCase") is not None
+               or text(row, "id").startswith("c-support-admin-"))
+    if (support and (user.get("admin") or is_chat_admin(user))) or (channel == "appSupport" and user.get("admin")):
+        return text(user, "workspaceGroupId") == text(row, "supportBaseGroupId")
+    return user["userId"] in profile_strings(row.get("memberIds"))
+
+
 async def resolve_room(database, user, chat_id, history=False):
     chat_id = chat_id.strip()
     if not chat_id:
@@ -124,19 +133,7 @@ async def resolve_room(database, user, chat_id, history=False):
     records = await database.chats.find({"id": chat_id, "archivedAtIso": None}).to_list()
     viewer = next((r for r in records if r.get("ownerUserId") == uid), None)
     if not viewer:
-        viewer = next(
-            (
-                r
-                for r in records
-                if uid in r.get("memberIds", [])
-                or (
-                    user.get("admin")
-                    and r.get("channelType") in ("appSupport", "supportCase")
-                    and user.get("workspaceGroupId") == r.get("supportBaseGroupId")
-                )
-            ),
-            None,
-        )
+        viewer = next((r for r in records if can_view_copy(r, user)), None)
     if not viewer and history:
         archived = await database.chats.find_one({"id": chat_id, "ownerUserId": uid, "archivedAtIso": {"$ne": None}})
         if archived and archived.get("ownerUserId") == uid and message_instant(text(archived, "archivedAtIso")):

@@ -479,8 +479,23 @@ public sealed class ChatSnapshotTest
         Assert.AreSame(support, (await Chats.Require(db, admin, "room")).viewer);
         support["channelType"] = "appSupport";
         Assert.AreSame(support, (await Chats.Require(db, admin, "room")).viewer);
+        await Denied(Owner().Add("hostTier", "admin"));
         support["channelType"] = "event";
         await Denied(admin);
+        foreach (var shape in new[] {
+            new Doc("channelType", " SupportCASE "), new Doc("supportCase", new Doc()), new Doc("id", "c-support-admin-42")
+        })
+        {
+            shape.Add("ownerUserId", "a").Add("memberIds", new BsonArray { " b " }).Add("supportBaseGroupId", "g");
+            rooms.Rows = [shape];
+            Assert.AreSame(shape, (await Chats.Require(db, Owner(), "room")).viewer);
+            await Denied(Owner().Add("admin", true).Add("workspaceGroupId", "other"));
+            await Denied(Owner().Add("hostTier", "Admin").Add("workspaceGroupId", "other"));
+            var local = new Doc("userId", "admin-demo-ava").Add("workspaceGroupId", "g");
+            Assert.AreSame(shape, (await Chats.Require(db, local, "room")).viewer);
+            local.Set("userId", "ops").Add("statusText", "Admin workspace");
+            Assert.AreSame(shape, (await Chats.Require(db, local, "room")).viewer);
+        }
         await Denied(Owner(), " ");
         await Denied(new Doc(), status: 401);
         rooms.Rows.Clear();
