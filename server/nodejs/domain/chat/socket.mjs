@@ -168,6 +168,7 @@ export function socket(app) {
         if (!req.query.chatId) fail(400);
         req.chatProfile = await identify(req);
         req.chatUser = (await requireChat(req.db, req.chatProfile, req.query.chatId)).actor;
+        if (!req.ws) fail(426);
       },
     },
     (ws, req) => {

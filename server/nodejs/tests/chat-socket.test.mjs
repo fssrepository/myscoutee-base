@@ -51,7 +51,7 @@ function setup(t) {
     authorize = options.preValidation;
     open = start;
   } });
-  const req = { server: { redis }, db, demo: false, raw: { url: '/ws?chatId=%20room%20' }, headers: {}, query: { chatId: ' room ' }, delegated: owner };
+  const req = { server: { redis }, db, ws: true, demo: false, raw: { url: '/ws?chatId=%20room%20' }, headers: {}, query: { chatId: ' room ' }, delegated: owner };
   const sent = [], closed = [];
   const ws = new EventEmitter();
   ws.readyState = 1;
@@ -118,7 +118,9 @@ test('handshake normalizes the room and rejects missing or inaccessible rooms be
   await authorize(req);
   assert.equal(req.query.chatId, 'room');
   assert.equal(req.chatUser.userId, 'b');
+  await assert.rejects(authorize({ ...req, ws: false }), { statusCode: 426 });
   rows.chats = [];
+  await assert.rejects(authorize({ ...req, ws: false }), { statusCode: 404 });
   await assert.rejects(authorize(req), { statusCode: 404 });
   assert.deepEqual(presence, []);
 });

@@ -157,9 +157,6 @@ final class Rooms
         ) {
             reject(403);
         }
-        if (strtolower($req->header("upgrade", "")) !== "websocket") {
-            reject(400);
-        }
         $query = $req->queryString();
         if (preg_match('/;|%(?![0-9a-fA-F]{2})/', $query)) {
             reject(400);
@@ -177,6 +174,10 @@ final class Rooms
         }
         $profile = identify($ctx);
         [, , , $u] = requireChat($ctx->db, $profile, $cid);
+        if (strtolower($req->header("upgrade", "")) !== "websocket"
+                || !in_array("upgrade", array_map("trim", explode(",", strtolower($req->header("connection", "")))), true)) {
+            reject(426);
+        }
         $connection = $ctx->connection;
         $room = ($ctx->demo ? "true:" : "false:") . $cid;
         if (!$this->timer) {

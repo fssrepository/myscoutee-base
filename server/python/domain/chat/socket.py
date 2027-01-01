@@ -13,7 +13,7 @@ from base.domain.localization.bundle import message
 from base.domain.notifications.chat import presence, refresh
 from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException
-from starlette.routing import WebSocketRoute
+from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 
 from .calls import Call
@@ -115,17 +115,8 @@ class Rooms:
             await asyncio.wait_for(ws.close(code=code), timeout=2)
 
     async def listen(self, ws):
-        origin = ws.headers.get("origin")
-        query = ws.scope["query_string"].decode("utf-8", "replace")
-        if re.search(r";|%(?![0-9a-fA-F]{2})", query):
-            return await ws.close(code=1008)
-        params = parse_qs(query.replace("+", "%2B"), keep_blank_values=True)
-        cid = params.get("chatId", [""])[0].strip()
-        if not cid or origin and origin not in origins:
-            return await ws.close(code=1008)
         try:
-            profile = await identify(ws)
-            _, _, _, user = await resolve_room(db(ws), profile, cid)
+            cid, profile, user = await authorize_socket(ws)
         except (HTTPException, PyMongoError):
             return await ws.close(code=1008)
         key = is_demo(ws), cid
@@ -225,6 +216,27 @@ async def receive(ws, user, cid, data):
         return dict(socket_frame("ack", cid), message=saved, messageId=saved["id"], clientId=saved["clientId"])
 
 
+async def authorize_socket(req):
+    origin = req.headers.get("origin")
+    if origin and origin not in origins:
+        raise HTTPException(403)
+    query = req.scope["query_string"].decode("utf-8", "replace")
+    if re.search(r";|%(?![0-9a-fA-F]{2})", query):
+        raise HTTPException(400)
+    params = parse_qs(query.replace("+", "%2B"), keep_blank_values=True)
+    cid = params.get("chatId", [""])[0].strip()
+    if not cid:
+        raise HTTPException(400)
+    profile = await identify(req)
+    _, _, _, user = await resolve_room(db(req), profile, cid)
+    return cid, profile, user
+
+
+async def require_upgrade(req):
+    await authorize_socket(req)
+    raise HTTPException(426)
+
+
 rooms = Rooms()
 
 
@@ -232,4 +244,4 @@ async def connect(ws):
     await rooms.listen(ws)
 
 
-routes = [WebSocketRoute("/activities/chats/ws", connect)]
+routes = [WebSocketRoute("/activities/chats/ws", connect), Route("/activities/chats/ws", require_upgrade)]

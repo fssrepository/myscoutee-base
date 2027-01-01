@@ -4,7 +4,8 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from pymongo.errors import PyMongoError
-from base.domain.chat.socket import Rooms, connect, stream
+from base.domain.chat.socket import Rooms, connect, routes, stream
+from starlette.exceptions import HTTPException
 from base.domain.notifications.chat import offline
 
 
@@ -29,6 +30,19 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
         catalog.load = AsyncMock(return_value={"data": {"chat.send.failed": "failed", "chat.call.error.signaling": "call failed"}})
         ws.app.state.catalogs = {self.db: catalog}
         self.rooms = Rooms()
+
+    async def test_http_request_checks_room_before_requiring_upgrade(self):
+        req = self.ws
+        req.scope["type"] = "http"
+        endpoint = next(route.endpoint for route in routes if getattr(route, "methods", None))
+        self.db.chats.find.return_value.to_list.side_effect = [[], [dict(id="room", ownerUserId="viewer")]]
+        for query, status in [(b"", 400), (b"chatId=absent", 404), (b"chatId=room", 426)]:
+            req.scope["query_string"] = query
+            with self.assertRaises(HTTPException) as error:
+                await endpoint(req)
+            self.assertEqual(error.exception.status_code, status)
+        self.redis.time.assert_not_called()
+        req.accept.assert_not_called()
 
     async def test_handshake_rejects_bad_origin_missing_or_inaccessible_room_and_outage(self):
         ws = self.ws

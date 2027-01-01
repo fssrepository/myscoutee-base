@@ -167,9 +167,10 @@ public sealed class ChatRooms(Store store) : BackgroundService
         var query = ctx.Request.QueryString.ToString();
         if (Regex.IsMatch(query, @";|%(?![0-9A-Fa-f]{2})")) throw Reject(400);
         var id = QueryHelpers.ParseQuery(query.Replace("+", "%2B")).GetValueOrDefault("chatId").FirstOrDefault()?.Trim() ?? "";
-        if (id == "" || !ctx.WebSockets.IsWebSocketRequest) throw Reject(400);
+        if (id == "") throw Reject(400);
         var profile = await Session.Identify(ctx);
         var (_, _, _, user) = await Chats.ResolveRoom(ctx.Db(), profile, id, false);
+        if (!ctx.WebSockets.IsWebSocketRequest) throw Reject(426);
         using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
         var call = new Call(ctx, user, id);
         var client = new Client(ws, user.Text("userId"), ctx.IsDemo(), id, call);

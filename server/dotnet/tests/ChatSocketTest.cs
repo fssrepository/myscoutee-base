@@ -304,7 +304,10 @@ public sealed class ChatSocketTest
         }
         ctx.Request.Headers.Remove("Origin");
         ws.IsWebSocketRequest = false;
-        await Reject(400);
+        await Reject(404);
+        rooms.Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")];
+        await Reject(426);
+        rooms.Rows.Clear();
         ws.IsWebSocketRequest = true;
         ctx.Request.QueryString = new QueryString("?chatId=event%3Aone+two&chatId=other");
         await Reject(404);

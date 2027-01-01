@@ -80,8 +80,8 @@ socket($app);
 $handler = (new \ReflectionProperty(Server::class, "routes"))->getValue($app)["GET /activities/chats/ws"];
 $rooms = (new \ReflectionFunction($handler))->getClosureThis();
 $poll = (new \ReflectionMethod($rooms, "poll"))->getClosure($rooms);
-$open = function ($query, $headers = "Upgrade: websocket\r\n") use ($app, $handler) {
-    $request = new Request("GET /activities/chats/ws?$query HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\n$headers"
+$open = function ($query, $headers = "Upgrade: websocket\r\n", $connectionHeader = "Upgrade") use ($app, $handler) {
+    $request = new Request("GET /activities/chats/ws?$query HTTP/1.1\r\nHost: local\r\nConnection: $connectionHeader\r\n$headers"
         . "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
     $connection = new SocketConnection();
     $ctx = new Context($app, $request, $connection);
@@ -90,7 +90,11 @@ $open = function ($query, $headers = "Upgrade: websocket\r\n") use ($app, $handl
     return $connection;
 };
 expectRoomStatus(403, fn() => $open("chatId=room", "Origin: https://other.invalid\r\n"));
-expectRoomStatus(400, fn() => $open("chatId=room", ""));
+expectRoomStatus(426, fn() => $open("chatId=room", ""));
+expectRoomStatus(426, fn() => $open("chatId=room", "Upgrade: websocket\r\n", "keep-alive"));
+$db->chats->rows = [];
+expectRoomStatus(404, fn() => $open("chatId=absent", ""));
+$db->chats->rows = [["id" => "room", "ownerUserId" => "viewer"]];
 foreach (["", "chatId=%20&chatId=other", "chatId=%zz", "chatId=room&bad=%", "chatId=x;y"] as $query) {
     expectRoomStatus(400, fn() => $open($query));
 }
