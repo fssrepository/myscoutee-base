@@ -252,3 +252,119 @@ impl Configuration {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::fixtures::*;
+    use crate::{
+        domain::accounts::{AuthenticatedActor, Principal},
+        mongo_test::{Mongo, cursor},
+    };
+    use serde_json::json;
+
+    async fn operator(mongo: &Mongo, demo: bool) -> (Operator, Extension<Arc<Configuration>>) {
+        let db = databases(mongo);
+        let login = Arc::new(AccountLogin::start(&db).await.unwrap());
+        let actor = Operator(Authenticated {
+            db: db.real.clone(),
+            principal: Principal {
+                workspace: None,
+                actor: AuthenticatedActor {
+                    user_id: "operator".into(), email: String::new(), authorities: vec![],
+                    identity: None, account_credential: false,
+                },
+                user: None, session_id: "session".into(), provider: "mock".into(),
+                admin: false, operator: true, verified: true,
+            },
+            optional: false, demo, redis: db.redis.clone(),
+        });
+        let config = Configuration {
+            login, providers: None, exchange: None, locks: Default::default(),
+        };
+        (actor, Extension(Arc::new(config)))
+    }
+
+    fn replies(row: Document) -> Vec<Document> {
+        vec![
+            cursor("deploymentConfigurations", vec![]),
+            cursor("appSettings", vec![]),
+            cursor("deploymentConfigurations", vec![row]),
+        ]
+    }
+
+    #[tokio::test]
+    async fn operator_save_checks_version_before_settings() {
+        if !with_test_key() {
+            return;
+        }
+        for (status, reply) in [
+            (StatusCode::CONFLICT, doc! {"ok": 1, "n": 0, "nModified": 0}),
+            (INVALID, doc! {"ok": 0, "code": 2, "errmsg": "write failed"}),
+            (StatusCode::OK, doc! {"ok": 1, "n": 1, "nModified": 1}),
+        ] {
+            let row = verified_deployment();
+            let mut script = replies(row.clone());
+            script.push(reply);
+            if status == StatusCode::OK {
+                script.push(cursor("deploymentConfigurations", vec![row.clone()]));
+                script.push(doc! {"ok": 1, "value": {"adminEmails": ["admin@example.org"]}});
+            }
+            let mongo = Mongo::new(script).await;
+            let (actor, config) = operator(&mongo, false).await;
+            let request = serde_json::from_value(json!({
+                "adminEmails": ["Admin@example.org", "admin@example.org"], "socialLinks": [],
+                "branding": {"productName": "New project", "logoUrl": "assets/logo/heart.webp"},
+                "privacyContact": {"dataControllerName": "Example", "privacyContactEmail": "Privacy@example.org"},
+                "integration": {"publicBaseUrl": "https://example.org/api/integrations/v1/"}
+            })).unwrap();
+            let result = update(actor, config, Ok(Json(request))).await;
+            if status == StatusCode::OK {
+                let Json(view) = result.unwrap();
+                assert_eq!(view["capability"], "AVAILABLE");
+                assert_eq!(view["adminEmails"], json!(["admin@example.org"]));
+                assert_eq!(view["branding"]["productName"], "New project");
+                assert_eq!(view["privacyContact"]["privacyContactEmail"], "privacy@example.org");
+                assert_eq!(view["integration"]["publicBaseUrl"], "https://example.org/api/integrations/v1");
+                assert!(view.get("payment").is_none());
+                assert!(!view.to_string().contains("ciphertext"));
+            } else {
+                assert_eq!(result.unwrap_err(), status);
+            }
+            let commands = mongo.commands();
+            assert_eq!(commands.len(), if status == StatusCode::OK { 6 } else { 4 });
+            let write = commands[3].get_array("updates").unwrap()[0].as_document().unwrap();
+            assert_eq!(write.get_document("q").unwrap(), &doc! {"_id": "deployment-configuration", "version": 1});
+            let change = write.get_document("u").unwrap();
+            assert_eq!(change.get_document("$inc").unwrap(), &doc! {"version": 1_i64});
+            let set = change.get_document("$set").unwrap();
+            assert_eq!(set.get_document("firebase").unwrap(), row.get_document("firebase").unwrap());
+            assert_eq!(set.get_document("branding").unwrap().get_i64("revision").unwrap(), 1);
+            if status == StatusCode::OK {
+                assert_eq!(commands[4].get_str("find").unwrap(), "deploymentConfigurations");
+                let settings = &commands[5];
+                assert_eq!(settings.get_document("query").unwrap(), &doc! {"settingsKey": "global"});
+                let changed = settings.get_document("update").unwrap().get_document("$set").unwrap();
+                assert!(changed.get_bool("adminAccessEnabled").unwrap());
+                assert_eq!(changed.get("adminEmails").unwrap(), &mongodb::bson::bson!(["admin@example.org"]));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn activation_rejects_demo_before_read_and_requires_current_tests() {
+        if !with_test_key() {
+            return;
+        }
+        for demo in [true, false] {
+            let mut script = replies(deployment());
+            if demo {
+                script.pop();
+            }
+            let mongo = Mongo::new(script).await;
+            let (actor, config) = operator(&mongo, demo).await;
+            assert_eq!(activate(actor, config).await.unwrap_err(), StatusCode::CONFLICT);
+            assert_eq!(mongo.commands().len(), if demo { 2 } else { 3 });
+        }
+    }
+}

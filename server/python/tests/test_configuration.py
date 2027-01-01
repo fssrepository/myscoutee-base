@@ -207,3 +207,50 @@ class ConfigurationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code, 400)
             update.assert_awaited_once()
             self.assertEqual(self.find.return_value["branding"]["revision"], 2)
+
+    async def test_operator_write_conflict_and_failure_leave_settings_untouched(self):
+        req = self.request("/operator/configuration", "PUT", True)
+        self.find.return_value["firebase"]["authenticationCredentialEnvelope"] = {"ciphertext": "private fixture"}
+        update = self.database.deploymentConfigurations.update_one = AsyncMock(side_effect=[
+            SimpleNamespace(matched_count=0), OperationFailure("write failed"),
+            SimpleNamespace(matched_count=1), SimpleNamespace(matched_count=1),
+        ])
+        saved = {"adminEmails": ["admin@example.org"]}
+        settings = self.database.appSettings.find_one_and_update = AsyncMock(side_effect=[saved, None])
+        self.catalog.settings.side_effect = lambda: self.catalog.entries["settings"]
+        data = {
+            "adminEmails": ["Admin@example.org", "admin@example.org"], "socialLinks": [],
+            "branding": {"productName": "New project", "logoUrl": "assets/logo/heart.webp"},
+            "privacyContact": {"dataControllerName": "Example", "privacyContactEmail": "Privacy@example.org"},
+            "integration": {"publicBaseUrl": "https://example.org/api/integrations/v1/"},
+        }
+        with patch.object(api, "body", return_value=data):
+            with self.assertRaises(HTTPException) as error:
+                await configuration(req)
+            self.assertEqual(error.exception.status_code, 409)
+            with self.assertRaises(OperationFailure):
+                await configuration(req)
+            settings.assert_not_awaited()
+            self.assertEqual(self.catalog.entries, {})
+            self.assertEqual(self.find.return_value["branding"]["revision"], 1)
+            response = await configuration(req)
+            self.assertNotIn(b"ciphertext", response.body)
+            self.assertNotIn(b"private fixture", response.body)
+            view = json.loads(response.body)
+            self.assertEqual(view["branding"]["revision"], 2)
+            self.assertEqual(view["adminEmails"], saved["adminEmails"])
+            self.assertEqual(view["privacyContact"]["privacyContactEmail"], "privacy@example.org")
+            self.assertEqual(view["integration"]["publicBaseUrl"], "https://example.org/api/integrations/v1")
+            for query, change in (c.args for c in update.await_args_list):
+                self.assertEqual(query, {"_id": "deployment-configuration", "version": 1})
+                self.assertEqual(change["$inc"], {"version": 1})
+                self.assertNotIn("firebase", change["$set"])
+            settings.assert_awaited_once()
+            query, change = settings.await_args.args
+            self.assertEqual(query, {"settingsKey": "global"})
+            self.assertTrue(change["$set"]["adminAccessEnabled"])
+            self.assertEqual(change["$set"]["adminEmails"], saved["adminEmails"])
+            with self.assertRaises(HTTPException) as error:
+                await configuration(req)
+            self.assertEqual(error.exception.status_code, 503)
+            self.assertIs(self.catalog.entries["settings"], saved)

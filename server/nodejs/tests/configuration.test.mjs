@@ -182,3 +182,47 @@ test('operator permission, test, activation and save use the selected deployment
   assert.equal((await app.inject({ method: 'PUT', url, payload })).statusCode, 400);
   assert.equal(updateOne.mock.callCount(), 1);
 });
+
+test('operator saves use the current version and only publish settings after a successful write', async t => {
+  const { app, state, updateOne } = fixture(t);
+  state.operator = true;
+  const settings = t.mock.fn(async (_, update) => update.$set);
+  state.collection('appSettings').findOneAndUpdate = settings;
+  const payload = {
+    adminEmails: ['Admin@example.org', 'admin@example.org'], socialLinks: [],
+    branding: { productName: 'New project', logoUrl: 'assets/logo/heart.webp' },
+    privacyContact: { dataControllerName: 'Example', privacyContactEmail: 'Privacy@example.org' },
+    integration: { publicBaseUrl: 'https://example.org/api/integrations/v1/' },
+  };
+  const save = () => app.inject({ method: 'PUT', url: '/operator/configuration', payload });
+  state.row.firebase.authenticationCredentialEnvelope = { ciphertext: 'private fixture' };
+  updateOne.mock.mockImplementationOnce(async () => ({ matchedCount: 0 }));
+  assert.equal((await save()).statusCode, 409);
+  updateOne.mock.mockImplementationOnce(async () => { throw new MongoServerError({ message: 'write failed' }); });
+  assert.equal((await save()).statusCode, 500);
+  assert.equal(settings.mock.callCount(), 0);
+  assert.equal(state.row.branding.revision, 1);
+  const response = await save();
+  assert.equal(response.statusCode, 200);
+  assert.doesNotMatch(response.body, /ciphertext|private fixture/);
+  const view = response.json();
+  assert.equal(view.branding.productName, 'New project');
+  assert.equal(view.branding.revision, 2);
+  assert.deepEqual(view.adminEmails, ['admin@example.org']);
+  assert.equal(view.privacyContact.privacyContactEmail, 'privacy@example.org');
+  assert.equal(view.integration.publicBaseUrl, 'https://example.org/api/integrations/v1');
+  for (const { arguments: [query, change] } of updateOne.mock.calls) {
+    assert.deepEqual(query, { _id: 'deployment-configuration', version: 1 });
+    assert.deepEqual(change.$inc, { version: 1 });
+    assert.equal('firebase' in change.$set, false);
+  }
+  assert.equal(settings.mock.callCount(), 1);
+  const [query, change, options] = settings.mock.calls[0].arguments;
+  assert.deepEqual(query, { settingsKey: 'global' });
+  assert.equal(options.returnDocument, 'after');
+  assert.equal(change.$set.adminAccessEnabled, true);
+  assert.deepEqual(change.$set.adminEmails, ['admin@example.org']);
+  settings.mock.mockImplementationOnce(async () => null);
+  assert.equal((await save()).statusCode, 503);
+  assert.equal(state.settings, change.$set);
+});

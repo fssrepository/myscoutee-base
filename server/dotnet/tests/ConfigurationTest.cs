@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
+using MongoDB.Driver;
 
 namespace MyScoutee.Tests;
 
@@ -277,6 +278,70 @@ public sealed class ConfigurationTest
         {
             System.Environment.SetEnvironmentVariable(variable, previous);
             File.Delete(key);
+        }
+    }
+
+    [TestMethod]
+    public async Task OperatorSaveChecksVersionBeforeUpdatingSettings()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        using var catalog = new Catalog(null);
+        builder.Services.AddSingleton(catalog);
+        await using var app = builder.Build();
+        app.MapConfiguration();
+        var body = JsonSerializer.SerializeToUtf8Bytes(new {
+            adminEmails = new[] { "Admin@example.org", "admin@example.org" },
+            socialLinks = System.Array.Empty<string>(),
+            branding = new { productName = "New project", logoUrl = "assets/logo/heart.webp" },
+            privacyContact = new { dataControllerName = "Example", privacyContactEmail = "Privacy@example.org" },
+            integration = new { publicBaseUrl = "https://example.org/api/integrations/v1/" }
+        });
+        foreach (var status in new[] { 409, 500, 503, 200 })
+        {
+            var row = Configuration();
+            row["_id"] = "deployment-configuration";
+            row["firebase"]["authenticationCredentialEnvelope"] = new BsonDocument("ciphertext", "private fixture");
+            var deployment = new MongoRead.Script("deploymentConfigurations") { Rows = [row] };
+            var writes = 0;
+            var settings = 0;
+            deployment.Update = (query, change) =>
+            {
+                writes++;
+                Assert.AreEqual(new BsonDocument { { "_id", "deployment-configuration" }, { "version", 1 } }, query);
+                Assert.AreEqual(1, change["$inc"]["version"].AsInt32);
+                Assert.AreEqual(1L, change["$set"]["branding"]["revision"].AsInt64);
+                Assert.IsFalse(change["$set"].AsBsonDocument.Contains("firebase"));
+                if (status == 500) throw new MongoException("write failed");
+                return new UpdateResult.Acknowledged(status == 409 ? 0 : 1, 0, null);
+            };
+            deployment.Related = new MongoRead.Script("appSettings") {
+                FindAndUpdate = (query, change, options) =>
+                {
+                    settings++;
+                    Assert.AreEqual(1, writes);
+                    Assert.AreEqual(new BsonDocument("settingsKey", "global"), query);
+                    Assert.AreEqual(ReturnDocument.After, options.ReturnDocument);
+                    Assert.IsTrue(change["$set"]["adminAccessEnabled"].AsBoolean);
+                    Assert.AreEqual(new BsonArray { "admin@example.org" }, change["$set"]["adminEmails"].AsBsonArray);
+                    return status == 503 ? null : change["$set"].AsBsonDocument;
+                }
+            };
+            try
+            {
+                var ctx = await deployment.Request(app, "PUT", "/operator/configuration",
+                    actor: new BsonDocument("operator", true), prepare: req => req.Request.Body = new MemoryStream(body));
+                Assert.AreEqual(200, status);
+                var view = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+                Assert.IsFalse(view.GetRawText().Contains("private fixture"));
+                Assert.IsFalse(view.GetRawText().Contains("ciphertext"));
+                Assert.AreEqual("admin@example.org", view.GetProperty("adminEmails")[0].GetString());
+                Assert.AreEqual("privacy@example.org", view.GetProperty("privacyContact").GetProperty("privacyContactEmail").GetString());
+                Assert.AreEqual("https://example.org/api/integrations/v1", view.GetProperty("integration").GetProperty("publicBaseUrl").GetString());
+            }
+            catch (BadHttpRequestException error) { Assert.AreEqual(status, error.StatusCode); }
+            catch (MongoException error) when (status == 500) { Assert.AreEqual("write failed", error.Message); }
+            Assert.AreEqual(1, writes);
+            Assert.AreEqual(status is 409 or 500 ? 0 : 1, settings);
         }
     }
 }

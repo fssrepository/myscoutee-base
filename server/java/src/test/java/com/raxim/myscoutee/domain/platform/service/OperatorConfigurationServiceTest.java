@@ -310,6 +310,29 @@ class OperatorConfigurationServiceTest {
         verifyNoInteractions(repository, firebase);
     }
 
+    @Test void failedWriteDoesNotUpdateSettings() {
+        var failure = new org.springframework.dao.DataAccessResourceFailureException("write failed");
+        when(repository.save(any())).thenThrow(failure);
+        assertThatThrownBy(() -> service.update(update(null))).isSameAs(failure);
+        verify(settings, never()).updateAdminEmails(any());
+        verifyNoInteractions(firebase);
+    }
+
+    @Test void savesNormalizedAdminsOnlyAfterTheDeployment() {
+        var request = new OperatorConfigurationUpdateDto(
+                List.of("Admin@example.test", "admin@example.test"),
+                new PrivacyContactUpdateDto("Example", "Privacy@example.test"), List.of(),
+                new BrandingUpdateDto("New project", -1, "assets/logo/heart.webp"),
+                new IntegrationUpdateDto("https://example.test/api/integrations/v1/"), null);
+        var result = service.update(request);
+        var writes = inOrder(repository, settings);
+        writes.verify(repository).save(configuration);
+        writes.verify(settings).updateAdminEmails(List.of("admin@example.test"));
+        assertThat(result.adminEmails()).containsExactly("admin@example.test");
+        assertThat(result.privacyContact().privacyContactEmail()).isEqualTo("privacy@example.test");
+        assertThat(result.integration().publicBaseUrl()).isEqualTo("https://example.test/api/integrations/v1");
+    }
+
     @Test void preservesConcurrentUpdateRejection() {
         when(repository.save(any())).thenThrow(new OptimisticLockingFailureException("changed"));
         assertThatThrownBy(() -> service.update(update(null))).isInstanceOfSatisfying(ResponseStatusException.class,

@@ -50,6 +50,9 @@ public class MongoRead : DispatchProxy
         public List<BsonDocument> Rows = [];
         public long? Total;
         public string Failure;
+        public Script Related;
+        public Func<BsonDocument, BsonDocument, UpdateResult> Update;
+        public Func<BsonDocument, BsonDocument, FindOneAndUpdateOptions<BsonDocument, BsonDocument>, BsonDocument> FindAndUpdate;
         public int Finds;
         public int Counts;
         public BsonDocument Filter;
@@ -62,6 +65,13 @@ public class MongoRead : DispatchProxy
             {
                 case "get_DocumentSerializer": return BsonDocumentSerializer.Instance;
                 case "get_Settings": return new MongoCollectionSettings();
+                case "UpdateOneAsync" when Update != null:
+                case "FindOneAndUpdateAsync" when FindAndUpdate != null:
+                    var filter = ((FilterDefinition<BsonDocument>)args[0]).Render(Render);
+                    var change = ((UpdateDefinition<BsonDocument>)args[1]).Render(Render).AsBsonDocument;
+                    if (method.Name == "UpdateOneAsync") return Task.FromResult(Update(filter, change));
+                    return Task.FromResult(FindAndUpdate(filter, change,
+                        (FindOneAndUpdateOptions<BsonDocument, BsonDocument>)args[2]));
                 case "FindAsync":
                     Finds++;
                     if (Failure == "find") throw new MongoException("find");
@@ -79,6 +89,8 @@ public class MongoRead : DispatchProxy
 
         public IMongoDatabase Database() => Mock<IMongoDatabase>((method, args) => {
             Assert.AreEqual("GetCollection", method.Name);
+            if (Related != null && !Equals(collection, args[0]))
+                return Related.Database().GetCollection<BsonDocument>((string)args[0]);
             Assert.AreEqual(collection, args[0]);
             return Mock<IMongoCollection<BsonDocument>>(Execute);
         });

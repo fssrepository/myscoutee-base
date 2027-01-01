@@ -37,7 +37,20 @@ function deploymentFixture(): array
 {
     $app = new Server();
     configuration($app);
-    $collection = new class extends \MongoDB\Collection {
+    $collection = new class {
+        public array $writes = [];
+        public int $matched = 1;
+        public function updateOne(array $filter, array $update): object
+        {
+            $this->writes[] = [$filter, $update];
+            if ($this->matched < 0) {
+                throw new \MongoDB\Driver\Exception\RuntimeException("write failed");
+            }
+            return new class($this->matched) {
+                public function __construct(private int $matched) {}
+                public function getMatchedCount(): int { return $this->matched; }
+            };
+        }
         public int $reads = 0;
         public function __construct(public mixed $row = null) {}
         public function findOne(array|object $filter = [], array $options = []): array|object|null
@@ -53,9 +66,18 @@ function deploymentFixture(): array
         }
     };
     $app->real = $app->demo = new class($collection) extends \MongoDB\Database {
-        public $i18n_bundles, $i18n_messages;
-        public function __construct(public \MongoDB\Collection $deploymentConfigurations)
+        public $i18n_bundles, $i18n_messages, $appSettings;
+        public function __construct(public object $deploymentConfigurations)
         {
+            $this->appSettings = new class {
+                public array $writes = [];
+                public bool $missing = false;
+                public function findOneAndUpdate(array $filter, array $update, array $options): ?array
+                {
+                    $this->writes[] = [$filter, $update, $options];
+                    return $this->missing ? null : $update['$set'];
+                }
+            };
             $this->i18n_bundles = new class {
                 public function findOne($filter) { return null; }
             };
@@ -286,3 +308,72 @@ function testDemoRejectsFirebaseCapabilityWithoutContactingProvider(): void
 
 testDemoRejectsFirebaseCapabilityWithoutContactingProvider();
 echo "PASS testDemoRejectsFirebaseCapabilityWithoutContactingProvider\n";
+
+function testOperatorSaveChecksVersionBeforeUpdatingSettings(): void
+{
+    [$app, $collection, $connection, $doc] = deploymentFixture();
+    $doc["_id"] = "deployment-configuration";
+    $doc["firebase"]["authenticationCredentialEnvelope"] = ["ciphertext" => "private fixture"];
+    $collection->row = $doc;
+    $settings = $app->real->appSettings;
+    $body = json_encode([
+        "adminEmails" => ["Admin@example.org", "admin@example.org"], "socialLinks" => [],
+        "branding" => ["productName" => "New project", "logoUrl" => "assets/logo/heart.webp"],
+        "privacyContact" => ["dataControllerName" => "Example", "privacyContactEmail" => "Privacy@example.org"],
+        "integration" => ["publicBaseUrl" => "https://example.org/api/integrations/v1/"],
+    ]);
+    $ctx = new Context($app, new \Workerman\Protocols\Http\Request(
+        "PUT /operator/configuration HTTP/1.1\r\nHost: local\r\nContent-Length: " . strlen($body) . "\r\n\r\n" . $body
+    ), $connection);
+    $ctx->delegated = ["operator" => true];
+    foreach ([0, -1] as $matched) {
+        $collection->matched = $matched;
+        try {
+            deploymentConfiguration($ctx);
+            throw new \RuntimeException("Failed write accepted");
+        } catch (Rejected $error) {
+            if ($matched !== 0 || $error->getCode() !== 409) {
+                throw $error;
+            }
+        } catch (\MongoDB\Driver\Exception\RuntimeException $error) {
+            if ($matched !== -1 || $error->getMessage() !== "write failed") {
+                throw $error;
+            }
+        }
+        if ($settings->writes !== []) {
+            throw new \RuntimeException("Settings were updated after a failed deployment write");
+        }
+    }
+    $collection->matched = 1;
+    $view = deploymentConfiguration($ctx);
+    if ($view["branding"]["revision"] !== 2 || $view["adminEmails"] !== ["admin@example.org"]
+        || $view["privacyContact"]["privacyContactEmail"] !== "privacy@example.org"
+        || $view["integration"]["publicBaseUrl"] !== "https://example.org/api/integrations/v1"
+        || preg_match("/ciphertext|private fixture/", json_encode($view))) {
+        throw new \RuntimeException("Unexpected configuration after save");
+    }
+    foreach ($collection->writes as [$filter, $update]) {
+        if ($filter !== ["_id" => "deployment-configuration", "version" => 1]
+            || $update['$inc'] !== ["version" => 1] || array_key_exists("firebase", $update['$set'])) {
+            throw new \RuntimeException("Incorrect version check or credentials overwritten");
+        }
+    }
+    [$filter, $change, $options] = $settings->writes[0];
+    if (count($settings->writes) !== 1 || $filter !== ["settingsKey" => "global"]
+        || $change['$set']["adminEmails"] !== ["admin@example.org"] || !$change['$set']["adminAccessEnabled"]
+        || $options["returnDocument"] !== \MongoDB\Operation\FindOneAndUpdate::RETURN_DOCUMENT_AFTER) {
+        throw new \RuntimeException("Unexpected settings write");
+    }
+    $settings->missing = true;
+    try {
+        deploymentConfiguration($ctx);
+        throw new \RuntimeException("Missing settings accepted");
+    } catch (Rejected $error) {
+        if ($error->getCode() !== 503 || catalog($ctx)->settings()["adminEmails"] !== ["admin@example.org"]) {
+            throw $error;
+        }
+    }
+}
+
+testOperatorSaveChecksVersionBeforeUpdatingSettings();
+echo "PASS testOperatorSaveChecksVersionBeforeUpdatingSettings\n";
