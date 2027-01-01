@@ -196,15 +196,16 @@ class ChatServiceTest {
         var pending = new ContactChatAccess("pair", "a", "b", "b", "pending", "2026-01-01", null, 3L);
         var approved = new ContactChatAccess("pair", "a", "b", "a", "approved", "2026-01-01", null, 4L);
         var grouped = new ContactChatAccess("g", "a", "b", "a", "approved", "2026-01-01", null, 4L, null, null, null, "g");
+        var hidden = new ContactChatAccess("other", "other", "b", "b", "approved", "2026-01-01", null, 3L);
         when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
-                .thenReturn(List.of(owner, peer, new Document("userId", "other")));
+                .thenReturn(List.of(owner, peer, new Document("userId", "other").append("blockedUserIds", List.of("b"))));
         when(contactPermissions.findForUser("b")).thenReturn(List.of(
                 new ContactChatAccess("incoming", "a", "b", "a", "pending", "2026-01-01", null, 3L),
                 new ContactChatAccess("rejected", "a", "b", "a", "rejected", "2026-01-01", null, 3L),
-                new ContactChatAccess("other", "other", "b", "b", "approved", "2026-01-01", null, 3L),
+                hidden,
                 eventRequest("event", "a", "pending", null), grouped))
                 .thenReturn(List.of(pending)).thenReturn(List.of(pending)).thenReturn(List.of(approved))
-                .thenReturn(List.of(approved)).thenReturn(List.of(grouped));
+                .thenReturn(List.of(approved)).thenReturn(List.of(grouped, hidden));
         try (var changes = mockConstruction(ChatAccessChanges.class, (change, context) ->
                 when(change.change(eq("b"), eq("a"), any())).thenAnswer(call -> {
                     ChatAccessService.Command command = call.getArgument(2);
@@ -234,8 +235,17 @@ class ChatServiceTest {
                     .thenReturn(List.of(room, chat(room.getChatId(), "a", 0)));
             assertThat(controller.change("a", approve)).doesNotContainKey("chat");
             assertThat(controller.change("a", approve)).containsKey("chat");
-            when(chatsRepository.findByOwnerUserIdAndChatId("b", "g")).thenReturn(Optional.of(chat("g", "b", 0)));
-            assertThat(((InvitationChat) controller.change("a", group).get("chat")).chat().id()).isEqualTo("g");
+            var shared = chat("g", "b", 0);
+            shared.setMemberIds(List.of("a", "b", "other"));
+            shared.setChannelType("contact");
+            shared.setContactGroup(true);
+            shared.setLastSenderId("other");
+            when(chatsRepository.findByOwnerUserIdAndChatId("b", "g")).thenReturn(Optional.of(shared));
+            var visible = ((InvitationChat) controller.change("a", group).get("chat")).chat();
+            assertThat(visible.id()).isEqualTo("g");
+            assertThat(visible.memberIds()).containsExactly("a", "b");
+            assertThat(visible.title()).isEmpty();
+            assertThat(visible.lastSenderId()).isEmpty();
             assertThat(controller.change("a", reject)).doesNotContainKey("chat");
             verify(chatsRepository).findByOwnerUserIdAndChatId("b", "g");
         }
@@ -792,6 +802,24 @@ class ChatServiceTest {
         assertThat(page.read().unread()).isEqualTo(2);
         verify(userNotificationService).markChatMessagesRead("viewer", "chat-1", List.of("b"));
         verify(userNotificationService, never()).markChatRead(anyString(), anyString());
+    }
+
+    @Test
+    void readDeltaSocketPublishesADetachedListAndAcceptsLegacyReceiptsWithoutIds() {
+        var ids = new java.util.ArrayList<>(List.of("a", "b"));
+        var at = "2026-03-04T12:15:00Z";
+        var event = ChatStreamEvent.read("room", "viewer", "AV", "woman", "image", ids, at, 3);
+        var frame = event.toSocketEvent("sender");
+        ids.clear();
+        assertThat(frame.type()).isEqualTo("read");
+        assertThat(frame.chatId()).isEqualTo("room");
+        assertThat(frame.message()).isNull();
+        assertThat(frame.read().messageIds()).containsExactly("a", "b");
+        assertThat(frame.read().userId()).isEqualTo("viewer");
+        assertThat(frame.read().readAtIso()).isEqualTo(at);
+        assertThat(frame.read().unread()).isEqualTo(3);
+        var legacy = ChatStreamEvent.read("room", "viewer", "AV", "woman", null, null, at, 0);
+        assertThat(legacy.toSocketEvent("sender").read().messageIds()).isEmpty();
     }
 
     @Test
@@ -2151,6 +2179,14 @@ class ChatServiceTest {
 
     @Test
     void queryChatPageUsesConsistentBoundsAndSortTiesForLegacyRows() {
+        var legacy = chat("old", "viewer", 0);
+        legacy.setMessages(null);
+        assertThat(legacy.getMessages()).isEmpty();
+        assertThat(ChatRecordValues.countValue(null)).isZero();
+        assertThat(ChatRecordValues.countValue(-1)).isZero();
+        assertThat(ChatRecordValues.countValue(4)).isEqualTo(4);
+        assertThat(ChatRecordValues.firstNonBlank((String[]) null)).isEmpty();
+        assertThat(ChatRecordValues.firstNonBlank(null, " ")).isEmpty();
         assertThat(service.aggregationNumber("stale")).isZero();
         assertThat(service.normalizeChatRevision(0L)).isOne();
         assertThat(service.nextChatRevision(null)).isEqualTo(2L);
