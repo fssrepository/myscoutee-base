@@ -40,6 +40,48 @@ class UserNotificationPageRepositoryTest {
     }
 
     @Test
+    void visibleCountsKeepWorkspaceAndUnreadScopeWithoutReadingContent() {
+        when(mongoTemplate.count(any(Query.class), eq(UserNotification.class))).thenReturn(3L, 7L, 0L, 2L);
+        assertThat(repository.countVisible("me", true, "g")).isEqualTo(3L);
+        assertThat(repository.countUnread("me")).isEqualTo(7L);
+        assertThat(repository.findPage("me", false, 1, null, "main").records()).isEmpty();
+        assertThat(repository.countVisible("me", false, " ")).isEqualTo(2L);
+        var counts = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate, times(4)).count(counts.capture(), eq(UserNotification.class));
+        var filters = counts.getAllValues().stream().map(q -> q.getQueryObject().toJson()).toList();
+        assertThat(filters).allSatisfy(json -> assertThat(json)
+                .contains("\"recipientUserId\": \"me\"", "\"hiddenByBlock\": {\"$ne\": true}"));
+        assertThat(filters.get(0)).contains("\"payload.workspaceGroupId\": \"g\"", "\"readAtIso\": null");
+        assertThat(filters.get(1)).contains("\"readAtIso\": null").doesNotContain("workspaceGroupId");
+        assertThat(filters.get(2)).contains("\"payload.workspaceGroupId\": null").doesNotContain("readAtIso");
+        assertThat(filters.get(3)).doesNotContain("workspaceGroupId", "readAtIso");
+        org.mockito.Mockito.verifyNoMoreInteractions(mongoTemplate);
+    }
+
+    @Test
+    void cachedAndLoadedQueriesRetainOwnerAndUseAnInclusiveTailOnlyWhenComplete() {
+        assertThat(repository.findByRecipientAndIds("me", null)).isEmpty();
+        assertThat(repository.findByRecipientAndIds("me", List.of())).isEmpty();
+        repository.findByRecipientAndIds("me", List.of("0", "n"));
+        repository.findLoadedWindow("me", true, "date", "0", 27, "g");
+        repository.findLoadedWindow("me", false, null, null, 0);
+        repository.findLoadedWindow("me", false, " ", "id", 1, "all");
+        repository.findLoadedWindow("me", false, "date", null, 1);
+        repository.findLoadedWindow("me", false, "date", " ", 1);
+        var queries = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate, times(6)).find(queries.capture(), eq(UserNotification.class));
+        List<Query> reads = queries.getAllValues();
+        var filters = reads.stream().map(q -> q.getQueryObject().toJson()).toList();
+        assertThat(filters).allSatisfy(json -> assertThat(json)
+                .contains("\"recipientUserId\": \"me\"", "\"hiddenByBlock\": {\"$ne\": true}"));
+        assertThat(filters.getFirst()).contains("\"$in\": [\"0\", \"n\"]").doesNotContain("workspaceGroupId");
+        assertThat(filters.get(1)).contains("\"$gt\": \"date\"", "\"$gte\": \"0\"", "\"payload.workspaceGroupId\": \"g\"");
+        assertThat(reads.get(1).getLimit()).isEqualTo(27);
+        assertThat(reads.get(2).getLimit()).isOne();
+        assertThat(filters.subList(2, 6)).allSatisfy(json -> assertThat(json).doesNotContain("workspaceGroupId", "createdDate"));
+    }
+
+    @Test
     void findPageUsesUnreadBucketAndStableCreatedDateIdKeyset() {
         when(mongoTemplate.count(any(Query.class), eq(UserNotification.class))).thenReturn(5L);
         when(mongoTemplate.find(any(Query.class), eq(UserNotification.class))).thenReturn(List.of(

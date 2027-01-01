@@ -177,15 +177,11 @@ public abstract class UserNotificationInbox implements com.raxim.myscoutee.domai
             }
         }
 
-        UserNotificationSlice summary = userNotificationPageRepository.findPage(
-                normalizedRecipientUserId,
-                unreadOnly,
-                1,
-                null, workspace);
+        long total = userNotificationPageRepository.countVisible(normalizedRecipientUserId, unreadOnly, workspace);
         return new UserNotificationsSyncResponseDto(
                 userNotificationMapper.toDtos(List.copyOf(upsertsById.values())),
                 List.copyOf(removedIds),
-                summary.total(),
+                total,
                 currentUnreadCount(normalizedRecipientUserId),
                 isMuted(normalizedRecipientUserId));
     }

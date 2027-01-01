@@ -243,11 +243,14 @@ class UserNotificationServiceTest {
                         later, stored("same", 4000000000L, "g"), stored("other", 2, "h"), read, stored("edited", 2, "g")));
         when(userNotificationPageRepository.findLoadedWindow("owner", true, "date", "0", 27, "g"))
                 .thenReturn(List.of(fresh, updated, stored("same", 4000000000L, "g")));
-        when(userNotificationPageRepository.findPage("owner", true, 1, null, "g"))
-                .thenReturn(new UserNotificationSlice(List.of(), 3L, false));
+        when(userNotificationPageRepository.countVisible("owner", true, "g")).thenReturn(3L);
         var request = new UserNotificationsSyncRequestDto("new", null, known,
                 new UserNotificationSyncBoundaryDto("0", "date"), "g");
-        assertThat(service.sync("owner", request).removedIds()).containsExactly("0", "other", "read");
+        var result = service.sync("owner", request);
+        assertThat(result.removedIds()).containsExactly("0", "other", "read");
+        assertThat(result.total()).isEqualTo(3L);
+        verify(userNotificationPageRepository, org.mockito.Mockito.never()).findPage(
+                eq("owner"), eq(true), org.mockito.ArgumentMatchers.anyInt(), any(), eq("g"));
         verify(userNotificationMapper).toDtos(List.of(updated, later, fresh));
     }
 
@@ -261,8 +264,7 @@ class UserNotificationServiceTest {
         known.set(500, null);
         var moved = stored("0", 2, "g");
         when(userNotificationPageRepository.findByRecipientAndIds("owner", List.of("0"))).thenReturn(List.of(moved));
-        when(userNotificationPageRepository.findPage("owner", false, 1, null, "main"))
-                .thenReturn(new UserNotificationSlice(List.of(), 0L, false));
+        when(userNotificationPageRepository.countVisible("owner", false, "main")).thenReturn(0L);
         assertThat(service.sync("owner", request).removedIds()).containsExactly("0");
         verify(userNotificationPageRepository).findLoadedWindow("owner", false, null, null, 500, "main");
     }
@@ -272,14 +274,12 @@ class UserNotificationServiceTest {
         var read = stored("read", 2, "");
         read.setReadAtIso("date");
         when(userNotificationPageRepository.findByRecipientAndIds("owner", List.of("read"))).thenReturn(List.of(read));
-        when(userNotificationPageRepository.findPage("owner", false, 1, null, "main"))
-                .thenReturn(new UserNotificationSlice(List.of(), 1L, false));
+        when(userNotificationPageRepository.countVisible("owner", false, "main")).thenReturn(1L);
         var request = new UserNotificationsSyncRequestDto("all", null,
                 List.of(new UserNotificationSyncKnownItemDto("read", 1L)), null, "main");
         assertThat(service.sync("owner", request).removedIds()).isEmpty();
         verify(userNotificationMapper).toDtos(List.of(read));
-        when(userNotificationPageRepository.findPage("owner", true, 1, null, null))
-                .thenReturn(new UserNotificationSlice(List.of(), 0L, false));
+        when(userNotificationPageRepository.countVisible("owner", true, null)).thenReturn(0L);
         assertThat(service.sync("owner", null).removedIds()).isEmpty();
         verify(userNotificationPageRepository).findLoadedWindow("owner", true, null, null, 20, null);
     }

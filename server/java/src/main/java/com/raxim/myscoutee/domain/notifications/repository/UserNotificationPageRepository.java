@@ -43,8 +43,7 @@ public class UserNotificationPageRepository {
             UserNotificationCursor cursor) { return findPage(recipientUserId, unreadOnly, limit, cursor, null); }
 
     public UserNotificationSlice findPage(String recipientUserId, boolean unreadOnly, int limit, UserNotificationCursor cursor, String workspace) {
-        Criteria baseCriteria = workspaceCriteria(recipientCriteria(recipientUserId, unreadOnly), workspace);
-        long total = mongoTemplate.count(Query.query(baseCriteria), UserNotification.class);
+        long total = countVisible(recipientUserId, unreadOnly, workspace);
         if (total == 0L) {
             return new UserNotificationSlice(List.of(), 0L, false);
         }
@@ -60,10 +59,13 @@ public class UserNotificationPageRepository {
         return new UserNotificationSlice(records, total, hasNext);
     }
 
+    public long countVisible(String recipientUserId, boolean unreadOnly, String workspace) {
+        Criteria criteria = workspaceCriteria(recipientCriteria(recipientUserId, unreadOnly), workspace);
+        return mongoTemplate.count(Query.query(criteria), UserNotification.class);
+    }
+
     public long countUnread(String recipientUserId) {
-        return mongoTemplate.count(
-                Query.query(recipientCriteria(recipientUserId, true)),
-                UserNotification.class);
+        return countVisible(recipientUserId, true, null);
     }
 
     public List<UserNotification> findByRecipientAndIds(
