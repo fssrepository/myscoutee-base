@@ -1,5 +1,8 @@
 package com.raxim.myscoutee.domain.notifications.dto;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import java.util.List;
 import java.util.Map;
 
@@ -70,6 +73,13 @@ public final class NotificationDtos {
 
     public record UserNotificationPreferenceRequestDto(
             Boolean muted) {
+        @JsonCreator
+        static UserNotificationPreferenceRequestDto read(@JsonProperty("muted") Object value) {
+            if (!(value instanceof Boolean muted)) {
+                throw new IllegalArgumentException("Expected a boolean muted preference.");
+            }
+            return new UserNotificationPreferenceRequestDto(muted);
+        }
     }
 
     public record UserNotificationPreferenceDto(

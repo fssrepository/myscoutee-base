@@ -260,6 +260,14 @@ class UserNotificationServiceTest {
     }
 
     @Test
+    void rejectMissingMutedPreferenceBeforeWriting() {
+        assertThatThrownBy(() -> service.updateMutedPreference("owner", null))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("400 BAD_REQUEST");
+        org.mockito.Mockito.verifyNoInteractions(accounts);
+    }
+
+    @Test
     void pageReturnsStoredMutedPreferenceAndPreferenceMutationUsesUserScope() {
         when(accounts.muted("viewer-1")).thenReturn(true);
         when(userNotificationPageRepository.findPage("viewer-1", true, 20, null, null))

@@ -1,4 +1,4 @@
-import { ObjectId } from 'mongodb';
+import { MongoError, ObjectId } from 'mongodb';
 import { fail, integer, strings, text } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 const key = (value) => (ObjectId.isValid(value) ? new ObjectId(value) : value);
@@ -83,12 +83,24 @@ export async function page(db, user, q, sync = false) {
   }
   return { ...summary, nextCursor, records: await records(db, loaded) };
 }
+function authenticated(handle) {
+  return async req => {
+    try {
+      const user = await identify(req);
+      if (!text(user, 'userId')) fail(401);
+      return await handle(req, user);
+    } catch (error) {
+      if (error instanceof MongoError) fail(503);
+      throw error;
+    }
+  };
+}
+
 export function inbox(app) {
-  app.get('/notifications', async (req) => page(req.db, await identify(req), req.query));
-  app.post('/notifications/sync', async (req) => page(req.db, await identify(req), req.body, true));
-  app.post('/notifications/:id/read', async (req) => {
-    const { userId } = await identify(req),
-      rows = req.db.collection('userNotifications');
+  app.get('/notifications', authenticated((req, user) => page(req.db, user, req.query)));
+  app.post('/notifications/sync', authenticated((req, user) => page(req.db, user, req.body, true)));
+  app.post('/notifications/:id/read', authenticated(async (req, { userId }) => {
+    const rows = req.db.collection('userNotifications');
     const query = { recipientUserId: userId, hiddenByBlock: { $ne: true }, _id: key(req.params.id) },
       ts = new Date().toISOString();
     const update = [
@@ -106,14 +118,13 @@ export function inbox(app) {
     else row = await rows.findOne(query);
     if (!row) fail(404);
     return { notification: (await records(req.db, [row]))[0], unreadCount: await unread(req.db, userId) };
-  });
-  app.put('/notifications/preferences', async (req) => {
-    const { userId } = await identify(req),
-      muted = req.body?.muted;
+  }));
+  app.put('/notifications/preferences', authenticated(async (req, { userId }) => {
+    const muted = req.body?.muted;
     if (typeof muted !== 'boolean') fail(400);
     await req.db.collection('users').updateOne({ userId }, { $set: { 'notificationPreferences.muted': muted } });
     return { muted };
-  });
+  }));
 }
 
 export async function hideSender(db, session, recipientUserId, senderUserId, hidden) {

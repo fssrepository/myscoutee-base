@@ -133,14 +133,21 @@ function notificationPage(Database $db, array $user, array $q, bool $sync = fals
 }
 function inbox(Server $app): void
 {
-    $app->route("GET", "/notifications", fn(Context $ctx) => notificationPage($ctx->db, identify($ctx), $ctx->query));
-    $app->route(
-        "POST",
-        "/notifications/sync",
-        fn(Context $ctx) => notificationPage($ctx->db, identify($ctx), $ctx->body(), true),
-    );
-    $app->route("POST", "/notifications/{id}/read", function (Context $ctx, string $id) {
-        $uid = identify($ctx)["userId"];
+    $bind = function (string $method, string $path, callable $handler) use ($app) {
+        $app->route($method, $path, function (Context $ctx, ...$args) use ($handler) {
+            try {
+                $user = identify($ctx);
+                if (text($user, "userId") === "") reject(401);
+                return $handler($ctx, $user, ...$args);
+            } catch (\MongoDB\Driver\Exception\Exception) {
+                reject(503);
+            }
+        });
+    };
+    $bind("GET", "/notifications", fn(Context $ctx, array $user) => notificationPage($ctx->db, $user, $ctx->query));
+    $bind("POST", "/notifications/sync", fn(Context $ctx, array $user) => notificationPage($ctx->db, $user, $ctx->body(), true));
+    $bind("POST", "/notifications/{id}/read", function (Context $ctx, array $user, string $id) {
+        $uid = $user["userId"];
         $query = ["hiddenByBlock" => ['$ne' => true], "recipientUserId" => $uid, "_id" => mongoId($id)];
         $ts = now();
         $update = [
@@ -167,8 +174,8 @@ function inbox(Server $app): void
         }
         return ["notification" => notificationViews($ctx->db, [$r])[0], "unreadCount" => unread($ctx->db, $uid)];
     });
-    $app->route("PUT", "/notifications/preferences", function (Context $ctx) {
-        $uid = identify($ctx)["userId"];
+    $bind("PUT", "/notifications/preferences", function (Context $ctx, array $user) {
+        $uid = $user["userId"];
         $muted = $ctx->body()["muted"] ?? null;
         if (!is_bool($muted)) {
             reject(400);

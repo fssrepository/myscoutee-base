@@ -112,17 +112,29 @@ public static class Inbox
         }
         return result;
     }
+    static async Task<IResult> Authenticated(HttpContext ctx, Func<Doc, Task<IResult>> handle)
+    {
+        try
+        {
+            var user = await Session.Identify(ctx);
+            if (user.Text("userId") == "") throw Reject(401);
+            return await handle(user);
+        }
+        catch (MongoException) { throw Reject(503); }
+    }
+
     public static void MapInbox(this WebApplication app)
     {
-        app.MapGet("/notifications", async (HttpContext ctx) =>
+        app.MapGet("/notifications", Task<IResult> (HttpContext ctx) => Authenticated(ctx, async user =>
         {
             var query = new Doc { { "bucket", ctx.Param("bucket") }, { "workspace", ctx.Param("workspace") }, { "limit", ctx.Number("limit", 20) }, { "cursor", ctx.Param("cursor") } };
-            return Results.Json(await Page(ctx.Db(), await Session.Identify(ctx), query));
-        });
-        app.MapPost("/notifications/sync", async (HttpContext ctx) => { return Results.Json(await Page(ctx.Db(), await Session.Identify(ctx), await ctx.Body(), true)); });
-        app.MapPost("/notifications/{id}/read", async (HttpContext ctx, string id) =>
+            return Results.Json(await Page(ctx.Db(), user, query));
+        }));
+        app.MapPost("/notifications/sync", Task<IResult> (HttpContext ctx) => Authenticated(ctx, async user =>
+            Results.Json(await Page(ctx.Db(), user, await ctx.Body(), true))));
+        app.MapPost("/notifications/{id}/read", (HttpContext ctx, string id) => Authenticated(ctx, async user =>
         {
-            var uid = (await Session.Identify(ctx)).Text("userId");
+            var uid = user.Text("userId");
             var rows = ctx.Db().Table("userNotifications");
             var query = Visible(uid).Add("_id", Key(id));
             var ts = Iso();
@@ -134,14 +146,13 @@ public static class Inbox
             if (row != null) await ctx.Db().Table("users").UpdateOneAsync(new Doc("userId", uid), new Doc("$inc", new Doc("activities.notifications", -1)));
             else row = await rows.Find(query).FirstOrDefaultAsync() ?? throw Reject(404);
             return Results.Json(new { notification = (await Records(ctx.Db(), [row]))[0], unreadCount = await Unread(ctx.Db(), uid) });
-        });
-        app.MapPut("/notifications/preferences", async (HttpContext ctx) =>
+        }));
+        app.MapPut("/notifications/preferences", Task<IResult> (HttpContext ctx) => Authenticated(ctx, async user =>
         {
-            var user = await Session.Identify(ctx);
             var input = await ctx.Body();
             if (input.GetValue("muted", BsonNull.Value) is not BsonBoolean muted) throw Reject(400);
             await ctx.Db().Table("users").UpdateOneAsync(new Doc("userId", user["userId"]), new Doc("$set", new Doc("notificationPreferences.muted", muted)));
             return Results.Json(new { muted = muted.Value });
-        });
+        }));
     }
 }

@@ -1,6 +1,9 @@
 package com.raxim.myscoutee.domain.notifications.controller;
 
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,6 +36,10 @@ public class UserNotificationsController {
         this.userNotificationService = userNotificationService;
         this.homeUserProfileService = homeUserProfileService;
     }
+
+    @ExceptionHandler(DataAccessException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public void unavailable() {}
 
     @GetMapping
     public UserNotificationsPageResponseDto queryPage(

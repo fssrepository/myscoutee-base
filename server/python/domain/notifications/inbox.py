@@ -1,10 +1,12 @@
 import base64
 from datetime import datetime
+from functools import wraps
 
 from base.common.bootstrap import db, integer, strings, text
 from base.domain.accounts.session import body, decode, identify, now
 from bson import ObjectId
 from pymongo import ReturnDocument
+from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -49,8 +51,22 @@ async def records(database, rows):
     return result
 
 
-async def inbox(req):
-    u = await identify(req)
+def authenticated(handle):
+    @wraps(handle)
+    async def dispatch(req):
+        try:
+            user = await identify(req)
+            if not text(user, "userId"):
+                raise HTTPException(401)
+            return await handle(req, user)
+        except PyMongoError as error:
+            raise HTTPException(503) from error
+
+    return dispatch
+
+
+@authenticated
+async def inbox(req, u):
     return await page(db(req), u, await body(req) if req.method == "POST" else req.query_params, req.method == "POST")
 
 
@@ -118,8 +134,9 @@ async def page(database, user, q, sync=False):
     return JSONResponse(result)
 
 
-async def read(req):
-    uid = (await identify(req))["userId"]
+@authenticated
+async def read(req, user):
+    uid = user["userId"]
     database = db(req)
     query = {"hiddenByBlock": {"$ne": True}, "recipientUserId": uid, "_id": key(req.path_params["id"])}
     ts = now()
@@ -147,8 +164,9 @@ async def read(req):
     )
 
 
-async def preferences(req):
-    uid = (await identify(req))["userId"]
+@authenticated
+async def preferences(req, user):
+    uid = user["userId"]
     muted = (await body(req)).get("muted")
     if not isinstance(muted, bool):
         raise HTTPException(400)

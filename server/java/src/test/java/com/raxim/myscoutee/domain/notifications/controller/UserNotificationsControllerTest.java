@@ -2,6 +2,9 @@ package com.raxim.myscoutee.domain.notifications.controller;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -9,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.raxim.myscoutee.domain.notifications.dto.NotificationDtos.UserNotificationPreferenceRequestDto;
@@ -39,6 +45,25 @@ class UserNotificationsControllerTest {
                 "requested-user");
 
         verify(userNotificationService).updateMutedPreference("principal-user", true);
+    }
+
+    @Test
+    void rejectsMistypedPreferencesAndReportsUnavailableStorage() throws Exception {
+        var http = MockMvcBuilders.standaloneSetup(controller).build();
+        for (String body : new String[] { "{}", "{\"muted\":null}", "{\"muted\":0}", "{\"muted\":\"false\"}" }) {
+            http.perform(put("/notifications/preferences").contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(userNotificationService);
+        when(homeUserProfileService.resolveSelectedUserId(null)).thenReturn("owner");
+        when(userNotificationService.updateMutedPreference("owner", false))
+                .thenThrow(new DataAccessResourceFailureException("storage"));
+        http.perform(put("/notifications/preferences").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"muted\":false,\"userId\":\"other\"}"))
+                .andExpect(status().isServiceUnavailable());
+        verify(userNotificationService).updateMutedPreference("owner", false);
+        controller.updatePreferences(null, null);
+        verify(userNotificationService).updateMutedPreference("owner", null);
     }
 
     @Test

@@ -64,8 +64,8 @@ async fn sync(inbox: Inbox, body: Result<Json<Window>, JsonRejection>) -> Respon
 async fn read(inbox: Inbox, Path(id): Path<String>) -> Response {
     inbox.read(&id).await.map(Json)
 }
-async fn preferences(inbox: Inbox, Json(body): Json<Value>) -> Response {
-    let muted = body
+async fn preferences(inbox: Inbox, body: Result<Json<Value>, JsonRejection>) -> Response {
+    let muted = body.as_ref().map_err(|_| StatusCode::BAD_REQUEST)?
         .get("muted")
         .and_then(Value::as_bool)
         .ok_or(StatusCode::BAD_REQUEST)?;
@@ -99,4 +99,87 @@ fn build(state: State) -> Router {
         .route("/notifications/{id}/read", post(read))
         .route("/notifications/preferences", put(preferences))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        common::{bootstrap::Databases, redis::Client},
+        mongo_test::{Mongo, cursor},
+    };
+    use mongodb::bson::{Document, doc};
+    use serde_json::json;
+
+    async fn setup(replies: Vec<Document>) -> (Mongo, State) {
+        let mut responses = vec![
+            cursor("deploymentConfigurations", vec![]),
+            cursor("appSettings", vec![]),
+        ];
+        responses.extend(replies);
+        let mongo = Mongo::new(responses).await;
+        let db = Databases {
+            real: mongo.db.clone(), demo: mongo.db.clone(), shared: true,
+            changes: Default::default(), demo_changes: Default::default(),
+            redis: Client::new("127.0.0.1:0").unwrap(),
+        };
+        let login = Arc::new(AccountLogin::start(&db).await.unwrap());
+        let state = State {
+            login, community: false,
+            #[cfg(feature = "transport")]
+            client: None,
+        };
+        (mongo, state)
+    }
+
+    async fn owner(state: &State) -> Result<Inbox, StatusCode> {
+        let (mut parts, _) = axum::http::Request::builder()
+            .uri("/notifications/preferences?userId=other")
+            .header("X-App-Session-Kind", "demo")
+            .header("X-Demo-User-Id", "owner")
+            .body(()).unwrap().into_parts();
+        Inbox::from_request_parts(&mut parts, state).await
+    }
+
+    #[tokio::test]
+    async fn preferences_require_a_profile_and_a_boolean_before_writing() {
+        let (mongo, state) = setup(vec![
+            cursor("users", vec![]), cursor("users", vec![]), cursor("userSessionStates", vec![]),
+            cursor("users", vec![doc!{"userId":" "}]), cursor("userSessionStates", vec![]),
+        ]).await;
+        drop(routes(state.login.clone(), false));
+        for _ in 0..2 {
+            assert!(matches!(owner(&state).await, Err(StatusCode::UNAUTHORIZED)));
+        }
+        for raw in ["{", "{}", r#"{"muted":"false"}"#, r#"{"muted":true} {}"#] {
+            let inbox = Inbox {
+                db: mongo.db.clone(), recipient: "owner".into(), account: false.into(), community: false,
+            };
+            let result = preferences(inbox, Json::from_bytes(raw.as_bytes())).await;
+            assert_eq!(result.unwrap_err(), StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(mongo.commands().len(), 7);
+    }
+
+    #[tokio::test]
+    async fn preferences_only_change_the_authenticated_account_and_report_storage_failure() {
+        let profile = cursor("users", vec![doc!{"userId":"owner","notificationPreferences":{"muted":true}}]);
+        let (mongo, state) = setup(vec![
+            profile.clone(), cursor("userSessionStates", vec![]), doc!{"ok":1, "n":1, "nModified":1},
+            profile, cursor("userSessionStates", vec![]), doc!{"ok":0, "code":13, "errmsg":"denied"},
+        ]).await;
+        let body = || Json::from_bytes(br#"{"userId":"other","muted":false}"#);
+        let saved = preferences(owner(&state).await.unwrap(), body()).await.unwrap();
+        assert_eq!(saved.0, json!({"muted":false}));
+        let failed = preferences(owner(&state).await.unwrap(), body()).await;
+        assert_eq!(failed.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 8);
+        for command in commands.iter().skip(4).step_by(3) {
+            assert_eq!(command.get_str("update").unwrap(), "users");
+            let update = command.get_array("updates").unwrap()[0].as_document().unwrap();
+            assert_eq!(update.get_document("q").unwrap(), &doc!{"userId":"owner"});
+            assert_eq!(update.get_document("u").unwrap(), &doc!{"$set":{"notificationPreferences.muted":false}});
+        }
+    }
 }
