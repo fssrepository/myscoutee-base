@@ -214,8 +214,8 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (StringUtils.hasText(message.getClientId())) {
             try { chatMessagesRepository.insert(message); }
             catch (DuplicateKeyException duplicate) {
-                return chatMessageMapper.toDto(chatMessagesRepository.findByChatIdAndMessageId(
-                        accessSnapshot.chatId(), message.getId()).orElseThrow(), userId);
+                return messageForViewer(chatMessagesRepository.findByChatIdAndMessageId(
+                        accessSnapshot.chatId(), message.getId()).orElseThrow(), userId, accessSnapshot.viewerChat());
             }
         } else chatMessagesRepository.save(message);
         ChatPrivacyService.finishReply(chatMessagesRepository, message, quote);
@@ -225,7 +225,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         observeChatEventPublish(redisPublish, streamEvent);
         chatPushNotificationService.notifyRecipients(updatedDocuments, streamEvent);
         adminTelemetryService.record("chat.message.sent", "chats", accessSnapshot.chatId(), userId);
-        return chatMessageMapper.toDto(message, userId);
+        return messageForViewer(message, userId, accessSnapshot.viewerChat());
     }
 
     public ChatMessageDto editMessage(String chatId, String requestedUserId, String messageId, String text) {
@@ -520,7 +520,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         ChatMessage updatedMessage = chatMessagesRepository.save(message);
         refreshChatSummaries(snapshot.chatId(), snapshot.chatDocuments());
         publishChatEvent(chatMessageMapper.toStreamEvent(snapshot.chatId(), updatedMessage));
-        return chatMessageMapper.toDto(updatedMessage, userId);
+        return messageForViewer(updatedMessage, userId, snapshot.viewerChat());
     }
 
     void requireOwnMessage(ChatMessage message, String userId) {
@@ -1536,7 +1536,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (readUpdate != null && readUpdate.changed() && !readUpdate.readMessageIds().isEmpty()) {
             publishChatEvent(toReadEvent(snapshot.chatId(), readUpdate));
         }
-        List<ChatMessageDto> items = chatMessageMapper.toDtos(messages, userId);
+        List<ChatMessageDto> items = messagesForViewer(messages, userId, snapshot.viewerChat());
         return new ChatMessagesPageResponseDto(
                 items,
                 total,
@@ -1748,6 +1748,30 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (chat == null || !StringUtils.hasText(ownerUserId) || unreadDelta == 0) return;
         chatCounters.increment(new com.raxim.myscoutee.domain.accounts.api.ChatCounters.Change(
                 ownerUserId, chatCounterContextField(chat.getChannelType()), unreadDelta));
+    }
+
+    private ChatMessageDto messageForViewer(ChatMessage message, String viewer, Chat chat) {
+        if (message.getReplyTo() == null && !StringUtils.hasText(message.getSubjectUserId())) {
+            return chatMessageMapper.toDto(message, viewer);
+        }
+        return messagesForViewer(List.of(message), viewer, chat).getFirst();
+    }
+
+    private List<ChatMessageDto> messagesForViewer(List<ChatMessage> messages, String viewer, Chat chat) {
+        var ids = new LinkedHashSet<String>();
+        for (var message : messages) {
+            if (StringUtils.hasText(message.getDeletedAtIso())) continue;
+            ids.add(normalizeId(message.getSubjectUserId()));
+            var quote = message.getReplyTo();
+            if (quote != null) {
+                ids.add(normalizeId(quote.getSubjectUserId()));
+                ids.add(normalizeId(quote.getSenderId()));
+            }
+        }
+        ids.remove("");
+        var members = chat == null || StringUtils.hasText(chat.getArchivedAtIso())
+                ? List.<String>of() : safeMemberIds(chat.getMemberIds());
+        return chatMessageMapper.toDtos(messages, viewer, members, hiddenPeers(viewer, ids));
     }
 
     Set<String> hiddenPeers(String userId, java.util.Collection<String> memberIds) {

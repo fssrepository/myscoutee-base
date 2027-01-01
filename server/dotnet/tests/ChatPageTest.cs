@@ -13,6 +13,18 @@ namespace MyScoutee.Tests;
 public sealed class ChatPageTest
 {
     [TestMethod]
+    public async Task DefaultProfileProjectionOmitsBlockListsAndDeduplicatesParticipants()
+    {
+        var users = new MongoRead.Script("users") { Rows = [new Doc("userId", "a").Add("name", "Alex")] };
+        var people = await Chats.Profiles(users.Database(), ["a", "", "a"]);
+        Assert.AreEqual("Alex", people["a"]["name"].AsString);
+        Assert.AreEqual(new BsonArray { "a" }, users.Filter["userId"]["$in"].AsBsonArray);
+        var fields = users.Options.Projection.Render(users.Render).Document;
+        Assert.AreEqual(1, fields["name"].AsInt32);
+        Assert.IsFalse(fields.Contains("blockedUserIds"));
+    }
+
+    [TestMethod]
     public void NormalMessageClearsPreviousNoticeSubject()
     {
         var preview = Messages.MessagePreview(new Doc("text", "joined").Add("subjectUserId", "b"));
@@ -28,6 +40,40 @@ public sealed class ChatPageTest
     const string Path = Chats.Root + "/page";
 
     static Doc Owner() => new Doc("userId", "me").Add("activities", new Doc("chats", 7));
+
+    [TestMethod]
+    public async Task NoticeBodiesAndRepliesMatchPreviewVisibilityWithoutInternalIds()
+    {
+        var person = new Doc("userId", "a").Add("name", " Alex ").Add("blockedUserIds", new BsonArray { "me" });
+        var notice = new Doc("id", "m").Add("subjectUserId", "a").Add("sender", "System").Add("text", "joined.");
+        var quote = new Doc("id", "t").Add("senderId", "a").Add("sender", "Alex").Add("text", "Hello");
+        var users = new MongoRead.Script("users") { Rows = [person], Related = new MongoRead.Script("userNotifications") { Total = 0 } };
+        var messages = new MongoRead.Script("chatMessages") {
+            Total = 5, Related = users,
+            Rows = [notice, new Doc("id", "n").Add("replyTo", notice), new Doc("id", "p").Add("replyTo", quote),
+                new Doc("id", "q").Add("deletedAtIso", "now").Add("replyTo", notice).Add("subjectUserId", "a"),
+                new Doc("id", "r").Add("replyTo", new Doc("senderId", "c").Merge(quote))]
+        };
+        var rooms = new MongoRead.Script("chats") { Related = messages };
+        var ctx = new DefaultHttpContext();
+        ctx.Items[typeof(Clients)] = rooms.Database();
+        foreach (var members in new[] { new BsonArray { "a", "me" }, new BsonArray { "me" }, new BsonArray { "a" } })
+        {
+            rooms.Rows = [new Doc("id", "room").Add("ownerUserId", "me").Add("channelType", "event").Add("memberIds", members)];
+            var items = JsonSerializer.SerializeToElement((await Messages.History(ctx, Owner(), "room"))["items"]);
+            var expected = members.Count == 2 ? "Alex joined." : "A member joined.";
+            Assert.AreEqual(expected, items[0].GetProperty("text").GetString());
+            Assert.AreEqual(expected, items[1].GetProperty("replyTo").GetProperty("text").GetString());
+            Assert.AreEqual("System", items[1].GetProperty("replyTo").GetProperty("sender").GetString());
+            Assert.AreEqual(members.Count == 2 ? "Alex" : "", items[2].GetProperty("replyTo").GetProperty("sender").GetString());
+            Assert.IsFalse(items[2].GetProperty("replyTo").TryGetProperty("senderId", out _));
+            Assert.AreEqual("", items[3].GetProperty("text").GetString());
+            Assert.AreEqual(JsonValueKind.Null, items[3].GetProperty("replyTo").ValueKind);
+            Assert.AreEqual("Alex", items[4].GetProperty("replyTo").GetProperty("sender").GetString());
+            Assert.IsFalse(items.GetRawText().Contains("subjectUserId"));
+            Assert.AreEqual(new BsonArray { "a", "c" }, users.Filter["userId"]["$in"].AsBsonArray);
+        }
+    }
 
     [TestMethod]
     public async Task ArchivedHistoryKeepsNanosecondCutoffAcrossPagesWithoutMarkingRead()

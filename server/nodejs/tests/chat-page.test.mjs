@@ -3,7 +3,17 @@ import test from 'node:test';
 import { MongoServerError } from 'mongodb';
 import { fixture as roomFixture } from './support/chat-rooms.mjs';
 import { history, messagePreview } from '../domain/chat/messages.mjs';
-import { bounds, listing, page, readCursor } from '../domain/chat/chats.mjs';
+import { bounds, listing, page, profiles, readCursor } from '../domain/chat/chats.mjs';
+
+test('default profile reads omit block lists and deduplicate participants', async () => {
+  const db = { collection: () => ({ find(filter, { projection }) {
+    assert.deepEqual(filter, { userId: { $in: ['a'] } });
+    assert.equal(projection.name, 1);
+    assert.equal(projection.blockedUserIds, undefined);
+    return [{ userId: 'a', name: 'Alex' }];
+  } }) };
+  assert.equal((await profiles(db, ['a', '', 'a'])).get('a').name, 'Alex');
+});
 
 test('a normal message clears the previous notice subject', () => {
   const notice = messagePreview({ text: 'joined', subjectUserId: 'b' });
@@ -292,4 +302,27 @@ test('personal blocks hide group labels and senders across page, room and header
   }
   rows.users = new MongoServerError({ message: 'sender' });
   assert.equal((await get('r/header-sync')).statusCode, 503);
+});
+
+test('notice bodies and quoted replies share preview visibility without exposing internal IDs', async t => {
+  const { db, rows, reads } = roomFixture(t);
+  rows.users = [{ userId: 'a', name: ' Alex ', blockedUserIds: ['me'] }];
+  const notice = { id: 'm', subjectUserId: 'a', text: 'joined.', sender: 'System' };
+  const regular = { id: 't', senderId: 'a', sender: 'Alex', text: 'Hello' };
+  rows.chatMessages = [notice, { id: 'n', replyTo: notice }, { id: 'p', replyTo: regular },
+    { ...notice, id: 'q', deletedAtIso: 'now', replyTo: notice }, { id: 'r', replyTo: { ...regular, senderId: 'c' } }];
+  rows.total = rows.chatMessages.length;
+  for (const [memberIds, visible] of [[['a', 'me'], true], [['me'], false], [['a'], false]]) {
+    rows.chats = [{ id: 'room', ownerUserId: 'me', memberIds, channelType: 'event' }];
+    const { items } = await history({ db }, owner, 'room', {});
+    const expected = visible ? 'Alex joined.' : 'A member joined.';
+    assert.equal(items[0].text, expected);
+    assert.deepEqual(items[1].replyTo, { id: 'm', sender: 'System', text: expected });
+    assert.deepEqual(items[2].replyTo, { id: 't', sender: visible ? 'Alex' : '', text: 'Hello' });
+    assert.equal(items[3].text, '');
+    assert.equal(items[3].replyTo, null);
+    assert.equal(items[4].replyTo.sender, 'Alex');
+    assert.equal(JSON.stringify(items).includes('subjectUserId'), false);
+    assert.deepEqual(reads.findLast(([name]) => name === 'users')[1].userId.$in, ['a', 'c']);
+  }
 });

@@ -13,8 +13,8 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .access import increments
-from .chats import approved_pair, avatar, bounds, fetch, message_instant, read_cursor, profiles, resolve_room
+from .access import access_fields, increments
+from .chats import approved_pair, avatar, bounds, fetch, message_instant, read_cursor, profiles, resolve_room, visibility
 
 stream = "activities:chat:messages"
 order = [("sentAtIso", -1), ("id", -1)]
@@ -42,29 +42,39 @@ def icon(record, people):
     }
 
 
-async def project(database, rows, uid):
-    people = await profiles(
-        database,
-        {a["id"] for r in rows for a in [r.get("senderAvatar"), *(r.get("readBy") or [])] if a and a.get("id")},
-    )
+async def project(database, rows, user, room):
+    ids = {a["id"] for r in rows for a in [r.get("senderAvatar"), *(r.get("readBy") or [])] if a and a.get("id")}
+    for row in rows:
+        ids.add(text(row, "subjectUserId"))
+        if isinstance(quote := row.get("replyTo"), dict):
+            ids.update([text(quote, "subjectUserId"), text(quote, "senderId")])
+    ids.discard("")
+    people = await profiles(database, ids, access_fields)
+    _, hidden, shared, notice = visibility(people, user, room)
     items = []
     for r in rows:
         sender = icon(r.get("senderAvatar") or {}, people)
         deleted = bool(r.get("deletedAtIso"))
         content = {} if deleted else r
-        reply = content["replyTo"] if isinstance(content.get("replyTo"), dict) else {}
+        quote = content["replyTo"] if isinstance(content.get("replyTo"), dict) else {}
+        reply = strings(quote, "id sender text") if text(quote, "id") else None
+        if reply:
+            reply["text"] = notice(reply["text"], text(quote, "subjectUserId"))
+            if (author := text(quote, "senderId")) and hidden(author) and not shared(author):
+                reply["sender"] = ""
         items.append(
             {
                 **strings(r, "id clientId sentAtIso deletedAtIso deletedByUserId deletedByName"),
-                **strings(content, "text editedAtIso pinnedAtIso pinnedByUserId"),
+                **strings(content, "editedAtIso pinnedAtIso pinnedByUserId"),
+                "text": notice(text(content, "text"), text(content, "subjectUserId")),
                 "senderId": sender["id"],
                 "senderName": "Deleted user" if sender["gender"] == "deleted" else text(r, "sender"),
                 "senderInitials": sender["initials"],
                 "senderGender": sender["gender"],
                 "senderImageUrl": sender["imageUrl"],
-                "mine": sender["id"] == uid,
+                "mine": sender["id"] == user["userId"],
                 "readBy": [icon(a, people) for a in content.get("readBy") or []],
-                "replyTo": strings(reply, "id sender text") if text(reply, "id") else None,
+                "replyTo": reply,
                 "reactions": content.get("reactions") or [],
                 "attachments": content.get("attachments") or [],
             }
@@ -205,7 +215,7 @@ async def messages(req, user, cid, q, reading, database=None):
             archived_text(row, cutoff)
     read = await mark(req, user, chat, rows, start == 0 and not target and not anchor.get("at"), target) if rows and reading and not chat.get("archivedAtIso") else None
     return {
-        "items": await project(database, rows, uid), "total": total, "nextCursor": cursor,
+        "items": await project(database, rows, user, chat), "total": total, "nextCursor": cursor,
         "read": read,
         "notificationUnread": await unread(database, text(user, "accountUserId") or uid),
     }
@@ -292,7 +302,7 @@ async def write(req, user, cid, data, action="send", key="", client=""):
             saved = await rows.find_one({"_id": msg["_id"], "senderAvatar.id": uid})
             if not saved:
                 raise HTTPException(409)
-            return (await project(database, [saved], uid))[0]
+            return (await project(database, [saved], user, chat))[0]
         if msg["replyTo"]:
             msg["replyTo"] = await finish_reply(rows, msg, data["replyTo"])
     else:
@@ -365,7 +375,7 @@ async def write(req, user, cid, data, action="send", key="", client=""):
         await database.chats.bulk_write(updates, ordered=False)
     if changes:
         await database.users.bulk_write(changes, ordered=False)
-    view = (await project(database, [msg], uid))[0]
+    view = (await project(database, [msg], user, chat))[0]
     if action == "send":
         await notify(req, cid, copies, view)
     await publish(req, {**view, "type": "message", "chatId": cid})

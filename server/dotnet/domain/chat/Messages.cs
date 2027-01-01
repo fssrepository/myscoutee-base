@@ -19,25 +19,37 @@ public static class Messages
         return new View{{"id",id},{"initials",missing?"DU":avatar.Text("initials")},{"gender",missing?"deleted":avatar.Text("gender") is {Length:>0} gender?gender:"man"},
             {"imageUrl",missing?"":u.List("images").FirstOrDefault()?.AsString??""}};
     }
-    static async Task<List<View>> Project(IMongoDatabase db, List<Doc> rows, string uid)
+    static async Task<List<View>> Project(IMongoDatabase db, List<Doc> rows, Doc user, Doc room)
     {
-        var people = await Profiles(db, rows.SelectMany(r => r.List("readBy").OfType<Doc>().Prepend(r.Object("senderAvatar"))).Select(a => a.Text("id")));
+        var ids = rows.SelectMany(r => r.List("readBy").OfType<Doc>().Select(a => a.Text("id"))
+            .Append(r.Object("senderAvatar").Text("id")).Append(r.Text("subjectUserId"))
+            .Append(r.Object("replyTo").Text("subjectUserId")).Append(r.Object("replyTo").Text("senderId")));
+        var people = await Profiles(db, ids, access: true);
+        var visibility = new Visibility(people, user, room);
         var items = new List<View>();
         foreach (var row in rows)
         {
             var sender = Icon(row.Object("senderAvatar"), people);
             var content = row.Text("deletedAtIso") == "" ? row : new Doc();
             var view = row.Strings("id clientId sentAtIso deletedAtIso deletedByUserId deletedByName");
-            foreach (var kv in content.Strings("text editedAtIso pinnedAtIso pinnedByUserId")) view.Add(kv.Key, kv.Value);
+            view["text"] = visibility.Notice(content.Text("text"), content.Text("subjectUserId"));
+            foreach (var kv in content.Strings("editedAtIso pinnedAtIso pinnedByUserId")) view.Add(kv.Key, kv.Value);
             view["senderId"] = sender["id"];
             view["senderName"] = (string?)sender["gender"] == "deleted" ? "Deleted user" : row.Text("sender");
             view["senderInitials"] = sender["initials"];
             view["senderGender"] = sender["gender"];
             view["senderImageUrl"] = sender["imageUrl"];
-            view["mine"] = (string?)sender["id"] == uid;
+            view["mine"] = (string?)sender["id"] == user.Text("userId");
             view["readBy"] = content.List("readBy").OfType<Doc>().Select(a => Icon(a, people)).ToArray();
-            var reply = content.Object("replyTo");
-            view["replyTo"] = reply.Text("id") != "" ? reply.Strings("id sender text") : null;
+            var quote = content.Object("replyTo");
+            var reply = quote.Text("id") != "" ? quote.Strings("id sender text") : null;
+            if (reply != null)
+            {
+                reply["text"] = visibility.Notice(quote.Text("text"), quote.Text("subjectUserId"));
+                if (quote.Text("senderId") is { Length: > 0 } author && visibility.Hidden(author) && !visibility.Shared(author))
+                    reply["sender"] = "";
+            }
+            view["replyTo"] = reply;
             view["reactions"] = content.Value("reactions") ?? Array.Empty<object>();
             view["attachments"] = content.Value("attachments") ?? Array.Empty<object>();
             items.Add(view);
@@ -138,7 +150,7 @@ public static class Messages
         if (ChatInstant(cutoff) is string end)
             foreach (var item in items) ArchivedText(item, end);
         var read = cutoff == "" && reading && items.Count > 0 ? await Mark(ctx, user, chat, items, offset == 0 && target == "" && string.IsNullOrEmpty(anchor?.at), target) : null;
-        var result = new View { { "items", await Project(db, items, uid) }, { "total", total }, { "nextCursor", next } };
+        var result = new View { { "items", await Project(db, items, user, chat) }, { "total", total }, { "nextCursor", next } };
         result["read"] = read;
         result["notificationUnread"] = await Inbox.Unread(db, user.Text("accountUserId") is { Length: > 0 } account ? account : uid);
         return result;
@@ -204,7 +216,7 @@ public static class Messages
             catch (MongoWriteException e) when (e.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
                 var saved = await rows.Find(new Doc { { "_id", msg["_id"] }, { "senderAvatar.id", uid } }).FirstOrDefaultAsync() ?? throw Reject(409);
-                return (await Project(db, [saved], uid))[0];
+                return (await Project(db, [saved], user, viewer))[0];
             }
             if (msg["replyTo"].IsBsonDocument) msg["replyTo"] = await FinishReply(rows, msg, data.Object("replyTo"));
         }
@@ -256,7 +268,7 @@ public static class Messages
         }
         await db.Table("chats").BulkWriteAsync(updates, new BulkWriteOptions { IsOrdered = false });
         if (counts.Count > 0) await db.Table("users").BulkWriteAsync(counts, new BulkWriteOptions { IsOrdered = false });
-        var result = (await Project(db, [msg], uid))[0];
+        var result = (await Project(db, [msg], user, viewer))[0];
         if (action == "send") await ChatAlerts.Notify(ctx, id, copies, result);
         await Publish(ctx, new View(result) { { "type", "message" }, { "chatId", id } });
         return result;

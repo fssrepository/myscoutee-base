@@ -225,11 +225,30 @@ function roomProfiles(array $row): array
     }
     return $ids;
 }
-function chatView(array $r, array $people, array $viewer, bool $extended = false): array
+function chatVisibility(array $people, array $viewer, array $room): array
 {
     $excluded = array_fill_keys(blockedIds($viewer), true);
     $hidden = fn(string $id) => isset($excluded[$id]) || in_array($viewer["userId"], blockedIds($people[$id] ?? []), true);
-    $all = profileStrings($r["memberIds"] ?? null);
+    $all = profileStrings($room["memberIds"] ?? null);
+    $shared = fn(string $id) => in_array($id, $all, true) && in_array($viewer["userId"], $all, true);
+    $notice = static function (string $action, string $subject) use ($people, $shared, $hidden): string {
+        if ($subject === "") {
+            return $action;
+        }
+        $person = $people[$subject] ?? null;
+        $name = text($person, "name");
+        if ($name === "" || strtolower(text($person, "status")) === "d" ||
+            strtolower(text($person, "profileStatus")) === "deleted" || (!$shared($subject) && $hidden($subject))) {
+            $name = "A member";
+        }
+        return $name . " " . $action;
+    };
+    return [$all, $hidden, $shared, $notice];
+}
+
+function chatView(array $r, array $people, array $viewer, bool $extended = false): array
+{
+    [$all, $hidden, , $notice] = chatVisibility($people, $viewer, $r);
     $ids = $members = [];
     foreach ($all as $id) {
         if ($hidden($id)) {
@@ -241,17 +260,7 @@ function chatView(array $r, array $people, array $viewer, bool $extended = false
         }
     }
     $view = strings($r, "id avatar title lastMessage lastSenderId");
-    $subject = text($r, "lastSubjectUserId");
-    if ($subject !== "") {
-        $person = $people[$subject] ?? null;
-        $name = text($person, "name");
-        $shared = in_array($subject, $all, true) && in_array($viewer["userId"], $all, true);
-        if ($name === "" || strtolower(text($person, "status")) === "d" ||
-            strtolower(text($person, "profileStatus")) === "deleted" || (!$shared && $hidden($subject))) {
-            $name = "A member";
-        }
-        $view["lastMessage"] = $name . " " . $view["lastMessage"];
-    }
+    $view["lastMessage"] = $notice($view["lastMessage"], text($r, "lastSubjectUserId"));
     if ($hidden($view["lastSenderId"])) {
         $view["lastSenderId"] = "";
     }

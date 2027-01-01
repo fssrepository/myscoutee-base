@@ -388,3 +388,21 @@ if ($item["memberIds"] !== ["me", "c"] || $item["lastSenderId"] !== "") {
     throw new \RuntimeException("Integration room must use the same visible profile set");
 }
 echo "PASS integration room shares the same profile restrictions\n";
+
+$db = new ChatDatabase([]);
+$db->users = new PageRows([["userId" => "a", "name" => " Alex ", "blockedUserIds" => ["me"]]]);
+$notice = ["id" => "m", "subjectUserId" => "a", "text" => "joined.", "sender" => "System"];
+$quote = ["id" => "t", "senderId" => "a", "sender" => "Alex", "text" => "Hello"];
+$history = [$notice, ["id" => "n", "replyTo" => $notice], ["id" => "p", "replyTo" => $quote],
+    ["id" => "q", "deletedAtIso" => "now", "replyTo" => $notice] + $notice,
+    ["id" => "r", "replyTo" => ["senderId" => "c"] + $quote]];
+foreach ([[["a", "me"], true], [["me"], false], [["a"], false]] as [$members, $visible]) {
+    $items = messageViews($db, $history, ["userId" => "me"], ["memberIds" => $members]);
+    $expected = $visible ? "Alex joined." : "A member joined.";
+    if ($items[0]["text"] !== $expected || $items[1]["replyTo"] !== ["id" => "m", "sender" => "System", "text" => $expected]
+        || $items[2]["replyTo"] !== ["id" => "t", "sender" => $visible ? "Alex" : "", "text" => "Hello"]
+        || $items[3]["text"] !== "" || $items[3]["replyTo"] !== null || $items[4]["replyTo"]["sender"] !== "Alex"
+        || str_contains(json_encode($items), "subjectUserId") || $db->users->filter["userId"]['$in'] !== ["a", "c"]) {
+        throw new \RuntimeException("Notices and quotes must respect the original membership");
+    }
+}

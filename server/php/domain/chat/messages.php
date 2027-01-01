@@ -35,31 +35,47 @@ function icon(array $a, array $people): array
         "imageUrl" => $deleted ? "" : $u["images"][0] ?? "",
     ];
 }
-function messageViews(Database $db, array $rows, string $uid): array
+function messageViews(Database $db, array $rows, array $user, array $room): array
 {
     $ids = $items = [];
     foreach ($rows as $r) {
+        $quote = is_array($r["replyTo"] ?? null) ? $r["replyTo"] : [];
+        foreach ([text($r, "subjectUserId"), text($quote, "subjectUserId"), text($quote, "senderId")] as $id) {
+            if ($id !== "") {
+                $ids[] = $id;
+            }
+        }
         foreach ([$r["senderAvatar"] ?? [], ...$r["readBy"] ?? []] as $a) {
             if (isset($a["id"])) {
                 $ids[] = $a["id"];
             }
         }
     }
-    $people = profiles($db, $ids);
+    $people = profiles($db, $ids, ACCESS_FIELDS);
+    [, $hidden, $shared, $notice] = chatVisibility($people, $user, $room);
     foreach ($rows as $r) {
         $sender = icon($r["senderAvatar"] ?? [], $people);
         $content = empty($r["deletedAtIso"]) ? $r : [];
-        $reply = is_array($content["replyTo"] ?? null) ? $content["replyTo"] : [];
+        $quote = is_array($content["replyTo"] ?? null) ? $content["replyTo"] : [];
+        $reply = text($quote, "id") !== "" ? strings($quote, "id sender text") : null;
+        if ($reply !== null) {
+            $reply["text"] = $notice($reply["text"], text($quote, "subjectUserId"));
+            $author = text($quote, "senderId");
+            if ($author !== "" && $hidden($author) && !$shared($author)) {
+                $reply["sender"] = "";
+            }
+        }
         $items[] = strings($r, "id clientId sentAtIso deletedAtIso deletedByUserId deletedByName") +
-            strings($content, "text editedAtIso pinnedAtIso pinnedByUserId") + [
+            strings($content, "editedAtIso pinnedAtIso pinnedByUserId") + [
+                "text" => $notice(text($content, "text"), text($content, "subjectUserId")),
                 "senderId" => $sender["id"],
                 "senderName" => $sender["gender"] === "deleted" ? "Deleted user" : text($r, "sender"),
                 "senderInitials" => $sender["initials"],
                 "senderGender" => $sender["gender"],
                 "senderImageUrl" => $sender["imageUrl"],
-                "mine" => $uid === $sender["id"],
+                "mine" => $user["userId"] === $sender["id"],
                 "readBy" => array_map(fn($a) => icon($a, $people), $content["readBy"] ?? []),
-                "replyTo" => text($reply, "id") !== "" ? strings($reply, "id sender text") : null,
+                "replyTo" => $reply,
                 "reactions" => $content["reactions"] ?? [],
                 "attachments" => $content["attachments"] ?? [],
             ];
@@ -233,7 +249,7 @@ function history(Context $ctx, array $u, string $cid, array $q, bool $reading = 
     }
     $read = $reading && $rows && empty($chat["archivedAtIso"]) ? mark($ctx, $u, $chat, $rows, !$offset && !$target && empty($anchor["at"]), $target) : null;
     return [
-        "items" => messageViews($db, $rows, $u["userId"]),
+        "items" => messageViews($db, $rows, $u, $chat),
         "total" => $total,
         "nextCursor" => $cursor,
         "read" => $read,
@@ -337,7 +353,7 @@ function writeMessage(
             if (!$saved) {
                 reject(409);
             }
-            return messageViews($db, [$saved], $uid)[0];
+            return messageViews($db, [$saved], $u, $viewer)[0];
         }
         if ($msg["replyTo"] !== null) {
             $msg["replyTo"] = finishReply($rows, $msg, $data["replyTo"]);
@@ -430,7 +446,7 @@ function writeMessage(
     if ($counts) {
         $db->users->bulkWrite($counts, ["ordered" => false]);
     }
-    $view = messageViews($db, [$msg], $uid)[0];
+    $view = messageViews($db, [$msg], $u, $viewer)[0];
     if ($action === "send") {
         notifyChat($ctx, $cid, $copies, $view);
     }

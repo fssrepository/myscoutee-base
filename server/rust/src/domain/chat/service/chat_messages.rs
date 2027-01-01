@@ -146,12 +146,13 @@ impl Chats<'_> {
                     .await?;
             }
             let ids = mapper::profile_ids(&messages);
-            let profiles = self
-                .profiles(ids.iter().map(String::as_str).collect())
+            let mut profiles = self
+                .access_profiles(ids.iter().map(String::as_str).collect())
                 .await?;
+            profiles.insert(viewer.to_owned(), snapshot.actor.clone());
             items = messages
                 .iter()
-                .map(|m| mapper::message(m, viewer, &profiles, self.presentation.system_text))
+                .map(|m| mapper::message_for_members(m, viewer, &profiles, self.presentation.system_text, &snapshot.chat().member_ids))
                 .collect();
         }
         let recipient = nullable(text(&snapshot.actor, "accountUserId")).unwrap_or(viewer);
@@ -305,6 +306,40 @@ mod tests {
     use super::*;
     use super::super::test_support::chats;
     use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
+
+    #[tokio::test]
+    async fn notices_and_quotes_use_the_same_members_as_the_preview() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me"};
+        let notice = doc! {"id":"m","subjectUserId":"a","text":"joined.","sender":"System"};
+        let alex = doc! {"userId":"a","name":" Alex ","blockedUserIds":["me"]};
+        let messages = cursor("chatMessages", vec![
+            notice.clone(), doc! {"id":"n","replyTo":notice},
+            doc! {"id":"p","replyTo":{"id":"t","senderId":"a","sender":"Alex","text":"Hello"}},
+            doc! {"id":"q","deletedAtIso":"now","text":"hidden","subjectUserId":"a","replyTo":{"id":"m"}},
+            doc! {"id":"r","replyTo":{"id":"t","senderId":"c","sender":"Chris","text":"Hello"}},
+        ]);
+        for (members, visible) in [(vec!["a","me"],true),(vec!["me"],false),(vec!["a"],false)] {
+            let room = doc! {"id":"room","ownerUserId":"me","channelType":"event","memberIds":members};
+            let mongo = Mongo::new(vec![
+                cursor("chats",vec![room]), cursor("chatMessages",vec![doc! {"n":5}]),
+                messages.clone(), cursor("users",vec![alex.clone()]), cursor("userNotifications",vec![]),
+            ]).await;
+            let page = chats(&mongo,&owner,&redis).messages("room", "", "", 10, false).await.unwrap();
+            let items = &page["items"];
+            let expected = if visible { "Alex joined." } else { "A member joined." };
+            assert_eq!(items[0]["text"], expected);
+            assert_eq!(items[1]["replyTo"], json!({"id":"m","sender":"System","text":expected}));
+            assert_eq!(items[2]["replyTo"], json!({"id":"t","sender":if visible {"Alex"} else {""},"text":"Hello"}));
+            assert_eq!(items[3]["text"], "");
+            assert!(items[3]["replyTo"].is_null());
+            assert_eq!(items[4]["replyTo"]["sender"], "Chris");
+            assert!(!items.to_string().contains("subjectUserId"));
+            let calls = mongo.commands();
+            assert_eq!(calls[3].get_document("filter").unwrap(), &doc! {"userId":{"$in":["a","c"]}});
+            assert_eq!(calls[3].get_document("projection").unwrap().get_i32("blockedUserIds"), Ok(1));
+        }
+    }
 
     #[tokio::test]
     async fn archive_keeps_nanosecond_cutoff_and_never_marks_read() {

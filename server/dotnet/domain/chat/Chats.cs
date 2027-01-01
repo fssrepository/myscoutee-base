@@ -164,28 +164,35 @@ public static class Chats
     static IEnumerable<string> RoomProfiles(Doc row) =>
         ChatAccess.ProfileStrings(row, "memberIds").Append(row.Text("lastSenderId")).Append(row.Text("lastSubjectUserId"));
 
+    internal sealed class Visibility(Dictionary<string, Doc> people, Doc viewer, Doc room)
+    {
+        readonly HashSet<string> excluded = ChatAccess.BlockedIds(viewer).ToHashSet();
+        readonly string uid = viewer.Text("userId");
+        public readonly string[] Members = ChatAccess.ProfileStrings(room, "memberIds").ToArray();
+        public bool Hidden(string id) => excluded.Contains(id) ||
+            people.TryGetValue(id, out var peer) && ChatAccess.BlockedIds(peer).Contains(uid);
+        public bool Shared(string id) => Members.Contains(id) && Members.Contains(uid);
+        public string Notice(string action, string subject)
+        {
+            if (subject == "") return action;
+            var person = people.GetValueOrDefault(subject);
+            var name = person.Text("name");
+            if (name == "" || person.Text("status").Equals("D", StringComparison.OrdinalIgnoreCase) ||
+                person.Text("profileStatus").Equals("deleted", StringComparison.OrdinalIgnoreCase) || !Shared(subject) && Hidden(subject))
+                name = "A member";
+            return name + " " + action;
+        }
+    }
+
     internal static View Chat(Doc row, Dictionary<string, Doc> people, Doc viewer, bool extended = false)
     {
         var view = row.Strings("id avatar title lastMessage lastSenderId");
-        var excluded = ChatAccess.BlockedIds(viewer).ToHashSet();
+        var visibility = new Visibility(people, viewer, row);
         var uid = viewer.Text("userId");
-        bool Hidden(string id) => excluded.Contains(id) ||
-            people.TryGetValue(id, out var peer) && ChatAccess.BlockedIds(peer).Contains(uid);
-        var members = ChatAccess.ProfileStrings(row, "memberIds").ToArray();
-        var ids = members.Where(id => !Hidden(id)).ToArray();
-        var subject = row.Text("lastSubjectUserId");
-        if (subject != "")
-        {
-            var person = people.GetValueOrDefault(subject);
-            var name = person.Text("name");
-            var shared = members.Contains(subject) && members.Contains(uid);
-            if (name == "" || person.Text("status").Equals("D", StringComparison.OrdinalIgnoreCase) ||
-                person.Text("profileStatus").Equals("deleted", StringComparison.OrdinalIgnoreCase) || !shared && Hidden(subject))
-                name = "A member";
-            view["lastMessage"] = name + " " + row.Text("lastMessage");
-        }
-        if (Hidden(row.Text("lastSenderId"))) view["lastSenderId"] = "";
-        if (row.Text("channelType") == "contact" && members.Length != ids.Length) view["title"] = view["avatar"] = "";
+        var ids = visibility.Members.Where(id => !visibility.Hidden(id)).ToArray();
+        view["lastMessage"] = visibility.Notice(row.Text("lastMessage"), row.Text("lastSubjectUserId"));
+        if (visibility.Hidden(row.Text("lastSenderId"))) view["lastSenderId"] = "";
+        if (row.Text("channelType") == "contact" && visibility.Members.Length != ids.Length) view["title"] = view["avatar"] = "";
         if (row.Flag("contactGroup")) view["contactGroup"] = true;
         var inviter = row.Text("invitedByUserId");
         if (inviter != "" && uid == row.Text("ownerUserId") && inviter != uid && ids.Contains(inviter)) view["invitedByUserId"] = inviter;

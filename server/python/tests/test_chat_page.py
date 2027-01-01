@@ -28,6 +28,33 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
         self.rows.count_documents = AsyncMock(return_value=3_000_000_000)
         self.match = {"ownerUserId": "me", "archivedAtIso": None}
 
+    async def test_notice_text_and_quotes_match_preview_without_internal_ids(self):
+        self.database.users.find.return_value.__aiter__.return_value = [dict(userId="a", name=" Alex ", blockedUserIds=["me"])]
+        self.database.userNotifications.count_documents = AsyncMock(return_value=0)
+        rows = self.database.chatMessages
+        window = rows.find.return_value
+        window.sort.return_value = window.skip.return_value = window.limit.return_value = window
+        notice = dict(id="m", subjectUserId="a", text="joined.", sender="System")
+        quote = dict(id="t", senderId="a", sender="Alex", text="Hello")
+        window.to_list = AsyncMock(return_value=[
+            notice, dict(id="n", replyTo=notice), dict(id="p", replyTo=quote),
+            dict(notice, id="q", deletedAtIso="now", replyTo=notice), dict(id="r", replyTo=dict(quote, senderId="c")),
+        ])
+        rows.count_documents = AsyncMock(return_value=5)
+        for members, visible in [(["a", "me"], True), (["me"], False), (["a"], False)]:
+            room = dict(id="room", ownerUserId="me", memberIds=members, channelType="event")
+            self.rows.find.return_value.to_list = AsyncMock(return_value=[room])
+            items = (await messages(None, self.owner, "room", {}, False, self.database))["items"]
+            expected = "Alex joined." if visible else "A member joined."
+            self.assertEqual(items[0]["text"], expected)
+            self.assertEqual(items[1]["replyTo"], dict(id="m", sender="System", text=expected))
+            self.assertEqual(items[2]["replyTo"], dict(id="t", sender="Alex" if visible else "", text="Hello"))
+            self.assertEqual(items[3]["text"], "")
+            self.assertIsNone(items[3]["replyTo"])
+            self.assertEqual(items[4]["replyTo"]["sender"], "Alex")
+            self.assertNotIn("subjectUserId", json.dumps(items))
+            self.assertCountEqual(self.database.users.find.call_args.args[0]["userId"]["$in"], ["a", "c"])
+
     async def test_archived_history_retains_nanos_and_never_marks_read(self):
         sent, first, last = "2026-01-03T08:00:00Z", "2026-01-03T08:00:01.100000001Z", "2026-01-03T08:00:01.100000002Z"
         archive = dict(id="room", ownerUserId="me")

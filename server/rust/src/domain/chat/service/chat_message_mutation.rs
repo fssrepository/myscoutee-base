@@ -265,7 +265,7 @@ impl Chats<'_> {
                 self.update_summaries(&snap.records, latest, None).await?;
             }
         }
-        self.message_dto(&message, &actor, true).await
+        self.room_message_dto(&message, &actor, true, &snap.records).await
     }
 
     async fn finish_reply(
@@ -318,7 +318,7 @@ impl Chats<'_> {
                     .await
                     .map_err(|_| STORAGE)?
                     .ok_or(STORAGE)?;
-                return self.message_dto(&previous, actor, false).await;
+                return self.room_message_dto(&previous, actor, false, records).await;
             }
             return Err(STORAGE);
         }
@@ -342,7 +342,7 @@ impl Chats<'_> {
             )
             .await;
         }
-        let result = self.message_dto(&message, actor, true).await?;
+        let result = self.room_message_dto(&message, actor, true, records).await?;
         self.notify_recipients(records, id, &result)
             .await
             .map_err(|_| STORAGE)?;
@@ -355,11 +355,18 @@ impl Chats<'_> {
         actor: &str,
         publish: bool,
     ) -> Result<Value, StatusCode> {
+        self.room_message_dto(m, actor, publish, &[]).await
+    }
+
+    async fn room_message_dto(
+        &self, m: &ChatMessage, actor: &str, publish: bool, records: &[Chat],
+    ) -> Result<Value, StatusCode> {
         let ids = mapper::profile_ids(std::slice::from_ref(m));
-        let profiles = self
-            .profiles(ids.iter().map(String::as_str).collect())
-            .await?;
-        let dto = mapper::message(m, actor, &profiles, self.presentation.system_text);
+        let profiles = self.access_profiles(ids.iter().map(String::as_str)
+            .chain(std::iter::once(actor)).collect()).await?;
+        let members = records.iter().find(|room| room.owner_user_id == actor)
+            .or_else(|| records.first()).map(|room| room.member_ids.as_slice()).unwrap_or_default();
+        let dto = mapper::message_for_members(m, actor, &profiles, self.presentation.system_text, members);
         if publish {
             let mut event = dto.clone();
             if let Some(obj) = event.as_object_mut() {

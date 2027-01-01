@@ -15,7 +15,7 @@ pub fn message_initials(s: &str) -> String {
     }
 }
 
-use super::chat::text;
+use super::chat::{blocked, nullable, text};
 use crate::domain::{
     accounts::profile_strings,
     chat::{ChatMessage, ChatMessageAttachmentRecord},
@@ -32,7 +32,7 @@ pub fn gender(value: &str) -> &'static str {
         _ => "man",
     }
 }
-pub(in crate::domain::chat) fn missing(u: Option<&Document>, id: &str) -> bool {
+fn missing(u: Option<&Document>, id: &str) -> bool {
     !id.is_empty()
         && u.is_none_or(|u| {
             text(u, "status").eq_ignore_ascii_case("D")
@@ -99,6 +99,11 @@ fn poll_votes(
 pub fn profile_ids(messages: &[ChatMessage]) -> Vec<String> {
     let mut ids = Vec::new();
     for m in messages {
+        ids.extend(nullable(&m.subject_user_id).map(str::to_owned));
+        if let Some(reply) = &m.reply_to {
+            ids.extend(nullable(&reply.subject_user_id).map(str::to_owned));
+            ids.extend(nullable(&reply.sender_id).map(str::to_owned));
+        }
         if let Some(a) = &m.sender_avatar {
             ids.push(a.id.clone())
         }
@@ -136,12 +141,46 @@ fn attachment(a: &ChatMessageAttachmentRecord, profiles: &HashMap<String, Docume
  "url":a.url.trim(),"previewUrl":a.preview_url.trim(),"mimeType":a.mime_type.trim(),"sizeBytes":a.size_bytes})
 }
 
+fn hidden_outside_room(id: &str, user: Option<&Document>, viewer: Option<&Document>, members: &[String]) -> bool {
+    viewer.zip(user).is_some_and(|(viewer, user)| {
+        (blocked(viewer, user) || blocked(user, viewer))
+            && !(members.iter().any(|member| member == id)
+                && members.iter().any(|member| member == text(viewer, "userId")))
+    })
+}
+
+pub(in crate::domain::chat) fn notice_text(
+    action: &str, subject: &str, user: Option<&Document>, viewer: Option<&Document>, members: &[String],
+) -> String {
+    let subject = subject.trim();
+    if subject.is_empty() {
+        return action.to_owned();
+    }
+    let name = user.filter(|_| !missing(user, subject) && !hidden_outside_room(subject, user, viewer, members))
+        .and_then(|u| nullable(text(u, "name"))).unwrap_or("A member");
+    format!("{name} {}", action.trim())
+}
+
 pub fn message(
     m: &ChatMessage,
     viewer: &str,
     profiles: &HashMap<String, Document>,
     system_text: &[(&str, &str)],
 ) -> Value {
+    message_for_members(m, viewer, profiles, system_text, &[])
+}
+
+pub(in crate::domain::chat) fn message_for_members(
+    m: &ChatMessage,
+    viewer: &str,
+    profiles: &HashMap<String, Document>,
+    system_text: &[(&str, &str)],
+    members: &[String],
+) -> Value {
+    let actor = profiles.get(viewer);
+    let notice = |action: &str, subject: &str| notice_text(
+        action.trim(), subject, profiles.get(subject.trim()), actor, members,
+    );
     let (id, initials, kind) = m
         .sender_avatar
         .as_ref()
@@ -163,8 +202,8 @@ pub fn message(
     out["text"] = system_text
         .iter()
         .find(|(k, _)| *k == m.id.trim())
-        .map(|(_, text)| *text)
-        .unwrap_or_else(|| m.text.trim())
+        .map(|(_, text)| (*text).to_owned())
+        .unwrap_or_else(|| notice(&m.text, &m.subject_user_id))
         .into();
     out["editedAtIso"] = m.edited_at_iso.trim().into();
     out["pinnedAtIso"] = m.pinned_at_iso.trim().into();
@@ -172,7 +211,13 @@ pub fn message(
     if let Some(r) = &m.reply_to
         && !r.id.trim().is_empty()
     {
-        out["replyTo"] = json!({"id":r.id.trim(),"sender":r.sender.trim(),"text":r.text.trim()})
+        let author = r.sender_id.trim();
+        let sender = if hidden_outside_room(author, profiles.get(author), actor, members) {
+            ""
+        } else {
+            r.sender.trim()
+        };
+        out["replyTo"] = json!({"id":r.id.trim(),"sender":sender,"text":notice(&r.text, &r.subject_user_id)})
     }
     out["readBy"] = Value::Array(
         m.read_by

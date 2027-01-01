@@ -1,4 +1,4 @@
-import { increments } from './access.mjs';
+import { accessFields, increments } from './access.mjs';
 import { notify } from '../notifications/chat.mjs';
 import { authorize, chatActions } from '../access/policy.mjs';
 import { nameUUID } from '../../common/bootstrap.mjs';
@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { fail, text, strings } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { unread } from '../notifications/inbox.mjs';
-import { approvedPair, avatar, bounds, fetch, messageInstant, readCursor, profiles, requireChat } from './chats.mjs';
+import { approvedPair, avatar, bounds, fetch, messageInstant, readCursor, profiles, requireChat, visibility } from './chats.mjs';
 
 export const stream = 'activities:chat:messages';
 const order = { sentAtIso: -1, id: -1 };
@@ -35,25 +35,34 @@ function icon(a, people) {
     imageUrl: deleted ? '' : user?.images?.[0] || '',
   };
 }
-async function project(db, rows, uid) {
-  const people = await profiles(
-    db,
-    rows.flatMap((r) => [r.senderAvatar, ...(r.readBy || [])].map((a) => a?.id)),
-  );
+async function project(db, rows, user, room) {
+  const people = await profiles(db, rows.flatMap(r => [
+    r.subjectUserId, r.replyTo?.subjectUserId, r.replyTo?.senderId,
+    r.senderAvatar?.id, ...(r.readBy || []).map(a => a.id),
+  ]), accessFields);
+  const { notice, shared, hidden } = visibility(people, user, room);
   return rows.map((r) => {
     const sender = icon(r.senderAvatar, people),
       content = r.deletedAtIso ? {} : r;
+    const quote = content.replyTo;
+    const reply = text(quote, 'id') ? strings(quote, 'id sender text') : null;
+    if (reply) {
+      reply.text = notice(reply.text, text(quote, 'subjectUserId'));
+      const author = text(quote, 'senderId');
+      if (author && hidden(author) && !shared(author)) reply.sender = '';
+    }
     return {
       ...strings(r, 'id clientId sentAtIso deletedAtIso deletedByUserId deletedByName'),
-      ...strings(content, 'text editedAtIso pinnedAtIso pinnedByUserId'),
+      ...strings(content, 'editedAtIso pinnedAtIso pinnedByUserId'),
+      text: notice(text(content, 'text'), text(content, 'subjectUserId')),
       senderId: sender.id,
       senderName: sender.gender === 'deleted' ? 'Deleted user' : text(r, 'sender'),
       senderInitials: sender.initials,
       senderGender: sender.gender,
       senderImageUrl: sender.imageUrl,
-      mine: sender.id === uid,
+      mine: sender.id === user.userId,
       readBy: (content.readBy || []).map((a) => icon(a, people)),
-      replyTo: text(content.replyTo, 'id') ? strings(content.replyTo, 'id sender text') : null,
+      replyTo: reply,
       reactions: content.reactions || [],
       attachments: content.attachments || [],
     };
@@ -195,7 +204,7 @@ export async function history(req, profile, chatId, q, reading = false) {
       ? await mark(req, user, viewer, items, start === 0 && !target && !anchor?.at, target)
       : null;
   return {
-    items: await project(req.db, items, user.userId),
+    items: await project(req.db, items, user, viewer),
     total,
     nextCursor,
     read,
@@ -279,7 +288,7 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
       if (e.code !== 11000) throw e;
       const saved = await rows.findOne({ _id: msg._id, 'senderAvatar.id': uid });
       if (!saved) fail(409);
-      return (await project(db, [saved], uid))[0];
+      return (await project(db, [saved], user, viewer))[0];
     }
     if (msg.replyTo) msg.replyTo = await finishReply(rows, msg, data.replyTo);
   } else {
@@ -357,7 +366,7 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
   }
   if (updates.length) await db.collection('chats').bulkWrite(updates, { ordered: false });
   if (counters.length) await db.collection('users').bulkWrite(counters, { ordered: false });
-  const view = (await project(db, [msg], uid))[0];
+  const view = (await project(db, [msg], user, viewer))[0];
   if (action === 'send') await notify(req, chatId, copies, view);
   await publish(req, { ...view, type: 'message', chatId });
   return view;

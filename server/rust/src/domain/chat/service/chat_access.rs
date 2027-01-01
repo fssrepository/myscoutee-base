@@ -1,3 +1,4 @@
+use crate::domain::chat::mapper::chat::blocked;
 use super::{
     chat::Chats,
     chat_membership::invitation_id,
@@ -25,15 +26,6 @@ fn visible_profile(owner: &Document, peer: &Document) -> bool {
         && !text(peer, "profileStatus").eq_ignore_ascii_case("deleted")
         && owner.get("workspaceGroupId").unwrap_or(&Bson::Null)
             == peer.get("workspaceGroupId").unwrap_or(&Bson::Null)
-}
-
-pub(super) fn blocked(owner: &Document, peer: &Document) -> bool {
-    owner
-        .get_array("blockedUserIds")
-        .into_iter()
-        .flatten()
-        .filter_map(Bson::as_str)
-        .any(|id| id.trim() == text(peer, "userId"))
 }
 
 fn card(peer: &Document) -> Value {

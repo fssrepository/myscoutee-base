@@ -170,7 +170,7 @@ impl Chats<'_> {
     }
 
     async fn direct_peers(&self, chat: &Chat) -> Result<Option<HashMap<String, Document>>, StatusCode> {
-        use super::chat_access::blocked;
+        use crate::domain::chat::mapper::chat::blocked;
         if chat.channel_type != "contact" || chat.contact_group {
             return Ok(None);
         }
@@ -230,24 +230,15 @@ impl Chats<'_> {
     }
 
     fn resolve_notice(row: &mut Chat, person: Option<&Document>, viewer: &Document) {
-        use super::chat_access::blocked;
-        let subject = row.last_subject_user_id.trim();
-        if subject.is_empty() {
-            return;
-        }
-        let name = person.filter(|user| {
-            !crate::domain::chat::mapper::chat_message::missing(Some(user), subject)
-                && (!(blocked(viewer, user) || blocked(user, viewer))
-                    || (row.member_ids.iter().any(|id| id == subject)
-                        && row.member_ids.iter().any(|id| id == text(viewer, "userId"))))
-        }).and_then(|user| nullable(text(user, "name"))).unwrap_or("A member");
-        row.last_message = format!("{name} {}", row.last_message.trim());
+        row.last_message = crate::domain::chat::mapper::chat_message::notice_text(
+            &row.last_message, &row.last_subject_user_id, person, Some(viewer), &row.member_ids,
+        );
     }
 
     pub(super) fn visible_chat(
         row: &Chat, profiles: &HashMap<String, Document>, viewer: &Document, extended: bool,
     ) -> Value {
-        use super::chat_access::blocked;
+        use crate::domain::chat::mapper::chat::blocked;
         let hidden = |id: &str| profiles.get(id.trim())
             .is_some_and(|peer| blocked(viewer, peer) || blocked(peer, viewer));
         let mut visible = row.clone();
@@ -526,6 +517,20 @@ mod tests {
                 assert_eq!(cmds[5].get_document("filter").unwrap(), &doc! {"userId":"bob","blockedUserIds":{"$ne":"me"}});
             } else { assert_eq!(cmds.len(),5); }
         }
+    }
+
+    #[tokio::test]
+    async fn default_profiles_omit_block_lists_and_deduplicate_members() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let viewer = doc! {"userId":"me"};
+        let mongo = Mongo::new(vec![cursor("users", vec![doc! {"userId":"a","name":"Alex"}])]).await;
+        let users = chats(&mongo, &viewer, &redis).profiles(vec!["a","","a"]).await.unwrap();
+        assert_eq!(text(&users["a"], "name"), "Alex");
+        let calls = mongo.commands();
+        assert_eq!(calls[0].get_document("filter").unwrap(), &doc! {"userId":{"$in":["a"]}});
+        let fields = calls[0].get_document("projection").unwrap();
+        assert_eq!(fields.get_i32("name"), Ok(1));
+        assert!(!fields.contains_key("blockedUserIds"));
     }
 
     #[tokio::test]

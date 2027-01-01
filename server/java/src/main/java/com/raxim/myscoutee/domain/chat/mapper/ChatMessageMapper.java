@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -42,11 +43,18 @@ public class ChatMessageMapper {
 
     /** Fill the existing per-page cache in batches before mapping; missing profiles are cached as absent. */
     public List<ChatMessageDto> toDtos(List<ChatMessage> messages, String viewerUserId) {
+        return toDtos(messages, viewerUserId, List.of(), Set.of());
+    }
+
+    public List<ChatMessageDto> toDtos(List<ChatMessage> messages, String viewerUserId,
+            Collection<String> members, Set<String> hidden) {
         Map<String, ProfileSummary> userCache = new java.util.LinkedHashMap<>();
         for (ChatMessage message : messages) {
             if (message == null) continue;
             addProfileId(userCache, message.getSenderAvatar() == null ? null : message.getSenderAvatar().getId());
             if (StringUtils.hasText(message.getDeletedAtIso())) continue;
+            addProfileId(userCache, message.getSubjectUserId());
+            if (message.getReplyTo() != null) addProfileId(userCache, message.getReplyTo().getSubjectUserId());
             for (var reader : safeReadBy(message.getReadBy())) addProfileId(userCache, reader == null ? null : reader.getId());
             for (var reaction : safeReactions(message.getReactions())) addProfileId(userCache, reaction == null ? null : reaction.getUserId());
         }
@@ -58,7 +66,7 @@ public class ChatMessageMapper {
                 }
             }
         }
-        return messages.stream().map(message -> toDto(message, viewerUserId, userCache)).toList();
+        return messages.stream().map(message -> toDto(message, viewerUserId, userCache, members, hidden)).toList();
     }
 
     private void addProfileId(Map<String, ProfileSummary> userCache, String userId) {
@@ -71,6 +79,11 @@ public class ChatMessageMapper {
     }
 
     public ChatMessageDto toDto(ChatMessage message, String viewerUserId, Map<String, ProfileSummary> userCache) {
+        return toDto(message, viewerUserId, userCache, List.of(), Set.of());
+    }
+
+    private ChatMessageDto toDto(ChatMessage message, String viewerUserId, Map<String, ProfileSummary> userCache,
+            Collection<String> members, Set<String> hidden) {
         ChatAvatarRecord senderAvatar = message == null ? null : message.getSenderAvatar();
         String senderId = senderAvatar == null ? "" : safeText(senderAvatar.getId());
         ProfileSummary sender = findUser(senderId, userCache);
@@ -87,7 +100,7 @@ public class ChatMessageMapper {
                 senderInitials,
                 senderGender,
                 "deleted".equals(senderGender) ? "" : resolveUserImageUrl(sender),
-                deleted ? "" : presentationText(message),
+                deleted ? "" : presentationText(message, viewerUserId, userCache, members, hidden),
                 message == null ? Instant.now().toString() : safeText(message.getSentAtIso()),
                 Objects.equals(senderId, normalizeId(viewerUserId)),
                 deleted ? List.of() : safeReadBy(message == null ? null : message.getReadBy()).stream()
@@ -99,7 +112,8 @@ public class ChatMessageMapper {
                 deleted ? "" : message == null ? "" : safeText(message.getEditedAtIso()),
                 deleted ? "" : message == null ? "" : safeText(message.getPinnedAtIso()),
                 deleted ? "" : message == null ? "" : safeText(message.getPinnedByUserId()),
-                deleted ? null : toReplyDto(message == null ? null : message.getReplyTo()),
+                deleted ? null : toReplyDto(message == null ? null : message.getReplyTo(),
+                        viewerUserId, userCache, members, hidden),
                 deleted ? List.of() : safeReactions(message == null ? null : message.getReactions()).stream()
                         .map(reactionRecord -> toReactionDto(reactionRecord, userCache))
                         .toList(),
@@ -123,7 +137,7 @@ public class ChatMessageMapper {
                 deletedSender ? deletedUserInitials() : senderAvatar == null ? "CH" : safeText(senderAvatar.getInitials()),
                 senderGender,
                 "deleted".equals(senderGender) ? "" : resolveUserImageUrl(sender),
-                presentationText(message),
+                presentationText(message, "", null, List.of(), Set.of()),
                 message == null ? "" : safeText(message.getSentAtIso()),
                 safeReadBy(message == null ? null : message.getReadBy()).stream()
                         .map(this::toReadAvatarDto)
@@ -134,7 +148,7 @@ public class ChatMessageMapper {
                 message == null ? "" : safeText(message.getEditedAtIso()),
                 message == null ? "" : safeText(message.getPinnedAtIso()),
                 message == null ? "" : safeText(message.getPinnedByUserId()),
-                toReplyDto(message == null ? null : message.getReplyTo()),
+                toReplyDto(message == null ? null : message.getReplyTo(), "", null, List.of(), Set.of()),
                 safeReactions(message == null ? null : message.getReactions()).stream()
                         .map(this::toReactionDto)
                         .toList(),
@@ -194,14 +208,23 @@ public class ChatMessageMapper {
         };
     }
 
-    private ChatMessageReplyDto toReplyDto(ChatMessageReplyRecord record) {
-        if (record == null || !StringUtils.hasText(record.getId())) {
-            return null;
-        }
+    private ChatMessageReplyDto toReplyDto(ChatMessageReplyRecord record, String viewer,
+            Map<String, ProfileSummary> users, Collection<String> members, Set<String> hidden) {
+        if (record == null || !StringUtils.hasText(record.getId())) return null;
+        String author = safeText(record.getSenderId());
+        boolean hide = hidden.contains(author) && !(members.contains(author) && members.contains(viewer));
         return new ChatMessageReplyDto(
                 safeText(record.getId()),
-                safeText(record.getSender()),
-                safeText(record.getText()));
+                hide ? "" : safeText(record.getSender()),
+                notice(record.getText(), record.getSubjectUserId(), viewer, users, members, hidden));
+    }
+
+    private String notice(String action, String id, String viewer, Map<String, ProfileSummary> users,
+            Collection<String> members, Set<String> hidden) {
+        String subject = safeText(id);
+        // Shared stream events have no individual viewer.
+        var person = StringUtils.hasText(viewer) ? findUser(subject, users) : null;
+        return noticeText(action, subject, person, viewer, members, hidden.contains(subject));
     }
 
     private ChatMessageReactionDto toReactionDto(ChatMessageReactionRecord record) {
@@ -393,13 +416,14 @@ public class ChatMessageMapper {
         return "man";
     }
 
-    private String presentationText(ChatMessage message) {
+    private String presentationText(ChatMessage message, String viewer, Map<String, ProfileSummary> users,
+            Collection<String> members, Set<String> hidden) {
         if (message == null) return "";
         if (systemText != null) {
             String text = systemText.forMessage(safeText(message.getId()));
             if (text != null) return text;
         }
-        return safeText(message.getText());
+        return notice(message.getText(), message.getSubjectUserId(), viewer, users, members, hidden);
     }
 
     private String normalizeAttachmentStatus(String value) {

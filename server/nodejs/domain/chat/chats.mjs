@@ -140,21 +140,27 @@ function roomProfiles(row) {
   return [...profileStrings(row.memberIds), text(row, 'lastSenderId'), text(row, 'lastSubjectUserId')].filter(Boolean);
 }
 
-function chat(row, people, viewer, extended = false) {
+export function visibility(people, viewer, row) {
   const excluded = new Set(blockedIds(viewer));
   const hidden = id => excluded.has(id) || blockedIds(people.get(id) ?? {}).includes(viewer.userId);
   const ids = profileStrings(row.memberIds);
-  const memberIds = ids.filter(id => !hidden(id));
-  const summary = strings(row, 'id avatar title lastMessage lastSenderId');
-  const subject = text(row, 'lastSubjectUserId');
-  if (subject) {
+  const shared = id => ids.includes(id) && ids.includes(viewer.userId);
+  function notice(action, subject) {
+    if (!subject) return action;
     const person = people.get(subject);
-    const shared = ids.includes(subject) && ids.includes(viewer.userId);
     const name = text(person, 'name');
     const anonymous = !name || text(person, 'status').toLowerCase() === 'd' ||
-      text(person, 'profileStatus').toLowerCase() === 'deleted' || (!shared && hidden(subject));
-    summary.lastMessage = (anonymous ? 'A member' : name) + ' ' + summary.lastMessage;
+      text(person, 'profileStatus').toLowerCase() === 'deleted' || (!shared(subject) && hidden(subject));
+    return (anonymous ? 'A member' : name) + ' ' + action;
   }
+  return { ids, hidden, shared, notice };
+}
+
+function chat(row, people, viewer, extended = false) {
+  const { ids, hidden, notice } = visibility(people, viewer, row);
+  const memberIds = ids.filter(id => !hidden(id));
+  const summary = strings(row, 'id avatar title lastMessage lastSenderId');
+  summary.lastMessage = notice(summary.lastMessage, text(row, 'lastSubjectUserId'));
   if (hidden(summary.lastSenderId)) summary.lastSenderId = '';
   if (row.channelType === 'contact' && memberIds.length !== ids.length) summary.title = summary.avatar = '';
   return {

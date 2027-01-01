@@ -13,6 +13,15 @@ pub fn nullable(s: &str) -> Option<&str> {
     let v = s.trim();
     (!v.is_empty()).then_some(v)
 }
+pub(in crate::domain::chat) fn blocked(owner: &Document, peer: &Document) -> bool {
+    owner
+        .get_array("blockedUserIds")
+        .into_iter()
+        .flatten()
+        .filter_map(mongodb::bson::Bson::as_str)
+        .any(|id| id.trim() == text(peer, "userId"))
+}
+
 pub fn member(u: &Document, status: &str) -> Value {
     let id = text(u, "userId");
     let name = nullable(text(u, "name")).unwrap_or(id);

@@ -184,22 +184,33 @@ def room_profiles(row):
     return ids
 
 
-def chat(row, people, viewer, extended=False):
+def visibility(people, viewer, row):
     excluded = set(blocked_ids(viewer))
+    members = profile_strings(row.get("memberIds"))
 
     def hidden(uid):
         return uid in excluded or viewer["userId"] in blocked_ids(people.get(uid, {}))
 
-    members = profile_strings(row.get("memberIds"))
-    ids = [uid for uid in members if not hidden(uid)]
-    summary = strings(row, "id avatar title lastMessage lastSenderId")
-    if subject := text(row, "lastSubjectUserId"):
+    def shared(uid):
+        return uid in members and viewer["userId"] in members
+
+    def notice(action, subject):
+        if not subject:
+            return action
         person = people.get(subject, {})
         name = text(person, "name")
-        shared = subject in members and viewer["userId"] in members
-        if not name or text(person, "status").lower() == "d" or text(person, "profileStatus").lower() == "deleted" or (not shared and hidden(subject)):
+        if not name or text(person, "status").lower() == "d" or text(person, "profileStatus").lower() == "deleted" or (not shared(subject) and hidden(subject)):
             name = "A member"
-        summary["lastMessage"] = name + " " + summary["lastMessage"]
+        return name + " " + action
+
+    return members, hidden, shared, notice
+
+
+def chat(row, people, viewer, extended=False):
+    members, hidden, _, notice = visibility(people, viewer, row)
+    ids = [uid for uid in members if not hidden(uid)]
+    summary = strings(row, "id avatar title lastMessage lastSenderId")
+    summary["lastMessage"] = notice(summary["lastMessage"], text(row, "lastSubjectUserId"))
     if hidden(summary["lastSenderId"]):
         summary["lastSenderId"] = ""
     if row.get("channelType") == "contact" and len(ids) != len(members):

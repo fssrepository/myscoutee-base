@@ -627,6 +627,61 @@ class ChatServiceTest {
     }
 
     @Test
+    void memberNoticeBodiesAndQuotedRepliesMatchPreviewVisibility() {
+        var room = chat("room", "viewer", 0, "2026-01-03T08:00:00Z", "event");
+        var notice = new ChatMessage();
+        notice.setId("m");
+        notice.setSubjectUserId("a");
+        notice.setSender("System");
+        notice.setText("joined.");
+        var response = new ChatMessage();
+        var reply = new ChatMessage.ChatMessageReplyRecord();
+        reply.setId("m");
+        reply.setSubjectUserId("a");
+        reply.setSender("System");
+        reply.setText("joined.");
+        response.setId("n");
+        response.setReplyTo(reply);
+        var ordinary = new ChatMessage();
+        ordinary.setId("p");
+        var quote = new ChatMessage.ChatMessageReplyRecord();
+        quote.setId("t");
+        quote.setSenderId("a");
+        quote.setSender("Alex");
+        quote.setText("Hello");
+        ordinary.setReplyTo(quote);
+        var removed = new ChatMessage();
+        removed.setId("q");
+        removed.setDeletedAtIso("now");
+        removed.setSubjectUserId("a");
+        removed.setReplyTo(reply);
+
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room));
+        when(chatMessagesRepository.countByChatId("room")).thenReturn(4L);
+        when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(eq("room"), any(Pageable.class)))
+                .thenReturn(List.of(notice, response, ordinary, removed));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(List.of(new Document("userId", "a").append("blockedUserIds", List.of("viewer"))));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenAnswer(call -> {
+            assertThat((java.util.Collection<String>) call.getArgument(0)).containsExactly("a");
+            return List.of(user("a", " Alex ", "A"));
+        });
+        for (var members : List.of(List.of("a", "viewer"), List.of("viewer"), List.of("a"))) {
+            room.setMemberIds(members);
+            var items = service.queryMessagesPage("room", "viewer", 10, null, null, false).items();
+            var expected = members.size() == 2 ? "Alex joined." : "A member joined.";
+            assertThat(items.get(0).text()).isEqualTo(expected);
+            assertThat(items.get(1).replyTo().text()).isEqualTo(expected);
+            assertThat(items.get(1).replyTo().sender()).isEqualTo("System");
+            assertThat(items.get(2).replyTo().sender()).isEqualTo(members.size() == 2 ? "Alex" : "");
+            assertThat(items.get(3).text()).isEmpty();
+            assertThat(items.get(3).replyTo()).isNull();
+        }
+    }
+
+    @Test
     void memberNoticePreviewsUseOriginalMembershipInListsDetailsAndHeaders() {
         var room = chat("r", "viewer", 0, "2026-01-03T08:00:00Z", "event");
         room.setLastMessage("joined.");
