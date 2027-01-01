@@ -71,6 +71,18 @@ function icon(a, people) {
   };
 }
 
+function reactionView(row, people) {
+  const reaction = strings(row, 'emoji userId userName userInitials userGender reactedAtIso');
+  if (reaction.userId && missing(people.get(reaction.userId))) {
+    reaction.userName = 'Deleted user';
+    reaction.userInitials = 'DU';
+    reaction.userGender = 'deleted';
+  } else {
+    reaction.userGender = gender(reaction.userGender);
+  }
+  return reaction;
+}
+
 export function pollView(item, people, hidden) {
   return mapVotes(item, hidden, id => {
     const user = people.get(id);
@@ -86,11 +98,11 @@ export async function preparePolls(db, attachments) {
   return attachments.map(item => pollView(item, people));
 }
 function messageProfiles(rows) {
-  return rows.flatMap(r => [
+  return profileStrings(rows.flatMap(r => [
     r.subjectUserId, r.replyTo?.subjectUserId, r.replyTo?.senderId, ...voters(r.attachments || []),
     r.senderAvatar?.id, r.pinnedByUserId, r.deletedByUserId, ...(r.readBy || []).map(a => a?.id),
     ...(r.reactions || []).map(a => a?.userId), ...(r.attachments || []).map(a => a?.ownerUserId),
-  ]).filter(Boolean);
+  ]));
 }
 
 async function project(db, rows, user, room) {
@@ -144,10 +156,10 @@ function renderMessages(rows, user, room, people) {
       senderGender: sender.gender,
       senderImageUrl: sender.imageUrl,
       mine: sender.id === user.userId,
-      readBy: (content.readBy || []).filter(a => !hidden(a.id)).map(a => icon(a, people)),
+      readBy: (content.readBy || []).filter(a => !hidden(text(a, 'id'))).map(a => icon(a, people)),
       replyTo: reply,
-      reactions: (content.reactions || []).filter(a => !hidden(a.userId)),
-      attachments: restricted ? [] : (content.attachments || []).filter(a => !hidden(a.ownerUserId)).map(a => pollView(a, people, hidden)),
+      reactions: (content.reactions || []).filter(a => !hidden(text(a, 'userId'))).map(a => reactionView(a, people)),
+      attachments: restricted ? [] : (content.attachments || []).filter(a => !hidden(text(a, 'ownerUserId'))).map(a => pollView(a, people, hidden)),
     };
     if (hidden(view.pinnedByUserId)) view.pinnedByUserId = '';
     if (hidden(view.deletedByUserId)) view.deletedByUserId = view.deletedByName = '';

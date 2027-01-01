@@ -380,11 +380,14 @@ test('notice bodies and quoted replies share preview visibility without exposing
     { ...notice, id: 'q', deletedAtIso: 'now', replyTo: notice }, { id: 'r', replyTo: { ...regular, senderId: 'c' } }];
   const message = {
     id: 's', sender: 'Alex', senderAvatar: { id: 'a', initials: 'A' }, clientId: 'private', text: 'hello',
-    readBy: [{ id: 'a' }, { id: 'c' }], reactions: [{ userId: 'a' }, { userId: 'c' }],
+    readBy: [{ id: ' a ' }, { id: ' c ' }], reactions: [
+      { userId: ' a ' }, { userId: 'c', userName: ' Chris ', userGender: ' Female ', emoji: ' ok ', private: true },
+      { userId: 'gone', userName: 'Old', userInitials: 'O', emoji: 'hi', reactedAtIso: ' then ' },
+    ],
     attachments: [{ ownerUserId: 'a' }, { ownerUserId: 'c' }], pinnedByUserId: 'a',
   };
   rows.chatMessages.push(message, { ...message, id: 'v', senderAvatar: { id: 'c' } },
-    { id: 'd', deletedAtIso: 'now', deletedByUserId: 'a', deletedByName: 'Alex' });
+    { id: 'd', sender: 'Old', senderAvatar: { id: 'gone', initials: 'O' }, deletedAtIso: 'now', deletedByUserId: 'a', deletedByName: 'Alex' });
   rows.total = rows.chatMessages.length;
   for (const [memberIds, visible] of [[['a', 'me'], true], [['me'], false], [['a'], false]]) {
     rows.chats = [{ id: 'room', ownerUserId: 'me', memberIds, channelType: 'event' }];
@@ -405,13 +408,19 @@ test('notice bodies and quoted replies share preview visibility without exposing
     assert.equal(blocked.senderImageUrl, visible ? 'photo' : '');
     assert.equal(blocked.pinnedByUserId, '');
     assert.deepEqual(blocked.readBy.map(r => r.id), ['c']);
-    assert.deepEqual(blocked.reactions, [{ userId: 'c' }]);
+    assert.deepEqual(blocked.reactions, [
+      { userId: 'c', userName: 'Chris', userGender: 'woman', userInitials: '', emoji: 'ok', reactedAtIso: '' },
+      { userId: 'gone', userName: 'Deleted user', userGender: 'deleted', userInitials: 'DU', emoji: 'hi', reactedAtIso: 'then' },
+    ]);
     assert.deepEqual(blocked.attachments, []);
     assert.deepEqual(items[6].attachments, [{ ownerUserId: 'c' }]);
     assert.equal(items[6].senderId, 'c');
+    assert.equal(items[7].senderName, 'Deleted user');
+    assert.equal(items[7].senderInitials, 'DU');
+    assert.equal(items[7].senderImageUrl, '');
     assert.equal(items[7].deletedByName, '');
     assert.equal(items[7].deletedByUserId, '');
     assert.equal(JSON.stringify(items).includes('subjectUserId'), false);
-    assert.deepEqual(reads.findLast(([name]) => name === 'users')[1].userId.$in, ['a', 'c']);
+    assert.deepEqual(reads.findLast(([name]) => name === 'users')[1].userId.$in, ['a', 'c', 'gone']);
   }
 });

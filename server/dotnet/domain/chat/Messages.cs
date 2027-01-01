@@ -70,6 +70,20 @@ public static class Messages
             { "gender", gender }, { "imageUrl", Image(user, gender) } };
     }
 
+    static View ReactionView(Doc row, Dictionary<string, Doc> people)
+    {
+        var reaction = row.Strings("emoji userId userName userInitials userGender reactedAtIso");
+        var uid = row.Text("userId");
+        if (uid != "" && Missing(people.GetValueOrDefault(uid)))
+        {
+            reaction["userName"] = "Deleted user";
+            reaction["userInitials"] = "DU";
+            reaction["userGender"] = "deleted";
+        }
+        else reaction["userGender"] = Gender(row.Text("userGender"));
+        return reaction;
+    }
+
     public static Doc PollView(Doc item, Dictionary<string, Doc> people, Func<string, bool>? hidden = null) =>
         Polls.MapVotes(item, hidden, id =>
         {
@@ -160,7 +174,7 @@ public static class Messages
                     reply["sender"] = "";
             }
             view["replyTo"] = reply;
-            view["reactions"] = Visible(content, "reactions", "userId").Select(a => BsonTypeMapper.MapToDotNetValue(a)).ToArray();
+            view["reactions"] = Visible(content, "reactions", "userId").Select(a => ReactionView(a, people)).ToArray();
             view["attachments"] = restricted ? Array.Empty<object>() : Visible(content, "attachments", "ownerUserId")
                 .Select(a => BsonTypeMapper.MapToDotNetValue(PollView(a, people, Hidden))).ToArray();
             if (Hidden(content.Text("pinnedByUserId"))) view["pinnedByUserId"] = "";

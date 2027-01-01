@@ -472,12 +472,15 @@ $history = [$notice, ["id" => "n", "replyTo" => $notice], ["id" => "p", "replyTo
     ["id" => "r", "replyTo" => ["senderId" => "c"] + $quote]];
 $message = [
     "id" => "s", "sender" => "Alex", "senderAvatar" => ["id" => "a", "initials" => "A"], "clientId" => "private", "text" => "hello",
-    "readBy" => [["id" => "a"], ["id" => "c"]], "reactions" => [["userId" => "a"], ["userId" => "c"]],
+    "readBy" => [["id" => " a "], ["id" => " c "]], "reactions" => [
+        ["userId" => " a "], ["userId" => "c", "userName" => " Chris ", "userGender" => " Female ", "emoji" => " ok ", "private" => true],
+        ["userId" => "gone", "userName" => "Old", "userInitials" => "O", "emoji" => "hi", "reactedAtIso" => " then "],
+    ],
     "attachments" => [["ownerUserId" => "a"], ["ownerUserId" => "c"]], "pinnedByUserId" => "a",
 ];
 $history[] = $message;
 $history[] = ["id" => "v", "senderAvatar" => ["id" => "c"]] + $message;
-$history[] = ["id" => "d", "deletedAtIso" => "now", "deletedByUserId" => "a", "deletedByName" => "Alex"];
+$history[] = ["id" => "d", "sender" => "Old", "senderAvatar" => ["id" => "gone", "initials" => "O"], "deletedAtIso" => "now", "deletedByUserId" => "a", "deletedByName" => "Alex"];
 foreach ([[["a", "me"], true], [["me"], false], [["a"], false]] as [$members, $visible]) {
     $items = messageViews($db, $history, ["userId" => "me"], ["memberIds" => $members]);
     $expected = $visible ? "Alex joined." : "A member joined.";
@@ -486,15 +489,19 @@ foreach ([[["a", "me"], true], [["me"], false], [["a"], false]] as [$members, $v
         || ($blocked["senderHidden"] ?? null) !== ($visible ? null : true)
         || $blocked["senderName"] !== ($visible ? "Alex" : "") || $blocked["senderImageUrl"] !== ($visible ? "photo" : "")
         || $blocked["pinnedByUserId"] !== "" || array_column($blocked["readBy"], "id") !== ["c"]
-        || $blocked["reactions"] !== [["userId" => "c"]] || $blocked["attachments"] !== []
+        || $blocked["reactions"] !== [
+            ["emoji" => "ok", "userId" => "c", "userName" => "Chris", "userInitials" => "", "userGender" => "woman", "reactedAtIso" => ""],
+            ["emoji" => "hi", "userId" => "gone", "userName" => "Deleted user", "userInitials" => "DU", "userGender" => "deleted", "reactedAtIso" => "then"],
+        ] || $blocked["attachments"] !== []
         || $items[6]["attachments"] !== [["ownerUserId" => "c"]] || $items[6]["senderId"] !== "c"
+        || $items[7]["senderName"] !== "Deleted user" || $items[7]["senderInitials"] !== "DU" || $items[7]["senderImageUrl"] !== ""
         || $items[7]["deletedByName"] !== "" || $items[7]["deletedByUserId"] !== "") {
         throw new \RuntimeException("Block must hide private fields without dropping the message");
     }
     if ($items[0]["text"] !== $expected || $items[1]["replyTo"] !== ["id" => "m", "sender" => "System", "text" => $expected]
         || $items[2]["replyTo"] !== ["id" => "t", "sender" => $visible ? "Alex" : "", "text" => "Hello"]
         || $items[3]["text"] !== "" || $items[3]["replyTo"] !== null || $items[4]["replyTo"]["sender"] !== "Alex"
-        || str_contains(json_encode($items), "subjectUserId") || $db->users->filter["userId"]['$in'] !== ["a", "c"]) {
+        || str_contains(json_encode($items), "subjectUserId") || $db->users->filter["userId"]['$in'] !== ["a", "c", "gone"]) {
         throw new \RuntimeException("Notices and quotes must respect the original membership");
     }
 }

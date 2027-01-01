@@ -462,17 +462,34 @@ mod tests {
     #[test]
     fn deleted_senders_reactions_and_empty_replies_do_not_expose_stale_metadata() {
         use crate::domain::chat::{ChatAvatarRecord, ChatMessageReactionRecord, ChatMessageReplyRecord};
-        let users = HashMap::from([("a".into(),doc! {"userId":"a","status":"d"})]);
+        let users = HashMap::from([
+            ("a".into(),doc! {"userId":"a","status":"d"}), ("c".into(),doc! {"userId":"c"}),
+        ]);
         let msg = ChatMessage {
             id:"m".into(), sender:"Old".into(), text:"welcome".into(),
             sender_avatar:Some(ChatAvatarRecord {id:"a".into(),..Default::default()}),
-            reactions:vec![ChatMessageReactionRecord {user_id:"a".into(),..Default::default()}],
+            reactions:vec![
+                ChatMessageReactionRecord {user_id:"a".into(),user_name:"Old".into(),..Default::default()},
+                ChatMessageReactionRecord {user_id:"gone".into(),user_initials:"O".into(),..Default::default()},
+                ChatMessageReactionRecord {
+                    user_id:"c".into(),user_name:" Chris ".into(),user_gender:" Female ".into(),
+                    emoji:" ok ".into(),reacted_at_iso:" then ".into(),..Default::default()
+                },
+            ],
             reply_to:Some(ChatMessageReplyRecord::default()), ..Default::default()
         };
         let row = message(&msg, "a", &users, &[("m","Welcome!")]);
         assert_eq!(row["text"],"Welcome!");
         assert_eq!(row["senderName"],"Deleted user");
-        assert_eq!(row["reactions"][0]["userName"],"Deleted user");
+        for i in [0, 1] {
+            assert_eq!(row["reactions"][i]["userName"],"Deleted user");
+            assert_eq!(row["reactions"][i]["userInitials"],"DU");
+            assert_eq!(row["reactions"][i]["userGender"],"deleted");
+        }
+        assert_eq!(row["reactions"][2]["userName"],"Chris");
+        assert_eq!(row["reactions"][2]["userGender"],"woman");
+        assert_eq!(row["reactions"][2]["emoji"],"ok");
+        assert_eq!(row["reactions"][2]["reactedAtIso"],"then");
         assert!(row["replyTo"].is_null());
     }
 

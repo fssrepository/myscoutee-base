@@ -81,7 +81,11 @@ public sealed class ChatPageTest
             { "id", "s" }, { "sender", "Alex" }, { "senderAvatar", new Doc("id", "a").Add("initials", "A") },
             { "clientId", "private" }, { "text", "hello" }, { "pinnedByUserId", "a" },
             { "readBy", new BsonArray { new Doc("id", "a"), new Doc("id", "c") } },
-            { "reactions", new BsonArray { new Doc("userId", "a"), new Doc("userId", "c") } },
+            { "reactions", new BsonArray {
+                new Doc("userId", " a "),
+                new Doc("userId", "c").Add("userName", " Chris ").Add("userGender", " Female ").Add("emoji", " ok ").Add("private", true),
+                new Doc("userId", "gone").Add("userName", "Old").Add("userInitials", "O").Add("emoji", "hi").Add("reactedAtIso", " then ")
+            } },
             { "attachments", new BsonArray { new Doc("ownerUserId", "a"), new Doc("ownerUserId", "c") } }
         };
         var messages = new MongoRead.Script("chatMessages") {
@@ -90,7 +94,8 @@ public sealed class ChatPageTest
                 new Doc("id", "q").Add("deletedAtIso", "now").Add("replyTo", notice).Add("subjectUserId", "a"),
                 new Doc("id", "r").Add("replyTo", new Doc("senderId", "c").Merge(quote)),
                 message, new Doc("id", "v").Add("senderAvatar", new Doc("id", "c")).Merge(message),
-                new Doc("id", "d").Add("deletedAtIso", "now").Add("deletedByUserId", "a").Add("deletedByName", "Alex")]
+                new Doc("id", "d").Add("sender", "Old").Add("senderAvatar", new Doc("id", "gone").Add("initials", "O"))
+                    .Add("deletedAtIso", "now").Add("deletedByUserId", "a").Add("deletedByName", "Alex")]
         };
         var rooms = new MongoRead.Script("chats") { Related = messages };
         var ctx = new DefaultHttpContext();
@@ -118,16 +123,27 @@ public sealed class ChatPageTest
             Assert.AreEqual("", blocked.GetProperty("pinnedByUserId").GetString());
             Assert.AreEqual(1, blocked.GetProperty("readBy").GetArrayLength());
             Assert.AreEqual("c", blocked.GetProperty("readBy")[0].GetProperty("id").GetString());
-            Assert.AreEqual(1, blocked.GetProperty("reactions").GetArrayLength());
-            Assert.AreEqual("c", blocked.GetProperty("reactions")[0].GetProperty("userId").GetString());
+            var reactions = blocked.GetProperty("reactions");
+            Assert.AreEqual(2, reactions.GetArrayLength());
+            Assert.AreEqual("c", reactions[0].GetProperty("userId").GetString());
+            Assert.AreEqual("Chris", reactions[0].GetProperty("userName").GetString());
+            Assert.AreEqual("woman", reactions[0].GetProperty("userGender").GetString());
+            Assert.IsFalse(reactions[0].TryGetProperty("private", out _));
+            Assert.AreEqual("Deleted user", reactions[1].GetProperty("userName").GetString());
+            Assert.AreEqual("DU", reactions[1].GetProperty("userInitials").GetString());
+            Assert.AreEqual("deleted", reactions[1].GetProperty("userGender").GetString());
+            Assert.AreEqual("then", reactions[1].GetProperty("reactedAtIso").GetString());
             Assert.AreEqual(0, blocked.GetProperty("attachments").GetArrayLength());
             Assert.AreEqual(1, items[6].GetProperty("attachments").GetArrayLength());
             Assert.AreEqual("c", items[6].GetProperty("attachments")[0].GetProperty("ownerUserId").GetString());
             Assert.AreEqual("c", items[6].GetProperty("senderId").GetString());
+            Assert.AreEqual("Deleted user", items[7].GetProperty("senderName").GetString());
+            Assert.AreEqual("DU", items[7].GetProperty("senderInitials").GetString());
+            Assert.AreEqual("", items[7].GetProperty("senderImageUrl").GetString());
             Assert.AreEqual("", items[7].GetProperty("deletedByName").GetString());
             Assert.AreEqual("", items[7].GetProperty("deletedByUserId").GetString());
             Assert.IsFalse(items.GetRawText().Contains("subjectUserId"));
-            Assert.AreEqual(new BsonArray { "a", "c" }, users.Filter["userId"]["$in"].AsBsonArray);
+            Assert.AreEqual(new BsonArray { "a", "c", "gone" }, users.Filter["userId"]["$in"].AsBsonArray);
         }
     }
 

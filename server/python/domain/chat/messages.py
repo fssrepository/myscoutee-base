@@ -60,19 +60,34 @@ def _missing(user):
     return not user or text(user, "status").lower() == "d" or text(user, "profileStatus").lower() == "deleted"
 
 
+def _gender(value):
+    gender = value.lower()
+    if gender in ("system", "deleted"):
+        return gender
+    return "woman" if gender.startswith(("w", "f")) else "man"
+
+
 def icon(record, people):
     uid = text(record, "id")
     user = people.get(uid)
     deleted = uid and _missing(user)
-    gender = "deleted" if deleted else text(record, "gender").lower()
-    if gender not in ("system", "deleted"):
-        gender = "woman" if gender.startswith(("w", "f")) else "man"
+    gender = "deleted" if deleted else _gender(text(record, "gender"))
     return {
         "id": uid,
         "initials": "DU" if deleted else text(record, "initials"),
         "gender": gender,
         "imageUrl": "" if gender == "deleted" else next(iter(profile_strings((user or {}).get("images"))), ""),
     }
+
+
+def reaction_view(row, people):
+    reaction = strings(row, "emoji userId userName userInitials userGender reactedAtIso")
+    uid = reaction["userId"]
+    if uid and _missing(people.get(uid)):
+        reaction.update(userName="Deleted user", userInitials="DU", userGender="deleted")
+    else:
+        reaction["userGender"] = _gender(reaction["userGender"])
+    return reaction
 
 
 def poll_view(item, people, hidden=None):
@@ -96,7 +111,7 @@ async def prepare_polls(database, attachments):
 
 
 def _message_profiles(rows):
-    ids = {a["id"] for r in rows for a in [r.get("senderAvatar"), *(r.get("readBy") or [])] if a and a.get("id")}
+    ids = {text(a, "id") for r in rows for a in [r.get("senderAvatar"), *(r.get("readBy") or [])] if a and a.get("id")}
     for row in rows:
         ids.update(text(row, key) for key in ("subjectUserId", "deletedByUserId", "pinnedByUserId"))
         ids.update(text(a, "userId") for a in row.get("reactions") or [])
@@ -170,7 +185,9 @@ def _render_messages(rows, user, room, people):
             "mine": sender["id"] == user["userId"],
             "readBy": [icon(a, people) for a in content.get("readBy") or [] if not hidden(text(a, "id"))],
             "replyTo": reply,
-            "reactions": [a for a in content.get("reactions") or [] if not hidden(text(a, "userId"))],
+            "reactions": [
+                reaction_view(a, people) for a in content.get("reactions") or [] if not hidden(text(a, "userId"))
+            ],
             "attachments": [] if restricted else [
                 poll_view(a, people, hidden) for a in content.get("attachments") or [] if not hidden(text(a, "ownerUserId"))
             ],

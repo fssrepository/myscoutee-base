@@ -56,13 +56,16 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
         notice = dict(id="m", subjectUserId="a", text="joined.", sender="System")
         quote = dict(id="t", senderId="a", sender="Alex", text="Hello")
         message = dict(id="s", sender="Alex", senderAvatar=dict(id="a", initials="A"), clientId="private", text="hello",
-                       readBy=[dict(id="a"), dict(id="c")], reactions=[dict(userId="a"), dict(userId="c")],
+                       readBy=[dict(id=" a "), dict(id=" c ")], reactions=[
+                           dict(userId=" a "), dict(userId="c", userName=" Chris ", userGender=" Female ", emoji=" ok ", private=True),
+                           dict(userId="gone", userName="Old", userInitials="O", emoji="hi", reactedAtIso=" then "),
+                       ],
                        attachments=[dict(ownerUserId="a"), dict(ownerUserId="c")], pinnedByUserId="a")
         window.to_list = AsyncMock(return_value=[
             notice, dict(id="n", replyTo=notice), dict(id="p", replyTo=quote),
             dict(notice, id="q", deletedAtIso="now", replyTo=notice), dict(id="r", replyTo=dict(quote, senderId="c")),
             message, dict(message, id="v", senderAvatar=dict(id="c")),
-            dict(id="d", deletedAtIso="now", deletedByUserId="a", deletedByName="Alex"),
+            dict(id="d", sender="Old", senderAvatar=dict(id="gone", initials="O"), deletedAtIso="now", deletedByUserId="a", deletedByName="Alex"),
         ])
         rows.count_documents = AsyncMock(return_value=8)
         for members, visible in [(["a", "me"], True), (["me"], False), (["a"], False)]:
@@ -85,14 +88,20 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(blocked["senderImageUrl"], "photo" if visible else "")
             self.assertEqual(blocked["pinnedByUserId"], "")
             self.assertEqual([reader["id"] for reader in blocked["readBy"]], ["c"])
-            self.assertEqual(blocked["reactions"], [dict(userId="c")])
+            self.assertEqual(blocked["reactions"], [
+                dict(userId="c", userName="Chris", userGender="woman", userInitials="", emoji="ok", reactedAtIso=""),
+                dict(userId="gone", userName="Deleted user", userGender="deleted", userInitials="DU", emoji="hi", reactedAtIso="then"),
+            ])
             self.assertEqual(blocked["attachments"], [])
             self.assertEqual(items[6]["attachments"], [dict(ownerUserId="c")])
             self.assertEqual(items[6]["senderId"], "c")
+            self.assertEqual(items[7]["senderName"], "Deleted user")
+            self.assertEqual(items[7]["senderInitials"], "DU")
+            self.assertEqual(items[7]["senderImageUrl"], "")
             self.assertEqual(items[7]["deletedByName"], "")
             self.assertEqual(items[7]["deletedByUserId"], "")
             self.assertNotIn("subjectUserId", json.dumps(items))
-            self.assertCountEqual(self.database.users.find.call_args.args[0]["userId"]["$in"], ["a", "c"])
+            self.assertCountEqual(self.database.users.find.call_args.args[0]["userId"]["$in"], ["a", "c", "gone"])
 
     async def test_target_seeks_by_time_and_id_in_resolved_room(self):
         self.window.to_list.return_value = [dict(id="room", ownerUserId="me")]

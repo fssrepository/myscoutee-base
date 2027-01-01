@@ -951,7 +951,14 @@ class ChatServiceTest {
         first.setUserId("a");
         var second = new ChatMessage.ChatMessageReactionRecord();
         second.setUserId("c");
-        blocked.setReactions(List.of(first, second));
+        second.setUserName(" Chris ");
+        second.setUserGender(" Female ");
+        var removed = new ChatMessage.ChatMessageReactionRecord();
+        removed.setUserId("gone");
+        removed.setUserName("Old");
+        removed.setUserInitials("O");
+        removed.setReactedAtIso(" then ");
+        blocked.setReactions(List.of(first, second, removed));
         var privateFile = new ChatMessage.ChatMessageAttachmentRecord();
         privateFile.setOwnerUserId("a");
         var visibleFile = new ChatMessage.ChatMessageAttachmentRecord();
@@ -987,7 +994,11 @@ class ChatServiceTest {
             assertThat(view.senderImageUrl()).isEqualTo(visible ? "photo" : "");
             assertThat(view.pinnedByUserId()).isEmpty();
             assertThat(view.readBy()).extracting("id").containsExactly("c");
-            assertThat(view.reactions()).extracting("userId").containsExactly("c");
+            assertThat(view.reactions()).extracting("userId").containsExactly("c", "gone");
+            assertThat(view.reactions()).extracting("userName").containsExactly("Chris", "Deleted user");
+            assertThat(view.reactions()).extracting("userGender").containsExactly("woman", "deleted");
+            assertThat(view.reactions().getLast().userInitials()).isEqualTo("DU");
+            assertThat(view.reactions().getLast().reactedAtIso()).isEqualTo("then");
             assertThat(view.attachments()).isEmpty();
             assertThat(items.get(1).attachments()).extracting("ownerUserId").containsExactly("c");
             assertThat(items.get(1).senderId()).isEqualTo("c");

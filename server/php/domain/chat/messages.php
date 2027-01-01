@@ -58,15 +58,33 @@ function missingChatProfile(?array $user): bool
     return !$user || strtolower(text($user, "status")) === "d" || strtolower(text($user, "profileStatus")) === "deleted";
 }
 
+function messageGender(string $value): string
+{
+    $gender = strtolower($value);
+    if (in_array($gender, ["system", "deleted"], true)) return $gender;
+    return str_starts_with($gender, "w") || str_starts_with($gender, "f") ? "woman" : "man";
+}
+
+function reactionView(array $row, array $people): array
+{
+    $reaction = strings($row, "emoji userId userName userInitials userGender reactedAtIso");
+    $uid = $reaction["userId"];
+    if ($uid !== "" && missingChatProfile($people[$uid] ?? null)) {
+        $reaction["userName"] = "Deleted user";
+        $reaction["userInitials"] = "DU";
+        $reaction["userGender"] = "deleted";
+    } else {
+        $reaction["userGender"] = messageGender($reaction["userGender"]);
+    }
+    return $reaction;
+}
+
 function icon(array $a, array $people): array
 {
     $id = text($a, "id");
     $u = $people[$id] ?? null;
     $deleted = $id !== "" && missingChatProfile($u);
-    $gender = $deleted ? "deleted" : strtolower(text($a, "gender"));
-    if (!in_array($gender, ["system", "deleted"], true)) {
-        $gender = str_starts_with($gender, "w") || str_starts_with($gender, "f") ? "woman" : "man";
-    }
+    $gender = $deleted ? "deleted" : messageGender(text($a, "gender"));
     return [
         "id" => $id,
         "initials" => $deleted ? "DU" : text($a, "initials"),
@@ -119,7 +137,7 @@ function messageProfileIds(array $rows): array
             }
         }
     }
-    return $ids;
+    return profileStrings($ids);
 }
 
 function messageViews(Database $db, array $rows, array $user, array $room): array
@@ -191,7 +209,7 @@ function renderMessages(array $rows, array $user, array $room, array $people): a
                 "mine" => $user["userId"] === $sender["id"],
                 "readBy" => array_map(fn($a) => icon($a, $people), $visible($content["readBy"] ?? [], "id")),
                 "replyTo" => $reply,
-                "reactions" => $visible($content["reactions"] ?? [], "userId"),
+                "reactions" => array_map(fn($a) => reactionView($a, $people), $visible($content["reactions"] ?? [], "userId")),
                 "attachments" => $restricted ? [] : array_map(
                     fn($item) => pollView($item, $people, $hidden),
                     $visible($content["attachments"] ?? [], "ownerUserId"),
