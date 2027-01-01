@@ -107,7 +107,7 @@ class Rooms:
         try:
             profile = await identify(ws)
             _, _, _, user = await resolve_room(db(ws), profile, cid)
-        except HTTPException:
+        except (HTTPException, PyMongoError):
             return await ws.close(code=1008)
         key = is_demo(ws), cid
         call = Call(ws, user, cid)
@@ -119,7 +119,14 @@ class Rooms:
         try:
             await presence(ws, cid, user["userId"], socket_id, "join")
             await ws.accept()
-            async for raw in ws.iter_text():
+            while True:
+                packet = await ws.receive()
+                if packet["type"] == "websocket.disconnect":
+                    break
+                raw = packet.get("text")
+                if raw is None:
+                    await ws.close(code=1003)
+                    return
                 if len(raw.encode()) > 65536:
                     await ws.close(code=1009)
                     return

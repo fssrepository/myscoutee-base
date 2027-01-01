@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { fixture } from './support/chat-rooms.mjs';
+import { socket } from '../domain/chat/socket.mjs';
+import { localization } from '../domain/localization/bundle.mjs';
+import { calls } from '../domain/chat/calls.mjs';
+import { stream } from '../domain/chat/messages.mjs';
+
+function setup(t) {
+  const { db, rows, owner } = fixture(t);
+  rows.chats = [{ id: 'room', ownerUserId: 'b' }];
+  rows.i18n_messages = [{ key: 'chat.send.failed', value: 'failed' }, { key: 'chat.call.error.signaling', value: 'call failed' }];
+  const presence = [], reader = new EventEmitter();
+  let deliver, authorize, open;
+  const redis = {
+    duplicate: () => reader,
+    eval: async (_, { arguments: args }) => { presence.push(args); },
+  };
+  reader.connect = async () => { reader.isOpen = true; };
+  reader.xRead = () => new Promise(resolve => { deliver = resolve; });
+  reader.destroy = () => { reader.isOpen = false; deliver?.(null); };
+  localization({ realDB: db, demoDB: db, get() {} });
+  socket({ redis, get(path, options, start) {
+    assert.equal(path, '/activities/chats/ws');
+    authorize = options.preValidation;
+    open = start;
+  } });
+  const req = { server: { redis }, db, demo: false, headers: {}, query: { chatId: ' room ' }, delegated: owner };
+  const sent = [], closed = [];
+  const ws = new EventEmitter();
+  ws.readyState = 1;
+  ws.send = data => sent.push(JSON.parse(data));
+  ws.close = code => {
+    if (ws.readyState === 1) {
+      ws.readyState = 3;
+      closed.push(code);
+      ws.emit('close');
+    }
+  };
+  t.after(() => ws.close(1000));
+  const batch = async (name, event, demo = 'false') => {
+    const message = { demo, payload: JSON.stringify({ chatId: 'room', ...event }) };
+    deliver([{ name, messages: [{ id: '1-0', message }] }]);
+    await setImmediate();
+  };
+  async function connect() {
+    await authorize(req);
+    open(ws, req);
+    await setImmediate();
+  }
+  return { req, authorize, connect, reader, batch, sent, closed, ws, rows, presence };
+}
+
+test('handshake normalizes the room and rejects missing or inaccessible rooms before joining', async t => {
+  const { req, authorize, rows, presence } = setup(t);
+  await assert.rejects(authorize({ ...req, headers: { origin: 'https://other.invalid' } }), { statusCode: 403 });
+  await assert.rejects(authorize({ ...req, query: {} }), { statusCode: 400 });
+  await authorize(req);
+  assert.equal(req.query.chatId, 'room');
+  assert.equal(req.chatUser.userId, 'b');
+  rows.chats = [];
+  await assert.rejects(authorize(req), { statusCode: 404 });
+  assert.deepEqual(presence, []);
+});
+
+test('stream frames stay in their own session and a revoked call closes only its recipient', async t => {
+  const { connect, sent, batch, closed, rows, reader, presence } = setup(t);
+  await connect();
+  await batch(stream, { type: 'message' }, 'true');
+  await batch(stream, { type: 'message', chatId: 'other' });
+  await batch(stream, { type: 'message', recipientIds: { other: true } });
+  await batch(calls, { targets: { other: true } });
+  assert.deepEqual(sent, []);
+  await batch(stream, { type: 'message', senderId: 'b', text: 'first' });
+  await batch(calls, { frame: { kind: 'roster' } });
+  assert.equal(sent[0].message.mine, true);
+  assert.equal(sent[0].message.text, 'first');
+  assert.ok(sent[1].selfSessionId);
+  rows.chats = [];
+  await batch(calls, { frame: { kind: 'signal' } });
+  assert.deepEqual(closed, [1008]);
+  assert.equal(sent.length, 2);
+  assert.equal(reader.isOpen, false);
+  assert.deepEqual(presence, [['join', 'b', presence[0][2]], ['leave', 'b', presence[0][2]]]);
+});
+
+test('socket errors retain only request identifiers and never reuse stale data', async t => {
+  const { connect, ws, req, rows, sent, closed } = setup(t);
+  rows.accessPolicyDefinitions = [{ permission: 'chat.message', resourceType: 'chat', grants: [] }];
+  rows.chatMessages = { id: 'm', chatId: 'room', senderAvatar: { id: 'b' }, text: 'hello', clientId: 'stored' };
+  const collection = req.db.collection;
+  req.db.collection = name => name === 'chatMessages' ? { findOne: async () => rows.chatMessages } : collection(name);
+  rows.users = [req.delegated];
+  await connect();
+  for (const raw of ['{"type":"edit","messageId":" m ","clientId":" c "}', '{', '[]', '{}', '{"type":"call"}'])
+    ws.emit('message', Buffer.from(raw));
+  await setImmediate();
+  assert.equal(sent.length, 4);
+  assert.deepEqual(sent.map(e => e.error), ['failed', 'failed', 'failed', 'call failed']);
+  assert.equal(sent[0].messageId, 'm');
+  assert.equal(sent[0].clientId, 'c');
+  assert.equal(sent[1].messageId, null);
+  assert.equal(sent[2].clientId, null);
+  assert.equal(sent[3].kind, 'error');
+  ws.emit('message', Buffer.from('{"type":"edit","messageId":"m","text":"hello"}'));
+  await setImmediate();
+  assert.equal(sent[4].type, 'ack');
+  assert.equal(sent[4].clientId, 'stored');
+  ws.emit('message', Buffer.alloc(65537));
+  assert.deepEqual(closed, [1009]);
+});
+
+test('binary messages close without interpreting them as chat actions', async t => {
+  const { connect, ws, closed, sent } = setup(t);
+  await connect();
+  ws.emit('message', Buffer.from('{}'), true);
+  assert.deepEqual(closed, [1003]);
+  assert.deepEqual(sent, []);
+});

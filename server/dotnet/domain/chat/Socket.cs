@@ -172,6 +172,11 @@ public sealed class ChatRooms(Store store) : BackgroundService
                         return;
                     }
                     result = await ws.ReceiveAsync(buffer.AsMemory(length), ctx.RequestAborted);
+                    if (result.MessageType == WebSocketMessageType.Binary)
+                    {
+                        await ws.CloseOutputAsync(WebSocketCloseStatus.InvalidMessageType, null, ctx.RequestAborted);
+                        return;
+                    }
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
                         await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, ctx.RequestAborted);

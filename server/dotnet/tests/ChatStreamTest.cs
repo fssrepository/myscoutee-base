@@ -108,13 +108,18 @@ public sealed class ChatStreamTest
         Assert.AreEqual(0, (await Messages.ActivityRecipients(db, rooms, "s")).Count);
     }
 
-    static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false)
+    internal static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false, List<string[]> presence = null)
     {
         var redis = MongoRead.Mock<IDatabase>((method, args) =>
         {
             if (method.Name == "ScriptEvaluateAsync")
             {
                 var values = (RedisValue[])args[2];
+                if (presence != null)
+                {
+                    presence.Add(values.Select(value => value.ToString()).ToArray());
+                    return Task.FromResult<RedisResult>(null);
+                }
                 Assert.AreEqual("offline", values[0].ToString());
                 Assert.AreEqual("p", values[1].ToString());
                 return Task.FromResult<RedisResult>(null);
@@ -134,7 +139,7 @@ public sealed class ChatStreamTest
         var store = (Bootstrap.Store)RuntimeHelpers.GetUninitializedObject(typeof(Bootstrap.Store));
         typeof(Bootstrap.Store).GetField("<Redis>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance)
             .SetValue(store, connection);
-        return new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+        return new ServiceCollection().AddSingleton(store).AddSingleton<Catalog>().BuildServiceProvider();
     }
 
     [TestMethod]

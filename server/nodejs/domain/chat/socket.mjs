@@ -133,9 +133,9 @@ export function socket(app) {
       websocket: true,
       preValidation: async (req) => {
         if (req.headers.origin && !origins.has(req.headers.origin)) fail(403);
-        req.chatProfile = await identify(req);
         req.query.chatId = text(req.query, 'chatId');
         if (!req.query.chatId) fail(400);
+        req.chatProfile = await identify(req);
         req.chatUser = (await requireChat(req.db, req.chatProfile, req.query.chatId)).actor;
       },
     },
@@ -151,7 +151,8 @@ export function socket(app) {
       const join = () => presence(req, chatId, 'join', user.userId, socketId).catch(() => ws.close(1011));
       const heartbeat = setInterval(join, 30000);
       let next = join();
-      ws.on('message', (raw) => {
+      ws.on('message', (raw, binary) => {
+        if (binary) return ws.close(1003);
         if (raw.length > 65536) return ws.close(1009);
         let data;
         next = next

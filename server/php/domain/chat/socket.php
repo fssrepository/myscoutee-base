@@ -7,6 +7,19 @@ use Workerman\Protocols\Websocket;
 use Workerman\Timer;
 
 require_once __DIR__ . "/calls.php";
+// Workerman normally decodes both text and binary messages to the same PHP string.
+final class ChatWebsocket extends Websocket
+{
+    public static function input(string $buffer, TcpConnection $connection): int
+    {
+        if ($buffer !== "" && (ord($buffer[0]) & 0x0f) === 2) {
+            $connection->close();
+            return 0;
+        }
+        return parent::input($buffer, $connection);
+    }
+}
+
 final class Rooms
 {
     private array $clients = [];
@@ -148,7 +161,7 @@ final class Rooms
             reject(400);
         }
         $cid = text($ctx->query, "chatId");
-        if (!$cid) {
+        if ($cid === "") {
             reject(400);
         }
         $profile = identify($ctx);
@@ -204,7 +217,7 @@ final class Rooms
         $connection->onMessage = function (TcpConnection $conn, string $raw) use ($ctx, $profile, $cid, $call) {
             try {
                 $data = json_decode($raw, true);
-                if (!is_array($data)) {
+                if (!is_array($data) || !str_starts_with(ltrim($raw), "{")) {
                     reject(400);
                 }
                 if (strtolower(text($data, "type")) === "call") {
@@ -235,8 +248,8 @@ final class Rooms
             }
         };
         $connection->maxPackageSize = 65536;
-        $connection->protocol = Websocket::class;
-        Websocket::dealHandshake($req->rawBuffer(), $connection);
+        $connection->protocol = ChatWebsocket::class;
+        ChatWebsocket::dealHandshake($req->rawBuffer(), $connection);
     }
 }
 function socket(Server $app): void
