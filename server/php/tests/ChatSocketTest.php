@@ -94,10 +94,14 @@ if ($ws->sent[1]["messageId"] !== "m" || $ws->sent[1]["clientId"] !== "c" || $ws
     throw new \RuntimeException("Unexpected acknowledgement or error");
 }
 $redis->batch = [STREAM => [
-    "2-0" => ["payload" => "{"],
+    "1-0" => ["payload" => '{"type":"message","chatId":"room"}'],
+    "1-1" => ["demo" => "unknown", "payload" => '{"type":"message","chatId":"room"}'],
+    "2-0" => ["demo" => "false", "payload" => "{"],
+    "2-1" => ["demo" => "false", "payload" => '{"chatId":["room"]}'],
+    "2-2" => ["demo" => "false"],
     "3-0" => ["demo" => "true", "payload" => '{"type":"message","chatId":"room"}'],
-    "4-0" => ["payload" => '{"type":"message","chatId":"room","senderId":"viewer"}'],
-], CALL_STREAM => ["5-0" => ["payload" => '{"chatId":"room","frame":{"kind":"roster"}}']]];
+    "4-0" => ["demo" => "false", "payload" => '{"type":"message","chatId":"room","senderId":"viewer"}'],
+], CALL_STREAM => ["5-0" => ["demo" => "false", "payload" => '{"chatId":"room","frame":{"kind":"roster"}}']]];
 $poll($redis);
 if (count($ws->sent) !== 8 || !$ws->sent[6]["message"]["mine"] || empty($ws->sent[7]["selfSessionId"])) {
     throw new \RuntimeException("Stream escaped its room or missed the recipient");

@@ -82,8 +82,16 @@ class Rooms:
                 for name, entries in await redis.xread(cursors, block=10000, count=100):
                     for cursor, fields in entries:
                         cursors[name.decode()] = cursor
-                        event = json.loads(fields[b"payload"])
-                        clients = self.rooms.get((fields.get(b"demo") == b"true", event["chatId"]), {})
+                        mode = fields.get(b"demo")
+                        if mode not in (b"true", b"false"):
+                            continue
+                        try:
+                            event = json.loads(fields[b"payload"])
+                        except (ValueError, KeyError):
+                            continue
+                        if not isinstance(event, dict) or not isinstance(event.get("chatId"), str):
+                            continue
+                        clients = self.rooms.get((mode == b"true", event["chatId"]), {})
                         for ws, (uid, call) in list(clients.items()):
                             try:
                                 out = await call.frame(event) if name == calls.encode() else frame(event, uid)
@@ -95,8 +103,6 @@ class Rooms:
                                     await ws.close(code=1008)
                             except (OSError, RuntimeError, TimeoutError, WebSocketDisconnect):
                                 clients.pop(ws, None)
-            except (ValueError, KeyError):
-                continue
             except Exception:
                 await asyncio.sleep(1)
 

@@ -106,12 +106,14 @@ public sealed class ChatStreamTest
         Assert.AreEqual(0, (await Messages.ActivityRecipients(db, rooms, "s")).Count);
     }
 
-    internal static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false, List<string[]> presence = null, ChatCallTest.RoomStore calls = null)
+    internal static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false, List<string[]> presence = null, ChatCallTest.RoomStore calls = null,
+        System.Func<StreamPosition[], RedisStream[]> read = null)
     {
         var sockets = new HashSet<string>();
         if (presence == null) sockets.Add("p:" + System.Guid.NewGuid());
         var redis = MongoRead.Mock<IDatabase>((method, args) =>
         {
+            if (method.Name == "StreamReadAsync") return Task.FromResult(read((StreamPosition[])args[0]));
             if (method.Name == "ExecuteAsync" && args[0].ToString() == "TIME")
                 return Task.FromResult(RedisResult.Create(new RedisValue[] { "1000", "0" }));
             if (calls != null && method.Name == "StringGetAsync") return calls.Get(args[0].ToString());

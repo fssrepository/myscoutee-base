@@ -95,7 +95,7 @@ class ChatCallTests(unittest.IsolatedAsyncioTestCase):
                 if redis.xread.await_count > 1:
                     rooms.rooms.clear()
                     return []
-                return [(stream.encode(), [(b"1", {b"payload": json.dumps(packet).encode()})])]
+                return [(stream.encode(), [(b"1", {b"demo": b"false", b"payload": json.dumps(packet).encode()})])]
 
             redis.xread = AsyncMock(side_effect=batch)
             await rooms.consume(redis)

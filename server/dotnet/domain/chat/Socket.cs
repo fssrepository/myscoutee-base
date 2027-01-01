@@ -81,8 +81,18 @@ public sealed class ChatRooms(Store store) : BackgroundService
                     {
                         bool call = stream.Key == Call.Stream;
                         positions[call ? 1 : 0] = new StreamPosition(stream.Key, item.Id);
-                        var e = Doc.Parse(item["payload"].ToString());
-                        bool demo = item["demo"] == "true";
+                        var mode = item["demo"].ToString();
+                        if (mode is not ("true" or "false")) continue;
+                        Doc e;
+                        try
+                        {
+                            using var json = JsonDocument.Parse(item["payload"].ToString());
+                            if (ReadValue(json.RootElement) is not Doc record) continue;
+                            e = record;
+                        }
+                        catch (JsonException) { continue; }
+                        catch (BadHttpRequestException) { continue; }
+                        bool demo = mode == "true";
                         foreach (var client in clients.Values)
                         {
                             if (client.Demo != demo || client.Chat != e.Text("chatId") || client.Socket.State != WebSocketState.Open) continue;

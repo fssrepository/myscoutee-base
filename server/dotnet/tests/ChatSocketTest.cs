@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
+using StackExchange.Redis;
 using Doc = MongoDB.Bson.BsonDocument;
 
 namespace MyScoutee.Tests;
@@ -22,6 +23,9 @@ public sealed class ChatSocketTest
         public readonly Queue<(byte[] bytes, WebSocketMessageType type, bool end)> Input = [];
         public readonly List<JsonElement> Sent = [];
         public bool Accepted;
+        public Task<WebSocketReceiveResult> Pending;
+        public readonly TaskCompletionSource Aborted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool FailSend;
         public bool IsWebSocketRequest { get; set; } = true;
         public Task<WebSocket> AcceptAsync(WebSocketAcceptContext context)
         {
@@ -34,7 +38,11 @@ public sealed class ChatSocketTest
         public override WebSocketCloseStatus? CloseStatus => status;
         public override string CloseStatusDescription => null;
         public override string SubProtocol => null;
-        public override void Abort() => status = WebSocketCloseStatus.EndpointUnavailable;
+        public override void Abort()
+        {
+            status = WebSocketCloseStatus.EndpointUnavailable;
+            Aborted.TrySetResult();
+        }
         public override void Dispose() {}
         public override Task CloseAsync(WebSocketCloseStatus value, string reason, CancellationToken token) =>
             CloseOutputAsync(value, reason, token);
@@ -45,7 +53,7 @@ public sealed class ChatSocketTest
         }
         public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken token)
         {
-            if (Input.Count == 0) return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
+            if (Input.Count == 0) return Pending ?? Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
             var (bytes, type, end) = Input.Dequeue();
             bytes.CopyTo(buffer.AsSpan());
             return Task.FromResult(new WebSocketReceiveResult(bytes.Length, type, end));
@@ -54,6 +62,7 @@ public sealed class ChatSocketTest
         {
             Assert.AreEqual(WebSocketMessageType.Text, type);
             Assert.IsTrue(end);
+            if (FailSend) throw new WebSocketException();
             Sent.Add(JsonSerializer.Deserialize<JsonElement>(bytes.AsSpan()));
             return Task.CompletedTask;
         }
@@ -67,6 +76,121 @@ public sealed class ChatSocketTest
         ctx.Items["DelegatedActor"] = new Doc("userId", "viewer");
         ctx.Request.QueryString = new QueryString("?chatId=%20room%20");
         return ctx;
+    }
+
+    // StackExchange.Redis exposes the entries publicly but keeps the result constructor internal.
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Constructor)]
+    static extern RedisStream Batch(RedisKey key, StreamEntry[] entries);
+
+    static StreamEntry Entry(string id, string payload, string demo = "false")
+    {
+        var fields = new List<NameValueEntry>();
+        if (payload != null) fields.Add(new NameValueEntry("payload", payload));
+        if (demo != null) fields.Add(new NameValueEntry("demo", demo));
+        return new StreamEntry(id, fields.ToArray());
+    }
+
+    [TestMethod]
+    public async Task StreamResumesBothCursorsAfterInvalidRecordsAndDropsRevokedCalls()
+    {
+        const string message = """{"type":"message","chatId":"room","senderId":"viewer"}""";
+        const string call = """{"chatId":"room","frame":{"kind":"roster"}}""";
+        var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var pending = new TaskCompletionSource<WebSocketReceiveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ws = new Socket { Pending = pending.Task };
+        var reads = 0;
+        StreamPosition[] resumed = null;
+        RedisStream[] Read(StreamPosition[] positions)
+        {
+            switch (++reads)
+            {
+                case 1:
+                    throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "offline", null, CommandStatus.Sent);
+                case 2:
+                    return [Batch(Messages.Stream, [])];
+                case 3:
+                    return [
+                        Batch(Messages.Stream, [
+                            Entry("1-0", message, null), Entry("2-0", message, "unknown"), Entry("3-0", message, "true"),
+                            Entry("4-0", null), Entry("5-0", "{"), Entry("6-0", "null"), Entry("7-0", """{"n":1e999}"""),
+                            Entry("8-0", """{"chatId":"elsewhere"}"""), Entry("9-0", """{"chatId":"room","recipientIds":{}}"""),
+                            Entry("10-0", message)
+                        ]),
+                        Batch("activities:chat:calls", [
+                            Entry("11-0", """{"chatId":"room","targets":{}}"""), Entry("12-0", call)
+                        ])
+                    ];
+                case 4:
+                    resumed = (StreamPosition[])positions.Clone();
+                    rooms.Rows = [];
+                    return [Batch("activities:chat:calls", [Entry("13-0", call)])];
+                default:
+                    return [];
+            }
+        }
+        using var services = ChatStreamTest.RecordingRedis([], presence: [], read: Read);
+        using var handler = new ChatRooms(services.GetRequiredService<Bootstrap.Store>());
+        var connected = handler.Connect(Context(ws, rooms, services));
+        await handler.StartAsync(limit.Token);
+        try
+        {
+            await ws.Aborted.Task.WaitAsync(limit.Token);
+            Assert.AreEqual(WebSocketCloseStatus.EndpointUnavailable, ws.CloseStatus);
+            Assert.AreEqual(4, reads);
+            Assert.AreEqual("10-0", resumed[0].Position.ToString());
+            Assert.AreEqual("12-0", resumed[1].Position.ToString());
+            Assert.AreEqual(2, ws.Sent.Count);
+            Assert.IsTrue(ws.Sent[0].GetProperty("message").GetProperty("mine").GetBoolean());
+            Assert.AreEqual("roster", ws.Sent[1].GetProperty("kind").GetString());
+        }
+        finally
+        {
+            pending.SetResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
+            await handler.StopAsync(CancellationToken.None);
+            await connected;
+        }
+    }
+
+    [TestMethod]
+    public async Task StreamContinuesAfterASocketFailsToSend()
+    {
+        var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var pending = new TaskCompletionSource<WebSocketReceiveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var otherPending = new TaskCompletionSource<WebSocketReceiveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new Socket { Pending = pending.Task, FailSend = true };
+        var second = new Socket { Pending = otherPending.Task };
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        RedisStream[] Read(StreamPosition[] positions)
+        {
+            if (++reads == 1) return [Batch(Messages.Stream, [
+                Entry("1-0", """{"type":"message","chatId":"room"}"""),
+                Entry("2-0", """{"type":"message","chatId":"room"}""")
+            ])];
+            drained.TrySetResult();
+            return [];
+        }
+        using var services = ChatStreamTest.RecordingRedis([], presence: [], read: Read);
+        using var handler = new ChatRooms(services.GetRequiredService<Bootstrap.Store>());
+        var a = handler.Connect(Context(first, rooms, services));
+        var b = handler.Connect(Context(second, rooms, services));
+        await handler.StartAsync(limit.Token);
+        try
+        {
+            await drained.Task.WaitAsync(limit.Token);
+            Assert.AreEqual(0, first.Sent.Count);
+            Assert.AreEqual(2, second.Sent.Count);
+        }
+        finally
+        {
+            await handler.StopAsync(CancellationToken.None);
+            pending.SetResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
+            await a;
+            otherPending.SetResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
+            await b;
+        }
     }
 
     [TestMethod]

@@ -111,12 +111,17 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
             if count == 1:
                 raise OSError("offline")
             if count == 2:
-                return [(stream.encode(), [(b"1", {b"payload": b"{"})])]
+                return [(stream.encode(), [(b"1", {b"payload": json.dumps(event).encode()})])]
             if count == 3:
                 return [(stream.encode(), [
                     (b"2", {b"payload": json.dumps(event).encode(), b"demo": b"true"}),
-                    (b"3", {b"payload": json.dumps(dict(event, recipientIds={})).encode()}),
-                    (b"4", {b"payload": json.dumps(event).encode()}),
+                    (b"3", {b"payload": json.dumps(event).encode(), b"demo": b"unknown"}),
+                    (b"4", {b"payload": json.dumps(dict(event, recipientIds={})).encode(), b"demo": b"false"}),
+                    (b"5", {b"payload": b"null", b"demo": b"false"}),
+                    (b"6", {b"payload": b'{"chatId":["room"]}', b"demo": b"false"}),
+                    (b"7", {b"demo": b"false"}),
+                    (b"8", {b"payload": b"{", b"demo": b"false"}),
+                    (b"9", {b"payload": json.dumps(event).encode(), b"demo": b"false"}),
                 ])]
             rooms.rooms.clear()
             return []
@@ -125,7 +130,7 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
         with patch("base.domain.chat.socket.asyncio.sleep", new_callable=AsyncMock) as delay:
             await rooms.consume(redis)
         delay.assert_awaited_once_with(1)
-        self.assertEqual(redis.xread.await_args.args[0][stream], b"4")
+        self.assertEqual(redis.xread.await_args.args[0][stream], b"9")
         other.send_json.assert_awaited_once()
         self.ws.send_json.assert_awaited_once()
         self.assertTrue(self.ws.send_json.await_args.args[0]["message"]["mine"])

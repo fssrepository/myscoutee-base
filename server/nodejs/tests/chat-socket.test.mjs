@@ -15,8 +15,14 @@ function setup(t) {
   rows.i18n_messages = [{ key: 'chat.send.failed', value: 'failed' }, { key: 'chat.call.error.signaling', value: 'call failed' }];
   const presence = [], reader = new EventEmitter();
   let deliver, authorize, open;
+  const hooks = {}, pool = new EventEmitter();
+  pool.connect = async () => { pool.isOpen = true; };
+  pool.destroy = () => { pool.isOpen = false; };
   const redis = {
-    createPool: () => new EventEmitter(),
+    createPool(options) {
+      assert.equal(options.minimum, 0);
+      return pool;
+    },
     duplicate: () => reader,
     sendCommand: async command => {
       assert.deepEqual(command, ['TIME']);
@@ -40,7 +46,7 @@ function setup(t) {
   reader.xRead = () => new Promise(resolve => { deliver = resolve; });
   reader.destroy = () => { reader.isOpen = false; deliver?.(null); };
   localization({ realDB: db, demoDB: db, get() {} });
-  socket({ redis, addHook() {}, get(path, options, start) {
+  socket({ redis, addHook(name, fn) { hooks[name] = fn; }, get(path, options, start) {
     assert.equal(path, '/activities/chats/ws');
     authorize = options.preValidation;
     open = start;
@@ -58,17 +64,26 @@ function setup(t) {
     }
   };
   t.after(() => ws.close(1000));
+  async function entries(name, messages) {
+    deliver([{ name, messages: messages.map((message, i) => ({ id: (i + 1) + '-0', message })) }]);
+    await setImmediate();
+  }
   const batch = async (name, event, demo = 'false') => {
     const message = { demo, payload: JSON.stringify({ chatId: 'room', ...event }) };
-    deliver([{ name, messages: [{ id: '1-0', message }] }]);
-    await setImmediate();
+    await entries(name, [message]);
   };
   async function connect() {
+    await hooks.onReady();
+    assert.equal(pool.isOpen, true);
+    t.after(async () => {
+      await hooks.onClose();
+      assert.equal(pool.isOpen, false);
+    });
     await authorize(req);
     open(ws, req);
     await setImmediate();
   }
-  return { req, authorize, connect, reader, batch, sent, closed, ws, rows, presence };
+  return { req, authorize, connect, reader, entries, batch, sent, closed, ws, rows, presence };
 }
 
 test('presence keeps a user online while another socket is open and isolates demo rooms', async t => {
@@ -103,14 +118,19 @@ test('handshake normalizes the room and rejects missing or inaccessible rooms be
 });
 
 test('stream frames stay in their own session and a revoked call closes only its recipient', async t => {
-  const { connect, sent, batch, closed, rows, reader, presence } = setup(t);
+  const { connect, sent, batch, entries, closed, rows, reader, presence } = setup(t);
   await connect();
   await batch(stream, { type: 'message' }, 'true');
   await batch(stream, { type: 'message', chatId: 'other' });
   await batch(stream, { type: 'message', recipientIds: { other: true } });
   await batch(calls, { targets: { other: true } });
   assert.deepEqual(sent, []);
-  await batch(stream, { type: 'message', senderId: 'b', text: 'first' });
+  const payload = JSON.stringify({ type: 'message', senderId: 'b', chatId: 'room', text: 'first' });
+  await entries(stream, [
+    { payload }, { demo: 'unknown', payload }, { demo: 'false' }, { demo: 'false', payload: '{' },
+    { demo: 'false', payload: 'null' }, { demo: 'false', payload: '{"chatId":["room"]}' },
+    { demo: 'false', payload },
+  ]);
   await batch(calls, { frame: { kind: 'roster' } });
   assert.equal(sent[0].message.mine, true);
   assert.equal(sent[0].message.text, 'first');

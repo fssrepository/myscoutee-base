@@ -31,11 +31,11 @@ final class Rooms
         foreach ($batches ?: [] as $name => $rows) {
             foreach ($rows as $id => $row) {
                 $this->cursors[$name] = (string) $id;
+                $mode = $row["demo"] ?? null;
+                if (!in_array($mode, ["true", "false"], true)) continue;
                 $e = json_decode($row["payload"] ?? "", true);
-                if (!isset($e["chatId"])) {
-                    continue;
-                }
-                $room = ($row["demo"] ?? "false") . ":" . $e["chatId"];
+                if (!is_string($e["chatId"] ?? null)) continue;
+                $room = $mode . ":" . $e["chatId"];
                 $variants = [];
                 foreach ($this->clients[$room] ?? [] as [$connection, $uid, $call]) {
                     if ($name === CALL_STREAM) {

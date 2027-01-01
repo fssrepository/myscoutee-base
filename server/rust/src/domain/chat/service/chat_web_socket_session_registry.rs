@@ -217,6 +217,11 @@ mod tests {
         assert!(!registry.connected(true, "same", "alice"));
         assert!(!registry.connected(false, "same", "bob"));
         let event = r#"{"chatId":"same","type":"typing","senderId":"sender","typing":true}"#;
+        for bad in ["{", "null", "{}", r#"{"chatId":["same"]}"#, r#"{"chatId":"other"}"#] {
+            registry.broadcast(bad, true);
+            registry.broadcast(bad, false);
+        }
+        assert!(demo.try_recv().is_err());
         registry.broadcast(event, true);
         assert!(real.try_recv().is_err());
         assert!(demo.try_recv().is_ok());

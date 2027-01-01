@@ -100,8 +100,16 @@ export function socket(app) {
         for (const batch of result || [])
           for (const entry of batch.messages) {
             cursors[batch.name === stream ? 0 : 1].id = entry.id;
-            const event = JSON.parse(entry.message.payload);
-            const clients = rooms.get(room(entry.message.demo, event.chatId));
+            const { demo, payload } = entry.message;
+            if (demo !== 'true' && demo !== 'false') continue;
+            let event;
+            try {
+              event = JSON.parse(payload);
+            } catch {
+              continue;
+            }
+            if (typeof event?.chatId !== 'string') continue;
+            const clients = rooms.get(room(demo, event.chatId));
             if (!clients) continue;
             const variants = new Map();
             for (const [ws, { uid, call }] of clients) {

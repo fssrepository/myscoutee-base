@@ -10,6 +10,7 @@ import static org.mockito.Mockito.*;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionMode;
@@ -62,13 +63,17 @@ class ChatStreamIsolationTest {
             verify(demo).sendMessage(any(TextMessage.class));
 
             records.clear();
+            for (String invalid : List.of("{", " ", "null")) {
+                records.add(StreamRecords.<String, Object, Object>mapBacked(Map.of("payload", invalid, "demo", "false"))
+                        .withStreamKey(ChatStreamPublisher.STREAM_KEY).withId(RecordId.of((records.size() + 1) + "-0")));
+            }
             assertThat(publisher.publish(event)).isTrue();
             records.add(StreamRecords.<String, Object, Object>mapBacked(
                     Map.of("payload", json.writeValueAsString(event))).withStreamKey(ChatStreamPublisher.STREAM_KEY)
-                    .withId(RecordId.of("3-0")));
+                    .withId(RecordId.of("5-0")));
             records.add(StreamRecords.<String, Object, Object>mapBacked(
                     Map.of("payload", json.writeValueAsString(event), "demo", "unknown"))
-                    .withStreamKey(ChatStreamPublisher.STREAM_KEY).withId(RecordId.of("4-0")));
+                    .withStreamKey(ChatStreamPublisher.STREAM_KEY).withId(RecordId.of("6-0")));
             assertThat(consumer.poll()).isTrue();
             verify(real, times(1)).sendMessage(any(TextMessage.class));
             verify(demo, times(1)).sendMessage(any(TextMessage.class));
