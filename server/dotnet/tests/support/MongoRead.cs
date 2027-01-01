@@ -54,6 +54,10 @@ public class MongoRead : DispatchProxy
         public Script Related;
         public Func<BsonDocument, BsonDocument, UpdateResult> Update;
         public Func<BsonDocument, BsonValue, FindOneAndUpdateOptions<BsonDocument, BsonDocument>, BsonDocument> FindAndUpdate;
+        public Action<BsonDocument> Insert;
+        public Func<BsonDocument, BsonDocument, ReplaceOneResult> Replace;
+        public Action<IEnumerable<WriteModel<BsonDocument>>> Bulk;
+        public Func<BsonDocument, List<BsonDocument>> SelectRows;
         public int Finds;
         public int Counts;
         public BsonDocument Filter;
@@ -68,6 +72,14 @@ public class MongoRead : DispatchProxy
             {
                 case "get_DocumentSerializer": return BsonDocumentSerializer.Instance;
                 case "get_Settings": return new MongoCollectionSettings();
+                case "InsertOneAsync" when Insert != null:
+                    Insert((BsonDocument)args[0]);
+                    return Task.CompletedTask;
+                case "ReplaceOneAsync" when Replace != null:
+                    return Task.FromResult(Replace(((FilterDefinition<BsonDocument>)args[0]).Render(Render), (BsonDocument)args[1]));
+                case "BulkWriteAsync" when Bulk != null:
+                    Bulk((IEnumerable<WriteModel<BsonDocument>>)args[0]);
+                    return Task.FromResult<BulkWriteResult<BsonDocument>>(null);
                 case "UpdateManyAsync" when Update != null:
                 case "UpdateOneAsync" when Update != null:
                 case "FindOneAndUpdateAsync" when FindAndUpdate != null:
@@ -81,7 +93,7 @@ public class MongoRead : DispatchProxy
                     if (Failure == "find") throw new MongoException("find");
                     Filter = ((FilterDefinition<BsonDocument>)args[0]).Render(Render);
                     Options = (FindOptions<BsonDocument, BsonDocument>)args[1];
-                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor(transaction ? TransactionRows ?? Rows : Rows));
+                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor(SelectRows?.Invoke(Filter) ?? (transaction ? TransactionRows ?? Rows : Rows)));
                 case "CountDocumentsAsync":
                     Counts++;
                     if (Failure == "count") throw new MongoException("count");

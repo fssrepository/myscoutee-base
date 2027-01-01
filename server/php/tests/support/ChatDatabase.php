@@ -4,11 +4,11 @@ namespace MyScoutee;
 
 final class ChatDatabase extends \MongoDB\Database
 {
-    public object $chats, $chatAccess, $users, $userNotifications;
+    public object $chats, $chatAccess, $users, $userNotifications, $chatMessages;
     public array $calls = [];
     public function __construct(private array $replies)
     {
-        foreach (["chats", "chatAccess", "users", "userNotifications"] as $name) {
+        foreach (["chats", "chatAccess", "users", "userNotifications", "chatMessages"] as $name) {
             $this->$name = new class($this, $name) {
                 public function __construct(private ChatDatabase $db, private string $name) {}
                 public function __call(string $method, array $args): mixed

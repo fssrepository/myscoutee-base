@@ -22,7 +22,19 @@ pub mod chat_web_socket_session_registry;
 mod test_support {
     use super::chat::Chats;
     use crate::{common::redis::Client, mongo_test::Mongo};
-    use mongodb::bson::Document;
+    use mongodb::bson::{Document, doc};
+
+    pub(super) fn updated() -> Document {
+        doc! {"ok": 1, "n": 1, "nModified": 1}
+    }
+
+    pub(super) fn update(command: &Document) -> &Document {
+        command.get_array("updates").unwrap()[0].as_document().unwrap()
+    }
+
+    pub(super) fn unchanged() -> Document {
+        doc! {"ok":1, "n":0, "nModified":0}
+    }
 
     pub(super) fn chats<'a>(mongo: &'a Mongo, profile: &'a Document, redis: &'a Client) -> Chats<'a> {
         Chats {

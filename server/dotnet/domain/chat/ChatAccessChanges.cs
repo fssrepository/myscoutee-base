@@ -77,7 +77,7 @@ public static partial class ChatAccess
         var remove = new Doc("$pull", new Doc("pendingMemberIds", peer));
         if (row.Text("status") == "rejected")
         {
-            await rooms.UpdateManyAsync(session, active.Add("pendingMemberIds", peer), remove);
+            await rooms.UpdateManyAsync(session, new Doc(active.Elements).Add("pendingMemberIds", peer), remove);
             return;
         }
         var update = new Doc { { "$addToSet", new Doc("memberIds", peer) }, { "$inc", new Doc("revision", 1) } };
@@ -85,20 +85,27 @@ public static partial class ChatAccess
         var room = await rooms.FindOneAndUpdateAsync(session, key.Add("archivedAtIso", BsonNull.Value).Add("channelType", "contact"),
             update, new FindOneAndUpdateOptions<Doc> { ReturnDocument = ReturnDocument.After }) ?? throw Reject(409);
         bool group = room.Flag("contactGroup") || row.Text("groupChatId") != "";
+        var idsInRoom = room.List("memberIds");
         if (group)
         {
+            var copies = await rooms.Find(session, active).Project<Doc>(new Doc("memberIds", 1)).ToListAsync();
+            idsInRoom = new BsonArray(idsInRoom.Concat(copies.SelectMany(copy => copy.List("memberIds")))
+                .OfType<BsonString>().Select(value => value.Value.Trim()).Where(value => value != "").Distinct());
+        }
+        if (group || idsInRoom.Count > 2)
+        {
             var excluded = BlockedIds(people[peer]).ToHashSet();
-            var members = await db.Table("users").Find(session, new Doc("userId", new Doc("$in", room.List("memberIds"))))
+            var members = await db.Table("users").Find(session, new Doc("userId", new Doc("$in", idsInRoom)))
                 .Project<Doc>(new Doc { { "userId", 1 }, { "blockedUserIds", 1 } }).ToListAsync();
             if (members.Any(u => excluded.Contains(u.Text("userId")) || BlockedIds(u).Contains(peer))) throw Reject(409);
-            if (!room.Flag("contactGroup"))
+            if (group && !room.Flag("contactGroup"))
             {
                 var creation = new Doc { { "contactGroup", true }, { "groupCreatedBy", creator }, { "groupCreatedAtIso", row["decidedAtIso"] } };
-                await rooms.UpdateManyAsync(session, active, new Doc("$set", creation));
+                await rooms.UpdateManyAsync(session, new Doc(active.Elements).Add("contactGroup", new Doc("$ne", true)), new Doc("$set", creation));
                 room.Merge(creation, true);
             }
         }
-        var state = new Doc { { "memberIds", room.List("memberIds") }, { "invitedByUserId", creator }, { "invitedAtIso", sent } };
+        var state = new Doc { { "memberIds", idsInRoom }, { "invitedByUserId", creator }, { "invitedAtIso", sent } };
         foreach (var k in new[] { "dateIso", "lastMessageId", "lastMessage", "lastSenderId" }) state[k] = room.Text(k);
         if (group) state["pendingMemberIds"] = room.List("pendingMemberIds");
         fields.Merge(state, true);
@@ -109,16 +116,19 @@ public static partial class ChatAccess
         foreach (var k in new[] { "createdBy", "createdAtIso", "groupCreatedBy", "groupCreatedAtIso" })
             if (room.Text(k) != "") fields[k] = room.Text(k);
         var target = RoomKey(peer, id);
-        await rooms.UpdateOneAsync(session, target, new Doc("$setOnInsert", fields), upsert);
+        var saved = await rooms.UpdateOneAsync(session, target, new Doc("$setOnInsert", fields), upsert);
         if (group)
         {
-            await rooms.UpdateOneAsync(session, target.Add("archivedAtIso", new Doc("$ne", BsonNull.Value)), new Doc {
-                { "$set", state }, { "$unset", new Doc("archivedAtIso", "") }, { "$inc", new Doc("revision", 1) }
+            if (saved.MatchedCount > 0)
+                await rooms.UpdateOneAsync(session, target.Add("archivedAtIso", new Doc("$ne", BsonNull.Value)), new Doc {
+                    { "$set", state }, { "$unset", new Doc("archivedAtIso", "") }, { "$inc", new Doc("revision", 1) }
+                });
+            var missing = new Doc("$not", new Doc("$all", idsInRoom));
+            await rooms.UpdateManyAsync(session, new Doc(active.Elements).Add("memberIds", missing), new Doc {
+                { "$set", new Doc("contactGroup", true) },
+                { "$addToSet", new Doc("memberIds", new Doc("$each", idsInRoom)) }, { "$inc", new Doc("revision", 1) }
             });
-            await rooms.UpdateManyAsync(session, active.DeepClone().AsBsonDocument.Add("memberIds", new Doc("$ne", peer)), new Doc {
-                { "$addToSet", new Doc("memberIds", peer) }, { "$inc", new Doc("revision", 1) }
-            });
-            await rooms.UpdateManyAsync(session, active.Add("pendingMemberIds", peer), remove);
+            await rooms.UpdateManyAsync(session, new Doc(active.Elements).Add("pendingMemberIds", peer), remove);
         }
     }
 

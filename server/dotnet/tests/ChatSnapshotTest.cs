@@ -76,7 +76,7 @@ public sealed class ChatSnapshotTest
         Assert.AreEqual("Hello", records[1].GetProperty("message").GetString());
     }
 
-    static async Task<JsonElement> Put(MongoRead.Script rows, WebApplication app, string target, object command)
+    internal static async Task<JsonElement> Put(MongoRead.Script rows, WebApplication app, string target, object command)
     {
         var ctx = await rows.Request(app, "PUT", Path + "/{userId}", actor: Owner(), prepare: request => {
             request.Request.RouteValues["userId"] = target;

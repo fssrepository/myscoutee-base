@@ -10,9 +10,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
-import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.result.UpdateResult;
@@ -40,18 +38,9 @@ class ChatBlockTest {
         return rows;
     }
 
-    @SuppressWarnings("unchecked")
     private void returns(MongoCollection<Document> rows, Document... values) {
-        FindIterable<Document> results = mock(FindIterable.class);
-        when(rows.find(any(Document.class))).thenReturn(results);
-        when(results.projection(any(Document.class))).thenReturn(results);
-        when(results.iterator()).thenAnswer(call -> {
-            var stream = List.of(values).iterator();
-            MongoCursor<Document> cursor = mock(MongoCursor.class);
-            when(cursor.hasNext()).thenAnswer(ignored -> stream.hasNext());
-            when(cursor.next()).thenAnswer(ignored -> stream.next());
-            return cursor;
-        });
+        var documents = ChatMongo.documents(values);
+        when(rows.find(any(Document.class))).thenReturn(documents);
     }
 
     @Test

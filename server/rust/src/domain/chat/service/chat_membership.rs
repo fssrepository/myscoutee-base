@@ -336,7 +336,7 @@ impl Chats<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::test_support::chats;
+    use super::super::test_support::{chats, unchanged, update, updated};
     use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
 
     fn room() -> Document {
@@ -347,20 +347,8 @@ mod tests {
         cursor("users", vec![doc! {"activities": {"chats": 3, "chat": {"contacts": 2}}}])
     }
 
-    fn updated() -> Document {
-        doc! {"ok": 1, "n": 1, "nModified": 1}
-    }
-
-    fn update(command: &Document) -> &Document {
-        command.get_array("updates").unwrap()[0].as_document().unwrap()
-    }
-
     fn command(action: &str) -> super::super::chat_access_changes::Command {
         serde_json::from_value(json!({"action":action})).unwrap()
-    }
-
-    fn unchanged() -> Document {
-        doc! {"ok":1, "n":0, "nModified":0}
     }
 
     #[tokio::test]

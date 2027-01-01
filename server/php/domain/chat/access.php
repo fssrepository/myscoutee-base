@@ -197,7 +197,7 @@ function applyInvitation(Database $db, array $opts, array $row, array $users): v
     $ids = [$row["leftUserId"], $row["rightUserId"]];
     $peer = $ids[0] === $creator ? $ids[1] : $ids[0];
     $pending = $row["status"] === "pending";
-    $id = $row["groupChatId"] ?? requestRoomId($ids, $row["version"], $pending);
+    $id = invitationId($row);
     $sent = $row["requestedAtIso"];
     $base = [
         "id" => $id, "channelType" => "contact", "unread" => 0, "revision" => 1,
@@ -240,6 +240,13 @@ function applyInvitation(Database $db, array $opts, array $row, array $users): v
     }
     $group = ($row["groupChatId"] ?? "") !== "" || ($room["contactGroup"] ?? false);
     if ($group) {
+        $members = $room["memberIds"];
+        foreach ($db->chats->find($active, $opts + ["projection" => ["memberIds" => 1]]) as $copy) {
+            array_push($members, ...($copy["memberIds"] ?? []));
+        }
+        $room["memberIds"] = array_values(array_unique(array_filter(array_map("trim", $members), fn($id) => $id !== "")));
+    }
+    if ($group || count($room["memberIds"]) > 2) {
         $excluded = array_fill_keys(blockedIds($users[$peer]), true);
         $query = ["userId" => ['$in' => $room["memberIds"]]];
         foreach ($db->users->find($query, $opts + ["projection" => ["userId" => 1, "blockedUserIds" => 1]]) as $member) {
@@ -247,9 +254,9 @@ function applyInvitation(Database $db, array $opts, array $row, array $users): v
                 reject(409);
             }
         }
-        if (!($room["contactGroup"] ?? false)) {
+        if ($group && !($room["contactGroup"] ?? false)) {
             $creation = ["contactGroup" => true, "groupCreatedBy" => $creator, "groupCreatedAtIso" => $row["decidedAtIso"]];
-            $db->chats->updateMany($active, ['$set' => $creation], $opts);
+            $db->chats->updateMany($active + ["contactGroup" => ['$ne' => true]], ['$set' => $creation], $opts);
             $room = $creation + $room;
         }
     }
@@ -270,12 +277,15 @@ function applyInvitation(Database $db, array $opts, array $row, array $users): v
         }
     }
     $target = ["_id" => "chat-owner-copy:" . uuid($peer . "|" . $id)];
-    $db->chats->updateOne($target, ['$setOnInsert' => $fields], $opts + ["upsert" => true]);
+    $saved = $db->chats->updateOne($target, ['$setOnInsert' => $fields], $opts + ["upsert" => true]);
     if ($group) {
-        $db->chats->updateOne($target + ["archivedAtIso" => ['$ne' => null]],
-            ['$set' => $state, '$unset' => ["archivedAtIso" => ""], '$inc' => ["revision" => 1]], $opts);
-        $db->chats->updateMany($active + ["memberIds" => ['$ne' => $peer]],
-            ['$addToSet' => ["memberIds" => $peer], '$inc' => ["revision" => 1]], $opts);
+        if ($saved->getMatchedCount()) {
+            $db->chats->updateOne($target + ["archivedAtIso" => ['$ne' => null]],
+                ['$set' => $state, '$unset' => ["archivedAtIso" => ""], '$inc' => ["revision" => 1]], $opts);
+        }
+        $db->chats->updateMany($active + ["memberIds" => ['$not' => ['$all' => $room["memberIds"]]]],
+            ['$set' => ["contactGroup" => true], '$addToSet' => ["memberIds" => ['$each' => $room["memberIds"]]],
+             '$inc' => ["revision" => 1]], $opts);
         $db->chats->updateMany($active + ["pendingMemberIds" => $peer], $remove, $opts);
     }
 }

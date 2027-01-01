@@ -131,15 +131,21 @@ async function applyInvitation(db, session, row, users) {
   );
   if (!room) fail(409);
   const group = !!(row.groupChatId || room.contactGroup);
+  const active = { id, archivedAtIso: null };
   if (group) {
+    const copies = await rooms.find(active, { session, projection: { memberIds: 1 } }).toArray();
+    const ids = [...room.memberIds, ...copies.flatMap(copy => copy.memberIds || [])];
+    room.memberIds = [...new Set(ids.map(id => id.trim()).filter(Boolean))];
+  }
+  if (group || room.memberIds.length > 2) {
     const members = await db
       .collection('users')
       .find({ userId: { $in: room.memberIds } }, { session, projection: { userId: 1, blockedUserIds: 1 } })
       .toArray();
     if (members.some((m) => blockedIds(m).includes(peer) || blockedIds(users.get(peer)).includes(m.userId))) fail(409);
-    if (!room.contactGroup) {
+    if (group && !room.contactGroup) {
       const creation = { contactGroup: true, groupCreatedBy: creator, groupCreatedAtIso: row.decidedAtIso };
-      await rooms.updateMany({ id, archivedAtIso: null }, { $set: creation }, { session });
+      await rooms.updateMany({ ...active, contactGroup: { $ne: true } }, { $set: creation }, { session });
       Object.assign(room, creation);
     }
   }
@@ -165,16 +171,18 @@ async function applyInvitation(db, session, row, users) {
   for (const field of ['createdBy', 'createdAtIso', 'groupCreatedBy', 'groupCreatedAtIso'])
     if (room[field]) fields[field] = room[field];
   const target = { _id: ownerKey(peer, id) };
-  await rooms.updateOne(target, { $setOnInsert: fields }, { session, upsert: true });
+  const saved = await rooms.updateOne(target, { $setOnInsert: fields }, { session, upsert: true });
   if (group) {
-    await rooms.updateOne(
-      { ...target, archivedAtIso: { $ne: null } },
-      { $set: state, $unset: { archivedAtIso: '' }, $inc: { revision: 1 } },
-      { session },
-    );
+    if (saved.matchedCount) {
+      await rooms.updateOne(
+        { ...target, archivedAtIso: { $ne: null } },
+        { $set: state, $unset: { archivedAtIso: '' }, $inc: { revision: 1 } },
+        { session },
+      );
+    }
     await rooms.updateMany(
-      { id, archivedAtIso: null, memberIds: { $ne: peer } },
-      { $addToSet: { memberIds: peer }, $inc: { revision: 1 } },
+      { ...active, memberIds: { $not: { $all: room.memberIds } } },
+      { $set: { contactGroup: true }, $addToSet: { memberIds: { $each: room.memberIds } }, $inc: { revision: 1 } },
       { session },
     );
     await rooms.updateMany(

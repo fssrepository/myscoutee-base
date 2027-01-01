@@ -110,14 +110,19 @@ async def apply_invitation(database, session, row, users):
         raise HTTPException(409)
     group = bool(row.get("groupChatId") or room.get("contactGroup"))
     if group:
+        ids = list(room["memberIds"])
+        async for copy in rooms.find(active, {"memberIds": 1}, session=session):
+            ids.extend(copy.get("memberIds") or [])
+        room["memberIds"] = list(dict.fromkeys(uid.strip() for uid in ids if uid.strip()))
+    if group or len(room["memberIds"]) > 2:
         excluded = set(blocked_ids(users[peer]))
         query = {"userId": {"$in": room["memberIds"]}}
         async for member in database.users.find(query, {"userId": 1, "blockedUserIds": 1}, session=session):
             if peer in blocked_ids(member) or member["userId"] in excluded:
                 raise HTTPException(409)
-        if not room.get("contactGroup"):
+        if group and not room.get("contactGroup"):
             creation = dict(contactGroup=True, groupCreatedBy=creator, groupCreatedAtIso=row["decidedAtIso"])
-            await rooms.update_many(active, {"$set": creation}, session=session)
+            await rooms.update_many({**active, "contactGroup": {"$ne": True}}, {"$set": creation}, session=session)
             room.update(creation)
     state = dict(memberIds=room["memberIds"], dateIso=room["dateIso"], invitedByUserId=creator,
                  invitedAtIso=sent, **strings(room, "lastMessageId lastMessage lastSenderId"))
@@ -129,12 +134,16 @@ async def apply_invitation(database, session, row, users):
         if room.get(field):
             fields[field] = room[field]
     target = owner_key(peer, room_id)
-    await rooms.update_one(target, {"$setOnInsert": fields}, session=session, upsert=True)
+    saved = await rooms.update_one(target, {"$setOnInsert": fields}, session=session, upsert=True)
     if group:
-        await rooms.update_one({**target, "archivedAtIso": {"$ne": None}},
-                               {"$set": state, "$unset": {"archivedAtIso": ""}, "$inc": {"revision": 1}}, session=session)
-        await rooms.update_many({**active, "memberIds": {"$ne": peer}},
-                                {"$addToSet": {"memberIds": peer}, "$inc": {"revision": 1}}, session=session)
+        if saved.matched_count:
+            await rooms.update_one({**target, "archivedAtIso": {"$ne": None}},
+                                   {"$set": state, "$unset": {"archivedAtIso": ""}, "$inc": {"revision": 1}}, session=session)
+        await rooms.update_many(
+            {**active, "memberIds": {"$not": {"$all": room["memberIds"]}}},
+            {"$set": {"contactGroup": True}, "$addToSet": {"memberIds": {"$each": room["memberIds"]}}, "$inc": {"revision": 1}},
+            session=session,
+        )
         await rooms.update_many({**active, "pendingMemberIds": peer}, remove, session=session)
 
 

@@ -73,3 +73,12 @@ test('invalid targets and write errors stop the block transaction', async () => 
   }
   await assert.rejects(script('block', [me, peer], [], new MongoServerError({ code: 11000 })).run(), { statusCode: 409 });
 });
+
+test('blocking a pending direct request debits the recipient without group updates', async () => {
+  const row = { _id: 'p', status: 'pending', requestedBy: 'peer', leftUserId: 'me', rightUserId: 'peer' };
+  const { calls, run } = script('block', [me, peer], [row], [], {}, matched, { contactRequestsPending: 1 }, saved, absent, absent);
+  assert.equal((await run()).pendingCount, 1);
+  assert.deepEqual(calls[5].slice(0, 2), ['users.findOneAndUpdate', { userId: 'me' }]);
+  const result = await script('unblock', [blocked, peer], [], {}, absent, absent).run();
+  assert.deepEqual(result.blockedUserIds, []);
+});

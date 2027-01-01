@@ -15,6 +15,8 @@ export function chatDatabase(...replies) {
       };
       return {
         countDocuments: (...args) => call('countDocuments', args),
+        insertOne: (...args) => call('insertOne', args),
+        replaceOne: (...args) => call('replaceOne', args),
         find: (...args) => ({ toArray: () => call('find', args) }),
         findOne: (...args) => call('findOne', args),
         updateOne: (...args) => call('updateOne', args),

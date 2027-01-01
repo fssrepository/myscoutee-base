@@ -6,6 +6,7 @@ import static org.springframework.http.HttpStatus.*;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -23,6 +24,7 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.UpdateOptions;
+import com.raxim.myscoutee.common.util.TextValues;
 import com.raxim.myscoutee.domain.chat.document.ChatMessage;
 import com.raxim.myscoutee.domain.chat.document.ContactChatAccess;
 
@@ -164,7 +166,7 @@ final class ChatAccessChanges {
         var active = new Document("id", id).append("archivedAtIso", null);
         var remove = new Document("$pull", new Document("pendingMemberIds", peer));
         if ("rejected".equals(row.get("status"))) {
-            rooms.updateMany(active.append("pendingMemberIds", peer), remove);
+            rooms.updateMany(new Document(active).append("pendingMemberIds", peer), remove);
             return;
         }
         var revision = new Document("revision", 1);
@@ -173,21 +175,29 @@ final class ChatAccessChanges {
                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
         if (room == null) throw new ResponseStatusException(CONFLICT);
         boolean group = !text(row, "groupChatId").isEmpty() || room.getBoolean("contactGroup", false);
+        var members = room.getList("memberIds", String.class, List.of());
         if (group) {
+            var ids = new ArrayList<>(members);
+            for (var copy : rooms.find(active).projection(new Document("memberIds", 1)))
+                ids.addAll(copy.getList("memberIds", String.class, List.of()));
+            members = TextValues.distinctIds(ids);
+        }
+        if (group || members.size() > 2) {
             var excluded = new HashSet<>(blockedIds(users.get(peer)));
-            for (var member : db.getCollection("users").find(new Document("userId", new Document("$in", room.get("memberIds"))))
+            for (var member : db.getCollection("users").find(new Document("userId", new Document("$in", members)))
                     .projection(new Document("userId", 1).append("blockedUserIds", 1))) {
                 if (excluded.contains(member.getString("userId")) || blockedIds(member).contains(peer))
                     throw new ResponseStatusException(CONFLICT);
             }
-            if (!room.getBoolean("contactGroup", false)) {
+            if (group && !room.getBoolean("contactGroup", false)) {
                 var creation = new Document("contactGroup", true).append("groupCreatedBy", creator)
                         .append("groupCreatedAtIso", row.get("decidedAtIso"));
-                rooms.updateMany(active, new Document("$set", creation));
+                rooms.updateMany(new Document(active).append("contactGroup", new Document("$ne", true)),
+                        new Document("$set", creation));
                 room.putAll(creation);
             }
         }
-        var state = new Document("memberIds", room.get("memberIds")).append("invitedByUserId", creator).append("invitedAtIso", sent);
+        var state = new Document("memberIds", members).append("invitedByUserId", creator).append("invitedAtIso", sent);
         for (String k : List.of("dateIso", "lastMessageId", "lastMessage", "lastSenderId")) state.put(k, text(room, k));
         if (group) state.put("pendingMemberIds", room.getOrDefault("pendingMemberIds", List.of()));
         fields.putAll(state);
@@ -196,13 +206,17 @@ final class ChatAccessChanges {
         for (String k : List.of("createdBy", "createdAtIso", "groupCreatedBy", "groupCreatedAtIso"))
             if (!text(room, k).isEmpty()) fields.put(k, room.get(k));
         var target = new Document("_id", chats.buildMongoId(peer, id));
-        rooms.updateOne(target, new Document("$setOnInsert", fields), insert);
+        var saved = rooms.updateOne(target, new Document("$setOnInsert", fields), insert);
         if (group) {
-            rooms.updateOne(target.append("archivedAtIso", new Document("$ne", null)),
-                    new Document("$set", state).append("$unset", new Document("archivedAtIso", "")).append("$inc", revision));
-            rooms.updateMany(new Document(active).append("memberIds", new Document("$ne", peer)),
-                    new Document("$addToSet", new Document("memberIds", peer)).append("$inc", revision));
-            rooms.updateMany(active.append("pendingMemberIds", peer), remove);
+            if (saved.getMatchedCount() > 0) {
+                rooms.updateOne(target.append("archivedAtIso", new Document("$ne", null)),
+                        new Document("$set", state).append("$unset", new Document("archivedAtIso", "")).append("$inc", revision));
+            }
+            var missing = new Document("$not", new Document("$all", members));
+            rooms.updateMany(new Document(active).append("memberIds", missing),
+                    new Document("$set", new Document("contactGroup", true))
+                            .append("$addToSet", new Document("memberIds", new Document("$each", members))).append("$inc", revision));
+            rooms.updateMany(new Document(active).append("pendingMemberIds", peer), remove);
         }
     }
 }
