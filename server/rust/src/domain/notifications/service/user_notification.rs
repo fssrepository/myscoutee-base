@@ -894,6 +894,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_source_updates_never_decrement_an_unconfirmed_count() {
+        let failed = doc!{"ok":0,"code":13,"errmsg":"denied"};
+        for replies in [vec![failed.clone()], vec![modified(i32::MAX as i64 + 1)], vec![modified(1), failed]] {
+            let count = replies.len();
+            let mongo = Mongo::new(replies).await;
+            let inbox = Inbox { db: mongo.db.clone(), recipient: "owner".into(), account: false.into(), community: false };
+            assert_eq!(inbox.mark_chat_read("room", None).await, Err(STORAGE));
+            assert_eq!(mongo.commands().len(), count);
+        }
+    }
+
+    #[tokio::test]
     async fn only_matching_unread_sources_decrement_the_counter() {
         let mongo = Mongo::new(vec![modified(2), modified(1), modified(0), modified(1), modified(1)]).await;
         let mut inbox = Inbox { db: mongo.db.clone(), recipient: String::new(), account: false.into(), community: false };

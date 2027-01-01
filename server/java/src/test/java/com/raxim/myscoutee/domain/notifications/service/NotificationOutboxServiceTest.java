@@ -12,6 +12,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import com.raxim.myscoutee.domain.accounts.api.AccountNotifications;
+import com.raxim.myscoutee.domain.accounts.api.AccountNotifications.Recipient;
+
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
@@ -25,6 +28,56 @@ import com.raxim.myscoutee.domain.platform.api.DeploymentBranding.ResolvedDeploy
 
 @org.junit.jupiter.api.Tag("standard")
 class NotificationOutboxServiceTest {
+    private static NotificationIntent topicIntent(String type, String scope, List<String> ids, Map<String, String> payload) {
+        return new NotificationIntent(type, null, null, scope, ids, "Title", "Body", "/game",
+                null, null, null, payload, "a");
+    }
+
+    @Test
+    void targetedDeliveryNeverBroadcastsWhenAllRecipientsAreBlocked() {
+        var repository = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        var accounts = org.mockito.Mockito.mock(AccountNotifications.class);
+        var service = new NotificationOutboxService(repository);
+        service.configureDelivery(null, accounts, null);
+        var sender = new Recipient("a", "", "", false, List.of(), List.of(" b "));
+        var blocked = new Recipient("b", "", "", false, List.of());
+        var blocking = new Recipient("c", "", "", false, List.of(), List.of("a"));
+        when(accounts.recipients(List.of("b", "c", "a"))).thenReturn(List.of(sender, blocked, blocking));
+        var request = topicIntent("news", "topic:news", List.of(" b ", "c", "b"), Map.of());
+        assertThat(service.enqueue(request)).isEmpty();
+        assertThat(service.enqueue(topicIntent(" ", "", List.of("b"), Map.of()))).isEmpty();
+        assertThat(service.enqueueOnce("op", topicIntent("", "", List.of("b"), Map.of()))).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(repository);
+        assertThat(service.enqueueOnce("op", request)).isEmpty();
+        verify(repository, never()).insert(any(NotificationOutboxItem.class));
+        var visible = NotificationOutbox.deliveryProfiles(accounts, List.of("b", "c", "a"), null, "a");
+        assertThat(visible.hidden()).containsExactlyInAnyOrder("b", "c");
+        assertThat(visible.users()).containsExactly(sender);
+        assertThat(NotificationOutbox.deliveryProfiles(accounts, List.of(), null, "").users()).isEmpty();
+        assertThat(NotificationOutbox.deliveryProfiles(accounts, List.of("b", "c", "a"), Map.of(), "").users())
+                .containsExactly(sender, blocked, blocking);
+    }
+
+    @Test
+    void topicsRequireStableNamesAndRespectTheRecipientThreshold() {
+        var repository = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        when(repository.save(any(NotificationOutboxItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        var service = new NotificationOutboxService(repository);
+        for (String topic : List.of("platform-news", "admin-news", "global-news")) {
+            var message = service.enqueue(topicIntent("news", "", List.of(), Map.of("topicName", topic))).orElseThrow();
+            assertThat(message.getTopicName()).isEqualTo(topic);
+            assertThat(message.getDeliveryStrategy()).isEqualTo("topic");
+        }
+        assertThat(service.enqueue(topicIntent("news", "topic: news ", List.of(" "), Map.of("topicName","ignored")))
+                .orElseThrow().getTopicName()).isEqualTo("news");
+        assertThat(service.enqueue(topicIntent("news", "", List.of(), Map.of("topicName","temporary")))).isEmpty();
+        var stable = Map.of("stableTopic", "TRUE", "topicThreshold", "2", "topicName", "news");
+        assertThat(service.enqueue(topicIntent("news", "", List.of("b"), stable)).orElseThrow().getDeliveryStrategy())
+                .isEqualTo("direct");
+        assertThat(service.enqueue(topicIntent("news", "", List.of("b","c"), stable)).orElseThrow().getDeliveryStrategy())
+                .isEqualTo("topic");
+    }
+
     @Test
     void enqueueCollapsesPendingMessagesAndMergesRecipients() {
         NotificationOutboxRepository repository = org.mockito.Mockito.mock(NotificationOutboxRepository.class);

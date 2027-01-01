@@ -537,6 +537,32 @@ impl Outbox<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mongo_test::{Mongo, cursor};
+
+    #[tokio::test]
+    async fn targeted_alerts_with_no_allowed_recipients_never_fall_back_to_topics() {
+        let users = cursor("users", vec![
+            doc!{"userId":"a","blockedUserIds":["b"]}, doc!{"userId":"b"},
+            doc!{"userId":"c","blockedUserIds":["a"]},
+        ]);
+        let mongo = Mongo::new(vec![users.clone(), users]).await;
+        let queue = Outbox { db: &mongo.db, routing: Default::default(), firebase: false, demo: false, group: None };
+        let mut intent = NotificationIntent {
+            r#type: "news".into(), recipient_scope: "topic:news".into(), created_user: "a".into(),
+            recipient_user_ids: vec![" b ".into(), "c".into(), "b".into()], ..Default::default()
+        };
+        assert!(queue.enqueue(&intent).await.unwrap().is_none());
+        assert!(queue.enqueue_once("op", &intent).await.unwrap().is_none());
+        intent.r#type = " ".into();
+        assert!(queue.enqueue(&intent).await.unwrap().is_none());
+        assert!(queue.enqueue_once("op", &intent).await.unwrap().is_none());
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 2);
+        for command in commands {
+            assert_eq!(command.get_document("filter").unwrap(), &doc!{"userId":{"$in":["b","c","a"]}});
+        }
+    }
+
     #[test]
     fn device_snapshot() {
         let mut profile = doc! {"locationCoordinates":{"latitude":48.12,"longitude":17.10},"devices":[

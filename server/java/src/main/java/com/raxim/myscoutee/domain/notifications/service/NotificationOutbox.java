@@ -136,15 +136,19 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
             return Optional.empty();
         }
         String type = safeText(intent.type());
+        if (type.isEmpty()) return Optional.empty();
         ResolvedDeploymentBranding branding = deploymentBranding(intent);
         Map<String, String> payload = normalizedPayload(intent, branding);
-        RecipientResolution resolution = accountRecipients(intent.recipientUserIds(), payload, intent.createdUser());
+        List<String> requested = compactIds(intent.recipientUserIds());
+        RecipientResolution resolution = accountRecipients(requested, payload, intent.createdUser());
         List<String> recipientUserIds = resolution.ids();
+        // A blocked audience must never turn a targeted message into a topic broadcast.
+        if (!requested.isEmpty() && recipientUserIds.isEmpty()) return Optional.empty();
         String topicName = resolveStableTopicName(intent, payload, recipientUserIds.size());
         String deliveryStrategy = StringUtils.hasText(topicName)
                 ? DELIVERY_STRATEGY_TOPIC
                 : knownUserDeliveryStrategy(payload, recipientUserIds.size());
-        if (!StringUtils.hasText(type) || (recipientUserIds.isEmpty() && !StringUtils.hasText(topicName))) {
+        if (recipientUserIds.isEmpty() && !StringUtils.hasText(topicName)) {
             return Optional.empty();
         }
 
@@ -194,11 +198,12 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
     }
 
     protected Optional<NotificationOutboxItem> enqueueOnceInGroup(String operationId, NotificationIntent intent) {
+        if (safeText(intent.type()).isEmpty()) return Optional.empty();
         String id = "operation:" + sha256(JobGroupContext.groupId() == null ? operationId : JobGroupContext.key() + ":" + operationId);
         NotificationOutboxItem saved = notificationOutboxRepository.findById(id).orElse(null);
         if (saved == null) {
             Map<String, String> payload = normalizedPayload(intent, deploymentBranding(intent));
-            RecipientResolution resolution = accountRecipients(intent.recipientUserIds(), payload, intent.createdUser());
+            RecipientResolution resolution = accountRecipients(compactIds(intent.recipientUserIds()), payload, intent.createdUser());
             List<String> recipients = resolution.ids();
             if (recipients.isEmpty()) return Optional.empty();
             String topic = resolveStableTopicName(intent, payload, recipients.size());
@@ -414,15 +419,15 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
     }
 
     private String resolveStableTopicName(NotificationIntent intent, Map<String, String> payload, int recipientCount) {
-        String recipientScope = safeText(intent == null ? null : intent.recipientScope());
-        String topicName = safeText(payload == null ? null : payload.get("topicName"));
+        String recipientScope = safeText(intent.recipientScope());
+        String topicName = safeText(payload.get("topicName"));
         if (recipientScope.startsWith("topic:")) {
             topicName = recipientScope.substring("topic:".length()).trim();
         }
         if (!StringUtils.hasText(topicName)) {
             return null;
         }
-        boolean stableTopic = payload != null && "true".equalsIgnoreCase(safeText(payload.get("stableTopic")))
+        boolean stableTopic = "true".equalsIgnoreCase(safeText(payload.get("stableTopic")))
                 || recipientScope.startsWith("topic:")
                 || topicName.startsWith("platform-")
                 || topicName.startsWith("admin-")
@@ -430,7 +435,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
         if (!stableTopic) {
             return null;
         }
-        int threshold = readInt(payload == null ? null : payload.get("topicThreshold"), topicThreshold());
+        int threshold = readInt(payload.get("topicThreshold"), topicThreshold());
         return recipientCount == 0 || recipientCount >= Math.max(1, threshold) ? topicName : null;
     }
 
@@ -493,8 +498,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
                 && !hidden.contains(u.userId())).toList(), hidden);
     }
 
-    private RecipientResolution accountRecipients(java.util.Collection<String> ids, Map<String, String> payload, String creator) {
-        var recipients = compactIds(ids);
+    private RecipientResolution accountRecipients(List<String> recipients, Map<String, String> payload, String creator) {
         var snapshots = new LinkedHashMap<String, Recipient>();
         if (accounts == null || recipients.isEmpty()) return new RecipientResolution(recipients, snapshots);
         recipients.forEach(id -> snapshots.put(id, null));
