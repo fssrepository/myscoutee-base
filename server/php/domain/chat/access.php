@@ -135,13 +135,13 @@ function accessSnapshot(Context $ctx, ?string $target = null): array
 function accessDecision(?array $current, string $actor, array $command, string $group): ?array
 {
     $action = text($command, "action");
+    if ($action === "request" && $group !== "") {
+        reject(400);
+    }
     if (text($current, "eventId") !== "") {
         reject(409);
     }
     if ($action === "request") {
-        if ($group !== "") {
-            reject(400);
-        }
         if ($current && !in_array($current["status"], ["rejected", "archived"], true)) {
             return null;
         }

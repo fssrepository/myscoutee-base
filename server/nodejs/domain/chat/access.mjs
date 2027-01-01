@@ -37,11 +37,11 @@ export function requestRoomId(ids, version, pending = false) {
 export const pairId = (ids) => ids[0].length + ':' + ids.join('');
 const ownerKey = (owner, id) => 'chat-owner-copy:' + nameUUID(owner + '|' + id);
 
-function decision(current, actor, command, groupChatId, now) {
+export function decision(current, actor, command, groupChatId, now) {
   const action = text(command, 'action');
+  if (action === 'request' && groupChatId) fail(400);
   if (current?.eventId) fail(409);
   if (action === 'request') {
-    if (groupChatId) fail(400);
     if (current && !['rejected', 'archived'].includes(current.status)) return;
     const message = text(command, 'message');
     if (message.length > 160) fail(400);

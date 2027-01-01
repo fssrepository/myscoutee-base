@@ -40,11 +40,11 @@ def ordered_pair(members):
 
 def decision(current, actor, command, group):
     action = text(command, "action")
+    if action == "request" and group:
+        raise HTTPException(400)
     if current and current.get("eventId"):
         raise HTTPException(409)
     if action == "request":
-        if group:
-            raise HTTPException(400)
         if current and current["status"] not in ("rejected", "archived"):
             return None
         message = text(command, "message")

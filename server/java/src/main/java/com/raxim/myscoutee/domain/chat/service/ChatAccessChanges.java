@@ -52,11 +52,11 @@ final class ChatAccessChanges {
         }
     }
 
-    private Document decision(Document row, String actor, Command command, String group) {
+    static Document decision(Document row, String actor, Command command, String group) {
         String action = Objects.toString(command.action(), "").trim();
+        if ("request".equals(action) && !group.isEmpty()) throw new ResponseStatusException(BAD_REQUEST);
         if (row != null && !text(row, "eventId").isEmpty()) throw new ResponseStatusException(CONFLICT);
         if ("request".equals(action)) {
-            if (!group.isEmpty()) throw new ResponseStatusException(BAD_REQUEST);
             if (row != null && !List.of("rejected", "archived").contains(text(row, "status"))) return null;
             String message = Objects.toString(command.message(), "").trim();
             if (message.length() > 160) throw new ResponseStatusException(BAD_REQUEST);

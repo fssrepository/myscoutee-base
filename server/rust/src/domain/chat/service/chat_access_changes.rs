@@ -39,15 +39,16 @@ fn decision(
     actor: &str,
     command: &Command,
 ) -> Result<Option<ContactChatAccess>, StatusCode> {
+    let action = command.action.trim();
+    if action == "request" && !command.group_chat_id.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     if current.is_some_and(|r| !r.event_id.is_empty()) {
         return Err(CONFLICT);
     }
     let now = iso(OffsetDateTime::now_utc());
-    match command.action.trim() {
+    match action {
         "request" => {
-            if !command.group_chat_id.is_empty() {
-                return Err(StatusCode::BAD_REQUEST);
-            }
             if current.is_some_and(|r| !matches!(r.status.as_str(), "rejected" | "archived")) {
                 return Ok(None);
             }
@@ -435,5 +436,86 @@ impl Chats<'_> {
                 .map_err(storage)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending() -> ContactChatAccess {
+        ContactChatAccess {
+            requested_by: "peer".into(), status: "pending".into(), version: Some(3),
+            message: "Hello".into(), requested_at_iso: "earlier".into(),
+            ..Default::default()
+        }
+    }
+
+    fn command(action: &str) -> Command {
+        Command { action: action.into(), version: Some(3), ..Default::default() }
+    }
+
+    #[test]
+    fn direct_request_length_and_retries() {
+        for message in ["á".repeat(160), "🌍".repeat(80)] {
+            let mut request = Command { message: format!(" {message} "), ..command(" request ") };
+            let draft = decision(None, "me", &request).unwrap().unwrap();
+            assert_eq!(draft.requested_by, "me");
+            assert_eq!(draft.status, "pending");
+            assert_eq!(draft.message, message);
+            assert!(!draft.requested_at_iso.is_empty());
+            request.message = message + "a";
+            assert_eq!(decision(None, "me", &request).err(), Some(StatusCode::BAD_REQUEST));
+        }
+        for status in ["pending", "approved", "rejected", "archived"] {
+            let row = ContactChatAccess { status: status.into(), ..pending() };
+            let draft = decision(Some(&row), "me", &command("request")).unwrap();
+            if matches!(status, "pending" | "approved") {
+                assert!(draft.is_none());
+            } else {
+                assert!(draft.unwrap().message.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn decisions_preserve_the_request_and_ignore_duplicates() {
+        let row = ContactChatAccess { group_chat_id: "room".into(), ..pending() };
+        for (action, status) in [("approve", "approved"), ("reject", "rejected")] {
+            let cmd = Command { group_chat_id: "room".into(), ..command(action) };
+            let result = decision(Some(&row), "me", &cmd).unwrap().unwrap();
+            assert_eq!(result.status, status);
+            assert_eq!(result.message, row.message);
+            assert_eq!(result.requested_at_iso, row.requested_at_iso);
+            assert_eq!(result.requested_by, row.requested_by);
+            assert!(result.decided_at_iso.is_some());
+            assert!(decision(Some(&result), "me", &cmd).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_targets_and_outdated_versions() {
+        let event = ContactChatAccess { event_id: "event".into(), ..pending() };
+        let row = pending();
+        let grouped = |action| Command { group_chat_id: "room".into(), ..command(action) };
+        let approve = command("approve");
+        fn reject(current: Option<&ContactChatAccess>, cmd: &Command, status: StatusCode) {
+            assert_eq!(decision(current, "me", cmd).err(), Some(status));
+        }
+        reject(Some(&event), &grouped("request"), StatusCode::BAD_REQUEST);
+        reject(Some(&event), &approve, CONFLICT);
+        reject(None, &command("invalid"), StatusCode::BAD_REQUEST);
+        reject(None, &approve, StatusCode::FORBIDDEN);
+        let own = ContactChatAccess { requested_by: "me".into(), ..pending() };
+        reject(Some(&own), &approve, StatusCode::FORBIDDEN);
+        reject(Some(&row), &grouped("approve"), StatusCode::FORBIDDEN);
+        let archived = ContactChatAccess { status: "archived".into(), ..pending() };
+        reject(Some(&archived), &approve, CONFLICT);
+        let unversioned = ContactChatAccess { version: None, ..pending() };
+        reject(Some(&unversioned), &approve, CONFLICT);
+        for version in [None, Some(2)] {
+            let cmd = Command { version, ..command("reject") };
+            assert_eq!(decision(Some(&row), "me", &cmd).err(), Some(CONFLICT));
+        }
     }
 }

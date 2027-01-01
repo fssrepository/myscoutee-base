@@ -5,11 +5,11 @@ public static partial class ChatAccess
 {
     static Doc? Decision(Doc? current, string actor, Doc command, string group)
     {
-        if (current.Text("eventId") != "") throw Reject(409);
         var action = command.Text("action");
+        if (action == "request" && group != "") throw Reject(400);
+        if (current.Text("eventId") != "") throw Reject(409);
         if (action == "request")
         {
-            if (group != "") throw Reject(400);
             if (current != null && current.Text("status") is not ("rejected" or "archived")) return null;
             var message = command.Text("message");
             if (message.Length > 160) throw Reject(400);
