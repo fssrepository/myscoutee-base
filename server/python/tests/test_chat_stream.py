@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 from redis.exceptions import RedisError
@@ -180,7 +181,17 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         stored.pop("attachments")
         await apply("attachments", attachments=[dict(type="event", entityId="e", url=" event "), dict(type="link", url="local")])
         self.assertEqual(stored["messageAttachmentKeys"], ["event:e"])
-        self.assertEqual(summaries.await_count, 8)
+        def poll(uid):
+            options = [dict(id="yes", votes=[dict(userId=uid)])]
+            return dict(type="poll", id="vote", title="Choose", description=json.dumps(dict(options=options)))
+
+        stored["attachments"] = [poll("p"), None]
+        voted = await apply("attachments", attachments=[poll("v")])
+        self.assertEqual(stored["pollVoterUserIds"], ["p", "v"])
+        self.assertEqual(len(voted["attachments"]), 1)
+        votes = json.loads(voted["attachments"][0]["description"])["options"][0]["votes"]
+        self.assertEqual(votes[1]["name"], "Viewer Alex")
+        self.assertEqual(summaries.await_count, 9)
         for call in summaries.await_args_list[1:]:
             change = call.args[0][0]
             self.assertEqual(change._doc["$inc"], dict(revision=1))
@@ -188,13 +199,13 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(change._filter, dict(_id="mine", archivedAtIso=None))
         latest = False
         await apply("delete")
-        self.assertEqual(summaries.await_count, 8)
+        self.assertEqual(summaries.await_count, 9)
         counters.assert_awaited_once()
         rows.update_many.assert_awaited_once()
         database.chats.update_many.assert_awaited_once()
         for field in ("messageAttachmentKeys", "pollVoterUserIds", "messageReactionUserIds", "previousText"):
             self.assertEqual(stored[field], [])
-        self.assertEqual(req.app.state.redis.xadd.await_count, 9)
+        self.assertEqual(req.app.state.redis.xadd.await_count, 10)
         event = json.loads(req.app.state.redis.xadd.await_args.args[1]["payload"])
         self.assertEqual(event["text"], "")
         self.assertNotIn("messageAttachmentKeys", event)

@@ -184,7 +184,7 @@ function renderMessages(array $rows, array $user, array $room, array $people): a
     $items = [];
     [, $blocked, $shared, $notice] = chatVisibility($people, $user, $room);
     $hidden = fn(string $id) => $id !== "" && $id !== $user["userId"] && $blocked($id);
-    $visible = fn(array $rows, string $key) => array_values(array_filter($rows, fn($row) => !$hidden(text($row, $key))));
+    $visible = fn(array $rows, string $key) => array_values(array_filter($rows, fn($row) => is_array($row) && !$hidden(text($row, $key))));
     foreach ($rows as $r) {
         $sender = icon($r["senderAvatar"] ?? [], $people);
         $content = empty($r["deletedAtIso"]) ? $r : [];

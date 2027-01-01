@@ -220,6 +220,10 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
     assert.equal(stored.pinnedByUserId, pinned ? 'v' : '');
     assert.equal(Boolean(stored.pinnedAtIso), pinned);
   }
+  delete stored.reactions;
+  const cleared = await apply('reaction', { emoji: '' });
+  assert.deepEqual(cleared.reactions, []);
+  assert.deepEqual(stored.messageReactionUserIds, []);
   stored.reactions = [{ userId: ' p ', emoji: 'p' }, { userId: 'v', emoji: 'old' }];
   await apply('reaction', { emoji: ' yes ' });
   assert.deepEqual(stored.messageReactionUserIds, ['p', 'v']);
@@ -231,7 +235,17 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
   delete stored.attachments;
   await apply('attachments', { attachments: [{ type: 'event', entityId: 'e', url: ' event ' }, { type: 'link', url: 'local' }] });
   assert.deepEqual(stored.messageAttachmentKeys, ['event:e']);
-  assert.equal(summaries.length, 8);
+  const poll = ids => ({
+    type: 'poll', id: 'vote', title: 'Choose',
+    description: JSON.stringify({ options: [{ id: 'yes', votes: ids.map(userId => ({ userId })) }] }),
+  });
+  stored.attachments = [poll(['p']), null];
+  const voted = await apply('attachments', { attachments: [poll(['v'])] });
+  assert.deepEqual(stored.pollVoterUserIds, ['p', 'v']);
+  assert.equal(voted.attachments.length, 1);
+  const votes = JSON.parse(voted.attachments[0].description).options[0].votes;
+  assert.equal(votes[1].name, 'Viewer Alex');
+  assert.equal(summaries.length, 10);
   for (const change of summaries.slice(1)) {
     assert.deepEqual(change.update.$inc, { revision: 1 });
     assert.equal(change.update.$set.unread, undefined);
@@ -239,12 +253,12 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
   }
   latest = false;
   await apply('delete', {});
-  assert.equal(summaries.length, 8);
+  assert.equal(summaries.length, 10);
   assert.equal(counters.length, 1);
   assert.equal(hidden.length, 2);
   for (const field of ['messageAttachmentKeys', 'pollVoterUserIds', 'messageReactionUserIds', 'previousText'])
     assert.deepEqual(stored[field], []);
-  assert.equal(events.length, 9);
+  assert.equal(events.length, 11);
   assert.equal(events.at(-1).text, '');
   assert.equal(events.at(-1).messageAttachmentKeys, undefined);
 });

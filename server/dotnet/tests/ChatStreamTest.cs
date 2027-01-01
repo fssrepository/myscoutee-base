@@ -302,9 +302,17 @@ public sealed class ChatStreamTest
             new Doc("type", "event").Add("entityId", "e").Add("url", " event "), new Doc("type", "link").Add("url", "local")
         }));
         Assert.AreEqual(new BsonArray { "event:e" }, stored.List("messageAttachmentKeys"));
+        static Doc Poll(string userId) => new Doc("type", "poll").Add("id", "vote").Add("title", "Choose")
+            .Add("description", JsonSerializer.Serialize(new { options = new[] { new { id = "yes", votes = new[] { new { userId } } } } }));
+        stored["attachments"] = new BsonArray { Poll("p"), BsonNull.Value };
+        var voted = await Apply("attachments", new Doc("attachments", new BsonArray { Poll("v") }));
+        Assert.AreEqual(new BsonArray { "p", "v" }, stored.List("pollVoterUserIds"));
+        Assert.AreEqual(1, voted.GetProperty("attachments").GetArrayLength());
+        var poll = Doc.Parse(voted.GetProperty("attachments")[0].GetProperty("description").GetString());
+        Assert.AreEqual("Viewer Alex", poll["options"][0]["votes"][1]["name"].AsString);
         latest = false;
         await Apply("delete", new Doc());
-        Assert.AreEqual(8, summaries.Count);
+        Assert.AreEqual(9, summaries.Count);
         foreach (var update in summaries.Skip(1)) {
             Assert.AreEqual(new Doc("revision", 1), update["$inc"]);
             Assert.IsFalse(update["$set"].AsBsonDocument.Contains("unread"));
@@ -313,7 +321,7 @@ public sealed class ChatStreamTest
         Assert.AreEqual(2, hidden.Count);
         foreach (var field in new[] { "messageAttachmentKeys", "pollVoterUserIds", "messageReactionUserIds", "previousText" })
             Assert.AreEqual(new BsonArray(), stored[field]);
-        Assert.AreEqual(9, writes.Count);
+        Assert.AreEqual(10, writes.Count);
         var payload = Doc.Parse((string)writes.Last()[6]);
         Assert.AreEqual("", payload.Text("text"));
         Assert.IsFalse(payload.Contains("messageAttachmentKeys"));

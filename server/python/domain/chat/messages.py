@@ -115,7 +115,7 @@ def _message_profiles(rows):
     for row in rows:
         ids.update(text(row, key) for key in ("subjectUserId", "deletedByUserId", "pinnedByUserId"))
         ids.update(text(a, "userId") for a in row.get("reactions") or [])
-        ids.update(text(a, "ownerUserId") for a in row.get("attachments") or [])
+        ids.update(text(a, "ownerUserId") for a in row.get("attachments") or [] if isinstance(a, dict))
         ids.update(voters(row.get("attachments") or []))
         if isinstance(quote := row.get("replyTo"), dict):
             ids.update([text(quote, "subjectUserId"), text(quote, "senderId")])
@@ -190,7 +190,7 @@ def _render_messages(rows, user, room, people):
             ],
             "attachments": [] if restricted else [
                 poll_view(dict(attachment_text(a), sizeBytes=a.get("sizeBytes")), people, hidden)
-                for a in content.get("attachments") or [] if not hidden(text(a, "ownerUserId"))
+                for a in content.get("attachments") or [] if isinstance(a, dict) and not hidden(text(a, "ownerUserId"))
             ],
         }
         if hidden(view["pinnedByUserId"]):

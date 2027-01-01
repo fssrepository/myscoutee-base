@@ -268,9 +268,17 @@ $apply("attachments", ["attachments" => [["type" => "event", "entityId" => "e", 
 if ($stored->msg["messageReactionUserIds"] !== ["p"] || $stored->msg["messageAttachmentKeys"] !== ["event:e"]) {
     throw new \RuntimeException("Stale search fields");
 }
+$poll = fn($uid) => ["type" => "poll", "id" => "vote", "title" => "Choose",
+    "description" => json_encode(["options" => [["id" => "yes", "votes" => [["userId" => $uid]]]]])];
+$stored->msg["attachments"] = [$poll("p"), null];
+$voted = $apply("attachments", ["attachments" => [$poll("v")]]);
+$votes = json_decode($voted["attachments"][0]["description"], true)["options"][0]["votes"];
+if ($stored->msg["pollVoterUserIds"] !== ["p", "v"] || count($voted["attachments"]) !== 1 || $votes[1]["name"] !== "Viewer Alex") {
+    throw new \RuntimeException("Poll vote lost an existing voter or exposed malformed attachments");
+}
 $stored->latest = false;
 $apply("delete", []);
-if (count($rooms->batches) !== 8 || count($people->batches) !== 1 || count($stored->hidden) !== 1 || count($rooms->updates) !== 1) {
+if (count($rooms->batches) !== 9 || count($people->batches) !== 1 || count($stored->hidden) !== 1 || count($rooms->updates) !== 1) {
     throw new \RuntimeException("Unexpected counter or preview change");
 }
 foreach (array_slice($rooms->batches, 1) as $batch) {
@@ -283,7 +291,7 @@ foreach (["messageAttachmentKeys", "pollVoterUserIds", "messageReactionUserIds",
 }
 $events = $ctx->server->redis->commands;
 $payload = json_decode(end($events)[7], true);
-if (count($events) !== 9 || $payload["text"] !== "" || isset($payload["messageAttachmentKeys"])) {
+if (count($events) !== 10 || $payload["text"] !== "" || isset($payload["messageAttachmentKeys"])) {
     throw new \RuntimeException("Unexpected stream payload");
 }
 echo "PASS message changes and search fields\n";
@@ -323,7 +331,7 @@ foreach ([["client", 11000], ["client", 11000], [" ", 11000], ["client", 121]] a
         if ($e->getCode() !== 503 || (trim($client) !== "") !== ($retryRows->inserted["id"] === $original["id"])) throw $e;
     }
 }
-if ($retryRows->finds !== 3 || $events !== $ctx->server->redis->commands || count($rooms->batches) !== 8 || count($people->batches) !== 1) {
+if ($retryRows->finds !== 3 || $events !== $ctx->server->redis->commands || count($rooms->batches) !== 9 || count($people->batches) !== 1) {
     throw new \RuntimeException("Duplicate send changed room, counters or events");
 }
 echo "PASS stable retries return only the previous message\n";
