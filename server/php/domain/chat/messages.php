@@ -23,18 +23,52 @@ function publish(Context $ctx, array $event): void
         $ctx->demo ? "true" : "false",
     );
 }
+function missingChatProfile(?array $user): bool
+{
+    return !$user || strtolower(text($user, "status")) === "d" || strtolower(text($user, "profileStatus")) === "deleted";
+}
+
 function icon(array $a, array $people): array
 {
     $id = text($a, "id");
     $u = $people[$id] ?? null;
-    $deleted = $id !== "" && (!$u || text($u, "status") === "D" || text($u, "profileStatus") === "deleted");
+    $deleted = $id !== "" && missingChatProfile($u);
+    $gender = $deleted ? "deleted" : strtolower(text($a, "gender"));
+    if (!in_array($gender, ["system", "deleted"], true)) {
+        $gender = str_starts_with($gender, "w") || str_starts_with($gender, "f") ? "woman" : "man";
+    }
     return [
         "id" => $id,
         "initials" => $deleted ? "DU" : text($a, "initials"),
-        "gender" => $deleted ? "deleted" : (text($a, "gender") ?: "man"),
-        "imageUrl" => $deleted ? "" : $u["images"][0] ?? "",
+        "gender" => $gender,
+        "imageUrl" => $gender === "deleted" ? "" : profileStrings($u["images"] ?? null)[0] ?? "",
     ];
 }
+
+function pollView(array $item, array $people, ?callable $hidden = null): array
+{
+    return mapPollVotes($item, $hidden, static function (string $id) use ($people, $hidden): ?array {
+        $user = $people[$id] ?? null;
+        if (missingChatProfile($user)) {
+            return ["name" => "Deleted user", "initials" => "DU", "gender" => "deleted", "imageUrl" => ""];
+        }
+        if ($hidden) {
+            return null;
+        }
+        $name = text($user, "name");
+        $name = $name !== "" ? $name : $id;
+        $fields = icon(["id" => $id, "initials" => chatInitials($user, $name), "gender" => text($user, "gender")], $people);
+        unset($fields["id"]);
+        return ["name" => $name] + $fields;
+    });
+}
+
+function preparePolls(Database $db, array $attachments): array
+{
+    $people = profiles($db, pollVoters($attachments));
+    return array_map(fn($item) => is_array($item) ? pollView($item, $people) : $item, $attachments);
+}
+
 function messageViews(Database $db, array $rows, array $user, array $room): array
 {
     $ids = $items = [];
@@ -85,7 +119,7 @@ function messageViews(Database $db, array $rows, array $user, array $room): arra
                 "replyTo" => $reply,
                 "reactions" => $visible($content["reactions"] ?? [], "userId"),
                 "attachments" => $restricted ? [] : array_map(
-                    fn($item) => removePollVotes($item, $hidden),
+                    fn($item) => pollView($item, $people, $hidden),
                     $visible($content["attachments"] ?? [], "ownerUserId"),
                 ),
             ];
@@ -357,6 +391,9 @@ function writeMessage(
     $attachments = $data["attachments"] ?? [];
     if (!is_array($attachments) || ($content === "" && ($action === "edit" || ($action === "send" && !$attachments)))) {
         reject(400);
+    }
+    if ($action === "send" || $action === "attachments") {
+        $attachments = preparePolls($db, $attachments);
     }
     $rows = $db->chatMessages;
     if ($action === "send") {

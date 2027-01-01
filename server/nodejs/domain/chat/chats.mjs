@@ -128,6 +128,11 @@ export async function profiles(db, ids, extra = {}) {
       people.set(u.userId, u);
   return people;
 }
+export function chatInitials(person, name) {
+  const parts = name.split(/\s+/).map(part => [...part]);
+  return text(person, 'initials') ||
+    (parts.length === 1 ? parts[0].slice(0, 2).join('') : parts[0][0] + parts.at(-1)[0]).toUpperCase();
+}
 export const avatar = (u) => ({ id: u.userId, ...strings(u, 'initials gender') });
 function member(user) {
   const id = text(user, 'userId');
@@ -352,11 +357,8 @@ async function contact(req) {
   for (const [index, ownerUserId] of ids.entries()) {
     const peer = ids[1 - index];
     const person = users.get(peer),
-      title = text(person, 'name'),
-      parts = (title || peer).split(/\s+/).map(part => [...part]);
-    const avatar =
-      text(person, 'initials') ||
-      (parts.length === 1 ? parts[0].slice(0, 2).join('') : parts[0][0] + parts.at(-1)[0]).toUpperCase();
+      title = text(person, 'name');
+    const avatar = chatInitials(person, title || peer);
     const key = { _id: 'chat-owner-copy:' + nameUUID(ownerUserId + '|' + id) };
     const update = {
       $setOnInsert: {

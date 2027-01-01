@@ -537,6 +537,11 @@ async def contact(req):
         raise HTTPException(503) from error
 
 
+def chat_initials(person, name):
+    words = name.split()
+    return text(person, "initials") or (words[0][:2] if len(words) == 1 else words[0][0] + words[-1][0]).upper()
+
+
 async def open_contact(database, actor, target):
     ids, version = await approved_pair(database, [actor, target])
     users = await profiles(database, ids, access_fields)
@@ -552,8 +557,7 @@ async def open_contact(database, actor, target):
         peer = ids[1 - index]
         person = users[peer]
         name = text(person, "name")
-        words = (name or peer).split()
-        avatar = text(person, "initials") or (words[0][:2] if len(words) == 1 else words[0][0] + words[-1][0]).upper()
+        avatar = chat_initials(person, name or peer)
         key = {"_id": "chat-owner-copy:" + name_uuid(owner + "|" + cid)}
         update = {
             "$setOnInsert": dict(

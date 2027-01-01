@@ -1,5 +1,5 @@
-import { accessFields, increments } from './access.mjs';
-import { mergeVotes, removeVotes, voters } from './polls.mjs';
+import { accessFields, increments, profileStrings } from './access.mjs';
+import { mergeVotes, mapVotes, voters } from './polls.mjs';
 import { notify } from '../notifications/chat.mjs';
 import { authorize, chatActions } from '../access/policy.mjs';
 import { nameUUID } from '../../common/bootstrap.mjs';
@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { fail, text, strings } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { unread } from '../notifications/inbox.mjs';
-import { approvedPair, avatar, bounds, fetch, messageInstant, readCursor, profiles, requireChat, visibility } from './chats.mjs';
+import { approvedPair, avatar, bounds, chatInitials, fetch, messageInstant, readCursor, profiles, requireChat, visibility } from './chats.mjs';
 
 export const stream = 'activities:chat:messages';
 const order = { sentAtIso: -1, id: -1 };
@@ -25,16 +25,39 @@ export async function publish(req, event) {
     String(req.demo),
   ]);
 }
+function missing(user) {
+  return !user || text(user, 'status').toLowerCase() === 'd' || text(user, 'profileStatus').toLowerCase() === 'deleted';
+}
+function gender(value) {
+  const normalized = value.toLowerCase();
+  if (normalized === 'system' || normalized === 'deleted') return normalized;
+  return /^[wf]/.test(normalized) ? 'woman' : 'man';
+}
 function icon(a, people) {
-  const id = text(a, 'id'),
-    user = people.get(id);
-  const deleted = id && (!user || user.status === 'D' || user.profileStatus === 'deleted');
+  const id = text(a, 'id'), user = people.get(id);
+  const deleted = id && missing(user);
+  const kind = deleted ? 'deleted' : gender(text(a, 'gender'));
   return {
     id,
     initials: deleted ? 'DU' : text(a, 'initials'),
-    gender: deleted ? 'deleted' : text(a, 'gender') || 'man',
-    imageUrl: deleted ? '' : user?.images?.[0] || '',
+    gender: kind,
+    imageUrl: kind === 'deleted' ? '' : profileStrings(user?.images)[0] || '',
   };
+}
+
+export function pollView(item, people, hidden) {
+  return mapVotes(item, hidden, id => {
+    const user = people.get(id);
+    if (missing(user)) return { name: 'Deleted user', initials: 'DU', gender: 'deleted', imageUrl: '' };
+    if (hidden) return null;
+    const name = text(user, 'name') || id;
+    const { initials, gender, imageUrl } = icon({ id, initials: chatInitials(user, name), gender: user.gender }, people);
+    return { name, initials, gender, imageUrl };
+  });
+}
+export async function preparePolls(db, attachments) {
+  const people = await profiles(db, voters(attachments));
+  return attachments.map(item => pollView(item, people));
 }
 async function project(db, rows, user, room) {
   const people = await profiles(db, rows.flatMap(r => [
@@ -68,7 +91,7 @@ async function project(db, rows, user, room) {
       readBy: (content.readBy || []).filter(a => !hidden(a.id)).map(a => icon(a, people)),
       replyTo: reply,
       reactions: (content.reactions || []).filter(a => !hidden(a.userId)),
-      attachments: restricted ? [] : (content.attachments || []).filter(a => !hidden(a.ownerUserId)).map(a => removeVotes(a, hidden)),
+      attachments: restricted ? [] : (content.attachments || []).filter(a => !hidden(a.ownerUserId)).map(a => pollView(a, people, hidden)),
     };
     if (hidden(view.pinnedByUserId)) view.pinnedByUserId = '';
     if (hidden(view.deletedByUserId)) view.deletedByUserId = view.deletedByName = '';
@@ -286,10 +309,11 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
   await authorize(db, chatActions[action], uid, uid, chatId, { actorCanAccessChat: true });
   if (req.query.userId && req.query.userId !== uid && req.query.userId !== profile.userId) fail(403);
   const ts = new Date().toISOString(),
-    content = text(data, 'text'),
-    attachments = data?.attachments || [];
+    content = text(data, 'text');
+  let attachments = data?.attachments || [];
   if (!Array.isArray(attachments) || (!content && (action === 'edit' || (action === 'send' && !attachments.length))))
     fail(400);
+  if (action === 'send' || action === 'attachments') attachments = await preparePolls(db, attachments);
   const rows = db.collection('chatMessages');
   let msg;
   if (action === 'send') {

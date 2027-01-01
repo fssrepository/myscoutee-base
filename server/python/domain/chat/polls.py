@@ -42,12 +42,25 @@ def voters(items):
     return list(ids)
 
 
-def remove_votes(item, hidden):
+def map_votes(item, hidden=None, profile=None):
     def visible(votes, _):
-        kept = [v for v in votes if not hidden(_voter(v))]
-        return kept if len(kept) != len(votes) else None
+        kept = []
+        changed = False
+        for vote in votes:
+            uid = _voter(vote)
+            if hidden and hidden(uid):
+                continue
+            if uid and profile and (fields := profile(uid)):
+                vote.update(fields)
+                changed = True
+            kept.append(vote)
+        return kept if changed or len(kept) != len(votes) else None
 
     return _options(item, visible)
+
+
+def remove_votes(item, hidden):
+    return map_votes(item, hidden)
 
 
 def _update_vote(stored, submitted, actor):

@@ -43,16 +43,26 @@ public static class Polls
         return new BsonArray(ids);
     }
 
-    static JsonArray? Remove(JsonArray votes, Func<string, bool> hidden)
+    static JsonArray? Map(JsonArray votes, Func<string, bool>? hidden, Func<string, Doc?>? profile = null)
     {
-        var count = votes.Count;
-        for (var i = count - 1; i >= 0; i--)
-            if (votes[i] is JsonObject vote && hidden(Text(vote["userId"]))) votes.RemoveAt(i);
-        return votes.Count != count ? votes : null;
+        var changed = false;
+        for (var i = votes.Count - 1; i >= 0; i--)
+        {
+            if (votes[i] is not JsonObject vote) continue;
+            var id = Text(vote["userId"]);
+            if (hidden?.Invoke(id) == true) votes.RemoveAt(i);
+            else if (id.Length > 0 && profile?.Invoke(id) is Doc fields)
+                foreach (var field in fields) vote[field.Name] = field.Value.AsString;
+            else continue;
+            changed = true;
+        }
+        return changed ? votes : null;
     }
 
-    public static Doc RemoveVotes(Doc item, Func<string, bool> hidden) =>
-        Options(item, (votes, _) => Remove(votes, hidden));
+    public static Doc MapVotes(Doc item, Func<string, bool>? hidden, Func<string, Doc?>? profile) =>
+        Options(item, (votes, _) => Map(votes, hidden, profile));
+
+    public static Doc RemoveVotes(Doc item, Func<string, bool> hidden) => MapVotes(item, hidden, null);
 
     static Doc UpdateVote(Doc stored, Doc submitted, string actor)
     {
@@ -64,7 +74,7 @@ public static class Polls
             return null;
         });
         return Options(stored, (votes, id) => {
-            var changed = Remove(votes, uid => uid == actor);
+            var changed = Map(votes, uid => uid == actor);
             if (choice == "" || choice != id) return changed;
             votes.Add(selected!.DeepClone());
             return votes;

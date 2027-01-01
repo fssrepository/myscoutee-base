@@ -13,9 +13,9 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .access import access_fields, increments
-from .polls import merge_votes, remove_votes, voters
-from .chats import approved_pair, avatar, bounds, fetch, message_instant, read_cursor, profiles, resolve_room, visibility
+from .access import access_fields, increments, profile_strings
+from .polls import merge_votes, map_votes, voters
+from .chats import approved_pair, avatar, bounds, chat_initials, fetch, message_instant, read_cursor, profiles, resolve_room, visibility
 
 stream = "activities:chat:messages"
 order = [("sentAtIso", -1), ("id", -1)]
@@ -31,16 +31,43 @@ async def publish(req, event):
     )
 
 
+def _missing(user):
+    return not user or text(user, "status").lower() == "d" or text(user, "profileStatus").lower() == "deleted"
+
+
 def icon(record, people):
     uid = text(record, "id")
     user = people.get(uid)
-    deleted = uid and (not user or user.get("status") == "D" or user.get("profileStatus") == "deleted")
+    deleted = uid and _missing(user)
+    gender = "deleted" if deleted else text(record, "gender").lower()
+    if gender not in ("system", "deleted"):
+        gender = "woman" if gender.startswith(("w", "f")) else "man"
     return {
         "id": uid,
         "initials": "DU" if deleted else text(record, "initials"),
-        "gender": "deleted" if deleted else text(record, "gender") or "man",
-        "imageUrl": "" if deleted else next(iter((user or {}).get("images") or []), ""),
+        "gender": gender,
+        "imageUrl": "" if gender == "deleted" else next(iter(profile_strings((user or {}).get("images"))), ""),
     }
+
+
+def poll_view(item, people, hidden=None):
+    def profile(uid):
+        user = people.get(uid)
+        if _missing(user):
+            return dict(name="Deleted user", initials="DU", gender="deleted", imageUrl="")
+        if hidden:
+            return None
+        name = text(user, "name") or uid
+        fields = icon(dict(id=uid, initials=chat_initials(user, name), gender=user.get("gender")), people)
+        del fields["id"]
+        return dict(name=name, **fields)
+
+    return map_votes(item, hidden, profile)
+
+
+async def prepare_polls(database, attachments):
+    people = await profiles(database, voters(attachments))
+    return [poll_view(item, people) for item in attachments]
 
 
 async def project(database, rows, user, room):
@@ -85,7 +112,7 @@ async def project(database, rows, user, room):
             "replyTo": reply,
             "reactions": [a for a in content.get("reactions") or [] if not hidden(text(a, "userId"))],
             "attachments": [] if restricted else [
-                remove_votes(a, hidden) for a in content.get("attachments") or [] if not hidden(text(a, "ownerUserId"))
+                poll_view(a, people, hidden) for a in content.get("attachments") or [] if not hidden(text(a, "ownerUserId"))
             ],
         }
         if hidden(view["pinnedByUserId"]):
@@ -304,6 +331,8 @@ async def write(req, user, cid, data, action="send", key="", client=""):
         and (action == "edit" or (action == "send" and not attachments))
     ):
         raise HTTPException(400)
+    if action in ("send", "attachments"):
+        attachments = await prepare_polls(database, attachments)
     rows = database.chatMessages
     if action == "send":
         members = chat.get("memberIds") or []

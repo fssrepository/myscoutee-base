@@ -503,6 +503,15 @@ function contactChat(Context $ctx): array
     }
 }
 
+function chatInitials(array $person, string $name): string
+{
+    $words = preg_split("/\s+/u", $name);
+    $initials = text($person, "initials");
+    return $initials !== "" ? $initials : mb_strtoupper(count($words) === 1
+        ? mb_substr($words[0], 0, 2)
+        : mb_substr($words[0], 0, 1) . mb_substr(end($words), 0, 1));
+}
+
 function openContactChat(Database $db, string $actor, string $target): array
 {
     [$ids, $version] = approvedContactPair($db, [$actor, $target]);
@@ -521,14 +530,7 @@ function openContactChat(Database $db, string $actor, string $target): array
         $peer = $ids[1 - $index];
         $person = $users[$peer];
         $name = text($person, "name");
-        $words = preg_split("/\s+/u", $name ?: $peer);
-        $avatar =
-            text($person, "initials") ?:
-            mb_strtoupper(
-                count($words) === 1
-                    ? mb_substr($words[0], 0, 2)
-                    : mb_substr($words[0], 0, 1) . mb_substr(end($words), 0, 1),
-            );
+        $avatar = chatInitials($person, $name !== "" ? $name : $peer);
         $key = ["_id" => "chat-owner-copy:" . uuid($owner . "|" . $id)];
         $update = [
             '$setOnInsert' => [

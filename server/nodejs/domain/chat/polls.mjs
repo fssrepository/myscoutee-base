@@ -34,11 +34,26 @@ export function voters(items) {
   return [...ids];
 }
 
-export function removeVotes(item, hidden) {
+export function mapVotes(item, hidden, profile) {
   return options(item, votes => {
-    const visible = votes.filter(v => !hidden(text(v, 'userId')));
-    return visible.length !== votes.length ? visible : null;
+    const visible = [];
+    let changed = false;
+    for (const vote of votes) {
+      const id = text(vote, 'userId');
+      if (hidden?.(id)) continue;
+      const fields = id && profile?.(id);
+      if (fields) {
+        Object.assign(vote, fields);
+        changed = true;
+      }
+      visible.push(vote);
+    }
+    return changed || visible.length !== votes.length ? visible : null;
   });
+}
+
+export function removeVotes(item, hidden) {
+  return mapVotes(item, hidden);
 }
 
 function updateVote(stored, submitted, actor) {

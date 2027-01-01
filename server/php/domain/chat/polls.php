@@ -48,12 +48,31 @@ function pollVoters(array $items): array
     return array_values($ids);
 }
 
+function mapPollVotes(array $item, ?callable $hidden, ?callable $profile): array
+{
+    return pollOptions($item, static function (array $votes) use ($hidden, $profile): ?array {
+        $kept = [];
+        $changed = false;
+        foreach ($votes as $vote) {
+            $id = text((array) $vote, "userId");
+            if ($hidden && $hidden($id)) {
+                continue;
+            }
+            if ($id !== "" && $profile && ($fields = $profile($id))) {
+                foreach ($fields as $key => $value) {
+                    $vote->$key = $value;
+                }
+                $changed = true;
+            }
+            $kept[] = $vote;
+        }
+        return $changed || count($kept) !== count($votes) ? $kept : null;
+    });
+}
+
 function removePollVotes(array $item, callable $hidden): array
 {
-    return pollOptions($item, static function (array $votes) use ($hidden): ?array {
-        $kept = array_values(array_filter($votes, fn($v) => !$hidden(text((array) $v, "userId"))));
-        return count($kept) === count($votes) ? null : $kept;
-    });
+    return mapPollVotes($item, $hidden, null);
 }
 
 function updatePollVote(array $stored, array $submitted, string $actor): array

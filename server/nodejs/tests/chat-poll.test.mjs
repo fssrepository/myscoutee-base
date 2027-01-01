@@ -2,11 +2,41 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mergeVotes, removeVotes, voters } from '../domain/chat/polls.mjs';
 
+import { fixture } from './support/chat-rooms.mjs';
+import { pollView, preparePolls } from '../domain/chat/messages.mjs';
+
 const poll = (yes, no) => ({
   id: 'vote', type: 'poll', title: 'Choose',
   description: JSON.stringify({ options: [null, { id: 'yes', votes: yes }, { id: 'no', votes: no }, { id: 'maybe' }] }),
 });
 const a = { userId: 'a', name: 'Alex' }, b = { userId: 'b' }, c = { userId: 'c' };
+
+test('votes use verified profiles on write and hide unavailable names on read', async t => {
+  const { db, rows, reads } = fixture(t);
+  rows.users = [
+    { userId: 'a', name: ' 🌍 Alex Smith ', gender: ' Female ', images: [null, ' photo '] },
+    { userId: 'b', gender: 'system', initials: 'SYS' }, { userId: 'c', name: 'Carol' },
+    { userId: 'd', status: 'd' }, { userId: 'e', profileStatus: 'DELETED' },
+  ];
+  const original = poll([{ ...a, name: 'Fake', imageUrl: 'fake' }, b, c], ['d', 'e', 'f'].map(userId => ({ userId, name: 'private' })));
+  const [saved] = await preparePolls(db, [original]);
+  assert.deepEqual(reads, [['users', { userId: { $in: ['a', 'b', 'c', 'd', 'e', 'f'] } }]]);
+  const [, yes, no] = JSON.parse(saved.description).options;
+  assert.deepEqual(yes.votes, [
+    { userId: 'a', name: '🌍 Alex Smith', initials: '🌍S', gender: 'woman', imageUrl: 'photo' },
+    { userId: 'b', name: 'b', initials: 'SYS', gender: 'system', imageUrl: '' },
+    { userId: 'c', name: 'Carol', initials: 'CA', gender: 'man', imageUrl: '' },
+  ]);
+  const people = new Map(rows.users.map(u => [u.userId, u]));
+  const shown = JSON.parse(pollView(original, people, id => id === 'a').description).options;
+  assert.deepEqual(shown[1].votes, [b, c]);
+  assert.deepEqual(shown[2].votes, no.votes);
+  for (const { userId, ...fields } of no.votes)
+    assert.deepEqual(fields, { name: 'Deleted user', initials: 'DU', gender: 'deleted', imageUrl: '' });
+  rows.users = new Error('read');
+  assert.deepEqual(await preparePolls(db, [poll([], [])]), [poll([], [])]);
+  await assert.rejects(preparePolls(db, [original]), /read/);
+});
 
 test('only replace the voting member, including when another vote is hidden', () => {
   const image = { id: 'other', type: 'image' };

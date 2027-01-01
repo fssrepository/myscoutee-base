@@ -11,14 +11,49 @@ public static class Messages
         var floor = DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeMilliseconds() + "-0";
         await ctx.Databases().Redis.GetDatabase().ExecuteAsync("XADD", Stream, "MINID", "~", floor, "*", "payload", JsonSerializer.Serialize(chatEvent), "demo", ctx.IsDemo() ? "true" : "false");
     }
+    static bool Missing(Doc? user) => user == null || user.Text("status").Equals("D", StringComparison.OrdinalIgnoreCase)
+        || user.Text("profileStatus").Equals("deleted", StringComparison.OrdinalIgnoreCase);
+
+    static string Gender(string value) => value.ToLowerInvariant() switch
+    {
+        "system" => "system",
+        "deleted" => "deleted",
+        ['w' or 'f', ..] => "woman",
+        _ => "man"
+    };
+
+    static string Image(Doc? user, string gender) => gender == "deleted" || user == null ? "" :
+        ChatAccess.ProfileStrings(user, "images").FirstOrDefault() ?? "";
+
     static View Icon(Doc avatar, Dictionary<string, Doc> people)
     {
         var id = avatar.Text("id");
-        var u = people.GetValueOrDefault(id);
-        var missing = id != "" && (u == null || u.Text("status") == "D" || u.Text("profileStatus") == "deleted");
-        return new View{{"id",id},{"initials",missing?"DU":avatar.Text("initials")},{"gender",missing?"deleted":avatar.Text("gender") is {Length:>0} gender?gender:"man"},
-            {"imageUrl",missing?"":u.List("images").FirstOrDefault()?.AsString??""}};
+        var user = people.GetValueOrDefault(id);
+        var missing = id != "" && Missing(user);
+        var gender = missing ? "deleted" : Gender(avatar.Text("gender"));
+        return new View { { "id", id }, { "initials", missing ? "DU" : avatar.Text("initials") },
+            { "gender", gender }, { "imageUrl", Image(user, gender) } };
     }
+
+    public static Doc PollView(Doc item, Dictionary<string, Doc> people, Func<string, bool>? hidden = null) =>
+        Polls.MapVotes(item, hidden, id =>
+        {
+            var user = people.GetValueOrDefault(id);
+            if (Missing(user)) return new Doc { { "name", "Deleted user" }, { "initials", "DU" },
+                { "gender", "deleted" }, { "imageUrl", "" } };
+            if (hidden != null) return null;
+            var name = user.Text("name") is { Length: > 0 } display ? display : id;
+            var gender = Gender(user.Text("gender"));
+            return new Doc { { "name", name }, { "initials", ChatInitials(user!, name) },
+                { "gender", gender }, { "imageUrl", Image(user, gender) } };
+        });
+
+    public static async Task<BsonArray> PreparePolls(IMongoDatabase db, BsonArray attachments)
+    {
+        var people = await Profiles(db, Polls.Voters(attachments).Select(id => id.AsString));
+        return new BsonArray(attachments.Select(item => item is Doc doc ? PollView(doc, people) : item));
+    }
+
     static async Task<List<View>> Project(IMongoDatabase db, List<Doc> rows, Doc user, Doc room)
     {
         var ids = rows.SelectMany(r => r.List("readBy").OfType<Doc>().Select(a => a.Text("id"))
@@ -63,7 +98,7 @@ public static class Messages
             view["replyTo"] = reply;
             view["reactions"] = Visible(content, "reactions", "userId").Select(a => BsonTypeMapper.MapToDotNetValue(a)).ToArray();
             view["attachments"] = restricted ? Array.Empty<object>() : Visible(content, "attachments", "ownerUserId")
-                .Select(a => BsonTypeMapper.MapToDotNetValue(Polls.RemoveVotes(a, Hidden))).ToArray();
+                .Select(a => BsonTypeMapper.MapToDotNetValue(PollView(a, people, Hidden))).ToArray();
             if (Hidden(content.Text("pinnedByUserId"))) view["pinnedByUserId"] = "";
             if (Hidden(row.Text("deletedByUserId"))) view["deletedByUserId"] = view["deletedByName"] = "";
             if (restricted)
@@ -239,6 +274,7 @@ public static class Messages
         var content = data.Text("text");
         var attachments = data.List("attachments");
         if (content == "" && (action == "edit" || action == "send" && attachments.Count == 0)) throw Reject(400);
+        if (action is "send" or "attachments") attachments = await PreparePolls(db, attachments);
         var rows = db.Table("chatMessages");
         Doc msg;
         if (action == "send")

@@ -136,6 +136,14 @@ public static class Chats
             peers.TryGetValue(b, out var second) && ChatAccess.BlockedIds(second).Contains(a)) throw Reject(404);
         return (viewer, copies, peers, user);
     }
+    internal static string ChatInitials(Doc person, string name)
+    {
+        if (person.Text("initials") is { Length: > 0 } initials) return initials;
+        var parts = name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return (parts.Length == 1 ? string.Concat(parts[0].EnumerateRunes().Take(2))
+            : $"{parts[0].EnumerateRunes().First()}{parts[^1].EnumerateRunes().First()}").ToUpperInvariant();
+    }
+
     public static async Task<Dictionary<string, Doc>> Profiles(IMongoDatabase db, IEnumerable<string> ids, bool access = false)
     {
         var values = ids.Where(id => id != "").Distinct().ToArray();
@@ -380,13 +388,7 @@ public static class Chats
         Doc Insert(string owner, string peer)
         {
             var name = users[peer].Text("name");
-            var avatar = users[peer].Text("initials");
-            if (avatar == "")
-            {
-                var parts = (name == "" ? peer : name).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                avatar = (parts.Length == 1 ? string.Concat(parts[0].EnumerateRunes().Take(2))
-                    : $"{parts[0].EnumerateRunes().First()}{parts[^1].EnumerateRunes().First()}").ToUpperInvariant();
-            }
+            var avatar = ChatInitials(users[peer], name == "" ? peer : name);
             return new Doc("$setOnInsert", new Doc {
                 { "id",id }, { "ownerUserId",owner }, { "channelType","contact" }, { "memberIds", new BsonArray(ids) },
                 { "title",name }, { "avatar",avatar }, { "lastMessage","" }, { "lastSenderId","" },
