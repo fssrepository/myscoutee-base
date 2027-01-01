@@ -67,6 +67,13 @@ class UserNotificationsControllerTest {
     }
 
     @Test
+    void markReadUsesTheSelectedOwner() {
+        when(homeUserProfileService.resolveSelectedUserId("other")).thenReturn("owner");
+        controller.markRead("notice", "other");
+        verify(userNotificationService).markRead("owner", "notice");
+    }
+
+    @Test
     void rejectsNotificationAccessWithoutAResolvedCurrentOrDemoUser() {
         when(homeUserProfileService.resolveSelectedUserId(null)).thenReturn(null);
 

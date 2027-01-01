@@ -490,7 +490,8 @@ impl Inbox {
                 .payload
                 .get("communityAttention")
                 .is_some_and(|s| s == "members");
-        let mut result = json!({"notification":self.dto(vec![row]).await?[0],"unreadCount":self.unread().await?});
+        let unread = self.unread().await?;
+        let mut result = json!({"notification":self.dto(vec![row]).await?[0],"unreadCount":unread});
         if self.community {
             result["communityActivityDelta"] = if members { (-1).into() } else { 0.into() }
         }

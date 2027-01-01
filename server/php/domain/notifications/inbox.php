@@ -16,7 +16,9 @@ function unread(Database $db, string $id, array $opts = []): int
 }
 function notificationViews(Database $db, array $rows): array
 {
-    $ids = array_values(array_unique(array_filter(array_column($rows, "senderUserId"))));
+    $ids = array_values(array_unique(array_filter(
+        array_map(fn($row) => text($row, "senderUserId"), $rows), fn($id) => $id !== ""
+    )));
     $senders = $results = [];
     if ($ids) {
         foreach (
@@ -30,15 +32,26 @@ function notificationViews(Database $db, array $rows): array
         }
     }
     foreach ($rows as $r) {
-        $sender = $senders[$r["senderUserId"] ?? ""] ?? [];
+        $id = text($r, "senderUserId");
+        $sender = $senders[$id] ?? [];
         $payload = $r["payload"] ?? [];
+        $name = text($sender, "name");
+        if ($name === "") $name = text($payload, "senderName");
+        $avatar = text($payload, "senderAvatarUrl");
+        foreach ($sender["images"] ?? [] as $image) {
+            if (is_string($image) && trim($image) !== "") {
+                $avatar = trim($image);
+                break;
+            }
+        }
+        $read = text($r, "readAtIso");
         $results[] = strings($r, "recipientUserId kind category title message actionPath sourceType sourceId") + [
             "id" => (string) $r["_id"],
             "createdAtIso" => text($r, "createdDate"),
-            "readAtIso" => text($r, "readAtIso") ?: null,
-            "senderUserId" => text($r, "senderUserId") ?: null,
-            "senderName" => $sender["name"] ?? ($payload["senderName"] ?? null),
-            "senderAvatarUrl" => $sender["images"][0] ?? ($payload["senderAvatarUrl"] ?? null),
+            "readAtIso" => $read === "" ? null : $read,
+            "senderUserId" => $id === "" ? null : $id,
+            "senderName" => $name === "" ? null : $name,
+            "senderAvatarUrl" => $avatar === "" ? null : $avatar,
             "payload" => (object) $payload,
             "occurrenceCount" => max(1, $r["occurrenceCount"] ?? 0),
             "revision" => max(1, $r["revision"] ?? 0),
@@ -79,7 +92,7 @@ function notificationPage(Database $db, array $user, array $q, bool $sync = fals
     $unread = $bucket === "new" && !array_key_exists("payload.workspaceGroupId", $query) ? $total : unread($db, $uid);
     $result = [
         "total" => $total,
-        "unreadCount" => $unread,
+        "unreadCount" => min(2147483647, $unread),
         "muted" => $user["notificationPreferences"]["muted"] ?? false,
     ];
     $match = $query;
@@ -148,6 +161,8 @@ function inbox(Server $app): void
     $bind("POST", "/notifications/sync", fn(Context $ctx, array $user) => notificationPage($ctx->db, $user, $ctx->body(), true));
     $bind("POST", "/notifications/{id}/read", function (Context $ctx, array $user, string $id) {
         $uid = $user["userId"];
+        $id = trim($id);
+        if ($id === "") reject(400);
         $query = ["hiddenByBlock" => ['$ne' => true], "recipientUserId" => $uid, "_id" => mongoId($id)];
         $ts = now();
         $update = [
@@ -172,7 +187,8 @@ function inbox(Server $app): void
         if (!$r) {
             reject(404);
         }
-        return ["notification" => notificationViews($ctx->db, [$r])[0], "unreadCount" => unread($ctx->db, $uid)];
+        $count = min(2147483647, unread($ctx->db, $uid));
+        return ["notification" => notificationViews($ctx->db, [$r])[0], "unreadCount" => $count];
     });
     $bind("PUT", "/notifications/preferences", function (Context $ctx, array $user) {
         $uid = $user["userId"];

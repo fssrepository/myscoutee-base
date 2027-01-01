@@ -7,7 +7,7 @@ from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
-from base.domain.notifications.inbox import preferences
+from base.domain.notifications.inbox import preferences, read
 
 
 class NotificationInboxTests(unittest.IsolatedAsyncioTestCase):
@@ -45,3 +45,55 @@ class NotificationInboxTests(unittest.IsolatedAsyncioTestCase):
             )
         self.database.users.update_one.side_effect = OperationFailure("offline")
         await self.rejected(503, preferences(self.request({"muted": True})))
+
+    def read(self, notification_id=" n "):
+        request = self.request(b"", "POST")
+        request.scope["path_params"] = {"id": notification_id}
+        return read(request)
+
+    async def test_only_first_read_decrements_and_sender_details_are_current(self):
+        rows = self.database.userNotifications
+        record = {"_id": "n", "senderUserId": "sender", "readAtIso": " now ", "revision": 4000000000,
+                  "payload": {"senderName": " old ", "senderAvatarUrl": " /old "}}
+        rows.find_one_and_update = AsyncMock(side_effect=[record, None])
+        rows.find_one = AsyncMock(return_value=record)
+        rows.count_documents = AsyncMock(side_effect=[4000000000, 4])
+        senders = self.database.users.find.return_value
+        senders.__aiter__.return_value = [{"userId": "sender", "name": " Ada ", "images": [None, " ", " /photo "]}]
+        for name, image, count in [("Ada", "/photo", 2147483647), ("old", "/old", 4)]:
+            data = json.loads((await self.read()).body)
+            self.assertEqual(data["unreadCount"], count)
+            item = data["notification"]
+            self.assertEqual((item["senderName"], item["senderAvatarUrl"]), (name, image))
+            self.assertEqual((item["readAtIso"], item["revision"], item["occurrenceCount"]), ("now", 4000000000, 1))
+            senders.__aiter__.return_value = []
+        visible = {"recipientUserId": "owner", "hiddenByBlock": {"$ne": True}}
+        rows.find_one.assert_awaited_once_with({**visible, "_id": "n"})
+        rows.count_documents.assert_awaited_with({**visible, "readAtIso": None}, session=None)
+        for args, opts in rows.find_one_and_update.await_args_list:
+            self.assertEqual(args[0], {**visible, "_id": "n", "readAtIso": None})
+            fields = args[1][0]["$set"]
+            self.assertEqual(fields["updatedUser"], {"$literal": "owner"})
+            self.assertEqual(fields["revision"], {"$add": [{"$ifNull": ["$revision", 1]}, 1]})
+            self.assertEqual(fields["readAtIso"], fields["updatedDate"])
+            self.assertTrue(opts["return_document"])
+        self.database.users.update_one.assert_awaited_once_with({"userId": "owner"}, {"$inc": {"activities.notifications": -1}})
+
+    async def test_failed_or_missing_read_stops_before_another_decrement(self):
+        rows = self.database.userNotifications
+        failed = OperationFailure("offline")
+        saved = {"_id": "n"}
+        rows.find_one_and_update = AsyncMock(side_effect=[failed, None, None, None, None, saved])
+        rows.find_one = AsyncMock(side_effect=[failed, None, saved, saved])
+        rows.count_documents = AsyncMock(side_effect=[failed, 0])
+        await self.rejected(400, self.read(" "))
+        for status in [503, 503, 404, 503]:
+            await self.rejected(status, self.read())
+        notice = json.loads((await self.read()).body)["notification"]
+        for field in ["senderName", "senderAvatarUrl", "senderUserId", "readAtIso"]:
+            self.assertIsNone(notice[field])
+        self.assertEqual(notice["revision"], 1)
+        self.database.users.update_one.assert_not_awaited()
+        self.database.users.update_one.side_effect = failed
+        await self.rejected(503, self.read())
+        self.database.users.update_one.assert_awaited_once()

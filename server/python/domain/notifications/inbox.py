@@ -23,7 +23,7 @@ async def unread(database, uid, session=None):
 
 
 async def records(database, rows):
-    ids = {r["senderUserId"] for r in rows if r.get("senderUserId")}
+    ids = {uid for r in rows if (uid := text(r, "senderUserId"))}
     profiles = {}
     if ids:
         profiles = {
@@ -32,17 +32,19 @@ async def records(database, rows):
         }
     result = []
     for r in rows:
-        sender = profiles.get(r.get("senderUserId"), {})
+        sender_id = text(r, "senderUserId")
+        sender = profiles.get(sender_id, {})
+        avatar = next((s.strip() for s in sender.get("images") or [] if s and s.strip()), None)
         payload = r.get("payload") or {}
         result.append(
             {
                 **strings(r, "recipientUserId kind category title message actionPath sourceType sourceId"),
                 "id": str(r["_id"]),
                 "createdAtIso": text(r, "createdDate"),
-                "readAtIso": r.get("readAtIso") or None,
-                "senderUserId": r.get("senderUserId") or None,
-                "senderName": text(sender, "name") or payload.get("senderName"),
-                "senderAvatarUrl": next(iter(sender.get("images") or []), None) or payload.get("senderAvatarUrl"),
+                "readAtIso": text(r, "readAtIso") or None,
+                "senderUserId": sender_id or None,
+                "senderName": text(sender, "name") or text(payload, "senderName") or None,
+                "senderAvatarUrl": avatar or text(payload, "senderAvatarUrl") or None,
                 "payload": payload,
                 "occurrenceCount": max(1, r.get("occurrenceCount") or 0),
                 "revision": max(1, r.get("revision") or 0),
@@ -99,7 +101,7 @@ async def page(database, user, q, sync=False):
     count = total if bucket == "new" and "payload.workspaceGroupId" not in query else await unread(database, uid)
     result = {
         "total": total,
-        "unreadCount": count,
+        "unreadCount": min(2147483647, count),
         "muted": (user.get("notificationPreferences") or {}).get("muted") is True,
     }
     match = query.copy()
@@ -137,8 +139,11 @@ async def page(database, user, q, sync=False):
 @authenticated
 async def read(req, user):
     uid = user["userId"]
+    notification_id = text(req.path_params, "id")
+    if not notification_id:
+        raise HTTPException(400)
     database = db(req)
-    query = {"hiddenByBlock": {"$ne": True}, "recipientUserId": uid, "_id": key(req.path_params["id"])}
+    query = {"hiddenByBlock": {"$ne": True}, "recipientUserId": uid, "_id": key(notification_id)}
     ts = now()
     update = [
         {
@@ -159,9 +164,8 @@ async def read(req, user):
         row = await database.userNotifications.find_one(query)
         if not row:
             raise HTTPException(404)
-    return JSONResponse(
-        {"notification": (await records(database, [row]))[0], "unreadCount": await unread(database, uid)}
-    )
+    count = min(2147483647, await unread(database, uid))
+    return JSONResponse({"notification": (await records(database, [row]))[0], "unreadCount": count})
 
 
 @authenticated

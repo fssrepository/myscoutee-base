@@ -19,6 +19,14 @@ public static class Inbox
         await db.Table("users").UpdateOneAsync(tx, new Doc("userId", recipient), new Doc("$set", new Doc("activities.notifications", count)));
     }
 
+    static long Revision(Doc row)
+    {
+        var value = row.GetValue("revision", BsonNull.Value);
+        return value is BsonInt64 or BsonInt32 ? Math.Max(1L, value.ToInt64()) : 1L;
+    }
+
+    static string? Optional(string value) => value.Length > 0 ? value : null;
+
     static async Task<List<View>> Records(IMongoDatabase db, ICollection<Doc> rows)
     {
         var ids = rows.Select(r => r.Text("senderUserId")).Where(v => v != "").Distinct().ToArray();
@@ -37,13 +45,14 @@ public static class Inbox
             var item = r.Strings("recipientUserId kind category title message actionPath sourceType sourceId");
             item["id"] = r.Id();
             item["createdAtIso"] = r.Text("createdDate");
-            item["readAtIso"] = r.Text("readAtIso") is { Length: > 0 } date ? date : null;
-            item["senderUserId"] = r.Value("senderUserId");
-            item["senderName"] = sender.Value("name") ?? payload.Value("senderName");
-            item["senderAvatarUrl"] = sender.List("images").FirstOrDefault()?.AsString ?? payload.Value("senderAvatarUrl");
+            item["readAtIso"] = Optional(r.Text("readAtIso"));
+            item["senderUserId"] = Optional(r.Text("senderUserId"));
+            item["senderName"] = Optional(sender.Text("name")) ?? Optional(payload.Text("senderName"));
+            item["senderAvatarUrl"] = sender.List("images").OfType<BsonString>()
+                .Select(s => s.Value.Trim()).FirstOrDefault(s => s.Length > 0) ?? Optional(payload.Text("senderAvatarUrl"));
             item["payload"] = BsonTypeMapper.MapToDotNetValue(payload);
             item["occurrenceCount"] = Math.Max(1, r.CountOf("occurrenceCount"));
-            item["revision"] = Math.Max(1, r.CountOf("revision"));
+            item["revision"] = Revision(r);
             list.Add(item);
         }
         return list;
@@ -75,7 +84,7 @@ public static class Inbox
         }
         var total = await rows.CountDocumentsAsync(query);
         var count = bucket == "new" && !query.Contains("payload.workspaceGroupId") ? total : await Unread(db, uid);
-        var result = new View { { "total", total }, { "unreadCount", count }, { "muted", user.Object("notificationPreferences").Flag("muted") } };
+        var result = new View { { "total", total }, { "unreadCount", Math.Min(int.MaxValue, count) }, { "muted", user.Object("notificationPreferences").Flag("muted") } };
         var match = new Doc(query.Elements);
         if (tail.Text("createdAtIso") is { Length: > 0 } date && tail.Text("id") is { Length: > 0 } last)
         {
@@ -85,8 +94,8 @@ public static class Inbox
         var loaded = await rows.Find(match).Sort(new Doc { { "createdDate", -1 }, { "_id", -1 } }).Limit(sync ? Math.Min(500, known.Count + limit) : limit + 1).ToListAsync();
         if (sync)
         {
-            Dictionary<string, int> revisions = [];
-            foreach (var k in known.OfType<Doc>()) if (k.Text("id") is { Length: > 0 } id) revisions[id] = Math.Max(1, k.CountOf("revision"));
+            Dictionary<string, long> revisions = [];
+            foreach (var k in known.OfType<Doc>()) if (k.Text("id") is { Length: > 0 } id) revisions[id] = Revision(k);
             Dictionary<string, Doc> cache = [];
             if (revisions.Count > 0)
             {
@@ -96,7 +105,7 @@ public static class Inbox
             }
             result["removedIds"] = revisions.Keys.Except(cache.Keys).ToArray();
             foreach (var row in loaded) cache[row.Id()] = row;
-            result["upserts"] = await Records(db, cache.Values.Where(r => revisions.GetValueOrDefault(r.Id()) != Math.Max(1, r.CountOf("revision"))).ToArray());
+            result["upserts"] = await Records(db, cache.Values.Where(r => revisions.GetValueOrDefault(r.Id()) != Revision(r)).ToArray());
         }
         else
         {
@@ -134,6 +143,8 @@ public static class Inbox
             Results.Json(await Page(ctx.Db(), user, await ctx.Body(), true))));
         app.MapPost("/notifications/{id}/read", (HttpContext ctx, string id) => Authenticated(ctx, async user =>
         {
+            id = id.Trim();
+            if (id.Length == 0) throw Reject(400);
             var uid = user.Text("userId");
             var rows = ctx.Db().Table("userNotifications");
             var query = Visible(uid).Add("_id", Key(id));
@@ -145,7 +156,8 @@ public static class Inbox
                 new FindOneAndUpdateOptions<Doc> { ReturnDocument = ReturnDocument.After });
             if (row != null) await ctx.Db().Table("users").UpdateOneAsync(new Doc("userId", uid), new Doc("$inc", new Doc("activities.notifications", -1)));
             else row = await rows.Find(query).FirstOrDefaultAsync() ?? throw Reject(404);
-            return Results.Json(new { notification = (await Records(ctx.Db(), [row]))[0], unreadCount = await Unread(ctx.Db(), uid) });
+            var unreadCount = Math.Min(int.MaxValue, await Unread(ctx.Db(), uid));
+            return Results.Json(new { notification = (await Records(ctx.Db(), [row]))[0], unreadCount });
         }));
         app.MapPut("/notifications/preferences", Task<IResult> (HttpContext ctx) => Authenticated(ctx, async user =>
         {

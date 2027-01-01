@@ -141,6 +141,86 @@ mod tests {
         Inbox::from_request_parts(&mut parts, state).await
     }
 
+    fn local(mongo: &Mongo) -> Inbox {
+        Inbox {
+            db: mongo.db.clone(), recipient: "owner".into(), account: false.into(), community: false,
+        }
+    }
+
+    fn count(n: i64) -> Document {
+        cursor("userNotifications", vec![doc!{"n":n}])
+    }
+
+    fn failed() -> Document {
+        doc!{"ok":0, "code":13, "errmsg":"denied"}
+    }
+
+    #[tokio::test]
+    async fn read_updates_the_counter_only_once_and_prefers_the_first_available_image() {
+        let row = doc!{"_id":"n", "recipientUserId":"owner", "senderUserId":"sender",
+            "sourceType":"community", "readAtIso":" now ", "revision":4_000_000_000_i64,
+            "payload":{"senderName":" old ", "senderAvatarUrl":" /old ", "communityAttention":"members"}};
+        let mongo = Mongo::new(vec![
+            doc!{"ok":1,"value":&row}, doc!{"ok":1,"n":1,"nModified":1}, count(i64::MAX),
+            cursor("users", vec![doc!{"userId":"sender", "name":" Ada ", "images":[" ", " /photo "]}]),
+            doc!{"ok":1,"value":null}, cursor("userNotifications", vec![row]), count(4),
+            cursor("users", vec![]),
+        ]).await;
+        for (delta, name, image, unread) in [(-1, "Ada", "/photo", i32::MAX), (0, "old", "/old", 4)] {
+            let mut inbox = local(&mongo);
+            inbox.community = true;
+            let response = read(inbox, Path(" n ".into())).await.unwrap().0;
+            assert_eq!(response["communityActivityDelta"], delta);
+            assert_eq!(response["unreadCount"], unread);
+            let record = &response["notification"];
+            assert_eq!(record["senderName"], name);
+            assert_eq!(record["senderAvatarUrl"], image);
+            assert_eq!(record["readAtIso"], "now");
+            assert_eq!(record["revision"], 4_000_000_000_i64);
+            assert_eq!(record["occurrenceCount"], 1);
+        }
+        let commands = mongo.commands();
+        let visible = doc!{"_id":"n", "recipientUserId":"owner", "hiddenByBlock":{"$ne":true}};
+        assert_eq!(commands[5].get_document("filter").unwrap(), &visible);
+        let mut unread = visible;
+        unread.insert("readAtIso", mongodb::bson::Bson::Null);
+        for n in [0, 4] {
+            assert_eq!(commands[n].get_document("query").unwrap(), &unread);
+            assert!(commands[n].get_bool("new").unwrap());
+        }
+        let update = commands[1].get_array("updates").unwrap()[0].as_document().unwrap();
+        assert_eq!(update.get_document("q").unwrap(), &doc!{"userId":"owner"});
+        assert_eq!(update.get_document("u").unwrap(), &doc!{"$inc":{"activities.notifications":-1}});
+    }
+
+    #[tokio::test]
+    async fn read_stops_on_missing_or_failed_storage_without_repeating_the_counter() {
+        let row = doc!{"_id":"n","senderUserId":"sender"};
+        let empty = doc!{"ok":1,"value":null};
+        let saved = doc!{"ok":1,"value":&row};
+        let found = cursor("userNotifications", vec![row]);
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        for (id, status, replies) in [
+            (" ", StatusCode::BAD_REQUEST, vec![]),
+            ("n", StatusCode::NOT_FOUND, vec![empty.clone(), cursor("userNotifications", vec![])]),
+            ("n", unavailable, vec![failed()]),
+            ("n", unavailable, vec![saved, failed()]),
+            ("n", unavailable, vec![empty.clone(), failed()]),
+            ("n", unavailable, vec![empty.clone(), found.clone(), failed()]),
+            ("n", unavailable, vec![empty, found, count(2), failed()]),
+        ] {
+            let size = replies.len();
+            let mongo = Mongo::new(replies).await;
+            assert_eq!(read(local(&mongo), Path(id.into())).await.unwrap_err(), status);
+            assert_eq!(mongo.commands().len(), size);
+        }
+        let mongo = Mongo::new(vec![doc!{"ok":1,"value":{"_id":"a"}}, doc!{"ok":1,"n":1,"nModified":1}, count(0)]).await;
+        let result = read(local(&mongo), Path("a".into())).await.unwrap().0;
+        assert!(result.get("communityActivityDelta").is_none());
+        assert_eq!(result["notification"]["senderName"], Value::Null);
+        assert_eq!(mongo.commands().len(), 3);
+    }
+
     #[tokio::test]
     async fn preferences_require_a_profile_and_a_boolean_before_writing() {
         let (mongo, state) = setup(vec![
@@ -152,10 +232,7 @@ mod tests {
             assert!(matches!(owner(&state).await, Err(StatusCode::UNAUTHORIZED)));
         }
         for raw in ["{", "{}", r#"{"muted":"false"}"#, r#"{"muted":true} {}"#] {
-            let inbox = Inbox {
-                db: mongo.db.clone(), recipient: "owner".into(), account: false.into(), community: false,
-            };
-            let result = preferences(inbox, Json::from_bytes(raw.as_bytes())).await;
+            let result = preferences(local(&mongo), Json::from_bytes(raw.as_bytes())).await;
             assert_eq!(result.unwrap_err(), StatusCode::BAD_REQUEST);
         }
         assert_eq!(mongo.commands().len(), 7);
@@ -166,7 +243,7 @@ mod tests {
         let profile = cursor("users", vec![doc!{"userId":"owner","notificationPreferences":{"muted":true}}]);
         let (mongo, state) = setup(vec![
             profile.clone(), cursor("userSessionStates", vec![]), doc!{"ok":1, "n":1, "nModified":1},
-            profile, cursor("userSessionStates", vec![]), doc!{"ok":0, "code":13, "errmsg":"denied"},
+            profile, cursor("userSessionStates", vec![]), failed(),
         ]).await;
         let body = || Json::from_bytes(br#"{"userId":"other","muted":false}"#);
         let saved = preferences(owner(&state).await.unwrap(), body()).await.unwrap();

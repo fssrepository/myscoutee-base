@@ -185,6 +185,19 @@ class UserNotificationServiceTest {
     }
 
     @Test
+    void markReadRequiresVisibleNotificationAndBoundsTheClientCount() {
+        assertThatThrownBy(() -> service.markRead("me", " "))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("400 BAD_REQUEST");
+        assertThatThrownBy(() -> service.markRead(" me ", " missing "))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("404 NOT_FOUND");
+        verify(userNotificationsRepository).findByIdAndRecipientUserId("missing", "me");
+        when(userNotificationPageRepository.countUnread("me")).thenReturn(Long.MAX_VALUE, 0L);
+        assertThat(service.currentUnreadCount("me")).isEqualTo(Integer.MAX_VALUE);
+        assertThat(service.currentUnreadCount("me")).isZero();
+        org.mockito.Mockito.verifyNoInteractions(accounts, userNotificationMapper);
+    }
+
+    @Test
     void markReadIsIdempotentAndReturnsAuthoritativeUnreadCount() {
         UserNotification alreadyRead = new UserNotification();
         alreadyRead.setId("notification-1");

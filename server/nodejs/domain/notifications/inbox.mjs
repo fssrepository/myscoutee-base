@@ -7,7 +7,7 @@ export const unread = (db, recipientUserId, session) =>
     .collection('userNotifications')
     .countDocuments({ recipientUserId, readAtIso: null, hiddenByBlock: { $ne: true } }, { session });
 async function records(db, rows) {
-  const ids = [...new Set(rows.map((r) => r.senderUserId).filter(Boolean))];
+  const ids = [...new Set(rows.map(r => text(r, 'senderUserId')).filter(Boolean))];
   const senders = new Map();
   if (ids.length)
     for await (const u of db
@@ -15,16 +15,17 @@ async function records(db, rows) {
       .find({ userId: { $in: ids } }, { projection: { userId: 1, name: 1, images: 1 } }))
       senders.set(u.userId, u);
   return rows.map((r) => {
-    const sender = senders.get(r.senderUserId),
+    const senderUserId = text(r, 'senderUserId');
+    const sender = senders.get(senderUserId),
       payload = r.payload || {};
     return {
       ...strings(r, 'recipientUserId kind category title message actionPath sourceType sourceId'),
       id: String(r._id),
       createdAtIso: text(r, 'createdDate'),
-      readAtIso: r.readAtIso || null,
-      senderUserId: r.senderUserId || null,
-      senderName: sender?.name || payload.senderName || null,
-      senderAvatarUrl: sender?.images?.[0] || payload.senderAvatarUrl || null,
+      readAtIso: text(r, 'readAtIso') || null,
+      senderUserId: senderUserId || null,
+      senderName: text(sender, 'name') || text(payload, 'senderName') || null,
+      senderAvatarUrl: sender?.images?.find(image => typeof image === 'string' && image.trim())?.trim() || text(payload, 'senderAvatarUrl') || null,
       payload,
       occurrenceCount: Math.max(1, r.occurrenceCount || 0),
       revision: Math.max(1, r.revision || 0),
@@ -52,7 +53,7 @@ export async function page(db, user, q, sync = false) {
   const total = await rows.countDocuments(query);
   const unreadCount =
     bucket === 'new' && !('payload.workspaceGroupId' in query) ? total : await unread(db, recipientUserId);
-  const summary = { total, unreadCount, muted: user.notificationPreferences?.muted === true };
+  const summary = { total, unreadCount: Math.min(2147483647, unreadCount), muted: user.notificationPreferences?.muted === true };
   const match = { ...query };
   const date = text(tail, 'createdAtIso'),
     last = text(tail, 'id');
@@ -100,8 +101,10 @@ export function inbox(app) {
   app.get('/notifications', authenticated((req, user) => page(req.db, user, req.query)));
   app.post('/notifications/sync', authenticated((req, user) => page(req.db, user, req.body, true)));
   app.post('/notifications/:id/read', authenticated(async (req, { userId }) => {
+    const id = text(req.params, 'id');
+    if (!id) fail(400);
     const rows = req.db.collection('userNotifications');
-    const query = { recipientUserId: userId, hiddenByBlock: { $ne: true }, _id: key(req.params.id) },
+    const query = { recipientUserId: userId, hiddenByBlock: { $ne: true }, _id: key(id) },
       ts = new Date().toISOString();
     const update = [
       {
@@ -117,7 +120,8 @@ export function inbox(app) {
     if (row) await req.db.collection('users').updateOne({ userId }, { $inc: { 'activities.notifications': -1 } });
     else row = await rows.findOne(query);
     if (!row) fail(404);
-    return { notification: (await records(req.db, [row]))[0], unreadCount: await unread(req.db, userId) };
+    const unreadCount = Math.min(2147483647, await unread(req.db, userId));
+    return { notification: (await records(req.db, [row]))[0], unreadCount };
   }));
   app.put('/notifications/preferences', authenticated(async (req, { userId }) => {
     const muted = req.body?.muted;
