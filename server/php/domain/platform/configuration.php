@@ -52,16 +52,35 @@ function publicDeploymentResponse(array $view, array $doc, string $raw): Respons
 
 function deploymentConfiguration(Context $ctx): array|Response
 {
-    $path = $ctx->request->path();
-    $operator = str_starts_with($path, "/operator/");
-    $client = str_ends_with($path, "/firebase-config");
+    $client = str_ends_with($ctx->request->path(), "/firebase-config");
+    try {
+        $result = readDeploymentConfiguration($ctx, $client);
+    } catch (Rejected $error) {
+        if (!$client) {
+            throw $error;
+        }
+        $result = new Response($error->getCode(), HEADERS);
+    }
+    if ($client) {
+        $result->header("Cache-Control", "no-store")->header("Pragma", "no-cache");
+    }
+    return $result;
+}
+
+function readDeploymentConfiguration(Context $ctx, bool $client): array|Response
+{
+    $operator = str_starts_with($ctx->request->path(), "/operator/");
     if ($operator && !identify($ctx)["operator"]) {
         reject(403);
     }
     if ($client && $ctx->demo) {
         return new Response(204, HEADERS);
     }
-    $d = $ctx->db->deploymentConfigurations->findOne(["_id" => "deployment-configuration"]);
+    try {
+        $d = $ctx->db->deploymentConfigurations->findOne(["_id" => "deployment-configuration"]);
+    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+        reject(503);
+    }
     // Stable 1.x deployment schemas starting at 1.6.0.
     $schema = $d["schemaVersion"] ?? null;
     if (!is_string($schema) || !preg_match('/\A1\.(?:[6-9]|[1-9][0-9]+)\.(?:0|[1-9][0-9]*)\z/', $schema)) {
@@ -102,7 +121,7 @@ function deploymentConfiguration(Context $ctx): array|Response
         foreach (FIREBASE_KINDS as $kind) {
             unseal("firebase-" . $kind . "-credential", $d["firebase"][$kind . "CredentialEnvelope"]);
         }
-        return json($firebase["publicConfiguration"], 200, ["Pragma" => "no-cache"]);
+        return json($firebase["publicConfiguration"]);
     }
     if ($operator) {
         return [

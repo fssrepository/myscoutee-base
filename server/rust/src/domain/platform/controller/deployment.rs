@@ -154,12 +154,26 @@ async fn configuration(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Query(query): Query<Session>,
+) -> Response {
+    let client = uri.path().ends_with("/firebase-config");
+    let response = read_configuration(db, provider, headers, query, client).await.into_response();
+    if client {
+        let no_cache = [("cache-control", "no-store"), ("pragma", "no-cache")];
+        return (no_cache, response).into_response();
+    }
+    response
+}
+
+async fn read_configuration(
+    db: Databases,
+    provider: Option<DemoProvider>,
+    headers: HeaderMap,
+    query: Session,
+    client: bool,
 ) -> Result<Response, StatusCode> {
     let demo = is_demo(&headers, &query.session_kind);
-    let client = uri.path().ends_with("/firebase-config");
-    let no_cache = [("cache-control", "no-store"), ("pragma", "no-cache")];
     if demo && client {
-        return Ok((StatusCode::NO_CONTENT, no_cache).into_response());
+        return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let row = db
         .select(&headers, &query.session_kind)
@@ -172,10 +186,10 @@ async fn configuration(
     if client {
         let f = row.get_document("firebase").map_err(|_| UNAVAILABLE)?;
         if !f.get_bool("active").unwrap_or_default() {
-            return Ok((StatusCode::NO_CONTENT, no_cache).into_response());
+            return Ok(StatusCode::NO_CONTENT.into_response());
         }
         firebase::verified(f).ok_or(UNAVAILABLE)?;
-        return Ok((no_cache, Json(firebase_client(f).ok_or(UNAVAILABLE)?)).into_response());
+        return Ok(Json(firebase_client(f).ok_or(UNAVAILABLE)?).into_response());
     }
     if let Some(load) = provider.filter(|_| demo) {
         result["paymentProviderId"] = json!(load().await?);
@@ -216,6 +230,47 @@ pub fn routes(db: &Databases, provider: Option<DemoProvider>) -> Router {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn deployment_firebase_never_caches_failures_or_demo() {
+        use crate::mongo_test::{Mongo, cursor};
+        let row = doc! {
+            "schemaVersion": "1.6.2", "version": 1, "integration": {},
+            "branding": {"productName": "Sample", "homeLabel": "Home", "revision": 0, "logoUrl": ""},
+            "firebase": {"projectId": ""}, "socialLinks": [], "privacyContact": {}
+        };
+        let mongo = Mongo::new(vec![
+            cursor("deploymentConfigurations", vec![row]),
+            cursor("deploymentConfigurations", vec![]),
+            doc! {"ok": 0, "code": 2, "errmsg": "find failed"},
+        ]).await;
+        let db = Databases {
+            real: mongo.db.clone(), demo: mongo.db.clone(), shared: true,
+            changes: Default::default(), demo_changes: Default::default(),
+            redis: crate::common::redis::Client::new("127.0.0.1:0").unwrap(),
+        };
+        for (session, status) in [
+            ("demo", StatusCode::NO_CONTENT), ("", StatusCode::NO_CONTENT),
+            ("", UNAVAILABLE), ("", UNAVAILABLE),
+        ] {
+            let response = configuration(
+                State((db.clone(), None)),
+                OriginalUri("/deployment/configuration/firebase-config".parse().unwrap()),
+                HeaderMap::new(),
+                Query(Session { session_kind: session.to_owned() }),
+            ).await;
+            assert_eq!(response.status(), status);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(response.headers()["pragma"], "no-cache");
+            assert!(to_bytes(response.into_body(), 1024).await.unwrap().is_empty());
+        }
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 3);
+        for command in commands {
+            assert_eq!(command.get_str("find").unwrap(), "deploymentConfigurations");
+            assert_eq!(command.get_document("filter").unwrap(), &doc! {"_id": "deployment-configuration"});
+        }
+    }
 
     #[tokio::test]
     async fn deployment_landing_entry() {

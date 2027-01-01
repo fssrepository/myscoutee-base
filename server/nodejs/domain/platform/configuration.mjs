@@ -1,3 +1,4 @@
+import { MongoError } from 'mongodb';
 import { fail, text, strings } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { settings } from '../localization/bundle.mjs';
@@ -52,8 +53,17 @@ async function read(req, reply) {
     operator = path.startsWith('/operator/'),
     client = path.endsWith('/firebase-config');
   if (operator && !(await identify(req)).operator) fail(403);
-  if (client && req.demo) return reply.code(204).send();
-  const doc = await req.db.collection('deploymentConfigurations').findOne({ _id: 'deployment-configuration' });
+  if (client) {
+    reply.header('cache-control', 'no-store').header('pragma', 'no-cache');
+    if (req.demo) return reply.code(204).send();
+  }
+  let doc;
+  try {
+    doc = await req.db.collection('deploymentConfigurations').findOne({ _id: 'deployment-configuration' });
+  } catch (error) {
+    if (error instanceof MongoError) fail(503);
+    throw error;
+  }
   if (!doc?.branding || doc.version == null) fail(503);
   if (typeof doc.schemaVersion !== 'string' || !deploymentSchema.test(doc.schemaVersion)) fail(503);
   if (req.method === 'POST') {
@@ -75,7 +85,6 @@ async function read(req, reply) {
   if (client) {
     if (!firebase.active) return reply.code(204).send();
     for (const k of kinds) await unseal('firebase-' + k + '-credential', doc.firebase[k + 'CredentialEnvelope']);
-    reply.header('pragma', 'no-cache');
     return firebase.publicConfiguration;
   }
   if (operator)

@@ -1,0 +1,103 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
+using MongoDB.Bson.Serialization.Serializers;
+using MongoDB.Driver;
+
+namespace MyScoutee.Tests;
+
+// Exercise the real ASP.NET endpoint binder and the driver's fluent query API.
+// Only the database and collection calls return scripted values.
+public class MongoRead : DispatchProxy
+{
+    Func<MethodInfo, object[], object> invoke;
+    protected override object Invoke(MethodInfo method, object[] args) => invoke(method, args);
+
+    static T Mock<T>(Func<MethodInfo, object[], object> handler) where T : class
+    {
+        var proxy = Create<T, MongoRead>();
+        ((MongoRead)(object)proxy).invoke = handler;
+        return proxy;
+    }
+
+    sealed class Cursor(List<BsonDocument> rows) : IAsyncCursor<BsonDocument>
+    {
+        bool read;
+        public IEnumerable<BsonDocument> Current => rows;
+        public bool MoveNext(CancellationToken cancellationToken = default)
+        {
+            if (read) return false;
+            read = true;
+            return true;
+        }
+        public Task<bool> MoveNextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(MoveNext(cancellationToken));
+        public void Dispose() { }
+    }
+
+    public sealed class Script(string collection)
+    {
+        public List<BsonDocument> Rows = [];
+        public long? Total;
+        public string Failure;
+        public int Finds;
+        public int Counts;
+        public BsonDocument Filter;
+        public FindOptions<BsonDocument, BsonDocument> Options;
+        public readonly RenderArgs<BsonDocument> Render = new(BsonDocumentSerializer.Instance, BsonSerializer.SerializerRegistry);
+
+        object Execute(MethodInfo method, object[] args)
+        {
+            switch (method.Name)
+            {
+                case "get_DocumentSerializer": return BsonDocumentSerializer.Instance;
+                case "get_Settings": return new MongoCollectionSettings();
+                case "FindAsync":
+                    Finds++;
+                    if (Failure == "find") throw new MongoException("find");
+                    Filter = ((FilterDefinition<BsonDocument>)args[0]).Render(Render);
+                    Options = (FindOptions<BsonDocument, BsonDocument>)args[1];
+                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor(Rows));
+                case "CountDocumentsAsync":
+                    Counts++;
+                    if (Failure == "count") throw new MongoException("count");
+                    Assert.IsTrue(Total.HasValue, "Unexpected count");
+                    return Task.FromResult(Total.Value);
+                default: throw new AssertFailedException("Unexpected collection operation " + method.Name);
+            }
+        }
+
+        public async Task<DefaultHttpContext> Get(WebApplication app, string path, string query = "", BsonDocument actor = null,
+            Action<DefaultHttpContext> prepare = null)
+        {
+            var route = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints)
+                .OfType<RouteEndpoint>().Single(e => e.RoutePattern.RawText == path &&
+                    e.Metadata.GetMetadata<IHttpMethodMetadata>().HttpMethods.Contains("GET"));
+            var ctx = new DefaultHttpContext { RequestServices = app.Services };
+            ctx.Request.Method = "GET";
+            ctx.Request.Path = path;
+            ctx.Request.QueryString = new QueryString(query);
+            ctx.Response.Body = new MemoryStream();
+            if (actor != null) ctx.Items["DelegatedActor"] = actor;
+            ctx.Items[typeof(Clients)] = Mock<IMongoDatabase>((method, args) => {
+                Assert.AreEqual("GetCollection", method.Name);
+                Assert.AreEqual(collection, args[0]);
+                return Mock<IMongoCollection<BsonDocument>>(Execute);
+            });
+            prepare?.Invoke(ctx);
+            await route.RequestDelegate(ctx);
+            ctx.Response.Body.Position = 0;
+            return ctx;
+        }
+    }
+}

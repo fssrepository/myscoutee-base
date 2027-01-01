@@ -1,5 +1,6 @@
 package com.raxim.myscoutee.domain.platform.controller;
 
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -7,6 +8,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -60,10 +62,20 @@ public class DeploymentConfigurationController {
     @GetMapping("/firebase-config")
     public ResponseEntity<FirebasePublicConfigurationDto>
             firebaseConfiguration() {
-        FirebasePublicConfigurationDto configuration =
-                service.publicFirebaseConfiguration();
-        return ResponseEntity.status(configuration == null
-                        ? HttpStatus.NO_CONTENT : HttpStatus.OK)
+        FirebasePublicConfigurationDto configuration = null;
+        HttpStatus status;
+        try {
+            configuration = service.publicFirebaseConfiguration();
+            status = configuration == null ? HttpStatus.NO_CONTENT : HttpStatus.OK;
+        } catch (ResponseStatusException failure) {
+            if (!HttpStatus.SERVICE_UNAVAILABLE.equals(failure.getStatusCode())) {
+                throw failure;
+            }
+            status = HttpStatus.SERVICE_UNAVAILABLE;
+        } catch (DataAccessException failure) {
+            status = HttpStatus.SERVICE_UNAVAILABLE;
+        }
+        return ResponseEntity.status(status)
                 .cacheControl(CacheControl.noStore())
                 .header("Pragma", "no-cache")
                 .body(configuration);

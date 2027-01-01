@@ -1,12 +1,15 @@
 package com.raxim.myscoutee.domain.platform.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -60,14 +63,24 @@ class DeploymentConfigurationControllerTest {
     @Test
     void firebaseResponseIsSeparateAndNeverCacheable() {
         var client = new FirebasePublicConfigurationDto(1, "key", "auth", "project", "bucket", "sender", "app", "", "vapid");
-        when(service.publicFirebaseConfiguration()).thenReturn(null, client);
+        var forbidden = new ResponseStatusException(HttpStatus.FORBIDDEN);
+        when(service.publicFirebaseConfiguration()).thenReturn(null, client)
+                .thenThrow(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE),
+                        new DataAccessResourceFailureException("find"), forbidden);
         var inactive = controller.firebaseConfiguration();
         assertThat(inactive.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
         assertThat(inactive.getBody()).isNull();
         var active = controller.firebaseConfiguration();
         assertThat(active.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(active.getBody()).isSameAs(client);
-        for (var response : List.of(inactive, active)) {
+        var missing = controller.firebaseConfiguration();
+        var failed = controller.firebaseConfiguration();
+        for (var error : List.of(missing, failed)) {
+            assertThat(error.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(error.getBody()).isNull();
+        }
+        assertThatThrownBy(controller::firebaseConfiguration).isSameAs(forbidden);
+        for (var response : List.of(inactive, active, missing, failed)) {
             assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
             assertThat(response.getHeaders().getFirst("Pragma")).isEqualTo("no-cache");
             assertThat(response.getHeaders().getVary()).isEmpty();

@@ -31,9 +31,20 @@ public static class Deployment
         var op = ctx.Request.Path.StartsWithSegments("/operator");
         var client = ctx.Request.Path.Value!.EndsWith("/firebase-config");
         if (op && !(await Session.Identify(ctx)).Flag("operator")) throw Reject(403);
-        if (client && ctx.IsDemo()) return Results.NoContent();
+        if (client)
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            ctx.Response.Headers.Pragma = "no-cache";
+            if (ctx.IsDemo()) return Results.NoContent();
+        }
         var db = ctx.Db();
-        var doc = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).FirstOrDefaultAsync(ctx.RequestAborted);
+        Doc? doc;
+        try
+        {
+            doc = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration"))
+                .FirstOrDefaultAsync(ctx.RequestAborted);
+        }
+        catch (MongoException) { throw Reject(503); }
         if (doc == null || doc.Value("version") == null) throw Reject(503);
         if (doc.Value("schemaVersion") is not string schema || !Regex.IsMatch(schema, DeploymentSchema)) throw Reject(503);
         if (HttpMethods.IsPost(ctx.Request.Method) && await Firebase.Change(ctx, doc) is IResult response) return response;
@@ -52,7 +63,6 @@ public static class Deployment
         {
             if (!f.Flag("active")) return Results.NoContent();
             foreach (var kind in Kinds) Credentials.Unseal("firebase-" + kind + "-credential", f.Object(kind + "CredentialEnvelope"));
-            ctx.Response.Headers.Pragma = "no-cache";
             return Results.Json(firebase["publicConfiguration"]);
         }
         if (op)
@@ -76,7 +86,7 @@ public static class Deployment
         return PublicResponse(ctx, doc, brand);
     }
 
-    public static IResult PublicResponse(HttpContext ctx, Doc doc, View brand)
+    static IResult PublicResponse(HttpContext ctx, Doc doc, View brand)
     {
         ctx.Response.Headers.CacheControl = "no-store";
         ctx.Response.Headers.Append("Vary", "User-Agent");

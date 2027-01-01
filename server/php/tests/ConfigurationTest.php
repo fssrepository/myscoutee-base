@@ -29,3 +29,60 @@ function testDeploymentLandingEntry(): void
 
 testDeploymentLandingEntry();
 echo "PASS testDeploymentLandingEntry\n";
+
+function testFirebaseNeverCachesFailuresOrDemo(): void
+{
+    $app = new Server();
+    configuration($app);
+    $collection = new class extends \MongoDB\Collection {
+        public int $reads = 0;
+        public function __construct(public mixed $row = null) {}
+        public function findOne(array|object $filter = [], array $options = []): array|object|null
+        {
+            $this->reads++;
+            if ($filter !== ["_id" => "deployment-configuration"]) {
+                throw new \RuntimeException("Unexpected configuration filter");
+            }
+            if ($this->row instanceof \Throwable) {
+                throw $this->row;
+            }
+            return $this->row;
+        }
+    };
+    $app->real = $app->demo = new class($collection) extends \MongoDB\Database {
+        public function __construct(public \MongoDB\Collection $deploymentConfigurations) {}
+    };
+    $connection = new class extends \Workerman\Connection\TcpConnection {
+        public $response;
+        public function __construct() {}
+        public function __destruct() {}
+        public function send(mixed $sendBuffer, bool $raw = false): ?bool
+        {
+            $this->response = $sendBuffer;
+            return true;
+        }
+    };
+    $doc = ["schemaVersion" => "1.6.2", "version" => 1, "branding" => ["productName" => "Sample", "homeLabel" => "Home"]];
+    foreach ([
+        ["demo", null, 204],
+        ["inactive", $doc, 204],
+        ["missing", null, 503],
+        ["error", new \MongoDB\Driver\Exception\RuntimeException("read"), 503],
+        ["unsupported", ["schemaVersion" => "1.6.3+build"] + $doc, 503],
+        ["incomplete", ["firebase" => ["active" => true]] + $doc, 503],
+    ] as [$mode, $row, $status]) {
+        $collection->reads = 0;
+        $collection->row = $row;
+        $connection->response = null;
+        $path = "/deployment/configuration/firebase-config" . ($mode === "demo" ? "?sessionKind=demo" : "");
+        $app->handle($connection, new \Workerman\Protocols\Http\Request("GET $path HTTP/1.1\r\nHost: local\r\n\r\n"));
+        $response = $connection->response;
+        if ($response->getStatusCode() !== $status || $response->getHeader("Cache-Control") !== "no-store"
+            || $response->getHeader("Pragma") !== "no-cache" || $collection->reads !== ($mode === "demo" ? 0 : 1)) {
+            throw new \RuntimeException("Unexpected Firebase response in $mode");
+        }
+    }
+}
+
+testFirebaseNeverCachesFailuresOrDemo();
+echo "PASS testFirebaseNeverCachesFailuresOrDemo\n";

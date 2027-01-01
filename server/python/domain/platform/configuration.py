@@ -3,6 +3,7 @@ import re
 
 from base.common.bootstrap import db, is_demo, strings, text
 from base.domain.accounts.session import body, identify
+from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -75,14 +76,27 @@ def landing(raw):
 
 
 async def configuration(req):
+    client = req.url.path.endswith("/firebase-config")
+    headers = {"Cache-Control": "no-store", "Pragma": "no-cache"} if client else {}
+    try:
+        return await read_configuration(req, client, headers)
+    except HTTPException as error:
+        if client:
+            error.headers = headers
+        raise
+
+
+async def read_configuration(req, client, headers):
     operator = req.url.path.startswith("/operator/")
     if operator and not (await identify(req))["operator"]:
         raise HTTPException(403)
-    client = req.url.path.endswith("/firebase-config")
     if client and is_demo(req):
-        return Response(status_code=204)
+        return Response(status_code=204, headers=headers)
     database = db(req)
-    doc = await database.deploymentConfigurations.find_one({"_id": "deployment-configuration"})
+    try:
+        doc = await database.deploymentConfigurations.find_one({"_id": "deployment-configuration"})
+    except PyMongoError as error:
+        raise HTTPException(503) from error
     schema = doc.get("schemaVersion") if doc else None
     if not isinstance(schema, str) or not deployment_schema.fullmatch(schema):
         raise HTTPException(503)
@@ -95,10 +109,10 @@ async def configuration(req):
     brand, contact, fb = views(doc)
     if client:
         if not fb["active"]:
-            return Response(status_code=204)
+            return Response(status_code=204, headers=headers)
         for k in kinds:
             unseal("firebase-" + k + "-credential", doc["firebase"][k + "CredentialEnvelope"])
-        return JSONResponse(fb["publicConfiguration"], headers={"Pragma": "no-cache"})
+        return JSONResponse(fb["publicConfiguration"], headers=headers)
     if operator:
         settings = await req.app.state.catalogs[database].settings()
         return JSONResponse(
