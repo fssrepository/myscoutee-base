@@ -100,13 +100,14 @@ public sealed class ChatStreamTest
         Assert.AreEqual(0, (await Messages.ActivityRecipients(db, rooms, "s")).Count);
     }
 
-    static ServiceProvider RecordingRedis(List<object[]> writes)
+    static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false)
     {
         var redis = MongoRead.Mock<IDatabase>((method, args) =>
         {
             Assert.AreEqual("ExecuteAsync", method.Name);
             Assert.AreEqual("XADD", args[0]);
             writes.Add((object[])args[1]);
+            if (failFirst && writes.Count == 1) return Task.FromException<RedisResult>(new RedisServerException("stream offline"));
             return Task.FromResult<RedisResult>(null);
         });
         var connection = MongoRead.Mock<IConnectionMultiplexer>((method, _) =>
@@ -132,7 +133,7 @@ public sealed class ChatStreamTest
         var rooms = new MongoRead.Script("chats") { Rows = [room], Related = users };
         var messages = new MongoRead.Script("chatMessages") { Related = rooms };
         var writes = new List<object[]>();
-        using var services = RecordingRedis(writes);
+        using var services = RecordingRedis(writes, failFirst: true);
         var ctx = new DefaultHttpContext { RequestServices = services };
         ctx.Items[typeof(Clients)] = messages.Database();
         var stored = new Doc();

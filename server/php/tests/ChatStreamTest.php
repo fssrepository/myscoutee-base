@@ -83,9 +83,11 @@ if (activityRecipients($db, $rooms, "s") !== []) throw new \RuntimeException("Ac
 $ctx = snapshotContext(["userId" => "s"], "/chat?sessionKind=demo", null, $db);
 $ctx->server->redis = new class extends \Redis {
     public array $commands = [];
+    public bool $offline = false;
     public function rawCommand(string $command, mixed ...$args): mixed
     {
         $this->commands[] = [$command, ...$args];
+        if ($this->offline) throw new \RedisException("stream offline");
         return "1-0";
     }
 };
@@ -200,10 +202,12 @@ $stored = $db->chatMessages = new class {
     public function updateMany(array $filter, array $change): void { $this->hidden[] = $filter; }
 };
 $apply = fn($action, $data) => writeMessage($ctx, $viewer, "room", $data, $action, $stored->msg["id"] ?? "", " client ");
+$ctx->server->redis->offline = true;
 $sent = $apply("send", ["attachments" => [
     ["type" => " IMAGE ", "entityId" => " file "], ["type" => "image", "entityId" => "file"],
     ["type" => "voice"], ["entityId" => "missing"],
 ]]);
+$ctx->server->redis->offline = false;
 if ($sent["senderInitials"] !== "VA" || $sent["senderGender"] !== "woman" || $stored->msg["clientId"] !== "client"
     || $stored->msg["messageAttachmentKeys"] !== ["image:file"] || $stored->msg["messageReactionUserIds"] !== []
     || $rooms->batches[0][0]["updateOne"][1]['$set']["unread"] !== 0

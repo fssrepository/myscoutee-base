@@ -1,4 +1,5 @@
 using System.Text.Json;
+using StackExchange.Redis;
 using static MyScoutee.Chats;
 namespace MyScoutee;
 
@@ -37,7 +38,13 @@ public static class Messages
             chatEvent["recipientIds"] = recipients;
         }
         var floor = DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeMilliseconds() + "-0";
-        await ctx.Databases().Redis.GetDatabase().ExecuteAsync("XADD", Stream, "MINID", "~", floor, "*", "payload", JsonSerializer.Serialize(chatEvent), "demo", ctx.IsDemo() ? "true" : "false");
+        try {
+            await ctx.Databases().Redis.GetDatabase().ExecuteAsync("XADD", Stream, "MINID", "~", floor, "*", "payload", JsonSerializer.Serialize(chatEvent), "demo", ctx.IsDemo() ? "true" : "false");
+        }
+        catch (Exception error) when (error is RedisException or RedisTimeoutException)
+        {
+            Console.Error.WriteLine("Unable to publish chat stream event");
+        }
     }
     static bool Missing(Doc? user) => user == null || user.Text("status").Equals("D", StringComparison.OrdinalIgnoreCase)
         || user.Text("profileStatus").Equals("deleted", StringComparison.OrdinalIgnoreCase);
@@ -498,8 +505,8 @@ public static class Messages
         if (updates.Count > 0) await db.Table("chats").BulkWriteAsync(updates, new BulkWriteOptions { IsOrdered = false });
         if (counts.Count > 0) await db.Table("users").BulkWriteAsync(counts, new BulkWriteOptions { IsOrdered = false });
         var (result, chatEvent) = await MessageDelivery(db, msg, user, copies);
-        if (action == "send") await ChatAlerts.Notify(ctx, id, copies, chatEvent);
         await Publish(ctx, chatEvent);
+        if (action == "send") await ChatAlerts.Notify(ctx, id, copies, chatEvent);
         return result;
     }
     public static void MapMessages(this WebApplication app)

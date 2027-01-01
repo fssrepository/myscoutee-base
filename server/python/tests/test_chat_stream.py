@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import AsyncMock, MagicMock
+from redis.exceptions import RedisError
 from pymongo.errors import DuplicateKeyError, OperationFailure
 from starlette.exceptions import HTTPException
 from base.domain.chat.messages import activity_recipients, mark, message_delivery, publish, write
@@ -125,8 +126,11 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         async def apply(action, **data):
             return await write(req, viewer, "room", data, action, stored.get("id", ""), " client ")
 
-        sent = await apply("send", attachments=[dict(type=" IMAGE ", entityId=" file "), dict(type="image", entityId="file"),
+        req.app.state.redis.xadd.side_effect = RedisError("stream offline")
+        with self.assertLogs("base.domain.chat.messages", level="WARNING"):
+            sent = await apply("send", attachments=[dict(type=" IMAGE ", entityId=" file "), dict(type="image", entityId="file"),
                                                dict(type="voice"), dict(entityId="missing")])
+        req.app.state.redis.xadd.side_effect = None
         self.assertEqual((sent["senderInitials"], sent["senderGender"], stored["clientId"]), ("VA", "woman", "client"))
         self.assertEqual(stored["messageAttachmentKeys"], ["image:file"])
         self.assertEqual(stored["messageReactionUserIds"], [])

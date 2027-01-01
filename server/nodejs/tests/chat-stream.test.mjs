@@ -63,7 +63,7 @@ test('activity excludes current blocks and skips a failed audience check', async
   assert.deepEqual(await activityRecipients(db, rooms.slice(0, 2), 's'), { s: true, a: true });
   assert.equal(reads.length, 0);
   const sent = [];
-  const req = { db, server: { redis: { sendCommand: args => sent.push(JSON.parse(args[7])) } } };
+  const req = { db, server: { redis: { sendCommand: async args => sent.push(JSON.parse(args[7])) } } };
   await publish(req, { type: 'read', senderId: 's' }, rooms);
   assert.deepEqual(sent[0].recipientIds, { s: true, c: true });
   assert.deepEqual(reads[0][1].$or[1], { userId: { $in: ['s', 'a', 'b', 'c'] }, blockedUserIds: 's' });
@@ -94,7 +94,7 @@ test('read receipts count only modified rows and use the persisted channel and p
     users: { updateOne: (match, change) => counters.push([match.userId, change.$inc]) },
     chats: { findOneAndUpdate: (match, steps) => { matches.push([match, steps]); return before; } },
   };
-  const req = { db: { collection: key => tables[key] }, server: { redis: { sendCommand: args => events.push(JSON.parse(args[7])) } } };
+  const req = { db: { collection: key => tables[key] }, server: { redis: { sendCommand: async args => events.push(JSON.parse(args[7])) } } };
   const rows = [
     { id: '' }, { id: 'own', senderAvatar: { id: ' v ' } }, { id: 'gone', deletedAtIso: 'now' },
     { id: 'already', readBy: [{ id: ' v ' }] }, { id: 'indexed', messageReadByUserIds: ['v'] },
@@ -162,11 +162,18 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
     bulkWrite(updates) { (name === 'users' ? counters : summaries).push(updates[0].updateOne); },
     updateMany(filter) { hidden.push(filter); },
   };
-  const req = { db, query: {}, server: { redis: { sendCommand: args => events.push(JSON.parse(args[7])) } } };
+  const warnings = [];
+  const req = { db, query: {}, log: { warn: message => warnings.push(message) }, server: { redis: {
+    async sendCommand(args) {
+      events.push(JSON.parse(args[7]));
+      if (events.length === 1) throw new Error('stream offline');
+    },
+  } } };
   const apply = (action, data) => write(req, viewer, 'room', data, action, stored?.id, ' client ');
   const attachments = [{ type: ' IMAGE ', entityId: ' file ' }, { type: 'image', entityId: 'file' },
     { type: 'voice' }, { entityId: 'missing' }];
   const sent = await apply('send', { attachments });
+  assert.equal(warnings.length, 1);
   assert.equal(sent.senderInitials, 'VA');
   assert.equal(sent.senderGender, 'woman');
   assert.equal(stored.clientId, 'client');

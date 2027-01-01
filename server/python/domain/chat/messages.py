@@ -1,4 +1,5 @@
 import json
+import logging
 import time
 import uuid
 
@@ -8,6 +9,7 @@ from base.domain.accounts.purge import redact_replies
 from base.domain.accounts.session import body, identify, now
 from base.domain.notifications.chat import notify
 from base.domain.notifications.inbox import unread
+from redis.exceptions import RedisError
 from pymongo import UpdateOne
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from starlette.exceptions import HTTPException
@@ -43,12 +45,15 @@ async def publish(req, event, copies=None):
         if not event["recipientIds"]:
             return
     redis = req.app.state.redis
-    await redis.xadd(
-        stream,
-        {"payload": json.dumps(event), "demo": str(is_demo(req)).lower()},
-        minid=str(int(time.time() * 1000) - 2592000000) + "-0",
-        approximate=True,
-    )
+    try:
+        await redis.xadd(
+            stream,
+            {"payload": json.dumps(event), "demo": str(is_demo(req)).lower()},
+            minid=str(int(time.time() * 1000) - 2592000000) + "-0",
+            approximate=True,
+        )
+    except RedisError:
+        logging.getLogger(__name__).warning("Unable to publish chat stream event")
 
 
 def _missing(user):
@@ -531,9 +536,9 @@ async def _write(req, user, cid, data, action, key, client):
     if changes:
         await database.users.bulk_write(changes, ordered=False)
     view, event = await message_delivery(database, msg, user, copies)
+    await publish(req, event)
     if action == "send":
         await notify(req, cid, copies, event)
-    await publish(req, event)
     return view
 
 

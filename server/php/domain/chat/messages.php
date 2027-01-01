@@ -36,18 +36,22 @@ function publish(Context $ctx, array $event, ?array $copies = null): void
         if (!$recipients) return;
         $event["recipientIds"] = (object) $recipients;
     }
-    $ctx->server->redis->rawCommand(
-        "XADD",
-        STREAM,
-        "MINID",
-        "~",
-        (string) ((int) (microtime(true) * 1000) - 2592000000) . "-0",
-        "*",
-        "payload",
-        json_encode($event, JSON_THROW_ON_ERROR),
-        "demo",
-        $ctx->demo ? "true" : "false",
-    );
+    try {
+        $ctx->server->redis->rawCommand(
+            "XADD",
+            STREAM,
+            "MINID",
+            "~",
+            (string) ((int) (microtime(true) * 1000) - 2592000000) . "-0",
+            "*",
+            "payload",
+            json_encode($event, JSON_THROW_ON_ERROR),
+            "demo",
+            $ctx->demo ? "true" : "false",
+        );
+    } catch (\RedisException) {
+        error_log("Unable to publish chat stream event");
+    }
 }
 function missingChatProfile(?array $user): bool
 {
@@ -661,10 +665,10 @@ function persistMessage(
         $db->users->bulkWrite($counts, ["ordered" => false]);
     }
     [$view, $event] = messageDelivery($db, $msg, $u, $copies);
+    publish($ctx, $event);
     if ($action === "send") {
         notifyChat($ctx, $cid, $copies, $event);
     }
-    publish($ctx, $event);
     return $view;
 }
 function messages(Server $app): void

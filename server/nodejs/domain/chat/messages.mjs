@@ -49,7 +49,7 @@ export async function publish(req, event, copies) {
     JSON.stringify(event),
     'demo',
     String(req.demo),
-  ]);
+  ]).catch(() => req.log.warn('Unable to publish chat stream event'));
 }
 function missing(user) {
   return !user || text(user, 'status').toLowerCase() === 'd' || text(user, 'profileStatus').toLowerCase() === 'deleted';
@@ -512,8 +512,8 @@ async function writeMessage(req, profile, chatId, data, action, id, clientId) {
   if (updates.length) await db.collection('chats').bulkWrite(updates, { ordered: false });
   if (counters.length) await db.collection('users').bulkWrite(counters, { ordered: false });
   const { view, event } = await messageDelivery(db, msg, user, copies);
-  if (action === 'send') await notify(req, chatId, copies, event);
   await publish(req, event);
+  if (action === 'send') await notify(req, chatId, copies, event);
   return view;
 }
 export function messages(app) {
