@@ -1,3 +1,4 @@
+import { chatDate } from './preview.mjs';
 import { MongoError } from 'mongodb';
 import { ownerKey, leave, accessFields, available, blockedIds, profileStrings, card, changeAccess, invitationId, requestRoomId, pairId } from './access.mjs';
 import { integer, text, strings, fail } from '../../common/bootstrap.mjs';
@@ -205,15 +206,6 @@ export function isChatAdmin(user) {
     text(user, 'statusText').toLowerCase() === 'admin workspace' ||
     ['admin-demo-ava', 'admin-demo-noel'].includes(user.userId)
   );
-}
-
-function chatDate(value, requireZone) {
-  const match = /^(\d{4}-\d\d-\d\d)(?:T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)?)?)?$/.exec(value);
-  if (!match || (requireZone && !match[4])) return null;
-  const time = Date.parse(match[4] || !match[2] ? value : value + 'Z');
-  if (!Number.isFinite(time) || (!time && !match[4]) || new Date(match[1]).toISOString().slice(0, 10) !== match[1])
-    return null;
-  return { time, fraction: match[3] || '' };
 }
 
 export function messageInstant(value) {

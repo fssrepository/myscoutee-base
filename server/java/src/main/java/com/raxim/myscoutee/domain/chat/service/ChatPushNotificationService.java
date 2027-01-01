@@ -62,7 +62,8 @@ public class ChatPushNotificationService {
         Chat referenceChat = chatDocuments.get(0);
         String chatTitle = resolveChatTitle(referenceChat, event);
         String body = buildBody(event);
-        String senderAvatarUrl = resolveSenderAvatarUrl(event.senderId());
+        String senderAvatarUrl = StringUtils.hasText(event.senderImageUrl())
+                ? event.senderImageUrl().trim() : resolveSenderAvatarUrl(event.senderId());
         String clickUrl = buildClickUrl(event);
         String notificationTag = buildNotificationTag(event);
         long timestampMillis = resolveTimestampMillis(event.sentAtIso());
@@ -201,7 +202,9 @@ public class ChatPushNotificationService {
         if (normalized.length() <= 140) {
             return normalized;
         }
-        return normalized.substring(0, 137) + "...";
+        // A preview may end halfway through a supplementary character.
+        return Character.isHighSurrogate(normalized.charAt(136))
+                ? normalized.substring(0, 136) + "\uFFFD..." : normalized.substring(0, 137) + "...";
     }
 
     private String safeText(String value) {

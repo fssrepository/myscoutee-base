@@ -1,0 +1,63 @@
+import unittest
+from unittest.mock import AsyncMock, MagicMock
+
+from base.domain.notifications.chat import notify
+
+
+class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.req = MagicMock(headers={"x-app-session-kind": "demo"}, query_params={})
+        self.db = db = self.req.app.state.demo
+        redis = self.req.app.state.redis
+        redis.time = AsyncMock(return_value=(1000, 0))
+        redis.pipeline.return_value.execute = AsyncMock(return_value=[0, [b"online:" + b"x" * 36]])
+        db.deploymentConfigurations.find_one = AsyncMock(return_value=dict(branding=dict(logoUrl="logo")))
+        db.users.find.return_value.__aiter__.return_value = [
+            dict(userId="me", blockedUserIds=["blocked"]), dict(userId="blocked"),
+            dict(userId="other", blockedUserIds=["me"]), dict(userId="offline", accountUserId="parent"),
+            dict(userId="online"),
+        ]
+        self.insert = db.notificationOutbox.insert_one = AsyncMock()
+        db.users.update_many = AsyncMock()
+        db.userNotifications.bulk_write = AsyncMock()
+        self.event = dict(senderId="me", senderName=" Ada ", id="m 1", sentAtIso="2026-01-01T01:00:00+01:00")
+        self.rooms = [dict(ownerUserId="me", memberIds=[" offline ", "offline", "online", "other", "blocked", None, ""])]
+
+    async def test_previews_and_offline_account_delivery(self):
+        for text, preview in [
+            ("x" * 140, "x" * 140),
+            ("x" * 141, "x" * 137 + "..."),
+            ("x" * 136 + "😀abc", "x" * 136 + "�..."),
+        ]:
+            await notify(self.req, "room +", self.rooms, dict(self.event, text=text, senderImageUrl=" icon "))
+            row = self.insert.await_args.args[0]
+            self.assertEqual(row["recipientUserIds"], ["parent"])
+            self.assertEqual(row["title"], "Ada")
+            self.assertEqual(row["body"], "Ada: " + preview)
+            self.assertEqual(row["payload"]["text"], text)
+            self.assertEqual(row["payload"]["timestampMillis"], "1767225600000")
+            self.assertEqual(row["iconUrl"], "icon")
+            self.assertEqual(row["clickUrl"], "/game?chatId=room+%2B&messageId=m+1")
+            self.assertEqual(self.db.users.update_many.await_args.args[0]["userId"]["$in"], ["parent"])
+        self.assertEqual(self.insert.await_count, 3)
+        self.assertEqual(self.db.userNotifications.bulk_write.await_count, 3)
+
+    async def test_missing_fields_empty_audiences_and_storage_failures(self):
+        for uid in ("me", "online", "blocked", "other"):
+            await notify(self.req, "room", [dict(ownerUserId=uid)], self.event)
+        await notify(self.req, "room", self.rooms, dict(self.event, senderGender=" SYSTEM "))
+        self.insert.assert_not_awaited()
+        for name, text, ts, expected in [
+            ("Ada", "", "bad", "Ada sent a message."),
+            ("", "hello", "1970-01-01T00:00:00.000999Z", "hello"),
+            ("", "", "", "New chat message"),
+        ]:
+            await notify(self.req, "room", self.rooms, dict(self.event, senderName=name, text=text, sentAtIso=ts))
+            row = self.insert.await_args.args[0]
+            self.assertEqual(row["body"], expected)
+            self.assertEqual(row["title"], name or "Chat")
+            self.assertEqual(row["iconUrl"], "logo")
+            self.assertNotIn("timestampMillis", row["payload"])
+        self.insert.side_effect = RuntimeError("offline")
+        with self.assertRaisesRegex(RuntimeError, "offline"):
+            await notify(self.req, "room", self.rooms, self.event)

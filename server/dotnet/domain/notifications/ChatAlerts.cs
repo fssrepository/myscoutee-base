@@ -2,7 +2,6 @@ using System.Net;
 using System.Text;
 using System.Security.Cryptography;
 using StackExchange.Redis;
-using Microsoft.Extensions.DependencyInjection;
 namespace MyScoutee;
 
 public static class ChatAlerts
@@ -64,10 +63,10 @@ public static class ChatAlerts
     }
     public static async Task Notify(HttpContext ctx, string cid, List<Doc> copies, View v)
     {
-        string Field(string k) => v.GetValueOrDefault(k)?.ToString() ?? "";
+        string Field(string k) => v.GetValueOrDefault(k)?.ToString()?.Trim() ?? "";
         var sender = Field("senderId");
-        var members = copies.SelectMany(c => c.List("memberIds").Where(id => id.IsString).Select(id => id.AsString).Append(c.Text("ownerUserId"))).Where(id => id != "" && id != sender).Distinct().ToArray();
-        if (members.Length == 0 || Field("senderGender") == "system") return;
+        var members = copies.SelectMany(c => ChatAccess.ProfileStrings(c, "memberIds").Append(c.Text("ownerUserId"))).Where(id => id != "" && id != sender).Distinct().ToArray();
+        if (members.Length == 0 || Field("senderGender").Equals("system", StringComparison.OrdinalIgnoreCase)) return;
         var ids = await Presence(ctx, cid, "offline", members);
         if (ids.Length == 0) return;
         var db = ctx.Db();
@@ -75,16 +74,24 @@ public static class ChatAlerts
         ids = settings.snapshot.Names.ToArray();
         if (ids.Length == 0) return;
         var brand = settings.brand;
-        var name = Field("senderName"); var mid = Field("id"); var ts = Field("sentAtIso"); var content = Field("text"); var title = copies[0].Text("title"); if (title == "") title = name;
-        if (title == "" || content == "")
-        {
-            var labels = (await ctx.RequestServices.GetRequiredService<Catalog>().Load(db, "en")).Data!;
-            if (title == "") title = labels["notification.source.chat"]; if (content == "") content = labels["chat.message"];
-        }
-        var body = (name == "" ? "" : name + ": ") + (content.Length > 140 ? Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(content[..137])) + "..." : content);
+        var name = Field("senderName");
+        var mid = Field("id");
+        var ts = Field("sentAtIso");
+        var content = Field("text");
+        var title = copies[0].Text("title");
+        if (title == "") title = name == "" ? "Chat" : name;
+        var preview = content.Length > 140 ? Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(content[..137])) + "..." : content;
+        var body = preview != ""
+            ? (name == "" ? preview : name + ": " + preview)
+            : (name == "" ? "New chat message" : name + " sent a message.");
         var url = "/game?chatId=" + WebUtility.UrlEncode(cid) + "&messageId=" + WebUtility.UrlEncode(mid);
         var logo = brand.Text("logoUrl"); var icon = Field("senderImageUrl") == "" ? logo : Field("senderImageUrl");
-        var payload = new Doc { { "chatId", cid }, { "messageId", mid }, { "senderId", sender }, { "senderName", name }, { "chatTitle", title }, { "text", Field("text") }, { "timestampMillis", DateTimeOffset.Parse(ts).ToUnixTimeMilliseconds().ToString() }, { "notification_title_key", "notification.kind.chat-message.title" }, { "notification_message_key", "notification.kind.chat-message.message" }, { "productName", brand.Text("productName") }, { "productLogoUrl", logo }, { "productBrandingRevision", brand.CountOf("revision").ToString() }, { "type", "chat-message" }, { "title", title }, { "body", body }, { "url", url }, { "tag", "chat-" + cid }, { "icon", icon }, { "badge", logo } };
+        var payload = new Doc { { "chatId", cid }, { "messageId", mid }, { "senderId", sender }, { "senderName", name }, { "chatTitle", title }, { "text", content }, { "notification_title_key", "notification.kind.chat-message.title" }, { "notification_message_key", "notification.kind.chat-message.message" }, { "productName", brand.Text("productName") }, { "productLogoUrl", logo }, { "productBrandingRevision", brand.CountOf("revision").ToString() }, { "type", "chat-message" }, { "title", title }, { "body", body }, { "url", url }, { "tag", "chat-" + cid }, { "icon", icon }, { "badge", logo } };
+        if (Chats.ChatInstant(ts) is string instant)
+        {
+            var millis = DateTimeOffset.Parse(instant[..23] + "Z", System.Globalization.CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
+            if (millis > 0) payload["timestampMillis"] = millis.ToString();
+        }
         await Store(db, settings, ids, sender, cid, ts, payload);
     }
 

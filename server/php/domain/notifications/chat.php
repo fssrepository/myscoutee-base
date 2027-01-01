@@ -61,16 +61,17 @@ function pushDevices(array $user): \Generator
 }
 function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
 {
-    $sender = $v["senderId"];
+    $sender = text($v, "senderId");
+    if (strtolower(text($v, "senderGender")) === "system") return;
     $members = [];
     foreach ($copies as $c) {
-        foreach ([$c["ownerUserId"], ...$c["memberIds"] ?? []] as $uid) {
-            if ($uid && $uid !== $sender) {
+        foreach ([text($c, "ownerUserId"), ...profileStrings($c["memberIds"] ?? [])] as $uid) {
+            if ($uid !== "" && $uid !== $sender) {
                 $members[$uid] = $uid;
             }
         }
     }
-    if (!$members || $v["senderGender"] === "system") {
+    if (!$members) {
         return;
     }
     $ids = presence($ctx, $cid, "offline", ...array_values($members));
@@ -83,31 +84,33 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
         return;
     }
     [$brand] = $settings;
-    $name = $v["senderName"];
-    $mid = $v["id"];
-    $ts = $v["sentAtIso"];
-    $title = text($copies[0], "title") ?: $name;
-    $content = $v["text"];
-    if (!$title || !$content) {
-        $labels = catalog($ctx)->load("en")["data"];
-        $title = $title ?: $labels["notification.source.chat"];
-        $content = $content ?: $labels["chat.message"];
+    $name = text($v, "senderName");
+    $mid = text($v, "id");
+    $ts = text($v, "sentAtIso");
+    $title = text($copies[0], "title");
+    if ($title === "") $title = $name === "" ? "Chat" : $name;
+    $content = text($v, "text");
+    $preview = $content;
+    $raw = mb_convert_encoding($content, "UTF-16LE", "UTF-8");
+    if (strlen($raw) > 280) {
+        $cut = substr($raw, 0, 274);
+        // Replace a split surrogate just as the Go UTF-16 decoder does.
+        if (ord($cut[273]) >= 0xd8 && ord($cut[273]) <= 0xdb) $cut = substr($cut, 0, 272) . "\xFD\xFF";
+        $preview = mb_convert_encoding($cut, "UTF-8", "UTF-16LE") . "...";
     }
-    $raw = iconv("UTF-8", "UTF-16LE", $content);
-    $body =
-        ($name ? $name . ": " : "") .
-        (strlen($raw) > 280 ? iconv("UTF-16LE", "UTF-8//IGNORE", substr($raw, 0, 274)) . "..." : $content);
+    $body = $preview !== ""
+        ? ($name === "" ? $preview : $name . ": " . $preview)
+        : ($name === "" ? "New chat message" : $name . " sent a message.");
     $url = "/game?" . http_build_query(["chatId" => $cid, "messageId" => $mid]);
     $logo = text($brand, "logoUrl");
-    $icon = $v["senderImageUrl"] ?: $logo;
+    $icon = text($v, "senderImageUrl") ?: $logo;
     $payload = [
         "chatId" => $cid,
         "messageId" => $mid,
         "senderId" => $sender,
         "senderName" => $name,
         "chatTitle" => $title,
-        "text" => $v["text"],
-        "timestampMillis" => new \DateTimeImmutable($ts)->format("Uv"),
+        "text" => $content,
         "notification_title_key" => "notification.kind.chat-message.title",
         "notification_message_key" => "notification.kind.chat-message.message",
         "productName" => text($brand, "productName"),
@@ -121,6 +124,11 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
         "icon" => $icon,
         "badge" => $logo,
     ];
+    $instant = chatInstant($ts);
+    if ($instant !== null) {
+        $millis = (int) (new \DateTimeImmutable(substr($instant, 0, 23) . "Z"))->format("Uv");
+        if ($millis > 0) $payload["timestampMillis"] = (string) $millis;
+    }
     storeChatAlert($ctx, $settings, $ids, $sender, $cid, $ts, $payload);
 }
 
@@ -159,7 +167,7 @@ function chatDeliverySettings(Context $ctx, array $ids, array $opts, string $sen
         preg_match('/^\d+$/D', getenv("HUAWEI_PUSH_CLIENT_ID") ?: "") &&
         getenv("HUAWEI_PUSH_CLIENT_SECRET");
     $enabled = $firebase || $huawei;
-    $profiles = $sender || $enabled ? deliveryUsers($db, $ids, $sender, $enabled, $opts) : [];
+    $profiles = $sender !== "" || $enabled ? deliveryUsers($db, $ids, $sender, $enabled, $opts) : [];
     if ($sender !== "") {
         $ids = array_map(fn($u) => text($u, "accountUserId") ?: $u["userId"], $profiles);
     }

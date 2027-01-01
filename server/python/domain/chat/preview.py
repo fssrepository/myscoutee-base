@@ -1,3 +1,6 @@
+import re
+from datetime import datetime, timezone
+
 from base.common.bootstrap import text
 
 order = [("sentAtIso", -1), ("id", -1)]
@@ -25,3 +28,18 @@ def message_preview(latest):
         "lastSenderId": text(latest.get("senderAvatar") or {}, "id"),
         "dateIso": latest["sentAtIso"],
     }
+
+def chat_date(value, require_zone):
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)?)?)?", value)
+    if not match or (require_zone and not match[2]):
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+        utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+        if dt.tzinfo is None and utc.isoformat(timespec="milliseconds") == "1970-01-01T00:00:00.000+00:00":
+            return None
+        return utc, (match[1] or "").ljust(9, "0")
+    except (ValueError, OverflowError):
+        return None

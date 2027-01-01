@@ -2,6 +2,7 @@ import json
 import re
 from datetime import datetime, timezone
 
+from .preview import chat_date
 from base.common.bootstrap import db, integer, strings, text
 from base.domain.accounts.profile import menu
 from base.domain.chat.access import access_fields, available, blocked_ids, change_access, invitation_id, leave, ordered_pair, owner_key, profile_strings, request_room_id
@@ -242,22 +243,6 @@ def is_chat_admin(user):
         or text(user, "statusText").lower() == "admin workspace"
         or user["userId"] in ("admin-demo-ava", "admin-demo-noel")
     )
-
-
-def chat_date(value, require_zone):
-    if not isinstance(value, str):
-        return None
-    match = re.fullmatch(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)?)?)?", value)
-    if not match or (require_zone and not match[2]):
-        return None
-    try:
-        dt = datetime.fromisoformat(value)
-        utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-        if dt.tzinfo is None and utc.isoformat(timespec="milliseconds") == "1970-01-01T00:00:00.000+00:00":
-            return None
-        return utc, (match[1] or "").ljust(9, "0")
-    except (ValueError, OverflowError):
-        return None
 
 
 def message_instant(value):

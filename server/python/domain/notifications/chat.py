@@ -2,10 +2,11 @@ import asyncio
 import hashlib
 import math
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import quote_plus
 from uuid import uuid4
 
+from base.domain.chat.preview import chat_date
 from base.common.bootstrap import db, is_demo, text
 from bson import ObjectId
 from pymongo import UpdateOne
@@ -66,9 +67,12 @@ def devices(user):
 
 
 async def notify(req, cid, copies, v):
-    sender = v["senderId"]
-    members = {u for c in copies for u in (c["ownerUserId"], *(c.get("memberIds") or [])) if u and u != sender}
-    if not members or v.get("senderGender") == "system":
+    sender = text(v, "senderId")
+    if text(v, "senderGender").lower() == "system":
+        return
+    members = {uid.strip() for room in copies for uid in (room.get("ownerUserId"), *(room.get("memberIds") or []))
+               if isinstance(uid, str) and uid.strip() and uid.strip() != sender}
+    if not members:
         return
     ids = await offline(req, cid, members)
     if not ids:
@@ -79,26 +83,24 @@ async def notify(req, cid, copies, v):
     if not ids:
         return
     brand = settings[0]
-    name, content, mid, ts = v["senderName"], v["text"], v["id"], v["sentAtIso"]
-    title = text(copies[0], "title") or name
-    if not title or not content:
-        labels = (await req.app.state.catalogs[database].load("en"))["data"]
-        title = title or labels["notification.source.chat"]
-        content = content or labels["chat.message"]
+    name, content, mid, ts = (text(v, field) for field in ("senderName", "text", "id", "sentAtIso"))
+    title = text(copies[0], "title") or name or "Chat"
     raw = content.encode("utf-16-le")
     preview = content if len(raw) <= 280 else raw[:274].decode("utf-16-le", "replace") + "..."
-    body = (name + ": " if name else "") + preview
+    if preview:
+        body = f"{name}: {preview}" if name else preview
+    else:
+        body = f"{name} sent a message." if name else "New chat message"
     url = "/game?chatId=" + quote_plus(cid) + "&messageId=" + quote_plus(mid)
     logo = text(brand, "logoUrl")
-    icon = v.get("senderImageUrl") or logo
+    icon = text(v, "senderImageUrl") or logo
     data = {
         "chatId": cid,
         "messageId": mid,
         "senderId": sender,
         "senderName": name,
         "chatTitle": title,
-        "text": v["text"],
-        "timestampMillis": str(int(datetime.fromisoformat(ts).timestamp() * 1000)),
+        "text": content,
         "notification_title_key": "notification.kind.chat-message.title",
         "notification_message_key": "notification.kind.chat-message.message",
         "productName": text(brand, "productName"),
@@ -112,6 +114,11 @@ async def notify(req, cid, copies, v):
         "icon": icon,
         "badge": logo,
     }
+    if parsed := chat_date(ts, require_zone=True):
+        delta = parsed[0] - datetime(1970, 1, 1, tzinfo=timezone.utc)
+        millis = (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
+        if millis > 0:
+            data["timestampMillis"] = str(millis)
     await store_alert(database, settings, ids, sender, cid, ts, data)
 
 

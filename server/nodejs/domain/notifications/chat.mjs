@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ObjectId } from 'mongodb';
-import { load } from '../localization/bundle.mjs';
+import { chatDate } from '../chat/preview.mjs';
 import { text } from '../../common/bootstrap.mjs';
 const digest = (s) => createHash('sha256').update(s).digest('hex');
 export async function presence(req, cid, command, ...args) {
@@ -29,9 +29,11 @@ export function* devices(user) {
   }
 }
 export async function notify(req, cid, copies, v) {
-  const sender = v.senderId,
-    members = new Set(copies.flatMap((c) => [c.ownerUserId, ...(c.memberIds || [])]).filter((u) => u && u !== sender));
-  if (!members.size || v.senderGender === 'system') return;
+  const sender = text(v, 'senderId');
+  if (text(v, 'senderGender').toLowerCase() === 'system') return;
+  const members = new Set(copies.flatMap(c => [c.ownerUserId, ...(c.memberIds || [])])
+    .filter(id => typeof id === 'string').map(id => id.trim()).filter(id => id && id !== sender));
+  if (!members.size) return;
   const offline = await presence(req, cid, 'offline', ...members);
   if (!offline.length) return;
   const settings = await delivery(req, offline, undefined, sender);
@@ -39,29 +41,23 @@ export async function notify(req, cid, copies, v) {
   if (!ids.length) return;
   const { brand } = settings,
     db = req.db;
-  const name = v.senderName,
-    mid = v.id,
-    ts = v.sentAtIso;
-  let title = text(copies[0], 'title') || name,
-    content = v.text;
-  if (!title || !content) {
-    const { data } = await load(db, 'en');
-    title ||= data['notification.source.chat'];
-    content ||= data['chat.message'];
-  }
-  const body =
-    (name ? name + ': ' : '') + (content.length > 140 ? content.slice(0, 137).toWellFormed() + '...' : content);
+  const name = text(v, 'senderName'), mid = text(v, 'id'), ts = text(v, 'sentAtIso');
+  const title = text(copies[0], 'title') || name || 'Chat';
+  const content = text(v, 'text');
+  const preview = content.length > 140 ? content.slice(0, 137).toWellFormed() + '...' : content;
+  const body = preview ? (name ? name + ': ' + preview : preview) : (name ? name + ' sent a message.' : 'New chat message');
+  const millis = chatDate(ts, true)?.time;
   const url = '/game?' + new URLSearchParams({ chatId: cid, messageId: mid }),
     logo = brand.logoUrl || '',
-    icon = v.senderImageUrl || logo;
+    icon = text(v, 'senderImageUrl') || logo;
   const payload = {
     chatId: cid,
     messageId: mid,
     senderId: sender,
     senderName: name,
     chatTitle: title,
-    text: v.text,
-    timestampMillis: String(Date.parse(ts)),
+    text: content,
+    ...(millis > 0 ? { timestampMillis: String(millis) } : {}),
     notification_title_key: 'notification.kind.chat-message.title',
     notification_message_key: 'notification.kind.chat-message.message',
     productName: brand.productName || '',

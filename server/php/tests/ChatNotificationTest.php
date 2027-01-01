@@ -1,0 +1,79 @@
+<?php
+declare(strict_types=1);
+namespace MyScoutee;
+
+require __DIR__ . "/../../vendor/autoload.php";
+require __DIR__ . "/../common/modules.php";
+require __DIR__ . "/support/ChatPresence.php";
+require __DIR__ . "/support/ChatDatabase.php";
+require __DIR__ . "/support/ChatRooms.php";
+
+$db = new ChatDatabase([]);
+$ctx = snapshotContext(["userId" => "me"], "/chat?sessionKind=demo", null, $db);
+$ctx->server->redis = new class extends \Redis {
+    use ChatPresence;
+    public function __construct() {}
+};
+presence($ctx, "room +", "join", "online", uuid());
+$tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox = $db->userNotifications = new class {
+    public array $inserted = [];
+    public bool $fail = false;
+    public function findOne(array $q): array { return ["branding" => ["logoUrl" => "logo"]]; }
+    public function find(array $q): array
+    {
+        return [
+            ["userId" => "me", "blockedUserIds" => ["blocked"]], ["userId" => "blocked"],
+            ["userId" => "other", "blockedUserIds" => ["me"]], ["userId" => "offline", "accountUserId" => "parent"],
+            ["userId" => "online"],
+        ];
+    }
+    public function insertOne(array $doc): void
+    {
+        if ($this->fail) throw new \MongoDB\Driver\Exception\RuntimeException("offline");
+        $this->inserted[] = $doc;
+    }
+    public function bulkWrite(array $ops): void
+    {
+        if (count($ops) !== 1 || $ops[0]["updateOne"][1]['$setOnInsert']["recipientUserId"] !== "parent") {
+            throw new \RuntimeException("Invalid notification inbox");
+        }
+    }
+    public function updateMany(array $query, array $update): void
+    {
+        if ($query["userId"]['$in'] !== ["parent"] || $update['$inc']["activities.notifications"] !== 1) {
+            throw new \RuntimeException("Invalid notification count");
+        }
+    }
+};
+$rooms = [["ownerUserId" => "me", "memberIds" => [" offline ", "offline", "online", "other", "blocked", null, ""]]];
+$frame = ["senderId" => "me", "id" => "m 1"];
+foreach (["me", "online", "blocked", "other"] as $uid) notifyChat($ctx, "room +", [["ownerUserId" => $uid]], $frame);
+notifyChat($ctx, "room +", $rooms, ["senderGender" => " SYSTEM "] + $frame);
+if ($tables->inserted) throw new \RuntimeException("Notified hidden or connected member");
+$stamp = "2026-01-01T01:00:00+01:00";
+$prefix = str_repeat("x", 136);
+foreach ([
+    [" Ada ", str_repeat("x", 140), $stamp, "Ada: " . str_repeat("x", 140)],
+    ["Ada", str_repeat("x", 141), $stamp, "Ada: " . str_repeat("x", 137) . "..."],
+    ["Ada", $prefix . "😀abc", $stamp, "Ada: " . $prefix . "�..."],
+    ["Ada", "", "invalid", "Ada sent a message."],
+    ["", "hello", "1970-01-01T00:00:00.000999Z", "hello"],
+    ["", "", "", "New chat message"],
+] as [$name, $content, $ts, $expected]) {
+    notifyChat($ctx, "room +", $rooms, $frame + ["senderName" => $name, "text" => $content, "sentAtIso" => $ts,
+        "senderImageUrl" => $ts === $stamp ? " icon " : ""]);
+    $row = end($tables->inserted);
+    if ($row["recipientUserIds"] !== ["parent"] || $row["title"] !== ($name === "" ? "Chat" : "Ada")
+        || $row["body"] !== $expected || $row["payload"]["text"] !== $content
+        || ($row["payload"]["timestampMillis"] ?? null) !== ($ts === $stamp ? "1767225600000" : null)
+        || $row["iconUrl"] !== ($ts === $stamp ? "icon" : "logo") || $row["clickUrl"] !== "/game?chatId=room+%2B&messageId=m+1") {
+        throw new \RuntimeException("Incorrect notification preview or metadata");
+    }
+}
+if (count($tables->inserted) !== 6) throw new \RuntimeException("Missed or duplicated notification");
+$tables->fail = true;
+try {
+    notifyChat($ctx, "room +", $rooms, $frame);
+    throw new \RuntimeException("Suppressed storage failure");
+} catch (\MongoDB\Driver\Exception\RuntimeException) {}
+echo "PASS offline chat recipients, notification preview and timestamp\n";
