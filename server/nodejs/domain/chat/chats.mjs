@@ -514,6 +514,7 @@ export function chats(app) {
   app.get(root + '/:id/header-sync', accessRead(async (req) => {
     const owner = await actor(req);
     const known = knownRevision(req.query.knownRevision);
+    if (!req.params.id.trim()) fail(400);
     const { viewer, peers, actor: user } = await requireChat(req.db, owner, req.params.id),
       counts = menu(user);
     if (viewer.ownerUserId !== user.userId) fail(404);

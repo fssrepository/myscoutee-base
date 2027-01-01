@@ -1992,11 +1992,12 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             String chatId,
             String requestedUserId,
             Long knownRevision) {
-        String userId = resolveChatActor(chatId, requireResolvedUserId(requestedUserId));
         String normalizedChatId = normalizeId(chatId);
         if (!StringUtils.hasText(normalizedChatId)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Chat id is required.");
         }
+        String userId = resolveChatActor(normalizedChatId, requireResolvedUserId(requestedUserId));
+        if (!StringUtils.hasText(userId)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         Chat chat = chatsRepository.findByOwnerUserIdAndChatId(userId, normalizedChatId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found."));
         if ("contact".equals(chat.getChannelType()) && !hasChatAccess(chat, userId)) {

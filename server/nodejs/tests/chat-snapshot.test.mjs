@@ -13,7 +13,7 @@ test('chat queries validate before loading rooms and support signed 64-bit revis
   messages(app);
   const root = '/activities/chats/';
   for (const [path, param] of [
-    ['page', 'pendingOnly=invalid'], ['page', 'limit=1.5'], ['room/members/page', 'adminServiceOnly=yes'],
+    ['%20/header-sync', ''], ['page', 'pendingOnly=invalid'], ['page', 'limit=1.5'], ['room/members/page', 'adminServiceOnly=yes'],
     ['room/messages', 'limit=2147483648'], ['room/header-sync', 'knownRevision=fail'],
     ['room/header-sync', 'knownRevision=9223372036854775808'], ['room/header-sync', 'knownRevision=-9223372036854775809'],
   ]) assert.equal((await app.inject(root + path + '?userId=b&' + param)).statusCode, 400, param);

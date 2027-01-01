@@ -453,6 +453,7 @@ public static class Chats
         {
             var owner = await Actor(ctx);
             var known = KnownRevision(ctx);
+            if (string.IsNullOrWhiteSpace(id)) throw Reject(400);
             var (row, _, peers, user) = await ResolveRoom(ctx.Db(), owner, id, false);
             var uid = user.Text("userId");
             if (row.Text("ownerUserId") != uid) throw Reject(404);

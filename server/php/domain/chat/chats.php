@@ -623,6 +623,9 @@ function chats(Server $app): void
     chatReadRoute($app, $path . "/{id}/header-sync", function (Context $ctx, string $id) {
         $owner = chatActor($ctx);
         $known = knownChatRevision($ctx->query["knownRevision"] ?? null);
+        if (trim($id) === "") {
+            reject(400);
+        }
         [$r, , $peers, $user] = requireChat($ctx->db, $owner, $id);
         if ($r["ownerUserId"] !== $user["userId"]) {
             reject(404);

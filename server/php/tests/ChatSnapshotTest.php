@@ -12,7 +12,7 @@ function chatQueryValidation(): void
     $root = "/activities/chats/";
     $owner = ["userId" => "b"];
     foreach ([
-        ["page", "pendingOnly=invalid"], ["page", "limit=1.5"], ["room/members/page", "adminServiceOnly=yes"],
+        [" /header-sync", ""], ["page", "pendingOnly=invalid"], ["page", "limit=1.5"], ["room/members/page", "adminServiceOnly=yes"],
         ["room/messages", "limit=2147483648"], ["room/header-sync", "knownRevision=fail"],
         ["room/header-sync", "knownRevision=9223372036854775808"], ["room/header-sync", "knownRevision=-9223372036854775809"],
     ] as [$path, $query]) {

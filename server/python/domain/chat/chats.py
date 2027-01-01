@@ -379,6 +379,8 @@ async def read_chat(req):
         start, size = bounds(q)
     else:
         known = known_revision(q.get("knownRevision"))
+        if not chat_id.strip():
+            raise HTTPException(400)
     row, _, peers, user = await resolve_room(database, user, chat_id)
     if members:
         ids = list(dict.fromkeys(profile_strings(row.get("memberIds"))))

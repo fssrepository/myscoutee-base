@@ -1312,6 +1312,26 @@ class ChatServiceTest {
     }
 
     @Test
+    void syncChatHeaderResolvesTheTrimmedRoomBeforeLoadingTheAccountCopy() throws Exception {
+        var controller = new ChatsController(service);
+        assertThatThrownBy(() -> controller.syncChatHeader(" ", "child", null)).hasMessageContaining("400");
+        org.mockito.Mockito.verifyNoInteractions(selectedProfile, accessControlService, chatsRepository);
+        when(selectedProfile.resolveSelectedUserId("child")).thenReturn("child");
+        when(accessControlService.resolveChatActorUserId("room", "child")).thenReturn("", "parent");
+        assertThatThrownBy(() -> controller.syncChatHeader(" room ", "child", null)).hasMessageContaining("401");
+        org.mockito.Mockito.verifyNoInteractions(chatsRepository);
+        var room = chat("room", "parent", 2);
+        when(chatsRepository.findByOwnerUserIdAndChatId("parent", "room"))
+                .thenReturn(Optional.empty(), Optional.of(room)).thenThrow(new DataAccessResourceFailureException("room"));
+        stubEmptyMenuCounters("parent");
+        assertThatThrownBy(() -> controller.syncChatHeader(" room ", "child", null)).hasMessageContaining("404");
+        assertThat(controller.syncChatHeader(" room ", "child", null).unread()).isEqualTo(2);
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        mvc.perform(get("/activities/chats/room/header-sync").param("userId", "child"))
+                .andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
     void syncChatHeaderHidesMissingGroupSendersAndAvoidsSelfLookups() {
         var room = chat("r", "viewer", 0);
         when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");

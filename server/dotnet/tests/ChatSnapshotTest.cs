@@ -44,6 +44,9 @@ public sealed class ChatSnapshotTest
             var error = await Assert.ThrowsAsync<BadHttpRequestException>(() => Read(path, param));
             Assert.AreEqual(400, error.StatusCode, param);
         }
+        var blank = await Assert.ThrowsAsync<BadHttpRequestException>(() =>
+            rooms.Get(app, header, "?userId=b", Owner(), ctx => ctx.Request.RouteValues["id"] = " "));
+        Assert.AreEqual(400, blank.StatusCode);
         Assert.AreEqual(0, rooms.Finds);
         foreach (var value in new[] { "", "3", "9223372036854775807", "-9223372036854775808" })
             Assert.AreEqual(value != "3", (await Read(header, "knownRevision=" + value)).GetProperty("changed").GetBoolean());

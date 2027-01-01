@@ -30,11 +30,11 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
     async def test_query_errors_precede_room_reads_and_revisions_use_signed_64_bits(self):
         def request(path, query):
             req = self.request(("userId=b&" + query).encode())
-            req.scope.update(path="/activities/chats/" + path, path_params={} if path == "page" else {"chat_id": "room"})
+            req.scope.update(path="/activities/chats/" + path, path_params={} if path == "page" else {"chat_id": path.split("/")[0]})
             return req
 
         for handler, path, param in [
-            (view, "page", "pendingOnly=invalid"), (view, "page", "limit=1.5"),
+            (view, " /header-sync", ""), (view, "page", "pendingOnly=invalid"), (view, "page", "limit=1.5"),
             (view, "room/members/page", "adminServiceOnly=yes"), (blocked_page, "blocked", "pendingOnly=no"),
             (handle, "room/messages", "limit=2147483648"), (view, "room/header-sync", "knownRevision=fail"),
             (view, "room/header-sync", "knownRevision=9223372036854775808"),
