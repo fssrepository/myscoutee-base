@@ -74,6 +74,76 @@ public sealed class ChatSnapshotTest
         Assert.AreEqual("Hello", records[1].GetProperty("message").GetString());
     }
 
+    static async Task<JsonElement> Put(MongoRead.Script rows, WebApplication app, string target, object command)
+    {
+        var ctx = await rows.Request(app, "PUT", Path + "/{userId}", actor: Owner(), prepare: request => {
+            request.Request.RouteValues["userId"] = target;
+            request.Request.Body = new System.IO.MemoryStream(JsonSerializer.SerializeToUtf8Bytes(command));
+        });
+        return await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+    }
+
+    [TestMethod]
+    public async Task OnlyCurrentVisibleRoomAfterCommit()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var pending = new Doc { { "_id", "pair" }, { "leftUserId", "a" }, { "rightUserId", "b" },
+            { "requestedBy", "b" }, { "status", "pending" }, { "version", 3 } };
+        var rooms = new MongoRead.Script("chats");
+        var users = new MongoRead.Script("users") {
+            TransactionRows = [Owner(), new Doc("userId", "a")],
+            Rows = [new Doc("userId", "a"), new Doc("userId", "other")], Related = rooms
+        };
+        var rows = new MongoRead.Script("chatAccess") { TransactionRows = [pending], Related = users };
+        Task<JsonElement> Change(string action = "request", string groupChatId = "") =>
+            Put(rows, app, " a ", new { action, groupChatId });
+        foreach (var field in new Doc { { "requestedBy", "a" }, { "leftUserId", "other" },
+            { "eventId", "e" }, { "groupChatId", "other" }, { "status", "rejected" } })
+        {
+            rows.Rows = [new Doc(pending.Elements).Set(field.Name, field.Value)];
+            Assert.IsFalse((await Change()).TryGetProperty("chat", out _));
+        }
+        rows.Rows = [pending];
+        users.Rows[0].Add("blockedUserIds", new BsonArray { "b" });
+        Assert.IsFalse((await Change()).TryGetProperty("chat", out _));
+        Assert.AreEqual(0, rooms.Finds);
+        users.Rows[0].Remove("blockedUserIds");
+        var room = new Doc { { "id", "c-contact-YQpi.4" }, { "ownerUserId", "b" }, { "memberIds", new BsonArray { "a", "b" } } };
+        rooms.Rows = [room];
+        Assert.AreEqual("c-contact-YQpi.4", (await Change()).GetProperty("chat").GetProperty("id").GetString());
+        Assert.AreEqual(new Doc { { "id", room["id"] }, { "ownerUserId", "b" }, { "archivedAtIso", BsonNull.Value } }, rooms.Filter);
+        rooms.Failure = "find";
+        try { await Change(); Assert.Fail("Expected a failed read"); }
+        catch (BadHttpRequestException error) { Assert.AreEqual(503, error.StatusCode); }
+        rooms.Failure = null;
+        pending.Set("status", "approved").Set("requestedBy", "a");
+        Assert.IsFalse((await Change("approve")).TryGetProperty("chat", out _));
+        rooms.Rows.Add(new Doc(room.Elements).Set("ownerUserId", "a"));
+        Assert.AreEqual("c-contact-YQpi.4", (await Change("approve")).GetProperty("chat").GetProperty("id").GetString());
+        pending.Set("groupChatId", "g");
+        rooms.Rows = [room.Set("id", "g")];
+        Assert.AreEqual("g", (await Change("approve", "g")).GetProperty("chat").GetProperty("id").GetString());
+        rows.TransactionRows = [new Doc(pending.Elements).Set("status", "rejected")];
+        Assert.IsFalse((await Change("reject", "g")).TryGetProperty("chat", out _));
+    }
+
+    [TestMethod]
+    public async Task InvalidCommandsAndSelfTargetsFailBeforeStorage()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var rows = new MongoRead.Script("chatAccess");
+        foreach (var (target, command, status) in new (string, object, int)[] {
+            (" ", new {}, 404), ("b", new {}, 404), ("a", new { action = 1 }, 400),
+            ("a", new { message = true }, 400), ("a", new { groupChatId = 0 }, 400), ("a", new { version = false }, 400) })
+        {
+            try { await Put(rows, app, target, command); Assert.Fail("Unexpected accepted command"); }
+            catch (BadHttpRequestException error) { Assert.AreEqual(status, error.StatusCode); }
+        }
+        Assert.AreEqual(0, rows.Finds);
+    }
+
     [TestMethod]
     public async Task BlockedPagePreservesOrderMissingProfilesAndCursor()
     {

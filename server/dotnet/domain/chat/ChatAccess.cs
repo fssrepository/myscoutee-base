@@ -53,14 +53,14 @@ public static partial class ChatAccess
     static async Task<IResult> ReadSnapshot(HttpContext ctx, Doc owner, string id)
     {
         Doc? room = null;
+        string? target = null, group = null;
         if (HttpMethods.IsPut(ctx.Request.Method))
         {
-            var target = ctx.Request.RouteValues["userId"]?.ToString()?.Trim() ?? "";
-            var (roomId, count, blocked) = await Change(ctx, id, target, await ctx.Body());
+            target = ctx.Request.RouteValues["userId"]?.ToString()?.Trim() ?? "";
+            var (selectedGroup, count, blocked) = await Change(ctx, id, target, await ctx.Body());
             if (blocked != null) owner["blockedUserIds"] = blocked;
             if (count.HasValue) owner["contactRequestsPending"] = count.Value;
-            if (roomId != null) room = roomId == "" ? await Chats.DirectChat(ctx.Db(), id, target) :
-                await ctx.Db().Table("chats").Find(new Doc { { "id", roomId }, { "ownerUserId", id } }).FirstOrDefaultAsync();
+            group = selectedGroup;
         }
         var query = new Doc("$or", new BsonArray { new Doc("leftUserId", id), new Doc("rightUserId", id) });
         var rows = await ctx.Db().Table("chatAccess").Find(query).ToListAsync();
@@ -76,6 +76,16 @@ public static partial class ChatAccess
         foreach (var row in rows.OrderByDescending(r => r.Text("requestedAtIso"), StringComparer.Ordinal))
         {
             if (!users.TryGetValue(PeerId(row), out var peer) || !Available(owner, peer, excluded)) continue;
+            if (row.Text("eventId") == "" && peer.Text("userId") == target && row.Text("groupChatId") == group)
+            {
+                var pending = row.Text("status") == "pending" && row.Text("requestedBy") == id;
+                if (pending || row.Text("status") == "approved")
+                    room = pending || group != ""
+                        ? await ctx.Db().Table("chats").Find(new Doc {
+                            { "id", InvitationId(row) }, { "ownerUserId", id }, { "archivedAtIso", BsonNull.Value }
+                        }).FirstOrDefaultAsync()
+                        : await Chats.DirectChat(ctx.Db(), id, target);
+            }
             var contact = Card(peer);
             contact["userId"] = peer.Text("userId");
             contact["gender"] = peer.Text("gender") == "woman" ? "woman" : "man";

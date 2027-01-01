@@ -138,13 +138,7 @@ public class ChatAccessService {
         String actor = currentUser();
         if (target.isEmpty() || target.equals(actor)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         var decision = new ChatAccessChanges(chats).change(actor, target, command);
-        Chat room = null;
-        if (decision.roomId() != null) {
-            room = decision.roomId().isEmpty() ? chats.directChat(actor, target)
-                    : chats.mongoTemplate.findOne(Query.query(Criteria.where("chatId").is(decision.roomId())
-                            .and("ownerUserId").is(actor)), Chat.class);
-        }
-        return snapshot(actor, room, decision.pendingCount());
+        return snapshot(actor, target, decision.groupChatId(), decision.pendingCount());
     }
 
     static boolean available(Document owner, Document peer, Set<String> blocked) {
@@ -155,10 +149,11 @@ public class ChatAccessService {
     }
 
     public Map<String, Object> snapshot() {
-        return snapshot(currentUser(), null, null);
+        return snapshot(currentUser(), null, null, null);
     }
 
-    private Map<String, Object> snapshot(String id, Chat room, Integer updatedCount) {
+    private Map<String, Object> snapshot(String id, String target, String group, Integer updatedCount) {
+        Chat room = null;
         long now = System.currentTimeMillis();
         var rows = permissions.findForUser(id).stream().filter(row -> visible(row, id, now))
                 .sorted(Comparator.comparing(ContactChatAccess::requestedAtIso, Comparator.nullsLast(Comparator.reverseOrder())))
@@ -175,6 +170,20 @@ public class ChatAccessService {
         for (var row : rows) {
             var peer = users.get(peerId(row, id));
             if (!available(owner, peer, excluded)) continue;
+            if (!StringUtils.hasLength(row.eventId()) && peer.getString("userId").equals(target)
+                    && Objects.toString(row.groupChatId(), "").equals(group)) {
+                boolean pending = "pending".equals(row.status()) && id.equals(row.requestedBy());
+                if (pending || "approved".equals(row.status())) {
+                    if (!pending && group.isEmpty()) {
+                        room = chats.directChat(id, target);
+                    } else {
+                        String roomId = group.isEmpty()
+                                ? ChatService.requestRoomId(row.leftUserId(), row.rightUserId(), row.version(), true)
+                                : group;
+                        room = chats.chatsRepository.findByOwnerUserIdAndChatId(id, roomId).orElse(null);
+                    }
+                }
+            }
             records.add(record(row, peer));
         }
         int count = owner.get("contactRequestsPending") instanceof Number n ? Math.max(0, n.intValue()) : 0;

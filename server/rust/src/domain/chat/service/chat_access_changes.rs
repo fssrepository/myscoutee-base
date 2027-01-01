@@ -7,7 +7,7 @@ use crate::{
     common::{iso, parse_instant},
     domain::{
         accounts::{count, profile_strings},
-        chat::{Chat, ChatDirectory, ContactChatAccess, Directory, mapper::chat::text},
+        chat::{Chat, ContactChatAccess, mapper::chat::text},
     },
 };
 use axum::http::StatusCode;
@@ -101,7 +101,7 @@ pub(super) fn storage(err: Error) -> StatusCode {
 }
 
 enum Change {
-    Decision(ContactChatAccess, Option<i64>),
+    Decision(Option<i64>),
     Block(Vec<String>, Option<i64>),
 }
 
@@ -131,28 +131,14 @@ impl Chats<'_> {
             }
         };
         session.commit_transaction().await.map_err(storage)?;
-        let (row, pending) = match change {
-            Change::Block(hidden, pending) => {
-                return self.access_snapshot(None, pending, Some(hidden)).await;
+        match change {
+            Change::Block(hidden, pending) => self.access_snapshot(None, pending, Some(hidden)).await,
+            Change::Decision(pending) => {
+                let selected = matches!(command.action.trim(), "request" | "approve")
+                    .then_some((target, command.group_chat_id.as_str()));
+                self.access_snapshot(selected, pending, None).await
             }
-            Change::Decision(row, pending) => (row, pending),
-        };
-        let room = match row.status.as_str() {
-            "approved" if row.group_chat_id.is_empty() => self.direct_chat(actor, target).await?,
-            "approved" => Directory(self.db)
-                .find_by_owner_user_id_and_chat_id(actor, &row.group_chat_id)
-                .await
-                .map_err(|_| STORAGE)?,
-            "pending" if row.requested_by == actor => {
-                let id = request_room_id(&row.left_user_id, &row.right_user_id, row.version, true);
-                Directory(self.db)
-                    .find_by_owner_user_id_and_chat_id(actor, &id)
-                    .await
-                    .map_err(|_| STORAGE)?
-            }
-            _ => None,
-        };
-        self.access_snapshot(room, pending, None).await
+        }
     }
 
     async fn write_access(
@@ -204,7 +190,7 @@ impl Chats<'_> {
             .await
             .map_err(storage)?;
         let Some(mut row) = decision(current.as_ref(), actor, command)? else {
-            return Ok(Change::Decision(current.ok_or(CONFLICT)?, None));
+            return Ok(Change::Decision(None));
         };
         let mut ids = [actor, target];
         ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
@@ -236,7 +222,7 @@ impl Chats<'_> {
         let delta = if pending { 1 } else { -1 };
         let count = self.pending_count(session, owner, delta).await?;
         self.notify_access(session, actor, target, &row).await.map_err(|_| STORAGE)?;
-        Ok(Change::Decision(row, (!pending).then_some(count)))
+        Ok(Change::Decision((!pending).then_some(count)))
     }
 
     pub(super) async fn pending_count(

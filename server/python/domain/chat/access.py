@@ -153,8 +153,9 @@ async def change_access(req, actor, target, command):
     async def write(session):
         query = {"userId": {"$in": ids}}
         people = {u["userId"]: u async for u in database.users.find(query, access_fields, session=session)}
-        if command.get("action") in ("block", "unblock"):
-            return await personal_block(database, session, people, actor, target, command["action"] == "block")
+        action = text(command, "action")
+        if action in ("block", "unblock"):
+            return await personal_block(database, session, people, actor, target, action == "block")
         if not available(people.get(actor), people.get(target)):
             raise HTTPException(404)
         access = database.chatAccess
@@ -178,12 +179,7 @@ async def change_access(req, actor, target, command):
             count = await pending_counter(database, session, target if pending else actor, 1 if pending else -1)
             if not pending:
                 pending_count = count
-        room = None
-        if row["status"] == "approved":
-            room = group
-        elif row["status"] == "pending" and row["requestedBy"] == actor:
-            room = request_room_id(ids, row["version"], True)
-        return room, pending_count, None
+        return (None if action == "reject" else group), pending_count, None
 
     return await transaction(database, write)
 

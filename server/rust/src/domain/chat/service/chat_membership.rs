@@ -26,7 +26,7 @@ use time::OffsetDateTime;
 const MISSING: StatusCode = StatusCode::NOT_FOUND;
 const CONFLICT: StatusCode = StatusCode::CONFLICT;
 
-fn invitation_id(row: &ContactChatAccess) -> String {
+pub(super) fn invitation_id(row: &ContactChatAccess) -> String {
     if !row.group_chat_id.is_empty() {
         return row.group_chat_id.clone();
     }

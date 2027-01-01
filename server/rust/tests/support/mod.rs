@@ -77,6 +77,8 @@ async fn connection(mut stream: TcpStream, script: Arc<Mutex<Script>>) -> io::Re
         let response = match command.keys().next().map(|s| s.to_ascii_lowercase()).as_deref() {
             Some("hello" | "ismaster") => doc! {
                 "ok": 1, "ismaster": true, "isWritablePrimary": true,
+                "logicalSessionTimeoutMinutes": 30, "setName": "mock",
+                "hosts": [stream.local_addr()?.to_string()],
                 "minWireVersion": 0, "maxWireVersion": 25,
                 "maxBsonObjectSize": 16777216, "maxMessageSizeBytes": 48000000, "maxWriteBatchSize": 100000
             },

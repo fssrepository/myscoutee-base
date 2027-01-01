@@ -12,11 +12,24 @@ function fixture(t) {
   const owner = { userId: 'b', contactRequestsPending: 1, blockedUserIds: [' z ', null, ''] };
   const rows = { chatAccess: [], users: [] };
   const reads = [];
-  const db = { collection: name => ({ find(query) {
-    reads.push([name, query]);
-    if (rows[name] instanceof Error) throw rows[name];
-    return rows[name];
-  } }) };
+  const db = {
+    client: { withSession: run => run({ withTransaction: write => write({}) }) },
+    collection: name => ({
+      find(query, options) {
+        reads.push([name, query]);
+        if (rows[name] instanceof Error) throw rows[name];
+        if (options?.session) return { toArray: async () => [owner, { userId: 'a' }] };
+        if (name === 'chats') return { toArray: async () => rows.chats };
+        return rows[name];
+      },
+      async findOne(query) {
+        reads.push([name, query]);
+        if (name === 'chatAccess') return rows.current;
+        if (rows.chats instanceof Error) throw rows.chats;
+        return rows.chats.find(r => r.id === query.id);
+      },
+    }),
+  };
   app.addHook('onRequest', async req => { req.db = db; req.delegated = owner; });
   chats(app);
   return { app, owner, rows, reads };
@@ -82,4 +95,53 @@ test('snapshot rejects anonymous users and returns 503 on either database read f
   rows.users = new MongoServerError({ message: 'profiles' });
   assert.equal((await app.inject(path)).statusCode, 503);
   assert.equal((await app.inject(blocked)).statusCode, 503);
+});
+
+test('PUT selects only a still-visible room in the requested group after commit', async t => {
+  const { app, rows, reads } = fixture(t);
+  const put = (action = 'request', groupChatId = '') =>
+    app.inject({ method: 'PUT', url: path + '/a', payload: { action, groupChatId } });
+  const pending = { _id: 'pair', leftUserId: 'a', rightUserId: 'b', requestedBy: 'b', status: 'pending', version: 3 };
+  rows.current = pending;
+  rows.users = [{ userId: 'a' }, { userId: 'other' }];
+  for (const change of [{ requestedBy: 'a' }, { status: 'rejected' }, { leftUserId: 'other' },
+    { eventId: 'e' }, { groupChatId: 'other' }, { status: 'archived' }]) {
+    rows.chatAccess = [{ ...pending, ...change }];
+    const response = await put();
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().chat, undefined);
+  }
+  rows.chatAccess = [pending];
+  rows.users = [{ userId: 'a', blockedUserIds: ['b'] }];
+  assert.equal((await put()).json().chat, undefined);
+  assert.equal(reads.filter(([name]) => name === 'chats').length, 0);
+  rows.users = [{ userId: 'a' }];
+  const room = { id: 'c-contact-YQpi.4', ownerUserId: 'b', memberIds: ['a', 'b'] };
+  rows.chats = [room];
+  assert.equal((await put()).json().chat.id, room.id);
+  assert.deepEqual(reads.at(-1), ['chats', { id: room.id, ownerUserId: 'b', archivedAtIso: null }]);
+  rows.chats = new MongoServerError({ message: 'room' });
+  assert.equal((await put()).statusCode, 503);
+  rows.current = { ...pending, status: 'approved', requestedBy: 'a' };
+  rows.chatAccess = [rows.current];
+  rows.chats = [room];
+  assert.equal((await put('approve')).json().chat, undefined);
+  rows.chats.push({ ...room, ownerUserId: 'a' });
+  assert.equal((await put('approve')).json().chat.id, room.id);
+  rows.current.groupChatId = 'g';
+  rows.chats = [{ ...room, id: 'g' }];
+  assert.equal((await put('approve', 'g')).json().chat.id, 'g');
+  rows.current = { ...rows.current, status: 'rejected' };
+  assert.equal((await put('reject', 'g')).json().chat, undefined);
+});
+
+test('PUT rejects invalid targets and commands before accessing storage', async t => {
+  const { app, reads, owner } = fixture(t);
+  const put = (id, payload) => app.inject({ method: 'PUT', url: path + '/' + id, payload });
+  for (const id of ['b', '%20']) assert.equal((await put(id, {})).statusCode, 404);
+  for (const body of [undefined, { action: 1 }, { message: [] }, { groupChatId: {} }, { version: true }])
+    assert.equal((await put('a', body)).statusCode, 400);
+  owner.userId = 'anonymousUser';
+  assert.equal((await put('a', { action: 'request' })).statusCode, 401);
+  assert.deepEqual(reads, []);
 });

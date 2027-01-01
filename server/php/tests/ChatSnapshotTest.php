@@ -10,6 +10,10 @@ final class SnapshotRows
     public array $queries = [];
     public array $rows = [];
     public bool $failed = false;
+    public function findOne(array $query): ?array
+    {
+        return $this->find($query)[0] ?? null;
+    }
     public function find(array $query, array $options = []): array
     {
         $this->queries[] = $query;
@@ -24,11 +28,12 @@ function snapshotContext(array $owner, string $path = "/navigator/chat-access"):
 {
     $app = new Server();
     $app->real = $app->demo = new class extends \MongoDB\Database {
-        public SnapshotRows $users, $chatAccess;
+        public SnapshotRows $users, $chatAccess, $chats;
         public function __construct()
         {
             $this->users = new SnapshotRows();
             $this->chatAccess = new SnapshotRows();
+            $this->chats = new SnapshotRows();
         }
     };
     $connection = new class extends \Workerman\Connection\TcpConnection {
@@ -112,3 +117,55 @@ if ($page["items"] !== [["id" => "missing"], ["id" => "a", "name" => "A", "avata
     throw new \RuntimeException("Incorrect blocked page");
 }
 echo "PASS blocked page order and cursor\n";
+
+$db = snapshotContext($owner)->db;
+$owner = ["userId" => "b"];
+$db->users->rows = [["userId" => "a"], ["userId" => "other"]];
+$pending = ["_id" => "pair", "leftUserId" => "a", "rightUserId" => "b", "requestedBy" => "b", "status" => "pending", "version" => 3];
+foreach ([["requestedBy" => "a"], ["status" => "rejected"], ["leftUserId" => "other"],
+          ["eventId" => "e"], ["groupChatId" => "other"], ["status" => "archived"]] as $change) {
+    $db->chatAccess->rows = [$change + $pending];
+    if (isset(readAccessSnapshot($db, $owner, "b", "a", "")["chat"])) {
+        throw new \RuntimeException("Unexpected room");
+    }
+}
+$db->chatAccess->rows = [$pending];
+$db->users->rows[0]["blockedUserIds"] = ["b"];
+if (isset(readAccessSnapshot($db, $owner, "b", "a", "")["chat"]) || $db->chats->queries) {
+    throw new \RuntimeException("Read a hidden room");
+}
+unset($db->users->rows[0]["blockedUserIds"]);
+$room = ["id" => "c-contact-YQpi.4", "ownerUserId" => "b", "memberIds" => ["a", "b"]];
+$db->chats->rows = [$room];
+if (readAccessSnapshot($db, $owner, "b", "a", "")["chat"]["id"] !== $room["id"]
+    || $db->chats->queries !== [["ownerUserId" => "b", "id" => $room["id"], "archivedAtIso" => null]]) {
+    throw new \RuntimeException("Incorrect pending version or owner");
+}
+$db->chatAccess->rows = [["status" => "approved", "requestedBy" => "a"] + $pending];
+if (isset(readAccessSnapshot($db, $owner, "b", "a", "")["chat"])) {
+    throw new \RuntimeException("Missing peer copy");
+}
+$db->chats->rows[] = ["ownerUserId" => "a"] + $room;
+if (readAccessSnapshot($db, $owner, "b", "a", "")["chat"]["id"] !== $room["id"]) {
+    throw new \RuntimeException("Missing approved room");
+}
+$db->chatAccess->rows[0]["groupChatId"] = "g";
+$db->chats->rows = [["id" => "g"] + $room];
+if (readAccessSnapshot($db, $owner, "b", "a", "g")["chat"]["id"] !== "g"
+    || isset(readAccessSnapshot($db, $owner, "b", "a", null)["chat"])) {
+    throw new \RuntimeException("Incorrect group");
+}
+echo "PASS only current, visible rooms after changes\n";
+
+foreach ([["", [], 404], ["b", [], 404], ["a", ["action" => 1], 400], ["a", ["message" => []], 400],
+          ["a", ["groupChatId" => false], 400], ["a", ["version" => true], 400]] as [$target, $command, $status]) {
+    try {
+        changeAccess($ctx, "b", $target, $command);
+        throw new \RuntimeException("Unexpected transaction");
+    } catch (Rejected $error) {
+        if ($error->getCode() !== $status) {
+            throw $error;
+        }
+    }
+}
+echo "PASS invalid targets and commands before transaction\n";

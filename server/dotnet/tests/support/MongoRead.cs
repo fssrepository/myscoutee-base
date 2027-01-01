@@ -48,6 +48,7 @@ public class MongoRead : DispatchProxy
     public sealed class Script(string collection)
     {
         public List<BsonDocument> Rows = [];
+        public List<BsonDocument> TransactionRows;
         public long? Total;
         public string Failure;
         public Script Related;
@@ -61,6 +62,8 @@ public class MongoRead : DispatchProxy
 
         object Execute(MethodInfo method, object[] args)
         {
+            bool transaction = args.FirstOrDefault() is IClientSessionHandle;
+            if (transaction) args = args[1..];
             switch (method.Name)
             {
                 case "get_DocumentSerializer": return BsonDocumentSerializer.Instance;
@@ -77,7 +80,7 @@ public class MongoRead : DispatchProxy
                     if (Failure == "find") throw new MongoException("find");
                     Filter = ((FilterDefinition<BsonDocument>)args[0]).Render(Render);
                     Options = (FindOptions<BsonDocument, BsonDocument>)args[1];
-                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor(Rows));
+                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor(transaction ? TransactionRows ?? Rows : Rows));
                 case "CountDocumentsAsync":
                     Counts++;
                     if (Failure == "count") throw new MongoException("count");
@@ -87,7 +90,22 @@ public class MongoRead : DispatchProxy
             }
         }
 
+        static IClientSessionHandle Session()
+        {
+            IClientSessionHandle session = null;
+            session = Mock<IClientSessionHandle>((method, args) => {
+                if (method.Name == "Dispose") return null;
+                Assert.AreEqual("WithTransactionAsync", method.Name);
+                return ((Delegate)args[0]).DynamicInvoke(session, args[^1]);
+            });
+            return session;
+        }
+
         public IMongoDatabase Database() => Mock<IMongoDatabase>((method, args) => {
+            if (method.Name == "get_Client") return Mock<IMongoClient>((call, _) => {
+                Assert.AreEqual("StartSessionAsync", call.Name);
+                return Task.FromResult(Session());
+            });
             Assert.AreEqual("GetCollection", method.Name);
             if (Related != null && !Equals(collection, args[0]))
                 return Related.Database().GetCollection<BsonDocument>((string)args[0]);

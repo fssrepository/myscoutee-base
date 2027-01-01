@@ -132,7 +132,7 @@ public static partial class ChatAccess
         return updated.CountOf("contactRequestsPending");
     }
 
-    static async Task<(string? roomId, int? count, BsonArray? blocked)> Change(HttpContext ctx, string actor, string target, Doc command)
+    static async Task<(string? group, int? count, BsonArray? blocked)> Change(HttpContext ctx, string actor, string target, Doc command)
     {
         if (target == "" || target == actor) throw Reject(404);
         foreach (var field in new[] { "action", "message", "groupChatId" })
@@ -177,10 +177,7 @@ public static partial class ChatAccess
                     var result = await Pending(users, tx, pending ? target : actor, pending ? 1 : -1, token);
                     if (!pending) count = result;
                 }
-                string? room = row.Text("status") == "approved" ? group : null;
-                if (row.Text("status") == "pending" && row.Text("requestedBy") == actor)
-                    room = Chats.RequestRoomId(ids, row!["version"].ToInt64(), true);
-                return (room, count, null);
+                return (command.Text("action") == "reject" ? null : group, count, null);
             }, cancellationToken: ctx.RequestAborted);
         }
         catch (MongoWriteException error) when (error.WriteError.Code == 11000) { throw Reject(409); }

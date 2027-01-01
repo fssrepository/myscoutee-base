@@ -27,7 +27,7 @@ import com.raxim.myscoutee.domain.chat.document.ChatMessage;
 import com.raxim.myscoutee.domain.chat.document.ContactChatAccess;
 
 final class ChatAccessChanges {
-    record Result(String roomId, Integer pendingCount) {}
+    record Result(String groupChatId, Integer pendingCount) {}
     private final ChatService chats;
 
     ChatAccessChanges(ChatService chats) {
@@ -125,12 +125,7 @@ final class ChatAccessChanges {
             if (!pending) count = updated;
             chats.chatPushNotificationService.notifyAccess(actor, target, pair, version, text(row, "status"));
         }
-        String id = "approved".equals(row.get("status")) ? group : null;
-        if ("pending".equals(row.get("status")) && actor.equals(row.get("requestedBy"))) {
-            Long v = row.get("version") instanceof Number n ? n.longValue() : null;
-            id = ChatService.requestRoomId(left, right, v, true);
-        }
-        return new Result(id, count);
+        return new Result("reject".equals(action) ? null : group, count);
     }
 
     private void applyInvitation(MongoDatabase db, Document row,

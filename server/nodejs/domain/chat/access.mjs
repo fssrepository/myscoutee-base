@@ -221,8 +221,9 @@ export async function changeAccess(req, actor, target) {
           )
           .toArray();
         const users = new Map(people.map((u) => [u.userId, u]));
-        if (command.action === 'block' || command.action === 'unblock')
-          return personalBlock(db, session, users, actor, target, command.action === 'block');
+        const action = text(command, 'action');
+        if (action === 'block' || action === 'unblock')
+          return personalBlock(db, session, users, actor, target, action === 'block');
         if (!available(users.get(actor), users.get(target))) fail(404);
         const access = db.collection('chatAccess');
         const current = await access.findOne({ _id }, { session });
@@ -246,10 +247,7 @@ export async function changeAccess(req, actor, target) {
           const count = await pendingCounter(db, session, pending ? target : actor, pending ? 1 : -1);
           if (!pending) pendingCount = count;
         }
-        let roomId;
-        if (row.status === 'approved') roomId = groupChatId;
-        if (row.status === 'pending' && row.requestedBy === actor) roomId = requestRoomId(ids, row.version, true);
-        return { roomId, pendingCount };
+        return { group: action === 'reject' ? undefined : groupChatId, pendingCount };
       }),
     );
   } catch (e) {
@@ -271,7 +269,7 @@ async function pendingCounter(db, session, userId, delta) {
   return saved.contactRequestsPending;
 }
 
-function invitationId(row) {
+export function invitationId(row) {
   return row.groupChatId || requestRoomId([row.leftUserId, row.rightUserId], row.version, row.status === 'pending');
 }
 

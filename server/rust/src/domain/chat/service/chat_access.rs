@@ -1,5 +1,6 @@
 use super::{
     chat::Chats,
+    chat_membership::invitation_id,
     chat_page::{PageQuery, page},
     contact_permission::Permissions,
 };
@@ -7,7 +8,7 @@ use crate::{
     common::sortable_date,
     domain::{
         accounts::{count, profile_strings},
-        chat::mapper::chat::text,
+        chat::{ChatDirectory, Directory, mapper::chat::text},
     },
 };
 use axum::http::StatusCode;
@@ -69,7 +70,7 @@ impl Chats<'_> {
 
     pub async fn access_snapshot(
         &self,
-        room: Option<crate::domain::chat::Chat>,
+        selected: Option<(&str, &str)>,
         pending: Option<i64>,
         hidden: Option<Vec<String>>,
     ) -> Result<Value, StatusCode> {
@@ -104,6 +105,7 @@ impl Chats<'_> {
         let mut users = self.access_profiles(peers.clone()).await?;
         let hidden = hidden.unwrap_or_else(|| profile_strings(self.profile, "blockedUserIds"));
         let excluded: std::collections::HashSet<_> = hidden.iter().map(String::as_str).collect();
+        let mut room = None;
         let mut records = Vec::new();
         for (r, peer_id) in rows.iter().zip(peers) {
             let Some(peer) = users.get(peer_id).filter(|p| {
@@ -113,6 +115,19 @@ impl Chats<'_> {
             }) else {
                 continue;
             };
+            if r.event_id.is_empty() && selected == Some((peer_id, r.group_chat_id.as_str())) {
+                let pending = r.status == "pending" && r.requested_by == id;
+                if pending || r.status == "approved" {
+                    room = if !pending && r.group_chat_id.is_empty() {
+                        self.direct_chat(id, peer_id).await?
+                    } else {
+                        Directory(self.db)
+                            .find_by_owner_user_id_and_chat_id(id, &invitation_id(r))
+                            .await
+                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                    };
+                }
+            }
             let mut contact = card(peer);
             contact["userId"] = json!(peer_id);
             contact["gender"] = json!(if text(peer, "gender") == "woman" {
@@ -157,7 +172,7 @@ impl Chats<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{common::redis::Client, domain::chat::Chat, mongo_test::{Mongo, cursor}};
+    use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
     use mongodb::bson::doc;
 
     fn chats<'a>(mongo: &'a Mongo, profile: &'a Document, redis: &'a Client) -> Chats<'a> {
@@ -226,20 +241,101 @@ mod tests {
 
     #[tokio::test]
     async fn returns_selected_room_with_current_counters() {
+        let pending = doc! {"_id": "pair", "leftUserId": "a", "rightUserId": "b",
+            "requestedBy": "b", "status": "pending", "version": 3};
         let mongo = Mongo::new(vec![
-            cursor("chatAccess", vec![event("active", "a")]),
+            cursor("chatAccess", vec![pending]),
             cursor("users", vec![doc! {"userId": "a", "name": "Peer"}]),
+            cursor("chats", vec![doc! {"id": "c-contact-YQpi.4", "memberIds": ["a", "b"]}]),
         ]).await;
         let redis = Client::new("127.0.0.1:0").unwrap();
         let owner = doc! {"userId": "b", "blockedUserIds": ["a"], "contactRequestsPending": 3};
-        let room = Chat { chat_id: "room".into(), member_ids: vec!["a".into(), "b".into()], ..Default::default() };
-        let result = chats(&mongo, &owner, &redis).access_snapshot(Some(room), Some(1), Some(vec![])).await.unwrap();
-        assert_eq!(result["chat"]["id"], "room");
+        let result = chats(&mongo, &owner, &redis)
+            .access_snapshot(Some(("a", "")), Some(1), Some(vec![])).await.unwrap();
+        assert_eq!(result["chat"]["id"], "c-contact-YQpi.4");
         assert_eq!(result["chat"]["members"].as_array().unwrap().len(), 2);
         assert_eq!(result["records"][0]["contact"]["gender"], "man");
         assert_eq!(result["pendingCount"], 1);
         assert_eq!(result["blockedCount"], 0);
-        assert_eq!(mongo.commands().len(), 2);
+        assert_eq!(mongo.commands()[2].get_document("filter").unwrap(),
+            &doc! {"ownerUserId": "b", "id": "c-contact-YQpi.4", "archivedAtIso": null});
+    }
+
+    #[tokio::test]
+    async fn only_reads_rooms_still_visible_after_commit() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId": "b"};
+        let peer = doc! {"userId": "a"};
+        let pending = doc! {"_id": "pair", "leftUserId": "a", "rightUserId": "b",
+            "requestedBy": "b", "status": "pending", "version": 3};
+        let mut approved = pending.clone();
+        approved.insert("status", "approved");
+        approved.insert("requestedBy", "a");
+        let mut grouped = approved.clone();
+        grouped.insert("groupChatId", "g");
+        let mut rejected = grouped.clone();
+        rejected.insert("status", "rejected");
+        let mut incoming = pending.clone();
+        incoming.insert("requestedBy", "a");
+        let mut other = approved.clone();
+        other.insert("leftUserId", "other");
+        let shared = vec![
+            doc! {"ownerUserId": "b", "id": "direct"},
+            doc! {"ownerUserId": "a", "id": "direct"},
+        ];
+        for (action, group, current, rows, blocked, rooms, expected) in [
+            ("request", "", &pending, vec![incoming, other, event("active", "a"), rejected.clone(), grouped.clone()],
+                false, None, None),
+            ("request", "", &pending, vec![pending.clone()], true, None, None),
+            ("approve", "", &approved, vec![approved.clone()], false, Some(vec![shared[0].clone()]), None),
+            ("approve", "", &approved, vec![approved.clone()], false, Some(shared), Some("direct")),
+            ("approve", "g", &grouped, vec![grouped.clone()], false, Some(vec![doc! {"id": "g"}]), Some("g")),
+            ("reject", "g", &rejected, vec![grouped.clone()], false, None, None),
+            ("request", "", &pending, vec![doc! {"_id": "pair", "leftUserId": "a", "rightUserId": "b",
+                "status": "rejected"}], false, None, None),
+        ] {
+            let mut profile = peer.clone();
+            if blocked {
+                profile.insert("blockedUserIds", vec!["b"]);
+            }
+            let mut replies = vec![
+                cursor("users", vec![owner.clone(), peer.clone()]),
+                cursor("chatAccess", vec![current.clone()]),
+                doc! {"ok": 1},
+                cursor("chatAccess", rows),
+                cursor("users", vec![profile, doc! {"userId": "other"}]),
+            ];
+            let reads_room = rooms.is_some();
+            if let Some(rooms) = rooms {
+                replies.push(cursor("chats", rooms));
+            }
+            let mongo = Mongo::new(replies).await;
+            let command = serde_json::from_value(json!({"action":action,"groupChatId":group})).unwrap();
+            let result = chats(&mongo, &owner, &redis).change_access("a", command).await.unwrap();
+            assert_eq!(result.get("chat").map(|room| room["id"].as_str().unwrap()), expected);
+            let commands = mongo.commands();
+            assert_eq!(commands.len(), if reads_room { 6 } else { 5 });
+            assert!(commands[0].get_bool("startTransaction").unwrap());
+            assert!(commands[2].contains_key("commitTransaction"));
+            assert!(!commands[3].contains_key("txnNumber"));
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_actors_and_failed_transactions_do_not_read_rooms() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let mongo = Mongo::new(vec![cursor("users", vec![]), doc! {"ok": 1}]).await;
+        for (id, target, status) in [
+            ("", "a", StatusCode::UNAUTHORIZED), ("anonymousUser", "a", StatusCode::UNAUTHORIZED),
+            ("b", "", StatusCode::NOT_FOUND), ("b", "b", StatusCode::NOT_FOUND), ("b", "a", StatusCode::NOT_FOUND),
+        ] {
+            let owner = doc! {"userId": id};
+            let result = chats(&mongo, &owner, &redis).change_access(target, Default::default()).await;
+            assert_eq!(result, Err(status));
+        }
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 2);
+        assert!(commands[1].contains_key("abortTransaction"));
     }
 
     #[tokio::test]
@@ -265,7 +361,10 @@ mod tests {
         let redis = Client::new("127.0.0.1:0").unwrap();
         let failure = doc! {"ok": 0, "code": 2, "errmsg": "read failed"};
         let mongo = Mongo::new(vec![
-            failure.clone(), cursor("chatAccess", vec![event("active", "a")]), failure.clone(), failure,
+            failure.clone(), cursor("chatAccess", vec![event("active", "a")]), failure.clone(), failure.clone(),
+            cursor("chatAccess", vec![doc! {"_id": "pair", "leftUserId": "a", "rightUserId": "b",
+                "status": "pending", "requestedBy": "b"}]),
+            cursor("users", vec![doc! {"userId": "a"}]), failure,
         ]).await;
         for id in ["", "anonymousUser", "b", "b"] {
             let owner = doc! {"userId": id};
@@ -275,6 +374,9 @@ mod tests {
         let owner = doc! {"userId": "b", "blockedUserIds": ["a"]};
         let result = chats(&mongo, &owner, &redis).blocked_page(PageQuery::default()).await;
         assert_eq!(result.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
-        assert_eq!(mongo.commands().len(), 4);
+        let owner = doc! {"userId": "b"};
+        let result = chats(&mongo, &owner, &redis).access_snapshot(Some(("a", "")), None, None).await;
+        assert_eq!(result, Err(StatusCode::SERVICE_UNAVAILABLE));
+        assert_eq!(mongo.commands().len(), 7);
     }
 }

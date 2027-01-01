@@ -65,44 +65,46 @@ function accessSnapshot(Context $ctx, ?string $target = null): array
     if ($id === "" || $id === "anonymousUser") {
         reject(401);
     }
-    $room = null;
+    $group = null;
     try {
         if ($target !== null) {
             $target = trim($target);
-            [$roomId, $count, $hidden] = changeAccess($ctx, $id, $target, $ctx->body());
+            [$group, $count, $hidden] = changeAccess($ctx, $id, $target, $ctx->body());
             if ($hidden !== null) {
                 $owner["blockedUserIds"] = $hidden;
             }
             if ($count !== null) {
                 $owner["contactRequestsPending"] = $count;
             }
-            if ($roomId !== null) {
-                $room = $roomId === "" ? directChat($ctx->db, $id, $target) :
-                    $ctx->db->chats->findOne(["ownerUserId" => $id, "id" => $roomId]);
-            }
         }
-        $rows = [];
-        $query = ['$or' => [["leftUserId" => $id], ["rightUserId" => $id]]];
-        $now = time();
-        foreach ($ctx->db->chatAccess->find($query) as $row) {
-            $status = text($row, "status");
-            if ($status === "archived") {
-                continue;
-            }
-            if (text($row, "eventId") !== "" && (
-                $row["rightUserId"] !== $id || $status !== "pending" ||
-                (text($row, "expiresAtIso") !== "" && strtotime($row["expiresAtIso"]) <= $now)
-            )) {
-                continue;
-            }
-            $peer = $row["leftUserId"] === $id ? $row["rightUserId"] : $row["leftUserId"];
-            $rows[] = [$peer, $row];
-        }
-        $ids = array_column($rows, 0);
-        $people = profiles($ctx->db, $ids, ACCESS_FIELDS);
+        return readAccessSnapshot($ctx->db, $owner, $id, $target, $group);
     } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
         reject(503);
     }
+}
+
+function readAccessSnapshot(Database $db, array $owner, string $id, ?string $target, ?string $group): array
+{
+    $room = null;
+    $rows = [];
+    $query = ['$or' => [["leftUserId" => $id], ["rightUserId" => $id]]];
+    $now = time();
+    foreach ($db->chatAccess->find($query) as $row) {
+        $status = text($row, "status");
+        if ($status === "archived") {
+            continue;
+        }
+        if (text($row, "eventId") !== "" && (
+            $row["rightUserId"] !== $id || $status !== "pending" ||
+            (text($row, "expiresAtIso") !== "" && strtotime($row["expiresAtIso"]) <= $now)
+        )) {
+            continue;
+        }
+        $peer = $row["leftUserId"] === $id ? $row["rightUserId"] : $row["leftUserId"];
+        $rows[] = [$peer, $row];
+    }
+    $ids = array_column($rows, 0);
+    $people = profiles($db, $ids, ACCESS_FIELDS);
     $people[$id] = $owner;
     $hidden = blockedIds($owner);
     $excluded = array_fill_keys($hidden, true);
@@ -111,6 +113,14 @@ function accessSnapshot(Context $ctx, ?string $target = null): array
         $peer = $people[$peerId] ?? null;
         if (!availablePeer($owner, $peer, $excluded)) {
             continue;
+        }
+        if (text($row, "eventId") === "" && $peerId === $target && ($row["groupChatId"] ?? "") === $group) {
+            $pending = $row["status"] === "pending" && $row["requestedBy"] === $id;
+            if ($pending || ($group !== "" && $row["status"] === "approved")) {
+                $room = $db->chats->findOne(["ownerUserId" => $id, "id" => invitationId($row), "archivedAtIso" => null]);
+            } elseif ($row["status"] === "approved") {
+                $room = directChat($db, $id, $target);
+            }
         }
         $created = text($row, "requestedAtIso");
         $record = [
@@ -295,8 +305,9 @@ function changeAccess(Context $ctx, string $actor, string $target, array $comman
             foreach ($db->users->find(["userId" => ['$in' => $ids]], $opts + ["projection" => ACCESS_FIELDS]) as $user) {
                 $users[$user["userId"]] = $user;
             }
-            if (in_array($command["action"] ?? "", ["block", "unblock"], true)) {
-                $result = personalBlock($db, $opts, $users, $actor, $target, $command["action"] === "block");
+            $action = text($command, "action");
+            if (in_array($action, ["block", "unblock"], true)) {
+                $result = personalBlock($db, $opts, $users, $actor, $target, $action === "block");
                 return;
             }
             if (!availablePeer($users[$actor] ?? null, $users[$target] ?? null)) {
@@ -326,11 +337,7 @@ function changeAccess(Context $ctx, string $actor, string $target, array $comman
                     $count = $updated;
                 }
             }
-            $roomId = $row["status"] === "approved" ? $group : null;
-            if ($row["status"] === "pending" && $row["requestedBy"] === $actor) {
-                $roomId = requestRoomId($ids, $row["version"], true);
-            }
-            $result = [$roomId, $count, null];
+            $result = [$action === "reject" ? null : $group, $count, null];
         });
         return $result;
     } catch (\MongoDB\Driver\Exception\Exception $e) {

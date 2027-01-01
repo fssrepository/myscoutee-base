@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from base.common.bootstrap import db, integer, name_uuid, strings, text
 from base.domain.accounts.profile import menu
-from base.domain.chat.access import access_fields, available, blocked_ids, change_access, leave, ordered_pair, request_room_id
+from base.domain.chat.access import access_fields, available, blocked_ids, change_access, invitation_id, leave, ordered_pair, request_room_id
 from base.domain.accounts.session import body, identify, now
 from pymongo import ReturnDocument
 from pymongo.errors import PyMongoError
@@ -334,19 +334,15 @@ async def access_snapshot(req):
     if not uid or uid == "anonymousUser":
         raise HTTPException(401)
     database = db(req)
-    room = None
+    room = target = group = None
     try:
         if req.method == "PUT":
             target = req.path_params["user_id"].strip()
-            room_id, pending, hidden = await change_access(req, uid, target, await body(req))
+            group, pending, hidden = await change_access(req, uid, target, await body(req))
             if hidden is not None:
                 owner["blockedUserIds"] = hidden
             if pending is not None:
                 owner["contactRequestsPending"] = pending
-            if room_id:
-                room = await database.chats.find_one({"id": room_id, "ownerUserId": uid})
-            elif room_id == "":
-                room = await direct_chat(database, uid, target)
         instant = datetime.now(timezone.utc)
         query = {"$or": [{"leftUserId": uid}, {"rightUserId": uid}]}
         rows = [r async for r in database.chatAccess.find(query) if visible_request(r, uid, instant)]
@@ -362,6 +358,17 @@ async def access_snapshot(req):
         peer = users.get(peer_id)
         if not available(owner, peer, excluded):
             continue
+        if not row.get("eventId") and peer_id == target and (row.get("groupChatId") or "") == group:
+            pending = row.get("status") == "pending" and row.get("requestedBy") == uid
+            try:
+                if pending or (group and row.get("status") == "approved"):
+                    room = await database.chats.find_one({
+                        "id": invitation_id(row), "ownerUserId": uid, "archivedAtIso": None,
+                    })
+                elif row.get("status") == "approved":
+                    room = await direct_chat(database, uid, target)
+            except PyMongoError as error:
+                raise HTTPException(503) from error
         created = text(row, "requestedAtIso")
         records.append({
             "id": str(row["_id"]), **strings(row, "requestedBy status requestedAtIso"),

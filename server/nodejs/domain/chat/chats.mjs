@@ -1,5 +1,5 @@
 import { MongoError } from 'mongodb';
-import { leave, accessFields, available, blockedIds, card, changeAccess, requestRoomId, pairId } from './access.mjs';
+import { leave, accessFields, available, blockedIds, card, changeAccess, invitationId, requestRoomId, pairId } from './access.mjs';
 import { nameUUID, integer, text, strings, fail } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { menu } from '../accounts/profile.mjs';
@@ -298,7 +298,8 @@ async function contact(req) {
     await rows.updateOne(key, update, { upsert: true });
   }
 }
-async function snapshot(db, owner, room) {
+async function snapshot(db, owner, target, group) {
+  let room;
   const id = text(owner, 'userId');
   if (!id || id === 'anonymousUser') fail(401);
   const now = Date.now(),
@@ -321,6 +322,14 @@ async function snapshot(db, owner, room) {
   for (const r of rows) {
     const peer = users.get(peerId(r));
     if (!available(owner, peer, excluded)) continue;
+    if (!r.eventId && peer.userId === target && (r.groupChatId || '') === group) {
+      const pending = r.status === 'pending' && r.requestedBy === id;
+      if (pending || r.status === 'approved') {
+        room = group || pending
+          ? await db.collection('chats').findOne({ id: invitationId(r), ownerUserId: id, archivedAtIso: null })
+          : await directChat(db, id, target);
+      }
+    }
     const record = {
       id: String(r._id),
       ...strings(r, 'requestedBy status requestedAtIso'),
@@ -371,16 +380,10 @@ export function chats(app) {
   app.put('/navigator/chat-access/:userId', accessRead(async (req) => {
     const owner = await identify(req);
     const target = req.params.userId.trim();
-    const { roomId, pendingCount, blockedUserIds } = await changeAccess(req, owner.userId, target);
+    const { group, pendingCount, blockedUserIds } = await changeAccess(req, owner.userId, target);
     if (blockedUserIds) owner.blockedUserIds = blockedUserIds;
     if (pendingCount != null) owner.contactRequestsPending = pendingCount;
-    let room;
-    if (roomId !== undefined) {
-      room = roomId
-        ? await req.db.collection('chats').findOne({ id: roomId, ownerUserId: owner.userId })
-        : await directChat(req.db, owner.userId, target);
-    }
-    return snapshot(req.db, owner, room);
+    return snapshot(req.db, owner, target, group);
   }));
   app.get('/navigator/contacts/blocked', accessRead(async (req) => {
     const ids = blockedIds(await identify(req));

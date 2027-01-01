@@ -1,7 +1,7 @@
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
@@ -89,3 +89,61 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.database.users.find.side_effect = OperationFailure("profiles")
         await reject(access_snapshot, 503)
         await reject(blocked_page, 503)
+
+    async def put(self, target="a", **command):
+        req = self.request()
+        req.scope.update(method="PUT", path_params={"user_id": target})
+        receive = AsyncMock(return_value={"type": "http.request", "body": json.dumps(command).encode()})
+        req = Request(req.scope, receive)
+        return json.loads((await access_snapshot(req)).body)
+
+    async def test_only_still_visible_room_after_commit(self):
+        db = self.database
+        session = db.client.start_session.return_value.__aenter__.return_value
+
+        async def run(write):
+            return await write(session)
+
+        session.with_transaction = AsyncMock(side_effect=run)
+        pending = dict(_id="pair", leftUserId="a", rightUserId="b", requestedBy="b", status="pending", version=3)
+        db.chatAccess.find_one = AsyncMock(return_value=pending)
+        users = [{"userId": "a"}, {"userId": "other"}]
+        db.users.find.side_effect = lambda *a, **kw: cursor([self.owner, {"userId": "a"}] if "session" in kw else users)
+        for change in (dict(requestedBy="a"), dict(status="rejected"), dict(leftUserId="other"),
+                       dict(eventId="e"), dict(groupChatId="other"), dict(status="archived")):
+            db.chatAccess.find.return_value = cursor([dict(pending, **change)])
+            self.assertNotIn("chat", await self.put(action="request"))
+        db.chatAccess.find.side_effect = lambda query: cursor([pending])
+        users[0]["blockedUserIds"] = ["b"]
+        self.assertNotIn("chat", await self.put(action="request"))
+        self.assertFalse(db.chats.mock_calls)
+        del users[0]["blockedUserIds"]
+        room = dict(id="c-contact-YQpi.4", ownerUserId="b", memberIds=["a", "b"])
+        db.chats.find_one = AsyncMock(return_value=room)
+        self.assertEqual((await self.put(action="request"))["chat"]["id"], room["id"])
+        db.chats.find_one.assert_awaited_once_with(dict(id=room["id"], ownerUserId="b", archivedAtIso=None))
+        db.chats.find_one.side_effect = OperationFailure("room")
+        with self.assertRaises(HTTPException) as error:
+            await self.put(action="request")
+        self.assertEqual(error.exception.status_code, 503)
+        db.chats.find_one.side_effect = None
+        pending.update(status="approved", requestedBy="a")
+        db.chats.find.return_value.to_list = AsyncMock(return_value=[room])
+        self.assertNotIn("chat", await self.put(action="approve"))
+        db.chats.find.return_value.to_list.return_value.append(dict(room, ownerUserId="a"))
+        self.assertEqual((await self.put(action="approve"))["chat"]["id"], room["id"])
+        pending.update(groupChatId="g")
+        db.chats.find_one.return_value = dict(room, id="g")
+        self.assertEqual((await self.put(action="approve", groupChatId="g"))["chat"]["id"], "g")
+        db.chatAccess.find_one.return_value = dict(pending, status="rejected")
+        self.assertNotIn("chat", await self.put(action="reject", groupChatId="g"))
+
+    async def test_bad_target_or_command_does_not_start_a_transaction(self):
+        for target, command, status in (
+            (" ", {}, 404), ("b", {}, 404), ("a", {"action": True}, 400), ("a", {"message": []}, 400),
+            ("a", {"groupChatId": {}}, 400), ("a", {"version": True}, 400),
+        ):
+            with self.assertRaises(HTTPException) as error:
+                await self.put(target, **command)
+            self.assertEqual(error.exception.status_code, status)
+        self.database.client.start_session.assert_not_called()

@@ -12,6 +12,8 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.timeout;
@@ -26,6 +28,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.bson.Document;
 import com.raxim.myscoutee.domain.chat.controller.ChatAccessController;
+import com.raxim.myscoutee.domain.chat.dto.ChatDtos.InvitationChat;
+import com.raxim.myscoutee.domain.accounts.dto.ProfileSummaryDto;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -157,6 +161,78 @@ class ChatServiceTest {
                 .containsEntry("avatarUrl", "").containsEntry("updatedAtIso", "2026-02-01");
         assertThat(records.getLast()).containsEntry("message", "Hello").containsEntry("groupChatId", "g");
         assertThat((Map<String, Object>) records.getLast().get("contact")).containsEntry("updatedAtIso", "2026-01-02");
+    }
+
+    @Test
+    void chatSnapshotOnlyShowsStillVisibleRoomAfterCommit() {
+        when(selectedProfile.resolveSelectedUserId(null)).thenReturn("b");
+        var controller = new ChatAccessController(new ChatAccessService(service, contactPermissions));
+        var request = new ChatAccessService.Command("request", null, null, null);
+        var approve = new ChatAccessService.Command("approve", null, null, 3L);
+        var group = new ChatAccessService.Command("approve", null, "g", 3L);
+        var reject = new ChatAccessService.Command("reject", null, "g", 3L);
+        var owner = new Document("userId", "b");
+        var peer = new Document("userId", "a").append("images", List.of());
+        var pending = new ContactChatAccess("pair", "a", "b", "b", "pending", "2026-01-01", null, 3L);
+        var approved = new ContactChatAccess("pair", "a", "b", "a", "approved", "2026-01-01", null, 4L);
+        var grouped = new ContactChatAccess("g", "a", "b", "a", "approved", "2026-01-01", null, 4L, null, null, null, "g");
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(List.of(owner, peer, new Document("userId", "other")));
+        when(contactPermissions.findForUser("b")).thenReturn(List.of(
+                new ContactChatAccess("incoming", "a", "b", "a", "pending", "2026-01-01", null, 3L),
+                new ContactChatAccess("rejected", "a", "b", "a", "rejected", "2026-01-01", null, 3L),
+                new ContactChatAccess("other", "other", "b", "b", "approved", "2026-01-01", null, 3L),
+                eventRequest("event", "a", "pending", null), grouped))
+                .thenReturn(List.of(pending)).thenReturn(List.of(pending)).thenReturn(List.of(approved))
+                .thenReturn(List.of(approved)).thenReturn(List.of(grouped));
+        try (var changes = mockConstruction(ChatAccessChanges.class, (change, context) ->
+                when(change.change(eq("b"), eq("a"), any())).thenAnswer(call -> {
+                    ChatAccessService.Command command = call.getArgument(2);
+                    return new ChatAccessChanges.Result("reject".equals(command.action()) ? null :
+                            java.util.Objects.toString(command.groupChatId(), ""), 2);
+                }))) {
+            assertThat(controller.change(" a ", request)).doesNotContainKey("chat");
+            peer.put("blockedUserIds", List.of("b"));
+            assertThat(controller.change("a", request)).doesNotContainKey("chat");
+            verify(chatsRepository, never()).findByOwnerUserIdAndChatId(anyString(), anyString());
+            verify(mongoTemplate, never()).find(any(Query.class), eq(Chat.class));
+            peer.remove("blockedUserIds");
+            var converter = mock(org.springframework.data.mongodb.core.convert.MongoConverter.class);
+            when(mongoTemplate.getConverter()).thenReturn(converter);
+            when(converter.read(eq(ProfileSummaryDto.class), any(Document.class))).thenAnswer(call -> {
+                Document user = call.getArgument(1);
+                return new ProfileSummaryDto(user.getString("userId"), null, null, null, null, null, null,
+                        null, "Name", null, null, null, null, null, "N", null, List.of());
+            });
+            var room = chat("c-contact-YQpi.4", "b", 0);
+            room.setMemberIds(List.of("a", "b", "missing"));
+            when(chatsRepository.findByOwnerUserIdAndChatId("b", room.getChatId())).thenReturn(Optional.of(room));
+            var result = controller.change("a", request);
+            assertThat(result).containsEntry("pendingCount", 2);
+            assertThat(((InvitationChat) result.get("chat")).chat().id()).isEqualTo(room.getChatId());
+            when(mongoTemplate.find(any(Query.class), eq(Chat.class))).thenReturn(List.of(room))
+                    .thenReturn(List.of(room, chat(room.getChatId(), "a", 0)));
+            assertThat(controller.change("a", approve)).doesNotContainKey("chat");
+            assertThat(controller.change("a", approve)).containsKey("chat");
+            when(chatsRepository.findByOwnerUserIdAndChatId("b", "g")).thenReturn(Optional.of(chat("g", "b", 0)));
+            assertThat(((InvitationChat) controller.change("a", group).get("chat")).chat().id()).isEqualTo("g");
+            assertThat(controller.change("a", reject)).doesNotContainKey("chat");
+            verify(chatsRepository).findByOwnerUserIdAndChatId("b", "g");
+        }
+    }
+
+    @Test
+    void chatSnapshotRejectsInvalidTargetsAndHandlesMissingOwner() {
+        when(selectedProfile.resolveSelectedUserId(null)).thenReturn("b");
+        var controller = new ChatAccessController(new ChatAccessService(service, contactPermissions));
+        for (String target : List.of(" ", "b")) {
+            assertThatThrownBy(() -> controller.change(target, new ChatAccessService.Command("request", null, null, null)))
+                    .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                    .hasMessageContaining("404");
+        }
+        assertThat(ChatAccessService.available(null, new Document("userId", "a"), java.util.Set.of())).isFalse();
+        assertThat(controller.snapshot()).containsEntry("records", List.of()).containsEntry("pendingCount", 0)
+                .containsEntry("blockedCount", 0).doesNotContainKey("chat");
     }
 
     @Test
