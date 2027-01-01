@@ -7,6 +7,43 @@ require __DIR__ . "/../common/modules.php";
 
 require __DIR__ . "/support/ChatRooms.php";
 
+function chatQueryValidation(): void
+{
+    $root = "/activities/chats/";
+    $owner = ["userId" => "b"];
+    foreach ([
+        ["page", "pendingOnly=invalid"], ["page", "limit=1.5"], ["room/members/page", "adminServiceOnly=yes"],
+        ["room/messages", "limit=2147483648"], ["room/header-sync", "knownRevision=fail"],
+        ["room/header-sync", "knownRevision=9223372036854775808"], ["room/header-sync", "knownRevision=-9223372036854775809"],
+    ] as [$path, $query]) {
+        $ctx = snapshotContext($owner, $root . $path . "?userId=b&" . $query);
+        chats($ctx->server);
+        messages($ctx->server);
+        expectRoomStatus(400, fn() => readRoom($ctx, $root . $path));
+        if ($ctx->db->chats->queries) throw new \RuntimeException("Page parameters must be checked before room access");
+    }
+    rejectedSnapshot(400, snapshotContext($owner, "/navigator/contacts/blocked?pendingOnly=no"), true);
+    $read = function ($path, $query) use ($owner, $root) {
+        $ctx = snapshotContext($owner, $root . $path . "?userId=b&" . $query);
+        chats($ctx->server);
+        $ctx->db->chats->rows = [["id" => "room", "ownerUserId" => "b", "memberIds" => ["b"], "revision" => 3]];
+        $result = readRoom($ctx, $root . $path);
+        if ($ctx->db->users->queries) throw new \RuntimeException("Unexpected profile lookup");
+        return $result;
+    };
+    foreach (["", "3", "9223372036854775807", "-9223372036854775808"] as $value) {
+        if ($read("room/header-sync", "knownRevision=" . $value)["changed"] !== ($value !== "3")) {
+            throw new \RuntimeException("Incorrect known revision");
+        }
+    }
+    foreach (["1", "true", "T", "t", "True", "TRUE"] as $value) {
+        if ($read("room/members/page", "pendingOnly=" . $value . "&adminServiceOnly=F")["total"] !== 0) {
+            throw new \RuntimeException("Expected pending-only member page");
+        }
+    }
+}
+chatQueryValidation();
+
 function rejectedSnapshot(int $status, Context $ctx, bool $blocked = false): void
 {
     try {

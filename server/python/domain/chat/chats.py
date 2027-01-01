@@ -24,6 +24,29 @@ profile_fields = {
 }
 
 
+def page_flags(q):
+    def flag(raw):
+        if raw in ("", "0", "f", "F", "false", "False", "FALSE"):
+            return False
+        if raw in ("1", "t", "T", "true", "True", "TRUE"):
+            return True
+        raise HTTPException(400)
+
+    return flag(q.get("adminServiceOnly", "")), flag(q.get("pendingOnly", ""))
+
+
+def known_revision(value):
+    if not value:
+        return None
+    match = re.fullmatch(r"([+-]?)0*([0-9]{1,19})", value)
+    if not match:
+        raise HTTPException(400)
+    number = int(match[1] + match[2])
+    if not -(2**63) <= number < 2**63:
+        raise HTTPException(400)
+    return number
+
+
 def bounds(q, default=10):
     raw = str(q.get("cursor", "")).strip()
     start = int(raw) if re.fullmatch(r"\+?[0-9]{1,10}", raw) else 0
@@ -296,6 +319,7 @@ async def support_cases(rows, user, q, instants, order, start, size):
 async def listing(database, user, q, simple=False):
     if simple:
         q = {"limit": "100"}
+    admin, _ = page_flags(q)
     start, size = bounds(q)
     context = text(q, "contextFilter")
     query = {"ownerUserId": text(user, "userId"), "archivedAtIso": None}
@@ -319,7 +343,7 @@ async def listing(database, user, q, simple=False):
     epoch = "1970-01-01T00:00:00.000+00:00"
     if not query["ownerUserId"] or (len(instants) == 2 and epoch not in instants.values() and instants["$gte"] > instants["$lte"]):
         return {**page([], start, 0), "chats": counters["chats"], "chatCounters": counters["chat"]}
-    admin_page = context == "service" and text(q, "adminServiceOnly").lower() == "true"
+    admin_page = context == "service" and admin
     if admin_page:
         rows, total = await support_cases(database.chats, user, q, instants, order, start, size)
     else:
@@ -349,11 +373,16 @@ async def read_chat(req):
         return JSONResponse(result["items"] if simple else result)
     if not req.url.path.endswith(("/members/page", "/header-sync")):
         return await chat_by_id(database, user, chat_id)
-    row, _, peers, user = await resolve_room(database, user, chat_id)
-    if req.url.path.endswith("/members/page"):
+    members = req.url.path.endswith("/members/page")
+    if members:
+        _, pending = page_flags(q)
         start, size = bounds(q)
+    else:
+        known = known_revision(q.get("knownRevision"))
+    row, _, peers, user = await resolve_room(database, user, chat_id)
+    if members:
         ids = list(dict.fromkeys(profile_strings(row.get("memberIds"))))
-        if not ids or q.get("pendingOnly") == "true":
+        if not ids or pending:
             return JSONResponse(page([], start, 0))
         rows, total, cursor = await fetch(
             database.users,
@@ -377,7 +406,6 @@ async def read_chat(req):
         match = {"userId": sender, "blockedUserIds": {"$ne": user["userId"]}}
         if sender in blocked_ids(user) or await database.users.find_one(match, {"_id": 1}) is None:
             c["lastSenderId"] = None
-    known = integer(q.get("knownRevision"), None)
     keys = "revision ownerStatus unread lastMessage lastSenderId dateIso contextStartAtIso contextEndAtIso".split()
     return JSONResponse(
         {
@@ -407,6 +435,7 @@ def contact_card(user):
 
 async def blocked_page(req):
     ids = blocked_ids(await identify(req))
+    page_flags(req.query_params)
     start, size = bounds(req.query_params)
     selected = ids[start:start + size]
     try:

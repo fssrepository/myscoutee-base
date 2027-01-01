@@ -25,6 +25,7 @@ public static partial class ChatAccess
     public static async Task<IResult> BlockedPage(HttpContext ctx)
     {
         var ids = BlockedIds(await Session.Identify(ctx));
+        Chats.PageFlags(ctx);
         var (start, size) = Chats.Bounds(ctx);
         var selected = ids.Skip(start).Take(size).ToArray();
         Dictionary<string, Doc> people;

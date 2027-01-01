@@ -364,12 +364,12 @@ function archivedText(array $row, string $cutoff): array
 function history(Context $ctx, array $u, string $cid, array $q, bool $reading = false): array
 {
     $db = $ctx->db;
+    [$offset, $size] = bounds($q, 20);
     [$chat, $copies, , $u] = requireChat($db, $u, $cid, true);
     $match = ["chatId" => $chat["id"]];
     if (!empty($chat["archivedAtIso"])) {
         $match["sentAtIso"] = ['$lte' => $chat["archivedAtIso"]];
     }
-    [$offset, $size] = bounds($q, 20);
     $anchor = chatCursor(text($q, "cursor"));
     $target = text($q, "targetMessageId");
     $messages = $db->chatMessages;

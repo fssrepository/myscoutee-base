@@ -113,11 +113,22 @@ struct Identity {
     #[serde(rename = "userId")]
     _user_id: String,
 }
+fn optional_number<'de, T, D>(input: D) -> Result<Option<T>, D::Error>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(input)?;
+    if raw.is_empty() { return Ok(None); }
+    raw.parse().map(Some).map_err(serde::de::Error::custom)
+}
+
 #[derive(Deserialize)]
 struct Header {
     #[serde(rename = "userId")]
     _user_id: String,
-    #[serde(rename = "knownRevision")]
+    #[serde(default, rename = "knownRevision", deserialize_with = "optional_number")]
     known: Option<i64>,
 }
 async fn access_snapshot(
@@ -217,6 +228,7 @@ struct MessagePage {
     _user_id: String,
     cursor: Option<String>,
     target_message_id: Option<String>,
+    #[serde(default, deserialize_with = "optional_number")]
     limit: Option<i32>,
 }
 
@@ -296,4 +308,141 @@ async fn mutate(
             )
             .await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        common::{bootstrap::Databases, redis::Client},
+        domain::accounts::{AuthenticatedActor, Principal},
+        mongo_test::{Mongo, cursor},
+    };
+    use mongodb::bson::doc;
+    use serde_json::json;
+
+    fn actor(mongo: &Mongo, user: &str) -> Authenticated {
+        Authenticated {
+            db: mongo.db.clone(),
+            principal: Principal {
+                workspace: None,
+                actor: AuthenticatedActor {
+                    user_id: user.into(), email: String::new(), authorities: vec![],
+                    identity: None, account_credential: false,
+                },
+                user: Some(doc! {"userId":user}), session_id: "session".into(), provider: "mock".into(),
+                admin: false, operator: false, verified: true,
+            },
+            optional: false, demo: false, redis: Client::new("127.0.0.1:0").unwrap(),
+        }
+    }
+
+    fn state() -> Extension<ChatState> {
+        Extension(ChatState {
+            #[cfg(feature = "transport")]
+            inbox: None,
+            presentation: Default::default(), notifications: Default::default(),
+            sessions: Arc::default(), config: Arc::new(crate::domain::platform::Runtime::load()),
+        })
+    }
+
+    fn query<T: serde::de::DeserializeOwned>(raw: &str) -> Query<T> {
+        Query::try_from_uri(&format!("/?{raw}").parse().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn routes_share_the_registry_and_reject_missing_principals() {
+        let mongo = Mongo::new(vec![
+            cursor("deploymentConfigurations", vec![]), cursor("appSettings", vec![]),
+        ]).await;
+        let mut a = actor(&mongo, "me");
+        let db = Databases {
+            real: a.db.clone(), demo: a.db.clone(), shared: true,
+            changes: Default::default(), demo_changes: Default::default(), redis: a.redis.clone(),
+        };
+        let login = Arc::new(AccountLogin::start(&db).await.unwrap());
+        // Drop the router before yielding to its background tasks.
+        let state = ChatState::new(&login, Default::default());
+        let router = routes(login, state.clone());
+        assert!(!state.connected(false, "r", "me"));
+        let (_socket, _rx) = chats(&a, state.clone()).unwrap().sessions.register(false, "r", "me");
+        assert!(state.connected(false, "r", "me"));
+        assert!(!state.connected(true, "r", "me"));
+        a.principal.user = None;
+        assert!(matches!(chats(&a, state), Err(StatusCode::UNAUTHORIZED)));
+        drop(router);
+        assert_eq!(mongo.commands().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn get_routes_use_the_session_identity_and_keep_archived_and_missing_rooms_private() {
+        let empty = || cursor("chats", vec![]);
+        let room = || cursor("chats", vec![doc! {"id":"r","ownerUserId":"me","revision":3}]);
+        let mongo = Mongo::new(vec![
+            cursor("chatAccess", vec![]), empty(), empty(), room(), room(), room(), empty(), empty(),
+        ]).await;
+        let me = || actor(&mongo, "me");
+        let path = || Path("r".into());
+        let snapshot = access_snapshot(me(), state()).await.unwrap().0;
+        assert_eq!(snapshot["records"], json!([]));
+        assert_eq!(blocked_page(me(), state(), query("")).await.unwrap().0["total"], 0);
+        assert_eq!(list(me(), state(), query("userId=other")).await.unwrap().0, json!([]));
+        assert_eq!(page(me(), state(), query("userId=other&limit=8")).await.unwrap().0["items"], json!([]));
+        assert_eq!(by_id(me(), state(), path(), query("userId=other")).await.unwrap().0["id"], "r");
+        let sync = header(me(), state(), path(), query("userId=other&knownRevision=3")).await.unwrap().0;
+        assert_eq!(sync["changed"], false);
+        assert_eq!(members(me(), state(), path(), query("userId=other&pendingOnly=1")).await.unwrap().0["total"], 0);
+        assert_eq!(messages(me(), state(), path(), query("userId=other&limit=")).await.unwrap_err(), StatusCode::NOT_FOUND);
+        let sent = mongo.commands();
+        assert_eq!(sent[7].get_document("filter").unwrap(), &doc! {
+            "id":"r","ownerUserId":"me","archivedAtIso":{"$ne":null}
+        });
+        for (index, limit) in [(1, 100), (2, 8)] {
+            assert_eq!(sent[index].get_document("filter").unwrap().get_str("ownerUserId").unwrap(), "me");
+            assert_eq!(sent[index].get_i64("limit").unwrap(), limit);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_paging_bodies_and_actions_stop_before_database_access() {
+        let mongo = Mongo::new(vec![]).await;
+        let me = || actor(&mongo, "me");
+        let room = || Path("r".into());
+        let path = |action: &str| Path(("r".into(), "m".into(), action.to_owned()));
+        let bad = StatusCode::BAD_REQUEST;
+        assert_eq!(page(me(), state(), query("limit=5")).await.unwrap_err(), bad);
+        assert_eq!(members(me(), state(), room(), query("")).await.unwrap_err(), bad);
+        assert!(Query::<MessagePage>::try_from_uri(&"/?userId=x&limit=2147483648".parse().unwrap()).is_err());
+        assert!(Query::<Header>::try_from_uri(&"/?userId=x&knownRevision=x".parse().unwrap()).is_err());
+        assert_eq!(query::<Header>("userId=x&knownRevision=").0.known, None);
+        assert_eq!(query::<Header>("userId=x&knownRevision=9223372036854775807").0.known, Some(i64::MAX));
+        assert_eq!(change_access(me(), state(), room(), Json::from_bytes(b"{")).await.unwrap_err(), bad);
+        assert_eq!(change_access(me(), state(), Path(" me ".into()), Json::from_bytes(b"{}")).await.unwrap_err(), StatusCode::NOT_FOUND);
+        assert_eq!(leave(actor(&mongo, "anonymousUser"), state(), room()).await.unwrap_err(), StatusCode::UNAUTHORIZED);
+        for body in ["{", "{}", r#"{"targetUserId":"me"}"#, r#"{"targetUserId":"other"} {}"#] {
+            assert_eq!(contact(me(), state(), Json::from_bytes(body.as_bytes())).await.unwrap_err(), bad);
+        }
+        for body in ["{", "{}", r#"{"text":"ok"} {}"#] {
+            assert_eq!(send(me(), state(), room(), query(""), Json::from_bytes(body.as_bytes())).await.unwrap_err(), bad);
+        }
+        for (action, body, expected) in [
+            ("send", "{", StatusCode::NOT_FOUND), ("unknown", "{}", StatusCode::NOT_FOUND),
+            ("edit", "{", bad), ("edit", "{}", bad),
+        ] {
+            assert_eq!(mutate(me(), state(), path(action), query(""), Json::from_bytes(body.as_bytes())).await.unwrap_err(), expected);
+        }
+        assert!(mongo.commands().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_ignores_the_body_and_missing_write_access_is_forbidden() {
+        let mongo = Mongo::new(vec![cursor("chats", vec![]), cursor("chats", vec![])]).await;
+        let path = Path(("r".into(), "m".into(), "delete".into()));
+        let result = mutate(actor(&mongo, "me"), state(), path, query("userId=me"), Json::from_bytes(b"{")).await;
+        assert_eq!(result.unwrap_err(), StatusCode::FORBIDDEN);
+        let result = send(actor(&mongo, "me"), state(), Path("r".into()), query("userId=me"),
+            Json::from_bytes(br#"{"text":"hello"}"#)).await;
+        assert_eq!(result.unwrap_err(), StatusCode::FORBIDDEN);
+        assert_eq!(mongo.commands().len(), 2);
+    }
 }

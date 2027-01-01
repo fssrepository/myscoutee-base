@@ -283,8 +283,8 @@ function archivedText(row, cutoff) {
 }
 
 export async function history(req, profile, chatId, q, reading = false) {
-  const { viewer, copies, actor: user } = await requireChat(req.db, profile, chatId, true);
   const [offset, size] = bounds(q, 20);
+  const { viewer, copies, actor: user } = await requireChat(req.db, profile, chatId, true);
   const start = offset;
   let anchor = readCursor(q.cursor?.trim());
   const target = text(q, 'targetMessageId'),

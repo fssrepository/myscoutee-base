@@ -27,6 +27,33 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
             "app": SimpleNamespace(state=SimpleNamespace(real=self.database)),
         })
 
+    async def test_query_errors_precede_room_reads_and_revisions_use_signed_64_bits(self):
+        def request(path, query):
+            req = self.request(("userId=b&" + query).encode())
+            req.scope.update(path="/activities/chats/" + path, path_params={} if path == "page" else {"chat_id": "room"})
+            return req
+
+        for handler, path, param in [
+            (view, "page", "pendingOnly=invalid"), (view, "page", "limit=1.5"),
+            (view, "room/members/page", "adminServiceOnly=yes"), (blocked_page, "blocked", "pendingOnly=no"),
+            (handle, "room/messages", "limit=2147483648"), (view, "room/header-sync", "knownRevision=fail"),
+            (view, "room/header-sync", "knownRevision=9223372036854775808"),
+            (view, "room/header-sync", "knownRevision=-9223372036854775809"),
+        ]:
+            with self.assertRaises(HTTPException) as error:
+                await handler(request(path, param))
+            self.assertEqual(error.exception.status_code, 400, param)
+        self.database.chats.find.assert_not_called()
+        room = dict(id="room", ownerUserId="b", revision=3, memberIds=["b"])
+        self.database.chats.find.return_value.to_list = AsyncMock(return_value=[room])
+        for raw in ["", "3", "9223372036854775807", "-9223372036854775808"]:
+            response = await view(request("room/header-sync", "knownRevision=" + raw))
+            self.assertEqual(json.loads(response.body)["changed"], raw != "3")
+        for raw in ["1", "true", "T", "t", "True", "TRUE"]:
+            response = await view(request("room/members/page", "pendingOnly=" + raw + "&adminServiceOnly=F"))
+            self.assertEqual(json.loads(response.body)["total"], 0)
+        self.database.users.find.assert_not_called()
+
     async def test_visibility_and_contact_cards(self):
         event = {"leftUserId": "a", "rightUserId": "b", "requestedBy": "a", "status": "pending", "eventId": "e"}
         self.database.chatAccess.find.return_value = cursor([

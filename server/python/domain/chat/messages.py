@@ -316,12 +316,12 @@ def archived_text(row, cutoff):
 
 async def messages(req, user, cid, q, reading, database=None):
     database = db(req) if database is None else database
+    start, size = bounds(q, 20)
     chat, copies, _, user = await resolve_room(database, user, cid, history=True)
     uid = user["userId"]
     match = {"chatId": chat["id"]}
     if chat.get("archivedAtIso"):
         match["sentAtIso"] = {"$lte": chat["archivedAtIso"]}
-    start, size = bounds(q, 20)
     anchor = read_cursor(text(q, "cursor"))
     target = text(q, "targetMessageId")
     collection = database.chatMessages

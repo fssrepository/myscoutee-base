@@ -7,6 +7,23 @@ public static class Chats
 {
     public const string Root = "/activities/chats";
     static readonly Doc Fields = new() { { "_id", 0 }, { "userId", 1 }, { "name", 1 }, { "initials", 1 }, { "gender", 1 }, { "images", 1 }, { "status", 1 }, { "profileStatus", 1 } };
+    internal static (bool Admin, bool Pending) PageFlags(HttpContext ctx)
+    {
+        static bool Flag(string raw) => raw switch
+        {
+            "" or "0" or "f" or "F" or "false" or "False" or "FALSE" => false,
+            "1" or "t" or "T" or "true" or "True" or "TRUE" => true,
+            _ => throw Reject(400)
+        };
+        return (Flag(ctx.Param("adminServiceOnly")), Flag(ctx.Param("pendingOnly")));
+    }
+    static long? KnownRevision(HttpContext ctx)
+    {
+        var raw = ctx.Param("knownRevision");
+        if (raw == "") return null;
+        return long.TryParse(raw, System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out var value) ? value : throw Reject(400);
+    }
     public static (int start, int size) Bounds(HttpContext ctx, int fallback = 10)
     {
         int.TryParse(ctx.Param("cursor"), out var skip);
@@ -285,6 +302,7 @@ public static class Chats
 
     public static async Task<View> Listing(HttpContext ctx, Doc user, bool simple = false, string? context = null)
     {
+        var admin = !simple && context == null && PageFlags(ctx).Admin;
         var (start, size) = simple ? (0, 100) : Bounds(ctx);
         string Param(string key) => simple ? "" : ctx.Param(key);
         var query = new Doc { { "ownerUserId", user.Text("userId") }, { "archivedAtIso", BsonNull.Value } };
@@ -313,7 +331,7 @@ public static class Chats
             || Param("secondaryFilter").Equals("relevant", StringComparison.OrdinalIgnoreCase) ?
             new Doc { { "unread", dir }, { "dateIso", -1 }, { "id", 1 } } : new Doc { { "dateIso", dir }, { "id", 1 } };
         var rows = ctx.Db().Table("chats");
-        var (items, total, next) = !simple && context == null && filter == "service" && ctx.Param("adminServiceOnly").Equals("true", StringComparison.OrdinalIgnoreCase)
+        var (items, total, next) = admin && filter == "service"
             ? await SupportCases(rows, user, ctx.Param("supportCaseFilter").ToLowerInvariant(), bounds, sort, start, size)
             : await Fetch(rows, query, sort, start, size, simple ? null : ReadCursor(ctx.Param("cursor")));
         var people = await Profiles(ctx.Db(), items.SelectMany(RoomProfiles), access: true);
@@ -420,10 +438,12 @@ public static class Chats
         app.MapGet(Root + "/by-id/{id}", async (HttpContext ctx, string id) => Results.Json(await ById(ctx.Db(), await Actor(ctx), id))).AddEndpointFilter(readFilter);
         app.MapGet(Root + "/{id}/members/page", async (HttpContext ctx, string id) =>
         {
-            var (row, _, _, user) = await ResolveRoom(ctx.Db(), await Actor(ctx), id, false);
+            var owner = await Actor(ctx);
+            var pending = PageFlags(ctx).Pending;
             var (start, size) = Bounds(ctx);
+            var (row, _, _, user) = await ResolveRoom(ctx.Db(), owner, id, false);
             var ids = ChatAccess.ProfileStrings(row, "memberIds").Distinct().ToArray();
-            if (ids.Length == 0 || ctx.Param("pendingOnly") == "true") return Results.Json(Page([], start, 0));
+            if (ids.Length == 0 || pending) return Results.Json(Page([], start, 0));
             var allowed = new Doc("$in", new BsonArray(ids)).Add("$nin", new BsonArray(ChatAccess.BlockedIds(user)));
             var query = new Doc { { "userId", allowed }, { "blockedUserIds", new Doc("$ne", user.Text("userId")) } };
             var (items, total, next) = await Fetch(ctx.Db().Table("users"), query, new Doc("userId", 1), start, size, ReadCursor(ctx.Param("cursor")), Fields);
@@ -431,7 +451,9 @@ public static class Chats
         }).AddEndpointFilter(readFilter);
         app.MapGet(Root + "/{id}/header-sync", async (HttpContext ctx, string id) =>
         {
-            var (row, _, peers, user) = await ResolveRoom(ctx.Db(), await Actor(ctx), id, false);
+            var owner = await Actor(ctx);
+            var known = KnownRevision(ctx);
+            var (row, _, peers, user) = await ResolveRoom(ctx.Db(), owner, id, false);
             var uid = user.Text("userId");
             if (row.Text("ownerUserId") != uid) throw Reject(404);
             var subjects = peers ?? await Profiles(ctx.Db(), [row.Text("lastSubjectUserId")], access: true);
@@ -448,7 +470,7 @@ public static class Chats
             var result = new View();
             foreach (var key in "revision ownerStatus unread lastMessage lastSenderId dateIso contextStartAtIso contextEndAtIso".Split(' ')) result[key] = chat[key];
             var counters = Profile.Menu(user);
-            result["changed"] = ctx.Number("knownRevision", -1) != (int)chat["revision"]!;
+            result["changed"] = known != (int)chat["revision"]!;
             result["chats"] = counters["chats"];
             result["chatCounters"] = counters["chat"];
             return Results.Json(result);

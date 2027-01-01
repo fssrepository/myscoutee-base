@@ -17,6 +17,43 @@ public sealed class ChatSnapshotTest
     const string Blocked = "/navigator/contacts/blocked";
 
     [TestMethod]
+    public async Task ChatQueriesValidateBeforeRoomReadsAndUseSigned64BitRevisions()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        app.MapMessages();
+        var rooms = new MongoRead.Script("chats") {
+            Related = new MongoRead.Script("users") { Rows = [Owner()] },
+            Rows = [new Doc("id", "room").Add("ownerUserId", "b").Add("revision", 3).Add("memberIds", new BsonArray { "b" })]
+        };
+        const string page = "/activities/chats/page";
+        const string members = "/activities/chats/{id}/members/page";
+        const string header = "/activities/chats/{id}/header-sync";
+        async Task<JsonElement> Read(string path, string param)
+        {
+            var ctx = await rooms.Get(app, path, "?userId=b&" + param, Owner(), req => req.Request.RouteValues["id"] = "room");
+            return await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+        }
+        foreach (var (path, param) in new[] {
+            (page, "pendingOnly=invalid"), (page, "limit=1.5"), (members, "adminServiceOnly=yes"),
+            (Blocked, "pendingOnly=no"), ("/activities/chats/{id}/messages", "limit=2147483648"),
+            (header, "knownRevision=fail"), (header, "knownRevision=9223372036854775808"),
+            (header, "knownRevision=-9223372036854775809")
+        })
+        {
+            var error = await Assert.ThrowsAsync<BadHttpRequestException>(() => Read(path, param));
+            Assert.AreEqual(400, error.StatusCode, param);
+        }
+        Assert.AreEqual(0, rooms.Finds);
+        foreach (var value in new[] { "", "3", "9223372036854775807", "-9223372036854775808" })
+            Assert.AreEqual(value != "3", (await Read(header, "knownRevision=" + value)).GetProperty("changed").GetBoolean());
+        foreach (var value in new[] { "1", "true", "T", "t", "True", "TRUE" })
+            Assert.AreEqual(0, (await Read(members, "pendingOnly=" + value + "&adminServiceOnly=F")).GetProperty("total").GetInt32());
+        foreach (var value in new[] { "0", "false", "F", "f", "False", "FALSE" })
+            Assert.AreEqual(1, (await Read(page, "pendingOnly=" + value + "&adminServiceOnly=0")).GetProperty("total").GetInt32());
+    }
+
+    [TestMethod]
     public async Task MessageRoutesValidateBeforeReadingAndDistinguishMissingRoomsFromFailedReads()
     {
         await using var app = WebApplication.CreateSlimBuilder().Build();

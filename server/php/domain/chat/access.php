@@ -59,6 +59,7 @@ function contactCard(array $user): array
 function blockedPage(Context $ctx): array
 {
     $ids = blockedIds(identify($ctx));
+    chatPageFlags($ctx->query);
     [$start, $size] = bounds($ctx->query);
     $selected = array_slice($ids, $start, $size);
     try {

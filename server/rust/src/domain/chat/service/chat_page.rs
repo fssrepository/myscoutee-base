@@ -115,6 +115,26 @@ async fn find_page<T: serde::de::DeserializeOwned + Send + Sync>(
     Ok((items, total, more))
 }
 
+fn page_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    let v = Value::deserialize(input)?;
+    if let Some(flag) = v.as_bool() {
+        return Ok(flag);
+    }
+    match v.as_str() {
+        Some("1" | "t" | "T" | "true" | "TRUE" | "True") => Ok(true),
+        Some("" | "0" | "f" | "F" | "false" | "FALSE" | "False") => Ok(false),
+        _ => Err(serde::de::Error::custom("invalid chat page flag")),
+    }
+}
+
+fn page_limit<'de, D: serde::Deserializer<'de>>(input: D) -> Result<i32, D::Error> {
+    match Value::deserialize(input)? {
+        Value::String(s) if s.is_empty() => Ok(0),
+        Value::String(s) => s.parse().map_err(serde::de::Error::custom),
+        other => serde_json::from_value(other).map_err(serde::de::Error::custom),
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageQuery {
@@ -127,8 +147,11 @@ pub struct PageQuery {
     range_start_iso: String,
     range_end_iso: String,
     support_case_filter: String,
+    #[serde(deserialize_with = "page_limit")]
     pub limit: i32,
+    #[serde(deserialize_with = "page_flag")]
     admin_service_only: bool,
+    #[serde(deserialize_with = "page_flag")]
     pending_only: bool,
 }
 
@@ -434,6 +457,28 @@ mod tests {
 
     fn failure() -> Document {
         doc! {"ok":0, "code":2, "errmsg":"offline"}
+    }
+
+    #[test]
+    fn chat_query_accepts_go_booleans_and_empty_limits_but_rejects_malformed_filters() {
+        use axum::extract::Query;
+        let parse = |q: &str| Query::<PageQuery>::try_from_uri(&format!("/?{q}").parse().unwrap());
+        for flag in ["1", "t", "T", "true", "TRUE", "True"] {
+            let Query(q) = parse(&format!("pendingOnly={flag}&adminServiceOnly={flag}&limit=2")).unwrap();
+            assert!(q.pending_only && q.admin_service_only);
+            assert_eq!(q.limit, 2);
+        }
+        for flag in ["", "0", "f", "F", "false", "FALSE", "False"] {
+            let Query(q) = parse(&format!("pendingOnly={flag}&adminServiceOnly={flag}&limit=")).unwrap();
+            assert!(!q.pending_only && !q.admin_service_only);
+            assert_eq!(q.bounds(), (0, 10));
+        }
+        for q in ["pendingOnly=invalid", "adminServiceOnly=yes", "limit=1.5", "limit=2147483648"] {
+            assert!(parse(q).is_err(), "{q}");
+        }
+        let q: PageQuery = serde_json::from_value(json!({"limit":5,"pendingOnly":true})).unwrap();
+        assert_eq!(q.limit, 5);
+        assert!(q.pending_only);
     }
 
     #[test]

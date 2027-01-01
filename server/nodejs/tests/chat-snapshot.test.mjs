@@ -8,6 +8,28 @@ import { requireChat } from '../domain/chat/chats.mjs';
 
 const path = '/navigator/chat-access';
 const blocked = '/navigator/contacts/blocked';
+test('chat queries validate before loading rooms and support signed 64-bit revisions', async t => {
+  const { app, rows, reads } = fixture(t);
+  messages(app);
+  const root = '/activities/chats/';
+  for (const [path, param] of [
+    ['page', 'pendingOnly=invalid'], ['page', 'limit=1.5'], ['room/members/page', 'adminServiceOnly=yes'],
+    ['room/messages', 'limit=2147483648'], ['room/header-sync', 'knownRevision=fail'],
+    ['room/header-sync', 'knownRevision=9223372036854775808'], ['room/header-sync', 'knownRevision=-9223372036854775809'],
+  ]) assert.equal((await app.inject(root + path + '?userId=b&' + param)).statusCode, 400, param);
+  assert.equal((await app.inject(blocked + '?pendingOnly=no')).statusCode, 400);
+  assert.deepEqual(reads, []);
+  rows.chats = [{ id: 'room', ownerUserId: 'b', revision: 3, memberIds: ['b'] }];
+  const header = root + 'room/header-sync?userId=b&knownRevision=';
+  for (const value of ['', '3', '9223372036854775807', '-9223372036854775808'])
+    assert.equal((await app.inject(header + value)).json().changed, value !== '3');
+  for (const value of ['1', 'true', 'T', 't', 'True', 'TRUE']) {
+    const response = await app.inject(root + 'room/members/page?userId=b&pendingOnly=' + value + '&adminServiceOnly=F');
+    assert.equal(response.json().total, 0);
+  }
+  assert.equal(reads.some(([name]) => name === 'users'), false);
+});
+
 test('snapshot filters invisible requests and peers before returning sorted contact cards', async t => {
   const { app, rows, reads } = fixture(t);
   const event = { leftUserId: 'a', rightUserId: 'b', requestedBy: 'a', status: 'pending', eventId: 'e' };

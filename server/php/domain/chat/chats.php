@@ -14,6 +14,23 @@ const PROFILE_FIELDS = [
     "status" => 1,
     "profileStatus" => 1,
 ];
+function chatPageFlags(array $q): array
+{
+    $flag = static fn($raw) => match ($raw) {
+        "", "0", "f", "F", "false", "False", "FALSE" => false,
+        "1", "t", "T", "true", "True", "TRUE" => true,
+        default => reject(400),
+    };
+    return [$flag($q["adminServiceOnly"] ?? ""), $flag($q["pendingOnly"] ?? "")];
+}
+function knownChatRevision(mixed $raw): ?int
+{
+    if ($raw === null || $raw === "") return null;
+    if (!is_string($raw) || !preg_match('/^([+-]?)0*([0-9]{1,19})$/D', $raw, $digits)) reject(400);
+    $revision = filter_var($digits[1] . $digits[2], FILTER_VALIDATE_INT);
+    if ($revision === false) reject(400);
+    return $revision;
+}
 function bounds(array $q, int $default = 10): array
 {
     $size = integer((string) ($q["limit"] ?? ""), $default);
@@ -383,6 +400,7 @@ function chatList(Database $db, array $u, array $q, bool $simple = false): array
     if ($simple) {
         $q = ["limit" => "100"];
     }
+    [$admin] = chatPageFlags($q);
     [$offset, $size] = bounds($q);
     $match = ["ownerUserId" => text($u, "userId"), "archivedAtIso" => null];
     $context = text($q, "contextFilter");
@@ -414,7 +432,7 @@ function chatList(Database $db, array $u, array $q, bool $simple = false): array
         && $instants['$gte'] > $instants['$lte'])) {
         return page([], $offset, 0) + ["chats" => $counts["chats"], "chatCounters" => $counts["chat"]];
     }
-    if ($context === "service" && strtolower(text($q, "adminServiceOnly")) === "true") {
+    if ($context === "service" && $admin) {
         [$items, $total] = supportCases($db->chats, $u, $q, $instants, $sort, $offset, $size);
         $cursor = page($items, $offset, $total)["nextCursor"];
     } else {
@@ -583,10 +601,12 @@ function chats(Server $app): void
         return chatById($ctx->db, chatActor($ctx), $id);
     });
     chatReadRoute($app, $path . "/{id}/members/page", function (Context $ctx, string $id) {
-        [$r, , , $user] = requireChat($ctx->db, chatActor($ctx), $id);
+        $owner = chatActor($ctx);
+        [, $pending] = chatPageFlags($ctx->query);
         [$offset, $size] = bounds($ctx->query);
+        [$r, , , $user] = requireChat($ctx->db, $owner, $id);
         $ids = array_values(array_unique(profileStrings($r["memberIds"] ?? null)));
-        if (!$ids || ($ctx->query["pendingOnly"] ?? "") === "true") {
+        if (!$ids || $pending) {
             return page([], $offset, 0);
         }
         [$items, $total, $cursor] = fetchPage(
@@ -601,7 +621,9 @@ function chats(Server $app): void
         return ["items" => array_map(member(...), $items), "total" => min($total, 2147483647), "nextCursor" => $cursor];
     });
     chatReadRoute($app, $path . "/{id}/header-sync", function (Context $ctx, string $id) {
-        [$r, , $peers, $user] = requireChat($ctx->db, chatActor($ctx), $id);
+        $owner = chatActor($ctx);
+        $known = knownChatRevision($ctx->query["knownRevision"] ?? null);
+        [$r, , $peers, $user] = requireChat($ctx->db, $owner, $id);
         if ($r["ownerUserId"] !== $user["userId"]) {
             reject(404);
         }
@@ -624,7 +646,7 @@ function chats(Server $app): void
             }
         }
         return $out + [
-            "changed" => $out["revision"] !== integer($ctx->query["knownRevision"] ?? null, null),
+            "changed" => $out["revision"] !== $known,
             "chats" => $counts["chats"],
             "chatCounters" => $counts["chat"],
         ];

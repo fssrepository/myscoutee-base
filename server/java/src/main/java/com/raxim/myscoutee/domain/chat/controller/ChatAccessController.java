@@ -40,7 +40,13 @@ public class ChatAccessController {
 
     @GetMapping("/navigator/contacts/blocked")
     public Map<String, Object> blocked(@RequestParam(value = "cursor", required = false) String cursor,
-            @RequestParam(value = "limit", required = false) Integer limit) {
+            @RequestParam(value = "limit", required = false) Integer limit,
+            @RequestParam Map<String, String> params) {
+        ChatsController.PageFlags.from(params);
+        return blocked(cursor, limit);
+    }
+
+    public Map<String, Object> blocked(String cursor, Integer limit) {
         return access.blocked(cursor, limit);
     }
 

@@ -845,6 +845,39 @@ class ChatServiceTest {
     }
 
     @Test
+    void chatPageParameterValidationMatchesGoBeforeLookingUpRooms() throws Exception {
+        var rooms = mock(ChatService.class);
+        var access = mock(ChatAccessService.class);
+        var mvc = MockMvcBuilders.standaloneSetup(new ChatsController(rooms), new ChatAccessController(access)).build();
+        var page = "/activities/chats/page";
+        var members = "/activities/chats/room/members/page";
+        var blocked = "/navigator/contacts/blocked";
+        var header = "/activities/chats/room/header-sync";
+        for (String path : List.of(page, members, blocked)) {
+            for (String param : List.of("pendingOnly", "adminServiceOnly"))
+                mvc.perform(get(path).param("userId", "b").param(param, "yes")).andExpect(status().isBadRequest());
+            mvc.perform(get(path).param("userId", "b").param("limit", "1.5")).andExpect(status().isBadRequest());
+        }
+        mvc.perform(get("/activities/chats/room/messages").param("userId", "b").param("limit", "2147483648"))
+                .andExpect(status().isBadRequest());
+        for (String value : List.of("fail", "9223372036854775808", "-9223372036854775809"))
+            mvc.perform(get(header).param("userId", "b").param("knownRevision", value)).andExpect(status().isBadRequest());
+        org.mockito.Mockito.verifyNoInteractions(rooms, access);
+        for (String raw : List.of("1", "true", "T", "t", "True", "TRUE"))
+            mvc.perform(get(members).param("userId", "b").param("pendingOnly", raw)).andExpect(status().isOk());
+        verify(rooms, times(6)).queryMembersPage("room", "b", null, null, true);
+        for (String raw : List.of("0", "false", "F", "f", "False", "FALSE"))
+            mvc.perform(get(page).param("userId", "b").param("adminServiceOnly", raw)).andExpect(status().isOk());
+        verify(rooms, times(6)).queryChatPage("b", null, null, null, null, null, null, null, null, false, null);
+        mvc.perform(get(blocked).param("pendingOnly", "")).andExpect(status().isOk());
+        verify(access).blocked(null, null);
+        for (long value : new long[] {Long.MAX_VALUE, Long.MIN_VALUE}) {
+            mvc.perform(get(header).param("userId", "b").param("knownRevision", Long.toString(value))).andExpect(status().isOk());
+            verify(rooms).syncChatHeader("room", "b", value);
+        }
+    }
+
+    @Test
     void previousChatMessageConstructorKeepsTheOriginalWireFields() throws Exception {
         var message = new ChatMessageDto("m", "client", "p", "Peer", "PE", "man", "picture",
                 "content", "sent", false, List.of(), "deleted", "who", "name", "edited", "pinned",

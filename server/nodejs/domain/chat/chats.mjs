@@ -6,6 +6,23 @@ import { identify } from '../accounts/session.mjs';
 import { menu } from '../accounts/profile.mjs';
 
 const projection = { _id: 0, userId: 1, name: 1, initials: 1, gender: 1, images: 1, status: 1, profileStatus: 1 };
+function pageFlags(q) {
+  function flag(raw = '') {
+    if (['', '0', 'f', 'F', 'false', 'False', 'FALSE'].includes(raw)) return false;
+    if (['1', 't', 'T', 'true', 'True', 'TRUE'].includes(raw)) return true;
+    fail(400);
+  }
+  return { admin: flag(q.adminServiceOnly), pending: flag(q.pendingOnly) };
+}
+
+function knownRevision(value) {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string' || !/^[+-]?\d+$/.test(value)) fail(400);
+  const number = BigInt(value);
+  if (BigInt.asIntN(64, number) !== number) fail(400);
+  return number;
+}
+
 export function bounds(q, defaultSize = 10) {
   const offset = /^\+?\d+$/.test(String(q.cursor).trim()) ? Number(q.cursor) : 0;
   const size = integer(String(q.limit ?? ''), defaultSize);
@@ -260,6 +277,7 @@ async function supportCases(rows, user, q, instants, order, skip, limit) {
 
 export async function listing(db, user, q, simple = false) {
   if (simple) q = { limit: 100 };
+  const { admin } = pageFlags(q);
   const [skip, limit] = bounds(q);
   const filter = text(q, 'contextFilter');
   const match = { ownerUserId: user.userId, archivedAtIso: null };
@@ -284,7 +302,7 @@ export async function listing(db, user, q, simple = false) {
     return { ...page([], skip, 0), chats: counts.chats, chatCounters: counts.chat };
   const rows = db.collection('chats');
   const { items, total, nextCursor } =
-    filter === 'service' && text(q, 'adminServiceOnly').toLowerCase() === 'true'
+    filter === 'service' && admin
       ? await supportCases(rows, user, q, instants, order, skip, limit)
       : await fetch(rows, match, order, skip, limit, readCursor(q.cursor));
   const people = await profiles(db, items.flatMap(roomProfiles), accessFields);
@@ -460,6 +478,7 @@ export function chats(app) {
   }));
   app.get('/navigator/contacts/blocked', accessRead(async (req) => {
     const ids = blockedIds(await identify(req));
+    pageFlags(req.query);
     const [offset, size] = bounds(req.query);
     const selected = ids.slice(offset, offset + size);
     const users = await profiles(req.db, selected, { city: 1 });
@@ -475,10 +494,12 @@ export function chats(app) {
   app.get(root + '/page', accessRead(async (req) => listing(req.db, await actor(req), req.query)));
   app.get(root + '/by-id/:id', accessRead(async (req) => byId(req.db, await actor(req), req.params.id)));
   app.get(root + '/:id/members/page', accessRead(async (req) => {
-    const { viewer, actor: user } = await requireChat(req.db, await actor(req), req.params.id);
+    const owner = await actor(req);
+    const { pending } = pageFlags(req.query);
     const [offset, size] = bounds(req.query);
+    const { viewer, actor: user } = await requireChat(req.db, owner, req.params.id);
     const ids = [...new Set(profileStrings(viewer.memberIds))];
-    if (!ids.length || req.query.pendingOnly === 'true') return page([], offset, 0);
+    if (!ids.length || pending) return page([], offset, 0);
     const { items, total, nextCursor } = await fetch(
       req.db.collection('users'),
       { userId: { $in: ids, $nin: blockedIds(user) }, blockedUserIds: { $ne: user.userId } },
@@ -491,7 +512,9 @@ export function chats(app) {
     return { items: items.map(member), total: Math.min(total, 2147483647), nextCursor };
   }));
   app.get(root + '/:id/header-sync', accessRead(async (req) => {
-    const { viewer, peers, actor: user } = await requireChat(req.db, await actor(req), req.params.id),
+    const owner = await actor(req);
+    const known = knownRevision(req.query.knownRevision);
+    const { viewer, peers, actor: user } = await requireChat(req.db, owner, req.params.id),
       counts = menu(user);
     if (viewer.ownerUserId !== user.userId) fail(404);
     const { revision, ownerStatus, unread, lastMessage, dateIso, contextStartAtIso, contextEndAtIso } =
@@ -511,7 +534,7 @@ export function chats(app) {
       dateIso,
       contextStartAtIso,
       contextEndAtIso,
-      changed: revision !== Number(req.query.knownRevision),
+      changed: BigInt(revision) !== known,
       chats: counts.chats,
       chatCounters: counts.chat,
     };

@@ -1,6 +1,7 @@
 package com.raxim.myscoutee.domain.chat.controller;
 
 import java.util.List;
+import java.util.Map;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -57,8 +58,21 @@ public class ChatsController {
         return chatService.syncChatHeader(chatId, userId, knownRevision);
     }
 
+    record PageFlags(Boolean admin, Boolean pending) {
+        static PageFlags from(Map<String, String> params) {
+            return new PageFlags(flag(params.get("adminServiceOnly")), flag(params.get("pendingOnly")));
+        }
+
+        private static Boolean flag(String raw) {
+            if (raw == null || raw.isEmpty()) return null;
+            if (List.of("1", "t", "T", "true", "True", "TRUE").contains(raw)) return true;
+            if (List.of("0", "f", "F", "false", "False", "FALSE").contains(raw)) return false;
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+    }
+
     @GetMapping("/page")
-    public ChatPageResponseDto queryChatPage(
+    public ChatPageResponseDto chatPage(
             @RequestParam("userId") String userId,
             @RequestParam(value = "contextFilter", required = false) String contextFilter,
             @RequestParam(value = "sort", required = false) String sort,
@@ -68,8 +82,15 @@ public class ChatsController {
             @RequestParam(value = "limit", required = false) Integer limit,
             @RequestParam(value = "rangeStartIso", required = false) String rangeStartIso,
             @RequestParam(value = "rangeEndIso", required = false) String rangeEndIso,
-            @RequestParam(value = "adminServiceOnly", required = false) Boolean adminServiceOnly,
+            @RequestParam Map<String, String> params,
             @RequestParam(value = "supportCaseFilter", required = false) String supportCaseFilter) {
+        return queryChatPage(userId, contextFilter, sort, sortDirection, secondaryFilter, cursor, limit,
+                rangeStartIso, rangeEndIso, PageFlags.from(params).admin(), supportCaseFilter);
+    }
+
+    public ChatPageResponseDto queryChatPage(String userId, String contextFilter, String sort,
+            String sortDirection, String secondaryFilter, String cursor, Integer limit,
+            String rangeStartIso, String rangeEndIso, Boolean adminServiceOnly, String supportCaseFilter) {
         return chatService.queryChatPage(
                 userId,
                 contextFilter,
@@ -114,12 +135,17 @@ public class ChatsController {
     }
 
     @GetMapping("/{chatId}/members/page")
-    public ChatMembersPageResponseDto queryMembersPage(
+    public ChatMembersPageResponseDto membersPage(
             @PathVariable("chatId") String chatId,
             @RequestParam("userId") String userId,
             @RequestParam(value = "cursor", required = false) String cursor,
             @RequestParam(value = "limit", required = false) Integer limit,
-            @RequestParam(value = "pendingOnly", required = false) Boolean pendingOnly) {
+            @RequestParam Map<String, String> params) {
+        return queryMembersPage(chatId, userId, cursor, limit, PageFlags.from(params).pending());
+    }
+
+    public ChatMembersPageResponseDto queryMembersPage(String chatId, String userId, String cursor,
+            Integer limit, Boolean pendingOnly) {
         return chatService.queryMembersPage(chatId, userId, limit, cursor, pendingOnly);
     }
 

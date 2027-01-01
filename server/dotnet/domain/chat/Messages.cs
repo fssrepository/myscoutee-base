@@ -282,12 +282,12 @@ public static class Messages
     public static async Task<View> History(HttpContext ctx, Doc user, string id, bool reading = false)
     {
         var db = ctx.Db();
+        var (offset, size) = Bounds(ctx, 20);
         (var chat, var copies, _, user) = await ResolveRoom(db, user, id, history: true);
         var uid = user.Text("userId");
         var match = new Doc("chatId", chat.Text("id"));
         var cutoff = chat.Text("archivedAtIso");
         if (cutoff != "") match["sentAtIso"] = new Doc("$lte", cutoff);
-        var (offset, size) = Bounds(ctx, 20);
         var target = ctx.Param("targetMessageId");
         var anchor = ReadCursor(ctx.Param("cursor"));
         var rows = db.Table("chatMessages");
