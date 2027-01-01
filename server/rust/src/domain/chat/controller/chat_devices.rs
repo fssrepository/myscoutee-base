@@ -129,6 +129,58 @@ mod tests {
     use mongodb::bson::{Document, doc};
     use serde_json::json;
 
+    #[cfg(feature = "transport")]
+    #[tokio::test]
+    async fn remote_devices_reject_missing_delegation_before_processing_the_body() {
+        let mongo = Mongo::new(vec![]).await;
+        let timeout = std::time::Duration::from_secs(1);
+        let client = Arc::new(Client::new("http://127.0.0.1:0", "x".repeat(43), true, timeout, timeout).unwrap());
+        let result = remote(
+            actor(&mongo, "me"), Uri::from_static("/activities/chats/devices"), Method::POST,
+            axum::Extension(client), None, Bytes::from_static(b"{"),
+        ).await;
+        assert_eq!(result, Err(StatusCode::FORBIDDEN));
+        assert!(mongo.commands().is_empty());
+    }
+
+    #[cfg(feature = "transport")]
+    #[tokio::test]
+    async fn remote_devices_send_only_the_selected_user_and_require_confirmation() {
+        use crate::domain::{
+            accounts::transport::{DELEGATION, Device, REGISTER, REMOVE},
+            chat::transport::tests::serve,
+        };
+        use axum::{Extension, Json, http::HeaderMap};
+        let app = Router::new()
+            .route(DELEGATION, post(|| async { Json(json!({"token":"mock-grant"})) }))
+            .route(REGISTER, post(|headers: HeaderMap, Json(device): Json<Device>| async move {
+                assert_eq!(headers["x-myscoutee-actor-delegation"], "mock-grant");
+                assert_eq!(device.user_id, "me");
+                assert_eq!(device.device_id.as_deref(), Some("phone"));
+                assert_eq!(device.enabled, Some(true));
+                Json(json!({"completed":true}))
+            }))
+            .route(REMOVE, post(|Json(device): Json<Device>| async move {
+                assert_eq!(device.user_id, "me");
+                assert_eq!(device.device_id.as_deref(), Some("phone"));
+                Json(json!({"completed":false}))
+            }));
+        let (owner, listener) = serve(app).await;
+        let client = Arc::new(owner);
+        let proof = ParentProof::for_test(client.clone());
+        let mongo = Mongo::new(vec![]).await;
+        let body = Bytes::from_static(br#"{"userId":"foreign","deviceId":" phone ","notificationsEnabled":true}"#);
+        for (method, expected) in [(Method::POST, Ok(())), (Method::DELETE, Err(StatusCode::SERVICE_UNAVAILABLE))] {
+            let result = remote(
+                actor(&mongo, "me"), Uri::from_static("/activities/chats/devices"), method,
+                Extension(client.clone()), Some(Extension(proof.clone())), body.clone(),
+            ).await;
+            assert_eq!(result, expected);
+        }
+        assert!(mongo.commands().is_empty());
+        listener.abort();
+    }
+
     fn users(rows: Vec<Document>) -> Document {
         cursor("users", vec![doc! {"_id":"owner","devices":rows}])
     }

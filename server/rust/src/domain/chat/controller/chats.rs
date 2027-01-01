@@ -352,6 +352,16 @@ mod tests {
             changes: Default::default(), demo_changes: Default::default(), redis: a.redis.clone(),
         };
         let login = Arc::new(AccountLogin::start(&db).await.unwrap());
+        #[cfg(feature = "transport")]
+        {
+            use crate::common::transport::Client;
+            let timeout = std::time::Duration::from_secs(1);
+            let inbox = Arc::new(Client::new("http://127.0.0.1:0", "x".repeat(43), true, timeout, timeout).unwrap());
+            let client = ChatState::client(&login, Default::default()).with_inbox(inbox.clone());
+            assert!(!client.connected(false, "r", "me"));
+            let selected = chats(&a, client).unwrap();
+            assert!(Arc::ptr_eq(selected.inbox_client.as_ref().unwrap(), &inbox));
+        }
         // Drop the router before yielding to its background tasks.
         let state = ChatState::new(&login, Default::default());
         let router = routes(login.clone(), state.clone()).merge(super::super::chat_devices::routes(login));

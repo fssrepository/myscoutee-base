@@ -42,6 +42,18 @@ pub struct ParentProof {
     pub(super) nonce: String,
     pub(super) path: String,
 }
+#[cfg(test)]
+impl ParentProof {
+    pub(crate) fn for_test(client: Arc<Client>) -> Self {
+        Self {
+            client,
+            token: "mock-parent".into(),
+            nonce: "mock-request".into(),
+            path: DEVICE_PATH.into(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Derived {
     token: String,

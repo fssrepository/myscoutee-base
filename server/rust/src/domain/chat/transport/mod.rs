@@ -70,3 +70,6 @@ pub async fn support_case_counts(
     Ok(counts)
 }
 pub mod chat_privacy;
+
+#[cfg(test)]
+pub(super) mod tests;
