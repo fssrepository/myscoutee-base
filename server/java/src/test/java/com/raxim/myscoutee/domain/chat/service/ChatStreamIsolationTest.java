@@ -107,6 +107,50 @@ class ChatStreamIsolationTest {
         }
     }
 
+    @Test
+    void callUpdatesRecheckAccessInEachSessionModeBeforeDelivery() throws Exception {
+        var access = mock(com.raxim.myscoutee.domain.chat.api.ChatSocketActions.class);
+        var registry = mock(ChatWebSocketSessionRegistry.class);
+        var calls = new ChatCallSignalingService(access, registry, "", "unused", 3478, 3478);
+        var viewer = socket("viewer");
+        var demo = socket("demo");
+        var closed = socket("closed");
+        var offline = socket("offline");
+        when(closed.isOpen()).thenReturn(false);
+        when(viewer.getAttributes()).thenReturn(new java.util.HashMap<>());
+        when(registry.chatIds()).thenReturn(java.util.Set.of("room"));
+        when(registry.chatSessions("room")).thenReturn(java.util.List.of(
+                new ChatWebSocketSessionRegistry.SessionRef(closed, "closed", MongoSessionMode.REAL),
+                new ChatWebSocketSessionRegistry.SessionRef(offline, "offline", MongoSessionMode.DEMO),
+                new ChatWebSocketSessionRegistry.SessionRef(demo, "viewer", MongoSessionMode.DEMO),
+                new ChatWebSocketSessionRegistry.SessionRef(viewer, "viewer", MongoSessionMode.REAL)));
+        when(access.hasChatAccess("room", "offline")).thenThrow(
+                new org.springframework.dao.DataAccessResourceFailureException("offline"));
+        when(access.hasChatAccess("room", "viewer")).thenAnswer(c -> MongoSessionModeContext.currentMode() == MongoSessionMode.REAL);
+        calls.publishAvailability(true);
+        calls.publishAvailability(true);
+        verify(registry).sendEvent(viewer, Map.of("type", "call", "chatId", "room", "kind", "availability", "available", true));
+        verify(access, never()).hasChatAccess("room", "closed");
+        verify(registry, never()).sendEvent(eq(demo), any());
+        verify(registry, never()).sendEvent(eq(offline), any());
+        assertThat(MongoSessionModeContext.currentMode()).isEqualTo(MongoSessionMode.REAL);
+
+        var id = java.util.UUID.randomUUID().toString();
+        var join = new ChatCallSignalingService.Request("join", id, null, "AQ==", null, false,
+                "owned-0", java.util.UUID.randomUUID().toString(), null, null);
+        calls.handle(viewer, "room", "viewer", join);
+        var peer = socket("peer");
+        when(peer.getAttributes()).thenReturn(new java.util.HashMap<>());
+        when(access.hasChatAccess("room", "peer")).thenReturn(true);
+        var decline = new ChatCallSignalingService.Request("decline", id, null, null, null, null, null, null, null, null);
+        calls.handle(peer, "room", "peer", decline);
+        when(access.hasChatAccess("room", "viewer")).thenReturn(false);
+        calls.handle(peer, "room", "peer", decline);
+        verify(registry).sendEvent(eq(viewer), argThat(event ->
+                event instanceof ChatCallSignalingService.Event e && e.kind().equals("declined")));
+        calls.disconnected(viewer);
+    }
+
     private static WebSocketSession socket(String id) {
         var socket = mock(WebSocketSession.class);
         when(socket.getId()).thenReturn(id);

@@ -26,7 +26,12 @@ final class Rooms
                 $variants = [];
                 foreach ($this->clients[$room] ?? [] as [$connection, $uid, $call]) {
                     if ($name === CALL_STREAM) {
-                        $frame = $call->frame($e);
+                        try {
+                            $frame = $call->frame($e);
+                        } catch (Rejected | \MongoDB\Driver\Exception\Exception) {
+                            $connection->close();
+                            continue;
+                        }
                         if ($frame) {
                             $connection->send(json_encode($frame));
                         }

@@ -80,7 +80,7 @@ pub(crate) async fn serve(
  _=>break,
  },
  Some(payload)=incoming.recv()=>{
- if (id.starts_with("c-case-") && chats.presentation.restrict.is_some() || payload.contains(r#""type":"call""#)) && chats.require(&id).await.is_err(){break}
+ if !chats.can_deliver_frame(&id, &payload).await { break; }
  if !matches!(tokio::time::timeout(Duration::from_secs(10),socket.send(Message::Text(payload.to_string().into()))).await,Ok(Ok(()))){break}
  }
  }

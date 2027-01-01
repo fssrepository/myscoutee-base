@@ -100,8 +100,12 @@ export function socket(app) {
             const variants = new Map();
             for (const [ws, { uid, call }] of clients) {
               if (batch.name === calls) {
-                const frame = call.frame(event);
-                if (frame && ws.readyState === 1) ws.send(JSON.stringify(frame));
+                try {
+                  const frame = await call.frame(event);
+                  if (frame && ws.readyState === 1) ws.send(JSON.stringify(frame));
+                } catch {
+                  ws.close(1008);
+                }
                 continue;
               }
               const encoded = frame(event, uid, variants);
@@ -129,7 +133,8 @@ export function socket(app) {
       preValidation: async (req) => {
         if (req.headers.origin && !origins.has(req.headers.origin)) fail(403);
         req.chatProfile = await identify(req);
-        if (!text(req.query, 'chatId')) fail(400);
+        req.query.chatId = text(req.query, 'chatId');
+        if (!req.query.chatId) fail(400);
         req.chatUser = (await requireChat(req.db, req.chatProfile, req.query.chatId)).actor;
       },
     },

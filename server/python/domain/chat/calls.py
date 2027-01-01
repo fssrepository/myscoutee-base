@@ -97,9 +97,11 @@ class Call:
         if self.joined:
             await self.dispatch({"action": "disconnect"})
 
-    def frame(self, packet):
-        if packet.get("except") == self.id or "targets" in packet and self.id not in packet["targets"]:
+    async def frame(self, packet):
+        targets = packet.get("targets")
+        if packet.get("except") == self.id or targets is not None and targets.get(self.id) is not True:
             return None
+        await require(db(self.ws), self.user, self.cid)
         frame = packet["frame"]
         if frame["kind"] == "roster":
             return {**frame, "selfSessionId": self.id}

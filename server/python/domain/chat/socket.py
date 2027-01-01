@@ -10,6 +10,7 @@ from base.common.bootstrap import db, is_demo, prod, text
 from base.domain.accounts.session import identify
 from base.domain.localization.bundle import message
 from base.domain.notifications.chat import presence, refresh
+from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
@@ -88,9 +89,13 @@ class Rooms:
                         clients = self.rooms.get((fields.get(b"demo") == b"true", event["chatId"]), {})
                         for ws, (uid, call) in list(clients.items()):
                             try:
-                                out = call.frame(event) if name == calls.encode() else frame(event, uid)
+                                out = await call.frame(event) if name == calls.encode() else frame(event, uid)
                                 if out:
                                     await asyncio.wait_for(ws.send_json(out), timeout=2)
+                            except (HTTPException, PyMongoError):
+                                clients.pop(ws, None)
+                                with suppress(OSError, RuntimeError, WebSocketDisconnect):
+                                    await ws.close(code=1008)
                             except (OSError, RuntimeError, TimeoutError, WebSocketDisconnect):
                                 clients.pop(ws, None)
             except (ValueError, KeyError):

@@ -30,6 +30,14 @@ struct SocketRequest {
     call: Option<Value>,
 }
 impl Chats<'_> {
+    pub(crate) async fn can_deliver_frame(&self, id: &str, payload: &str) -> bool {
+        let restricted = id.starts_with("c-case-") && self.presentation.restrict.is_some();
+        if restricted || payload.contains(r#""type":"call""#) {
+            return self.require(id).await.is_ok();
+        }
+        true
+    }
+
     pub async fn socket_request(&self, s: &mut Session, data: &str) {
         let id = &s.room.1;
         let Ok(req) = serde_json::from_str::<SocketRequest>(data) else {
@@ -132,5 +140,145 @@ impl Chats<'_> {
                 _ => "Unable to store chat update.",
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::test_support::chats;
+    use crate::{common::redis::Client, mongo_test::{Mongo, cursor}, redis_test::recording};
+    use mongodb::bson::{Document, doc};
+
+    fn room() -> Document {
+        cursor("chats", vec![doc! {"id":"room", "ownerUserId":"v", "channelType":"contact"}])
+    }
+
+    fn failure() -> Document {
+        doc! {"ok":0, "code":2, "errmsg":"offline"}
+    }
+
+    #[tokio::test]
+    async fn sensitive_frames_recheck_access_before_delivery() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {"userId":"v"};
+        let mongo = Mongo::new(vec![room(), cursor("chats", vec![]), failure(), room()]).await;
+        let mut service = chats(&mongo, &profile, &redis);
+        let call = r#"{"type":"call"}"#;
+        assert!(service.can_deliver_frame("room", "{}").await);
+        assert!(service.can_deliver_frame("c-case-1", "{}").await);
+        assert!(service.can_deliver_frame("room", call).await);
+        assert!(!service.can_deliver_frame("room", call).await);
+        assert!(!service.can_deliver_frame("room", call).await);
+        service.presentation.restrict = Some(|_, _, _| Box::pin(async { Ok(false) }));
+        assert!(!service.can_deliver_frame("c-case-1", "{}").await);
+        assert_eq!(mongo.commands().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn malformed_requests_and_failed_edits_keep_their_own_identifiers() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {"userId":"v"};
+        let message = doc! {"id":"m","chatId":"room","senderAvatar":{"id":"v"},"text":"hello","clientId":"saved"};
+        let mut replies = vec![cursor("chats", vec![]), failure()];
+        for rows in [vec![], vec![message]] {
+            replies.extend([
+                room(),
+                cursor("accessPolicyDefinitions", vec![doc! {"permission":"chat.message.edit","resourceType":"chat","required":["actorMatchesSubject"]}]),
+                cursor("accessGrants", vec![]),
+                cursor("chatMessages", rows),
+            ]);
+        }
+        replies.push(cursor("users", vec![profile.clone()]));
+        let mongo = Mongo::new(replies).await;
+        let service = chats(&mongo, &profile, &redis);
+        let (mut session, mut frames) = service.sessions.register(false, "room", "v");
+        for raw in ["{}", r#"{"type":"message","attachments":[]}"#, r#"{"type":"unknown"}"#] {
+            service.socket_request(&mut session, raw).await;
+            assert!(frames.try_recv().is_err());
+        }
+        service.socket_request(&mut session, "{").await;
+        let next = |payload: std::sync::Arc<str>| serde_json::from_str::<Value>(&payload).unwrap();
+        assert_eq!(next(frames.try_recv().unwrap())["error"], "Invalid chat request.");
+        let malformed = json!({"attachments":[null], "clientId":"invalid"});
+        service.socket_request(&mut session, &malformed.to_string()).await;
+        let error = next(frames.try_recv().unwrap());
+        assert_eq!(error["error"], "Invalid chat request.");
+        assert_eq!(error["clientId"], "invalid");
+        for (action, text, reason) in [
+            ("edit", "", "Invalid chat request."),
+            ("message", "send", "Authenticated user is not allowed to change messages in this chat."),
+            ("edit", "hello", "Unable to store chat update."),
+            ("edit", "hello", "Message not found."),
+        ] {
+            let raw = json!({"type":action,"text":text,"messageId":"m","clientId":"request"});
+            service.socket_request(&mut session, &raw.to_string()).await;
+            let response = next(frames.try_recv().unwrap());
+            assert_eq!(response["error"], reason);
+            assert_eq!(response["messageId"], "m");
+            assert_eq!(response["clientId"], "request");
+        }
+        let edit = json!({"type":" EDIT ","text":"hello","messageId":"m","clientId":"request"});
+        service.socket_request(&mut session, &edit.to_string()).await;
+        let ack = next(frames.try_recv().unwrap());
+        assert_eq!(ack["type"], "ack");
+        assert_eq!(ack["messageId"], "m");
+        assert_eq!(ack["clientId"], "saved");
+        assert_eq!(ack["message"]["text"], "hello");
+        service.sessions.unregister(&session);
+        assert_eq!(mongo.commands().len(), 11);
+    }
+
+    #[tokio::test]
+    async fn read_receipts_recheck_room_and_deduplicate_the_requested_messages() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {"userId":"v"};
+        let mongo = Mongo::new(vec![
+            cursor("chats", vec![]), room(), room(), failure(), room(),
+            cursor("chatMessages", vec![doc! {"id":"m","chatId":"room"}]), failure(),
+            room(), cursor("chatMessages", vec![])
+        ]).await;
+        let service = chats(&mongo, &profile, &redis);
+        let (mut session, mut frames) = service.sessions.register(false, "room", "v");
+        let read = r#"{"type":"read","messageIds":[" m ","","m"]}"#;
+        for (raw, expected) in [
+            (read, "Chat not found."), (r#"{"type":"read"}"#, ""),
+            (read, "Unable to store chat update."), (read, "Unable to store chat update."), (read, ""),
+        ] {
+            service.socket_request(&mut session, raw).await;
+            if expected.is_empty() {
+                assert!(frames.try_recv().is_err());
+            } else {
+                let frame: Value = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+                assert_eq!(frame["error"], expected);
+            }
+        }
+        let commands = mongo.commands();
+        assert_eq!(commands[3].get_document("filter").unwrap().get_document("id").unwrap(), &doc! {"$in":["m"]});
+        service.sessions.unregister(&session);
+    }
+
+    #[tokio::test]
+    async fn typing_and_call_configuration_use_the_current_session() {
+        let (redis, recorder) = recording(vec!["+1-0\r\n", ":0\r\n"]).await;
+        let profile = doc! {"userId":"v"};
+        let mongo = Mongo::new(vec![room(), room()]).await;
+        let service = chats(&mongo, &profile, &redis);
+        let (mut session, mut frames) = service.sessions.register(false, "room", "v");
+        session.host = "local.test".into();
+        service.socket_request(&mut session, r#"{"type":"typing","typing":true}"#).await;
+        let commands = tokio::time::timeout(std::time::Duration::from_secs(2), recorder).await.unwrap().unwrap();
+        assert!(commands[0].iter().any(|arg| arg.contains(r#""senderName":"v""#) && arg.contains(r#""typing":true"#)));
+        let config = r#"{"type":"call","call":{"action":"configuration"}}"#;
+        service.socket_request(&mut session, config).await;
+        let frame: Value = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+        assert_eq!(frame["kind"], "configuration");
+        service.socket_request(&mut session, r#"{"type":"call"}"#).await;
+        assert!(frames.try_recv().unwrap().contains("failed"));
+        session.call_count = 512;
+        service.socket_request(&mut session, config).await;
+        assert!(frames.try_recv().unwrap().contains("failed"));
+        service.sessions.unregister(&session);
+        assert_eq!(mongo.commands().len(), 2);
     }
 }

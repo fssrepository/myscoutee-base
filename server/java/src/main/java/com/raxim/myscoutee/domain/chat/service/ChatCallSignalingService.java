@@ -133,7 +133,8 @@ public class ChatCallSignalingService {
         }
         if (room != null && room.id.equals(request.callId()) && "decline".equals(request.action())) {
             for (var ref : sessions.chatSessions(chatId)) {
-                if (ref.mode() == key.mode() && room.participants.containsKey(ref.session().getId()) && ref.session().isOpen()) {
+                if (ref.mode() == key.mode() && room.participants.containsKey(ref.session().getId())
+                        && ref.session().isOpen() && chats.hasChatAccess(chatId, ref.userId())) {
                     send(ref.session(), chatId, "declined", room, session.getId(), null, null, null);
                 }
             }
@@ -197,14 +198,26 @@ public class ChatCallSignalingService {
     @PostConstruct
     @Scheduled(fixedDelayString = "${config.chat-call-stun-health-interval-ms:5000}")
     public void refreshAvailability() {
-        boolean next = probeStun();
+        publishAvailability(probeStun());
+    }
+
+    void publishAvailability(boolean next) {
         if (available == next) return;
         available = next;
         for (String chatId : sessions.chatIds()) {
             for (var ref : sessions.chatSessions(chatId)) {
                 if (!ref.session().isOpen()) continue;
-                try { sessions.sendEvent(ref.session(), Map.of("type", "call", "chatId", chatId, "kind", "availability", "available", next)); }
-                catch (IOException ignored) { /* The handler owns socket cleanup. */ }
+                var previous = MongoSessionModeContext.currentMode();
+                try {
+                    MongoSessionModeContext.set(ref.mode());
+                    if (chats.hasChatAccess(chatId, ref.userId())) {
+                        sessions.sendEvent(ref.session(), Map.of("type", "call", "chatId", chatId, "kind", "availability", "available", next));
+                    }
+                } catch (IOException | org.springframework.dao.DataAccessException ignored) {
+                    // Skip this recipient without interrupting delivery to the remaining sessions.
+                } finally {
+                    MongoSessionModeContext.set(previous);
+                }
             }
         }
     }

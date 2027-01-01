@@ -76,9 +76,10 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
         return ok;
     }
     public async Task Close() { if (joined) await Dispatch(new Doc("action", "disconnect")); }
-    public byte[]? Frame(Doc packet)
+    public async Task<byte[]?> Frame(Doc packet)
     {
         if (packet.Text("except") == session || packet.Contains("targets") && !packet.Object("targets").Flag(session)) return null;
+        await Chats.Require(ctx.Db(), user, chatId);
         var frame = packet.Object("frame");
         var row = frame.Names.ToDictionary(k => k, k => frame.Value(k));
         if (frame.Text("kind") == "roster") row["selfSessionId"] = session;

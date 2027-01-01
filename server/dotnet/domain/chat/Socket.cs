@@ -81,9 +81,13 @@ public sealed class ChatRooms(Store store) : BackgroundService
                             if (client.Demo != demo || client.Chat != e.Text("chatId") || client.Socket.State != WebSocketState.Open) continue;
                             try
                             {
-                                var bytes = call ? client.Call.Frame(e) :
+                                var bytes = call ? await client.Call.Frame(e) :
                                     Frame(e, client.User) is { } frame ? JsonSerializer.SerializeToUtf8Bytes(frame) : null;
                                 if (bytes != null) await client.Send(bytes);
+                            }
+                            catch (Exception error) when (error is BadHttpRequestException or MongoException)
+                            {
+                                if (clients.TryRemove(client.Socket, out _)) client.Socket.Abort();
                             }
                             catch (WebSocketException) { clients.TryRemove(client.Socket, out _); }
                         }

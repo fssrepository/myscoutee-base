@@ -97,8 +97,9 @@ export class Call {
   async close() {
     if (this.joined) await this.dispatch({ action: 'disconnect' });
   }
-  frame(packet) {
+  async frame(packet) {
     if (packet.except === this.id || (packet.targets && !packet.targets[this.id])) return null;
+    await requireChat(this.req.db, this.req.chatUser, this.req.query.chatId);
     return packet.frame.kind === 'roster' ? { ...packet.frame, selfSessionId: this.id } : packet.frame;
   }
 }

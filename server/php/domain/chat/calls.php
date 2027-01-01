@@ -137,6 +137,7 @@ final class ChatCall
         ) {
             return null;
         }
+        requireChat($this->ctx->db, $this->user, $this->cid);
         $frame = $packet["frame"];
         if ($frame["kind"] === "roster") {
             $frame["selfSessionId"] = $this->session;
