@@ -7,7 +7,7 @@ from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from base.domain.chat.messages import write
-from base.domain.chat.chats import access_snapshot, blocked_page, contact, require, view
+from base.domain.chat.chats import access_snapshot, blocked_page, contact, leave_chat, require, view
 
 
 async def cursor(rows):
@@ -97,6 +97,30 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
         receive = AsyncMock(return_value={"type": "http.request", "body": json.dumps(command).encode()})
         req = Request(req.scope, receive)
         return json.loads((await access_snapshot(req)).body)
+
+    async def test_block_returns_updated_counts_and_leave_reads_latest_owner(self):
+        db = self.database
+        session = db.client.start_session.return_value.__aenter__.return_value
+
+        async def run(write):
+            return await write(session)
+
+        session.with_transaction = AsyncMock(side_effect=run)
+        pending = dict(_id="g:a:b", leftUserId="a", rightUserId="b", requestedBy="a", status="pending", groupChatId="g")
+        db.users.find.return_value = cursor([self.owner, {"userId": "a"}])
+        db.chatAccess.find.side_effect = [cursor([pending]), cursor([])]
+        db.chatAccess.update_one = AsyncMock(return_value=SimpleNamespace(matched_count=1))
+        db.chats.update_many = AsyncMock()
+        db.users.find_one_and_update = AsyncMock(side_effect=[{"contactRequestsPending": 0}, {"blockedUserIds": ["z", "a"]}])
+        db.userNotifications.update_many = AsyncMock(return_value=SimpleNamespace(matched_count=0))
+        result = await self.put(action="block")
+        self.assertEqual(result, {"records": [], "contacts": [], "pendingCount": 0, "blockedCount": 2})
+        req = self.request()
+        req.scope.update(method="POST", path_params={"id": "g"})
+        db.chats.find_one = AsyncMock(return_value=dict(memberIds=["b"], archivedAtIso="2026-01-03T08:00:00Z"))
+        db.users.find_one = AsyncMock(return_value={"activities": {"chats": 3}})
+        self.assertEqual(json.loads((await leave_chat(req)).body)["chats"], 3)
+        db.chats.find_one.assert_awaited_once_with(dict(id="g", ownerUserId="b", channelType="contact"), session=session)
 
     async def test_only_still_visible_room_after_commit(self):
         db = self.database

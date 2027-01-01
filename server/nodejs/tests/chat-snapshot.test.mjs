@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { chatDatabase } from './support/chat-database.mjs';
 import { fixture } from './support/chat-rooms.mjs';
 import { MongoServerError } from 'mongodb';
 import { write } from '../domain/chat/messages.mjs';
@@ -145,6 +146,33 @@ test('personal blocks revoke direct reads, including header sync on an open sess
   }
   rows.users = [];
   assert.deepEqual((await app.inject(view)).json().members, []);
+  rows.chats = [room];
+  assert.equal((await app.inject(header)).statusCode, 200);
+});
+
+test('block returns both updated counters and leave returns the latest owner counts', async t => {
+  const { app, owner, db: reads } = fixture(t);
+  const pending = { _id: 'g:a:b', leftUserId: 'a', rightUserId: 'b', requestedBy: 'a', status: 'pending', groupChatId: 'g' };
+  const { db, calls } = chatDatabase(
+    [owner, { userId: 'a' }], [pending], { matchedCount: 1 }, {}, { contactRequestsPending: 0 },
+    { blockedUserIds: ['z', 'a'] }, { matchedCount: 0 }, { matchedCount: 0 },
+    { memberIds: ['b'], archivedAtIso: '2026-01-03T08:00:00Z' }, { activities: { chats: 3 } },
+  );
+  const collection = db.collection;
+  db.collection = name => {
+    const rows = collection(name);
+    if (name !== 'chatAccess') return rows;
+    return { ...rows, find: (query, options) => options?.session
+      ? rows.find(query, options) : reads.collection(name).find(query, options) };
+  };
+  app.addHook('onRequest', async req => { req.db = db; });
+  const result = await app.inject({ method: 'PUT', url: '/navigator/chat-access/a', payload: { action: 'block' } });
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(result.json(), { records: [], contacts: [], pendingCount: 0, blockedCount: 2 });
+  const leave = await app.inject({ method: 'POST', url: '/activities/chats/g/leave' });
+  assert.equal(leave.json().chats, 3);
+  assert.deepEqual(calls.at(-2), ['chats.findOne', { id: 'g', ownerUserId: 'b', channelType: 'contact' }]);
+  assert.equal(calls.length, 10);
 });
 
 test('account owns contact headers and message grants while event rooms keep the selected profile', async t => {

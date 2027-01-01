@@ -104,6 +104,13 @@ function checkArchivedHistory(): void
         || $next["nextCursor"] !== '{"id":"m"}' || $next["read"] !== null) {
         throw new \RuntimeException("Archive boundary lost on continuation");
     }
+    $db->chats->rows = [["id" => "room", "ownerUserId" => "me"]];
+    $messages->items = [$item];
+    $messages->countFilter = ["chatId" => "room"];
+    $own = history($ctx, $me, "room", ["cursor" => $page["nextCursor"]], true);
+    if ($own["read"] !== null || !$own["items"][0]["mine"]) {
+        throw new \RuntimeException("A previous page of my own messages must not trigger a read receipt");
+    }
 }
 checkArchivedHistory();
 echo "PASS nanosecond archive cutoff across pages without marking read\n";

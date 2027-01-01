@@ -67,6 +67,11 @@ public sealed class ChatPageTest
         Assert.AreEqual("""{"id":"m"}""", next.GetProperty("nextCursor").GetString());
         Assert.IsNull(next.GetProperty("read").GetString());
         Assert.AreEqual(5, inbox.Counts);
+        rooms.SelectRows = _ => [new Doc("id", "room").Add("ownerUserId", "me")];
+        messages.Rows = [item];
+        var own = await Read(anchor);
+        Assert.IsTrue(own.GetProperty("items")[0].GetProperty("mine").GetBoolean());
+        Assert.IsNull(own.GetProperty("read").GetString());
     }
 
     [TestMethod]
@@ -299,6 +304,25 @@ public sealed class ChatPageTest
         var page = Chats.Page([new()], 7, long.MaxValue);
         Assert.AreEqual((long)int.MaxValue, page["total"]);
         Assert.AreEqual("8", page["nextCursor"]);
+    }
+
+    [TestMethod]
+    public async Task EmptyOffsetKeepsTotalAndReadEndpointsRequireUserParameter()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var rows = new MongoRead.Script("chats") { Total = 3 };
+        try { await rows.Get(app, Path, actor: Owner()); Assert.Fail("Missing userId accepted"); }
+        catch (BadHttpRequestException e) { Assert.AreEqual(400, e.StatusCode); }
+        var ctx = await rows.Get(app, Path, "?userId=me&cursor=5", Owner());
+        var page = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+        Assert.AreEqual(3, page.GetProperty("total").GetInt32());
+        Assert.IsNull(page.GetProperty("nextCursor").GetString());
+        Assert.AreEqual(1, rows.Counts);
+        rows.Rows = [new Doc("id", "a").Add("dateIso", "when")];
+        ctx = await rows.Get(app, Path, "?userId=me&limit=1", Owner());
+        page = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+        Assert.AreEqual("""{"id":"a","at":"when"}""", page.GetProperty("nextCursor").GetString());
     }
 
     [TestMethod]

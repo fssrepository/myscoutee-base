@@ -550,6 +550,11 @@ public sealed class ChatSnapshotTest
         Assert.AreEqual("🌍B", writes[0]["avatar"].AsString);
         Assert.AreEqual("🌍T", writes[1]["avatar"].AsString);
         Assert.IsTrue(writes.All(w => w["id"] == latest["id"] && w["memberIds"] == room["memberIds"]));
+        access.Rows = [new Doc()];
+        latest["id"] = "c-contact-YQpi";
+        var legacy = await OpenContact(access, app, owner, "a");
+        Assert.AreEqual("c-contact-YQpi", legacy.GetProperty("id").GetString());
+        Assert.AreEqual(latest["id"], rooms.Filter["id"]);
         int calls = 0;
         users.SelectRows = _ => ++calls == 1 ? [a, b] : [new Doc(a.Elements).Add("blockedUserIds", new BsonArray { "b" }), b];
         try { await OpenContact(access, app, owner, "a"); Assert.Fail("Unexpected room after block"); }

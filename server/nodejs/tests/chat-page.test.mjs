@@ -39,6 +39,11 @@ test('archived history keeps nanosecond cutoffs across message cursors without m
   assert.equal(next.items[0].text, 'Message unavailable');
   assert.deepEqual(JSON.parse(next.nextCursor), { id: 'm' });
   assert.equal(next.read, null);
+  rows.latest = [{ id: 'room', ownerUserId: 'me' }];
+  rows.chatMessages = [message];
+  const own = await history({ db }, owner, 'room', { cursor: JSON.stringify({ id: 'prev', at: last }) }, true);
+  assert.equal(own.read, null);
+  assert.equal(own.items[0].mine, true);
   assert.deepEqual(rows.writes, []);
 });
 
@@ -109,6 +114,14 @@ test('a missing date falls back to offset only on a first page', async () => {
       assert.equal(traces[0].options.limit, cursor ? 2 : 1);
     }
   }
+});
+
+test('empty offset pages keep the total and unset unread counts are omitted from cursors', async () => {
+  const empty = await listing(fixture([], 3).db, owner, { cursor: '5' });
+  assert.equal(empty.total, 3);
+  assert.equal(empty.nextCursor, null);
+  const first = await listing(fixture([{ id: 'a', dateIso: 'when' }], 2).db, owner, { limit: '1' });
+  assert.deepEqual(JSON.parse(first.nextCursor), { id: 'a', at: 'when' });
 });
 
 test('continuations handle ascending dates, ties and null unread values', async () => {

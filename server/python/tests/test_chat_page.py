@@ -55,6 +55,12 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page["items"][0]["text"], "Message unavailable")
         self.assertEqual(json.loads(page["nextCursor"]), {"id": "m"})
         self.assertIsNone(page["read"])
+        req = Request({"type": "http", "headers": [], "query_string": b"", "app": SimpleNamespace(state=SimpleNamespace(real=self.database))})
+        self.rows.find.return_value.to_list.return_value = [{"id": "room", "ownerUserId": "me"}]
+        window.to_list.return_value = [item]
+        own = await messages(req, self.owner, "room", {"cursor": json.dumps({"id": "prev", "at": last})}, True)
+        self.assertIsNone(own["read"])
+        self.assertTrue(own["items"][0]["mine"])
         rows.update_many.assert_not_called()
 
     async def test_combined_contexts_include_owner_dates_and_stable_order(self):
