@@ -13,6 +13,18 @@ namespace MyScoutee.Tests;
 public sealed class ChatPageTest
 {
     [TestMethod]
+    public void ChatInitialsPreferSavedValuesAndUseWholeUnicodeCharacters()
+    {
+        var initials = typeof(Chats).GetMethod("ChatInitials",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .CreateDelegate<Func<Doc, string, string>>();
+        Assert.AreEqual("ID", initials(new Doc("initials", "ID"), ""));
+        foreach (var (name, expected) in new[] { ("", "CH"), (" \t ", "CH"), ("ő", "Ő"),
+            ("🌍b", "🌍B"), ("  Éva M  Nagy ", "ÉN") })
+            Assert.AreEqual(expected, initials(new Doc(), name));
+    }
+
+    [TestMethod]
     public async Task DefaultProfileProjectionOmitsBlockListsAndDeduplicatesParticipants()
     {
         var users = new MongoRead.Script("users") { Rows = [new Doc("userId", "a").Add("name", "Alex")] };

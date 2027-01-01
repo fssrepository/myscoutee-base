@@ -164,9 +164,11 @@ export async function profiles(db, ids, extra = {}) {
   return people;
 }
 export function chatInitials(person, name) {
-  const parts = name.split(/\s+/).map(part => [...part]);
-  return text(person, 'initials') ||
-    (parts.length === 1 ? parts[0].slice(0, 2).join('') : parts[0][0] + parts.at(-1)[0]).toUpperCase();
+  const initials = text(person, 'initials');
+  if (initials) return initials;
+  const parts = name.trim().split(/\s+/).map(part => [...part]);
+  if (!parts[0].length) return 'CH';
+  return (parts.length === 1 ? parts[0].slice(0, 2).join('') : parts[0][0] + parts.at(-1)[0]).toUpperCase();
 }
 export const avatar = (u) => ({ id: u.userId, ...strings(u, 'initials gender') });
 function member(user) {

@@ -543,9 +543,11 @@ function contactChat(Context $ctx): array
 
 function chatInitials(array $person, string $name): string
 {
-    $words = preg_split("/\s+/u", $name);
     $initials = text($person, "initials");
-    return $initials !== "" ? $initials : mb_strtoupper(count($words) === 1
+    if ($initials !== "") return $initials;
+    $words = preg_split("/\s+/u", $name, -1, PREG_SPLIT_NO_EMPTY);
+    if (!$words) return "CH";
+    return mb_strtoupper(count($words) === 1
         ? mb_substr($words[0], 0, 2)
         : mb_substr($words[0], 0, 1) . mb_substr(end($words), 0, 1));
 }

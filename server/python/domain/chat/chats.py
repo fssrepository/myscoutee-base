@@ -572,8 +572,12 @@ async def contact(req):
 
 
 def chat_initials(person, name):
+    if initials := text(person, "initials"):
+        return initials
     words = name.split()
-    return text(person, "initials") or (words[0][:2] if len(words) == 1 else words[0][0] + words[-1][0]).upper()
+    if not words:
+        return "CH"
+    return (words[0][:2] if len(words) == 1 else words[0][0] + words[-1][0]).upper()
 
 
 async def open_contact(database, actor, target):

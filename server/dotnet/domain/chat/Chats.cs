@@ -170,8 +170,10 @@ public static class Chats
     }
     internal static string ChatInitials(Doc person, string name)
     {
-        if (person.Text("initials") is { Length: > 0 } initials) return initials;
+        var initials = person.Text("initials");
+        if (initials.Length > 0) return initials;
         var parts = name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return "CH";
         return (parts.Length == 1 ? string.Concat(parts[0].EnumerateRunes().Take(2))
             : $"{parts[0].EnumerateRunes().First()}{parts[^1].EnumerateRunes().First()}").ToUpperInvariant();
     }

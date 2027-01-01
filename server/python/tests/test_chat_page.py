@@ -8,10 +8,15 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
 from base.domain.chat.messages import message_preview, messages
-from base.domain.chat.chats import bounds, chat, listing, page, read_cursor, view
+from base.domain.chat.chats import bounds, chat, chat_initials, listing, page, read_cursor, view
 
 
 class ChatPageTests(unittest.IsolatedAsyncioTestCase):
+    def test_chat_initials_prefer_saved_values_and_use_whole_unicode_characters(self):
+        self.assertEqual(chat_initials({"initials": "ID"}, ""), "ID")
+        for name, expected in [("", "CH"), (" \t ", "CH"), ("ő", "Ő"), ("🌍b", "🌍B"), ("  Éva M  Nagy ", "ÉN")]:
+            self.assertEqual(chat_initials({}, name), expected)
+
     def test_support_case_only_exposes_normalized_public_fields(self):
         def project(row):
             return chat(row, {}, {"userId": "me"})["supportCase"]

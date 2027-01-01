@@ -3,7 +3,13 @@ import test from 'node:test';
 import { MongoServerError } from 'mongodb';
 import { fixture as roomFixture } from './support/chat-rooms.mjs';
 import { history, messagePreview } from '../domain/chat/messages.mjs';
-import { bounds, listing, page, profiles, readCursor } from '../domain/chat/chats.mjs';
+import { bounds, chatInitials, listing, page, profiles, readCursor } from '../domain/chat/chats.mjs';
+
+test('chat initials prefer saved values and use whole Unicode characters', () => {
+  assert.equal(chatInitials({ initials: 'ID' }, ''), 'ID');
+  for (const [name, expected] of [['', 'CH'], [' \t ', 'CH'], ['ő', 'Ő'], ['🌍b', '🌍B'], ['  Éva M  Nagy ', 'ÉN']])
+    assert.equal(chatInitials({}, name), expected);
+});
 
 test('default profile reads omit block lists and deduplicate participants', async () => {
   const db = { collection: () => ({ find(filter, { projection }) {

@@ -35,6 +35,9 @@ public sealed class ChatSnapshotTest
             return await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
         }
         foreach (var (path, param) in new[] {
+            (page, "pendingOnly=x"), (page, "pendingOnly=trUe"), (page, "pendingOnly=truE"),
+            (page, "pendingOnly=TRUEs"), (page, "pendingOnly=TrUe"), (page, "pendingOnly=FalsE"),
+            (page, "pendingOnly=falSE"), (page, "pendingOnly=tRUE"), (page, "pendingOnly=FaLSE"),
             (page, "pendingOnly=invalid"), (page, "limit=1.5"), (members, "adminServiceOnly=yes"),
             (Blocked, "pendingOnly=no"), ("/activities/chats/{id}/messages", "limit=2147483648"),
             (header, "knownRevision=fail"), (header, "knownRevision=9223372036854775808"),

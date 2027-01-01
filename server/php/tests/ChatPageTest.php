@@ -7,6 +7,12 @@ require __DIR__ . "/../common/modules.php";
 require __DIR__ . "/support/ChatDatabase.php";
 require __DIR__ . "/support/ChatRooms.php";
 
+foreach ([["", "CH"], [" \t ", "CH"], ["ő", "Ő"], ["🌍b", "🌍B"], ["  Éva M  Nagy ", "ÉN"]] as [$name, $expected]) {
+    if (chatInitials([], $name) !== $expected || chatInitials(["initials" => "ID"], $name) !== "ID") {
+        throw new \RuntimeException("Wrong initials for $name");
+    }
+}
+
 $case = fn(array $row) => chatView($row, [], ["userId" => "me"])["supportCase"];
 if ($case(["id" => "plain"]) !== null) {
     throw new \RuntimeException("Unexpected support case");
