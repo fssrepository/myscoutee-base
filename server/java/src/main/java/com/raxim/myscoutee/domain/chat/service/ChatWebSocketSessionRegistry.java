@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
+import static org.springframework.web.socket.handler.WebSocketSessionDecorator.unwrap;
 
 import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatSocketEventDto;
 import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageDto;
@@ -72,7 +73,7 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
         String id = session.getId();
         for (var entry : sessionsByChatId.entrySet()) {
             var ref = entry.getValue().get(id);
-            if (ref == null || ref.session() != session) continue;
+            if (ref == null || unwrap(ref.session()) != unwrap(session)) continue;
             sessionsByChatId.computeIfPresent(entry.getKey(), (key, sessions) -> {
                 sessions.remove(id, ref);
                 return sessions.isEmpty() ? null : sessions;
@@ -102,7 +103,7 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
 
     boolean isRegistered(String chatId, String userId, WebSocketSession session) {
         var ref = sessionsByChatId.getOrDefault(chatId, Map.of()).get(session.getId());
-        return ref != null && ref.session() == session && ref.mode() == MongoSessionModeContext.currentMode()
+        return ref != null && unwrap(ref.session()) == unwrap(session) && ref.mode() == MongoSessionModeContext.currentMode()
                 && ref.userId().equals(userId) && session.isOpen();
     }
 
@@ -203,7 +204,8 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
     }
 
     private void sendPayload(WebSocketSession session, String payload) throws IOException {
-        synchronized (session) {
+        // The transport creates a fresh authentication decorator for each callback.
+        synchronized (unwrap(session)) {
             if (session.isOpen()) {
                 session.sendMessage(new TextMessage(payload));
             }

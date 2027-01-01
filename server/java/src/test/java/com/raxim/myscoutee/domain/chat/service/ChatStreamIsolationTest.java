@@ -31,6 +31,7 @@ import org.springframework.data.redis.core.StreamOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.WebSocketSessionDecorator;
 import tools.jackson.databind.ObjectMapper;
 
 class ChatStreamIsolationTest {
@@ -459,6 +460,36 @@ class ChatStreamIsolationTest {
             r.calls.disconnected(r.other);
             assertThat(r.events.getLast().kind()).isEqualTo("ended");
             verify(r.registry, never()).sendEvent(eq(demo), any(Event.class));
+        }
+    }
+
+    @Test
+    void transportDecoratorsShareTheConnectionIdentityAndWriteLock() throws Exception {
+        var registry = new ChatWebSocketSessionRegistry(new ObjectMapper());
+        var socket = socket("id");
+        var opened = new WebSocketSessionDecorator(socket);
+        var incoming = new WebSocketSessionDecorator(new WebSocketSessionDecorator(socket));
+        var closed = new WebSocketSessionDecorator(socket);
+        doAnswer(call -> {
+            assertThat(Thread.holdsLock(socket)).isTrue();
+            return null;
+        }).when(socket).sendMessage(any());
+        try {
+            registry.register("room", "v", opened);
+            assertThat(registry.isRegistered("room", "v", incoming)).isTrue();
+            registry.sendEvent(incoming, Map.of("type", "call"));
+            registry.broadcast(ChatStreamEvent.typing("room", "s", "S", "S", "man", true), MongoSessionMode.REAL);
+            verify(socket, times(2)).sendMessage(any());
+            registry.unregister(closed);
+            assertThat(registry.chatIds()).isEmpty();
+
+            var replacement = socket("id");
+            registry.register("room", "v", new WebSocketSessionDecorator(replacement));
+            registry.unregister(closed);
+            assertThat(registry.isRegistered("room", "v", replacement)).isTrue();
+            assertThat(registry.isRegistered("room", "v", incoming)).isFalse();
+        } finally {
+            registry.shutdownBroadcastExecutor();
         }
     }
 
