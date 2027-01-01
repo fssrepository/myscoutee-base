@@ -77,6 +77,12 @@ public class MongoRead : DispatchProxy
             }
         }
 
+        public IMongoDatabase Database() => Mock<IMongoDatabase>((method, args) => {
+            Assert.AreEqual("GetCollection", method.Name);
+            Assert.AreEqual(collection, args[0]);
+            return Mock<IMongoCollection<BsonDocument>>(Execute);
+        });
+
         public Task<DefaultHttpContext> Get(WebApplication app, string path, string query = "", BsonDocument actor = null,
             Action<DefaultHttpContext> prepare = null) => Request(app, "GET", path, query, actor, prepare);
 
@@ -92,11 +98,7 @@ public class MongoRead : DispatchProxy
             ctx.Request.QueryString = new QueryString(query);
             ctx.Response.Body = new MemoryStream();
             if (actor != null) ctx.Items["DelegatedActor"] = actor;
-            ctx.Items[typeof(Clients)] = Mock<IMongoDatabase>((method, args) => {
-                Assert.AreEqual("GetCollection", method.Name);
-                Assert.AreEqual(collection, args[0]);
-                return Mock<IMongoCollection<BsonDocument>>(Execute);
-            });
+            ctx.Items[typeof(Clients)] = Database();
             prepare?.Invoke(ctx);
             await route.RequestDelegate(ctx);
             ctx.Response.Body.Position = 0;
