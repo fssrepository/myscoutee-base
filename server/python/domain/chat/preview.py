@@ -26,7 +26,7 @@ def message_preview(latest):
         "lastMessage": summary,
         "lastSubjectUserId": None if deleted else text(latest, "subjectUserId") or None,
         "lastSenderId": text(latest.get("senderAvatar") or {}, "id"),
-        "dateIso": latest["sentAtIso"],
+        "dateIso": latest.get("sentAtIso", ""),
     }
 
 def chat_date(value, require_zone):

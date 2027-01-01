@@ -5,7 +5,7 @@ import uuid
 
 from base.common.bootstrap import db, is_demo, name_uuid, strings, text
 from base.domain.access.policy import authorize, chat_actions
-from base.domain.accounts.purge import redact_replies
+from base.domain.accounts.purge import HIDDEN_PREVIEW, redact_replies
 from base.domain.accounts.session import body, identify, now
 from base.domain.notifications.chat import notify
 from base.domain.notifications.inbox import unread
@@ -394,7 +394,7 @@ async def save_change(database, message, change):
             await redact_replies(rows, message)
             await database.chats.update_many(
                 {"id": message["chatId"], "archivedAtIso": {"$ne": None}, "lastMessageId": message["id"]},
-                {"$set": {"lastMessage": "Message unavailable", "lastSenderId": ""}, "$unset": {"lastSubjectUserId": ""}},
+                HIDDEN_PREVIEW,
             )
     except PyMongoError as error:
         raise HTTPException(503) from error

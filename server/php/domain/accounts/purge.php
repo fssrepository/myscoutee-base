@@ -86,9 +86,24 @@ function redactReplies(object $rows, array $msg): void
     }
 }
 
+const HIDDEN_CHAT_PREVIEW = [
+    '$set' => ["lastMessage" => "Message unavailable", "lastSenderId" => ""],
+    '$unset' => ["lastSubjectUserId" => ""],
+];
+
 function purgeChats(Database $db, string $uid, float $at): void
 {
+    $uid = trim($uid);
+    if ($uid === "") return;
     $rows = $db->chatMessages;
+    $owned = $db->chats->distinct("id", accountFields(["ownerUserId", "memberIds", "lastSenderId", "lastSubjectUserId"], $uid));
+    $activity = $rows->distinct("chatId", accountFields(
+        ["messageSenderUserIds", "messageReadByUserIds", "messageReactionUserIds", "pollVoterUserIds"], $uid,
+    ));
+    $ids = [];
+    foreach (array_merge($owned, $activity) as $value) {
+        if (is_string($value) && trim($value) !== "") $ids[trim($value)] = trim($value);
+    }
     foreach (
         $rows->find(
             ["senderAvatar.id" => $uid],
@@ -140,7 +155,16 @@ function purgeChats(Database $db, string $uid, float $at): void
         ['$set' => ["deletedByName" => erasure()["deletedMessage"]["deletedByName"]]],
     );
     $db->chats->updateMany(["memberIds" => $uid], ['$pull' => ["memberIds" => $uid]]);
-    $db->chats->updateMany(["lastSenderId" => $uid], ['$set' => ["lastMessage" => ""]]);
+    foreach ($ids as $id) {
+        $latest = $rows->findOne(["chatId" => $id], ["sort" => MESSAGE_ORDER]);
+        $fields = messagePreview($latest ?? []);
+        unset($fields["dateIso"]);
+        $db->chats->updateMany(["id" => $id, "archivedAtIso" => null], ['$set' => $fields]);
+        $db->chats->updateMany(
+            ["id" => $id, "archivedAtIso" => ['$ne' => null]] + accountFields(["lastSenderId", "lastSubjectUserId"], $uid),
+            HIDDEN_CHAT_PREVIEW,
+        );
+    }
 }
 function cleanAccount(Database $db, array $u, float $at): void
 {

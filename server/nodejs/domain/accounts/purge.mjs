@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { segment, validate } from '../media/assets.mjs';
+import { messagePreview, order } from '../chat/preview.mjs';
 import { removeVotes } from '../chat/polls.mjs';
 import { adjustPending } from './lifecycle.mjs';
 const policy = JSON.parse(readFileSync(new URL('../../../resources/accounts/erasure.json', import.meta.url)));
@@ -52,8 +53,20 @@ export async function redactReplies(rows, msg) {
   );
 }
 
+export const hiddenPreview = {
+  $set: { lastMessage: 'Message unavailable', lastSenderId: '' },
+  $unset: { lastSubjectUserId: '' },
+};
+
 export async function chats(db, uid, at) {
-  const rows = db.collection('chatMessages');
+  uid = uid.trim();
+  if (!uid) return;
+  const rows = db.collection('chatMessages'), rooms = db.collection('chats');
+  const owned = await rooms.distinct('id', matches(['ownerUserId', 'memberIds', 'lastSenderId', 'lastSubjectUserId'], uid));
+  const activity = await rows.distinct('chatId', matches(
+    ['messageSenderUserIds', 'messageReadByUserIds', 'messageReactionUserIds', 'pollVoterUserIds'], uid,
+  ));
+  const ids = new Set([...owned, ...activity].filter(id => typeof id === 'string').map(id => id.trim()).filter(Boolean));
   for await (const msg of rows.find(
     { 'senderAvatar.id': uid },
     { projection: { attachments: 1, id: 1, chatId: 1, deletedAtIso: 1 } },
@@ -91,8 +104,17 @@ export async function chats(db, uid, at) {
   );
   await rows.updateMany({ pinnedByUserId: uid }, { $set: { pinnedByUserId: '', pinnedAtIso: '' } });
   await rows.updateMany({ deletedByUserId: uid }, { $set: { deletedByName: policy.deletedMessage.deletedByName } });
-  await db.collection('chats').updateMany({ memberIds: uid }, { $pull: { memberIds: uid } });
-  await db.collection('chats').updateMany({ lastSenderId: uid }, { $set: { lastMessage: '' } });
+  await rooms.updateMany({ memberIds: uid }, { $pull: { memberIds: uid } });
+  for (const id of ids) {
+    const latest = await rows.findOne({ chatId: id }, { sort: order });
+    const fields = messagePreview(latest || {});
+    delete fields.dateIso;
+    await rooms.updateMany({ id, archivedAtIso: null }, { $set: fields });
+    await rooms.updateMany(
+      { id, archivedAtIso: { $ne: null }, ...matches(['lastSenderId', 'lastSubjectUserId'], uid) },
+      hiddenPreview,
+    );
+  }
 }
 async function clean(db, user, at) {
   const uid = user.userId;

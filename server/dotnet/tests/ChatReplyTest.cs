@@ -96,17 +96,36 @@ public sealed class ChatReplyTest
     [TestMethod]
     public async Task PurgeHidesTheSourceBeforeClearingTextAndIdentifiersFromQuotes()
     {
-        var script = new MongoRead.Script("chatMessages");
+        var script = new MongoRead.Script("chatMessages") { DistinctValues = ["room", "empty"] };
         script.SelectRows = filter => filter.Contains("senderAvatar.id")
-            ? [new Doc("_id", "key").Add("chatId", "room").Add("id", "original")] : [];
+            ? [new Doc("_id", "key").Add("chatId", "room").Add("id", "original")]
+            : filter.GetValue("chatId", "") == "room"
+                ? [new Doc("id", "m").Add("senderAvatar", new Doc("id", " p ")).Add("text", "next").Add("sentAtIso", "later")]
+                : [];
         var writes = new List<(Doc Filter, Doc Change)>();
-        script.Related = new MongoRead.Script("chats");
+        script.Related = new MongoRead.Script("chats") { DistinctValues = [" room ", "", BsonNull.Value] };
         script.Update = script.Related.Update = (filter, change) => {
             writes.Add((filter, change));
             return new UpdateResult.Acknowledged(1, 1, null);
         };
         var purge = typeof(Purge).GetMethod("Chats", BindingFlags.Static | BindingFlags.NonPublic);
-        await (Task)purge.Invoke(null, [script.Database(), "a", DateTime.UnixEpoch]);
+        await (Task)purge.Invoke(null, [null, " ", DateTime.UnixEpoch]);
+        await (Task)purge.Invoke(null, [script.Database(), " a ", DateTime.UnixEpoch]);
+        Assert.AreEqual(new BsonArray(), writes[0].Change["$set"]["previousText"]);
+        Assert.AreEqual(new BsonArray(), writes[0].Change["$set"]["messageAttachmentKeys"]);
+        Assert.AreEqual(10, writes.Count);
+        foreach (var (index, id, key, text, sender) in new[] {
+            (6, "room", "m", "next", "p"), (8, "empty", "", "", "")
+        })
+        {
+            Assert.AreEqual(new Doc("id", id).Add("archivedAtIso", BsonNull.Value), writes[index].Filter);
+            Assert.AreEqual(new Doc("$set", new Doc("lastMessageId", key).Add("lastMessage", text)
+                .Add("lastSubjectUserId", BsonNull.Value).Add("lastSenderId", sender)), writes[index].Change);
+            Assert.AreEqual(new Doc("$or", new BsonArray { new Doc("lastSenderId", "a"), new Doc("lastSubjectUserId", "a") })
+                .Add("id", id).Add("archivedAtIso", new Doc("$ne", BsonNull.Value)), writes[index + 1].Filter);
+            Assert.AreEqual(new Doc("$set", new Doc("lastMessage", "Message unavailable").Add("lastSenderId", ""))
+                .Add("$unset", new Doc("lastSubjectUserId", "")), writes[index + 1].Change);
+        }
         Assert.IsFalse(string.IsNullOrEmpty(writes[0].Change["$set"]["deletedAtIso"].AsString));
         Assert.AreEqual(new Doc("chatId", "room").Add("replyTo.id", "original"), writes[1].Filter);
         var redacted = new Doc("replyTo.sender", "Deleted user").Add("replyTo.text", "Message unavailable");

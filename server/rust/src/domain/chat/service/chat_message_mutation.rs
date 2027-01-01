@@ -297,8 +297,7 @@ impl Chats<'_> {
                 .map_err(|_| STORAGE)?;
             self.db.collection::<Chat>(Chat::COLLECTION).update_many(
                 doc! {"id":&message.chat_id,"archivedAtIso":{"$ne":null},"lastMessageId":&message.id},
-                doc! {"$set":{"lastMessage":super::chat_privacy::UNAVAILABLE_QUOTE,"lastSenderId":""},
-                    "$unset":{"lastSubjectUserId":""}},
+                super::chat_privacy::hidden_preview(),
             ).await.map_err(|_| STORAGE)?;
         }
         Ok(())

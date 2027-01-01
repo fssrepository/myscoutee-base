@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from base.domain.chat.polls import remove_votes
+from base.domain.chat.preview import message_preview, order
 from base.domain.media.assets import segment, validate
 from base.domain.notifications.jobs import stamp
 from pymongo import ReturnDocument, UpdateOne
@@ -78,8 +79,22 @@ async def redact_replies(rows, msg):
         )
 
 
+HIDDEN_PREVIEW = {
+    "$set": {"lastMessage": "Message unavailable", "lastSenderId": ""},
+    "$unset": {"lastSubjectUserId": ""},
+}
+
+
 async def chats(db, uid, at):
+    uid = uid.strip()
+    if not uid:
+        return
     rows = db.chatMessages
+    owned = await db.chats.distinct("id", matches(["ownerUserId", "memberIds", "lastSenderId", "lastSubjectUserId"], uid))
+    activity = await rows.distinct("chatId", matches(
+        ["messageSenderUserIds", "messageReadByUserIds", "messageReactionUserIds", "pollVoterUserIds"], uid,
+    ))
+    ids = dict.fromkeys(v.strip() for v in owned + activity if isinstance(v, str) and v.strip())
     async for msg in rows.find({"senderAvatar.id": uid}, {"attachments": 1, "id": 1, "chatId": 1, "deletedAtIso": 1}):
         await enqueue(db, uid, [a.get(k) for a in msg.get("attachments") or [] for k in ("url", "previewUrl")], at)
         deleted = policy["deletedMessage"].copy()
@@ -114,7 +129,15 @@ async def chats(db, uid, at):
         {"deletedByUserId": uid}, {"$set": {"deletedByName": policy["deletedMessage"]["deletedByName"]}}
     )
     await db.chats.update_many({"memberIds": uid}, {"$pull": {"memberIds": uid}})
-    await db.chats.update_many({"lastSenderId": uid}, {"$set": {"lastMessage": ""}})
+    for cid in ids:
+        latest = await rows.find_one({"chatId": cid}, sort=order)
+        fields = message_preview(latest or {})
+        del fields["dateIso"]
+        await db.chats.update_many({"id": cid, "archivedAtIso": None}, {"$set": fields})
+        await db.chats.update_many(
+            {"id": cid, "archivedAtIso": {"$ne": None}, **matches(["lastSenderId", "lastSubjectUserId"], uid)},
+            HIDDEN_PREVIEW,
+        )
 
 
 async def clean(db, user, at):

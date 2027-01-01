@@ -23,16 +23,19 @@ public class ChatPrivacyService implements ChatPrivacy {
         chatsRepository = chats; chatMessagesRepository = messages; mediaStorageService = media;
     }
     public void purgeUserChatActivity(String userId) {
+        userId = safeText(userId);
+        if (userId.isEmpty()) return;
         Map<String, Chat> chatsByKey = new LinkedHashMap<>();
         addChats(chatsByKey, chatsRepository.findByOwnerUserId(userId));
         addChats(chatsByKey, chatsRepository.findByMemberIdsContaining(userId));
+        addChats(chatsByKey, chatsRepository.findArchivedForPurge(userId));
         Set<String> chatIds = new LinkedHashSet<>();
         addMessageChatIds(chatIds, chatMessagesRepository.findByMessageSenderUserId(userId));
         addMessageChatIds(chatIds, chatMessagesRepository.findByMessageReadByUserId(userId));
         addMessageChatIds(chatIds, chatMessagesRepository.findByMessageReactionUserId(userId));
         addMessageChatIds(chatIds, chatMessagesRepository.findByPollVoterUserId(userId));
         for (Chat chat : chatsByKey.values()) {
-            String chatId = safeText(chat == null ? null : chat.getChatId());
+            String chatId = safeText(chat.getChatId());
             if (StringUtils.hasText(chatId)) {
                 chatIds.add(chatId);
             }
@@ -40,42 +43,33 @@ public class ChatPrivacyService implements ChatPrivacy {
         for (String chatId : chatIds) {
             addChats(chatsByKey, chatsRepository.findByChatId(chatId));
         }
-        if (chatsByKey.isEmpty() && chatIds.isEmpty()) {
-            return;
-        }
-
         String purgeAtIso = Instant.now().toString();
-        Set<String> summaryRefreshChatIds = new LinkedHashSet<>();
         for (String chatId : chatIds) {
-            String normalizedChatId = safeText(chatId);
-            if (StringUtils.hasText(normalizedChatId)
-                    && purgeChatMessagesInBatches(normalizedChatId, userId, purgeAtIso)) {
-                summaryRefreshChatIds.add(normalizedChatId);
-            }
+            purgeChatMessagesInBatches(chatId, userId, purgeAtIso);
         }
 
         List<Chat> changedChats = new ArrayList<>();
         for (Chat chat : chatsByKey.values()) {
-            if (chat == null) {
-                continue;
-            }
             boolean changed = removeMember(chat, userId);
             if (userId.equals(safeText(chat.getOwnerUserId()))) {
                 chat.setOwnerUserId("deleted-user");
                 changed = true;
             }
+            if (chat.getArchivedAtIso() != null && (userId.equals(safeText(chat.getLastSenderId()))
+                    || userId.equals(safeText(chat.getLastSubjectUserId())))) {
+                chat.setLastMessage(UNAVAILABLE);
+                chat.setLastSenderId("");
+                chat.setLastSubjectUserId(null);
+                changed = true;
+            }
             if (changed) {
-                String chatId = safeText(chat.getChatId());
-                if (StringUtils.hasText(chatId)) {
-                    summaryRefreshChatIds.add(chatId);
-                }
                 changedChats.add(chat);
             }
         }
         if (!changedChats.isEmpty()) {
             chatsRepository.saveAll(changedChats);
         }
-        for (String chatId : summaryRefreshChatIds) {
+        for (String chatId : chatIds) {
             refreshChatSummary(chatId);
         }
     }
@@ -89,16 +83,11 @@ public class ChatPrivacyService implements ChatPrivacy {
             if (!StringUtils.hasText(key)) {
                 key = safeText(chat.getOwnerUserId()) + ":" + safeText(chat.getChatId());
             }
-            if (StringUtils.hasText(key)) {
-                chatsByKey.putIfAbsent(key, chat);
-            }
+            chatsByKey.putIfAbsent(key, chat);
         }
     }
 
     private void addMessageChatIds(Set<String> chatIds, List<ChatMessage> messages) {
-        if (chatIds == null) {
-            return;
-        }
         for (ChatMessage message : messages == null ? List.<ChatMessage>of() : messages) {
             String chatId = safeText(message == null ? null : message.getChatId());
             if (StringUtils.hasText(chatId)) {
@@ -107,15 +96,13 @@ public class ChatPrivacyService implements ChatPrivacy {
         }
     }
 
-    private boolean purgeChatMessagesInBatches(String chatId, String userId, String purgeAtIso) {
+    private void purgeChatMessagesInBatches(String chatId, String userId, String purgeAtIso) {
         var limit = PageRequest.of(0, 100);
         String afterId = "";
         List<String> sent = new ArrayList<>();
-        boolean changedAny = false;
         while (true) {
             var page = chatMessagesRepository.privacyBatch(chatId, afterId, limit);
             if (page.isEmpty()) break;
-            afterId = page.getLast().getId();
             List<ChatMessage> changedMessages = new ArrayList<>();
             for (ChatMessage message : page) {
                 if (message == null) {
@@ -143,13 +130,12 @@ public class ChatPrivacyService implements ChatPrivacy {
             }
             if (!changedMessages.isEmpty()) {
                 chatMessagesRepository.saveAll(changedMessages);
-                changedAny = true;
             }
             if (page.size() < limit.getPageSize()) break;
+            afterId = page.getLast().getId();
         }
         // Change just the quote fields, including replies received while source messages were being removed.
         redactReplies(chatMessagesRepository, chatId, sent);
-        return changedAny;
     }
 
     static void redactReplies(ChatMessagesRepository messages, String chatId, List<String> sent) {
@@ -171,7 +157,7 @@ public class ChatPrivacyService implements ChatPrivacy {
     }
 
     private boolean isSentByUser(ChatMessage message, String userId) {
-        ChatAvatarRecord senderAvatar = message == null ? null : message.getSenderAvatar();
+        ChatAvatarRecord senderAvatar = message.getSenderAvatar();
         return senderAvatar != null && userId.equals(safeText(senderAvatar.getId()));
     }
 
@@ -191,11 +177,10 @@ public class ChatPrivacyService implements ChatPrivacy {
     private void scrubSentMessage(ChatMessage message, String userId, String purgeAtIso) {
         message.setSender(DELETED_SENDER);
         ChatAvatarRecord senderAvatar = message.getSenderAvatar();
-        if (senderAvatar != null) {
-            senderAvatar.setInitials("DU");
-            senderAvatar.setGender("deleted");
-        }
+        senderAvatar.setInitials("DU");
+        senderAvatar.setGender("deleted");
         message.setText("");
+        message.setPreviousText(new ArrayList<>());
         message.setAttachments(new ArrayList<>());
         message.setReadBy(new ArrayList<>());
         message.setReactions(new ArrayList<>());
@@ -240,7 +225,7 @@ public class ChatPrivacyService implements ChatPrivacy {
                 continue;
             }
             String nextDescription = removePollVotes(attachment.getDescription(), userId);
-            if (nextDescription != null && !Objects.equals(safeText(attachment.getDescription()), nextDescription)) {
+            if (nextDescription != null) {
                 attachment.setDescription(nextDescription);
                 changed = true;
             }
@@ -340,17 +325,13 @@ public class ChatPrivacyService implements ChatPrivacy {
     }
 
     private void refreshChatSummary(String chatId) {
-        String normalizedChatId = safeText(chatId);
-        if (!StringUtils.hasText(normalizedChatId)) {
-            return;
-        }
         ChatMessage latest = chatMessagesRepository
-                .findByChatIdOrderBySentAtIsoDesc(normalizedChatId, PageRequest.of(0, 1))
+                .findByChatIdOrderBySentAtIsoDesc(chatId, PageRequest.of(0, 1))
                 .stream()
                 .findFirst()
                 .orElse(null);
         List<Chat> changedChats = new ArrayList<>();
-        for (Chat chat : chatsRepository.findByChatId(normalizedChatId)) {
+        for (Chat chat : chatsRepository.findByChatId(chatId)) {
             if (chat == null) {
                 continue;
             }

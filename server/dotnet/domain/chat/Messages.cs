@@ -387,10 +387,7 @@ public static class Messages
                     { "id", message["chatId"] }, { "archivedAtIso", new Doc("$ne", BsonNull.Value) },
                     { "lastMessageId", message["id"] }
                 };
-                await rows.Database.Table("chats").UpdateManyAsync(archived, new Doc {
-                    { "$set", new Doc("lastMessage", "Message unavailable").Add("lastSenderId", "") },
-                    { "$unset", new Doc("lastSubjectUserId", "") }
-                });
+                await rows.Database.Table("chats").UpdateManyAsync(archived, Purge.HiddenPreview());
             }
         }
         catch (MongoException) { throw Reject(503); }

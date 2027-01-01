@@ -101,9 +101,30 @@ class ChatReplyTests(unittest.IsolatedAsyncioTestCase):
         source.__aiter__.return_value = [dict(_id="key", chatId="room", id="original")]
         rows.find.side_effect = [source, polls]
         db.chats.update_many = AsyncMock()
+        db.chats.distinct = AsyncMock(return_value=[" room ", "", None])
+        rows.distinct = AsyncMock(return_value=["room", "empty"])
+        rows.find_one = AsyncMock(side_effect=[dict(id="m", text="next", senderAvatar=dict(id=" p "), sentAtIso="later"), None])
         writes = []
         rows.update_one = rows.update_many = AsyncMock(side_effect=lambda *args: writes.append(args))
-        await chats(db, "a", datetime.fromtimestamp(0, UTC))
+        await chats(None, " ", datetime.fromtimestamp(0, UTC))
+        await chats(db, " a ", datetime.fromtimestamp(0, UTC))
+        self.assertEqual(writes[0][1]["$set"]["previousText"], [])
+        self.assertEqual(writes[0][1]["$set"]["messageAttachmentKeys"], [])
+        self.assertEqual(rows.find_one.await_count, 2)
+        self.assertEqual(db.chats.update_many.await_count, 5)
+        for i, cid in enumerate(["room", "empty"]):
+            self.assertEqual(rows.find_one.await_args_list[i].args, ({"chatId": cid},))
+            self.assertEqual(rows.find_one.await_args_list[i].kwargs["sort"], [("sentAtIso", -1), ("id", -1)])
+            fields = dict(lastMessageId="m", lastMessage="next", lastSenderId="p", lastSubjectUserId=None) if not i else dict(
+                lastMessageId="", lastMessage="", lastSenderId="", lastSubjectUserId=None,
+            )
+            self.assertEqual(db.chats.update_many.await_args_list[1 + 2*i].args, (
+                {"id": cid, "archivedAtIso": None}, {"$set": fields},
+            ))
+            self.assertEqual(db.chats.update_many.await_args_list[2 + 2*i].args, (
+                {"id": cid, "archivedAtIso": {"$ne": None}, "$or": [{"lastSenderId": "a"}, {"lastSubjectUserId": "a"}]},
+                {"$set": {"lastMessage": "Message unavailable", "lastSenderId": ""}, "$unset": {"lastSubjectUserId": ""}},
+            ))
         self.assertEqual(writes[0][1]["$set"]["deletedAtIso"], "1970-01-01T00:00:00.000Z")
         self.assertEqual(writes[1], ({"chatId": "room", "replyTo.id": "original"}, {
             "$set": {"replyTo.sender": "Deleted user", "replyTo.text": "Message unavailable"},

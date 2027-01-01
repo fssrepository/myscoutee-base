@@ -27,7 +27,8 @@ pub async fn purge_user_chat_activity<S: ObjectStore>(
     let chats = db.collection::<Document>(Chat::COLLECTION);
     let messages = db.collection::<ChatMessage>(ChatMessage::COLLECTION);
     let mut ids = chats
-        .distinct("id", doc! {"$or":[{"ownerUserId":user},{"memberIds":user}]})
+        .distinct("id", doc! {"$or":[{"ownerUserId":user},{"memberIds":user},
+                {"lastSenderId":user},{"lastSubjectUserId":user}]})
         .await?;
     ids.extend(messages.distinct("chatId",doc!{"$or":[{"messageSenderUserIds":user},{"messageReadByUserIds":user},{"messageReactionUserIds":user},{"pollVoterUserIds":user}]}).await?);
     let now = iso(OffsetDateTime::now_utc());
@@ -54,13 +55,25 @@ pub async fn purge_user_chat_activity<S: ObjectStore>(
         let text = page.first().map(summary).unwrap_or_default();
         chats
             .update_many(
-                doc! {"id":&id},
-                doc! {"$set":{"lastMessageId":page.first().map(|m| &m.id),"lastMessage":text,"lastSenderId":sender,
+                doc! {"id":&id,"archivedAtIso":null},
+                doc! {"$set":{"lastMessageId":page.first().map(|m| m.id.as_str()).unwrap_or_default(),"lastMessage":text,"lastSenderId":sender,
                     "lastSubjectUserId":page.first().and_then(preview_subject)}},
+            )
+            .await?;
+        chats
+            .update_many(
+                doc! {"id":&id,"archivedAtIso":{"$ne":null},
+                    "$or":[{"lastSenderId":user},{"lastSubjectUserId":user}]},
+                hidden_preview(),
             )
             .await?;
     }
     Ok(())
+}
+
+pub(super) fn hidden_preview() -> Document {
+    doc! {"$set":{"lastMessage":UNAVAILABLE_QUOTE,"lastSenderId":""},
+          "$unset":{"lastSubjectUserId":""}}
 }
 
 async fn purge_messages<S: ObjectStore>(
@@ -190,4 +203,160 @@ fn remove_votes(description: &mut String, user: &str) -> bool {
         *description = poll.to_string();
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::test_support::{update, updated};
+    use crate::{
+        domain::media::{DeleteFailure, StoredMediaObject},
+        mongo_test::{Mongo, cursor},
+    };
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Files(Mutex<Vec<String>>);
+
+    impl ObjectStore for Files {
+        async fn put(&self, _: &str, _: &str, _: &[u8]) -> Result<(), Error> { panic!("unexpected upload") }
+        async fn get(&self, _: &str) -> Result<Option<StoredMediaObject>, Error> { panic!("unexpected download") }
+        async fn delete_batch(&self, _: &[String]) -> Result<Vec<DeleteFailure>, Error> { panic!("unexpected batch") }
+        async fn delete(&self, key: &str) -> Result<(), Error> {
+            self.0.lock().unwrap().push(key.to_owned());
+            if key == "failure" { return Err("unavailable".into()); }
+            Ok(())
+        }
+    }
+
+    fn failure() -> Document {
+        doc! {"ok":0,"code":8,"errmsg":"offline"}
+    }
+
+    fn mine() -> Document {
+        doc! {"_id":"key","id":"m","chatId":"room","senderAvatar":{"id":" me "},
+              "previousText":[{"text":"private"}],"text":"secret","messageAttachmentKeys":["old"],
+              "attachments":[{"type":" voice ","url":"file","previewUrl":"thumb"},{"type":"link","url":"other"}]}
+    }
+
+    #[tokio::test]
+    async fn deduplicates_rooms_and_never_replaces_archive_previews_with_later_messages() {
+        let empty = || cursor("chatMessages", vec![]);
+        let mut replies = vec![
+            doc! {"ok":1,"values":["room","",null]},
+            doc! {"ok":1,"values":["room","empty"]},
+        ];
+        for latest in [vec![doc! {"id":"m","text":"hello","senderAvatar":{"id":" p "}}], vec![]] {
+            replies.extend([empty(), updated(), updated(), cursor("chatMessages", latest), updated(), updated()]);
+        }
+        let mongo = Mongo::new(replies.clone()).await;
+        purge_user_chat_activity::<Files>(&mongo.db, None, "  ").await.unwrap();
+        purge_user_chat_activity::<Files>(&mongo.db, None, " me ").await.unwrap();
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), replies.len());
+        for (start, id, message, sender) in [(2, "room", "m", "p"), (8, "empty", "", "")] {
+            assert_eq!(commands[start].get_document("filter").unwrap().get_str("chatId").unwrap(), id);
+            assert_eq!(update(&commands[start + 1]).get_document("u").unwrap(), &doc! {"$pull":{"memberIds":"me"}});
+            assert_eq!(update(&commands[start + 2]).get_document("u").unwrap(), &doc! {"$set":{"ownerUserId":"deleted-user"}});
+            let active = update(&commands[start + 4]);
+            assert_eq!(active.get_document("q").unwrap(), &doc! {"id":id,"archivedAtIso":null});
+            let fields = active.get_document("u").unwrap().get_document("$set").unwrap();
+            assert_eq!(fields.get_str("lastSenderId").unwrap(), sender);
+            assert_eq!(fields.get_str("lastMessageId").unwrap(), message);
+            let archive = update(&commands[start + 5]);
+            assert_eq!(archive.get_document("q").unwrap(), &doc! {"id":id,"archivedAtIso":{"$ne":null},
+                "$or":[{"lastSenderId":"me"},{"lastSubjectUserId":"me"}]});
+            assert_eq!(archive.get_document("u").unwrap(), &doc! {"$set":{"lastMessage":"Message unavailable",
+                "lastSenderId":""},"$unset":{"lastSubjectUserId":""}});
+        }
+        for i in 0..8 {
+            let mut steps = replies[..i].to_vec();
+            steps.push(failure());
+            let db = Mongo::new(steps).await;
+            assert!(purge_user_chat_activity::<Files>(&db.db, None, "me").await.is_err());
+            assert_eq!(db.commands().len(), i + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn deletes_media_and_prior_versions_then_redacts_quotes_in_the_same_room() {
+        let files = Files::default();
+        let storage = Storage { store: &files, demo: false, operator: false };
+        let mut page = vec![doc! {"id":"a"}; 99];
+        page.push(mine());
+        let mongo = Mongo::new(vec![
+            cursor("chatMessages", page), updated(), cursor("chatMessages", vec![]), updated(),
+        ]).await;
+        purge_messages(&mongo.db, Some(&storage), "room", "me", "now").await.unwrap();
+        assert_eq!(*files.0.lock().unwrap(), ["file", "thumb"]);
+        let commands = mongo.commands();
+        let change = update(&commands[1]);
+        assert_eq!(change.get_document("q").unwrap(), &doc! {"_id":"key","chatId":"room"});
+        let row = change.get_document("u").unwrap();
+        assert_eq!(row.get_str("sender").unwrap(), DELETED_SENDER);
+        assert_eq!(row.get_str("deletedAtIso").unwrap(), "now");
+        assert_eq!(row.get_str("deletedByUserId").unwrap(), "me");
+        assert_eq!(row.get_str("text").unwrap(), "");
+        assert!(!row.contains_key("previousText"));
+        assert!(row.get_array("messageAttachmentKeys").unwrap().is_empty());
+        assert_eq!(commands[2].get_document("filter").unwrap(), &doc! {"chatId":"room","id":{"$gt":"m"}});
+        assert_eq!(update(&commands[3]).get_document("q").unwrap(), &doc! {"chatId":"room","replyTo.id":{"$in":["m"]}});
+    }
+
+    #[tokio::test]
+    async fn media_and_storage_errors_stop_before_subsequent_writes() {
+        let files = Files::default();
+        let storage = Storage { store: &files, demo: false, operator: false };
+        for (url, thumb) in [("failure", "thumb"), ("ok", "failure")] {
+            let mut msg = mine();
+            msg.insert("attachments", vec![doc! {"type":"IMAGE","url":url,"previewUrl":thumb}]);
+            let mongo = Mongo::new(vec![cursor("chatMessages", vec![msg])]).await;
+            assert!(purge_messages(&mongo.db, Some(&storage), "room", "me", "now").await.is_err());
+            assert_eq!(mongo.commands().len(), 1);
+        }
+        for steps in [vec![failure()], vec![updated(), failure()]] {
+            let mut replies = vec![cursor("chatMessages", vec![mine()])];
+            replies.extend(steps);
+            let mongo = Mongo::new(replies.clone()).await;
+            assert!(purge_messages::<Files>(&mongo.db, None, "room", "me", "now").await.is_err());
+            assert_eq!(mongo.commands().len(), replies.len());
+        }
+    }
+
+    #[test]
+    fn keeps_earlier_deletions_and_removes_only_the_departing_members_activity() {
+        let poll = json!({"options":[null,{},{"votes":[]},{"votes":[{"userId":" me "},{"userId":"p"}]}]});
+        let mut message: ChatMessage = serde_json::from_value(json!({
+            "text":"keep","readBy":[{"id":"me"},{"id":"p"}],"reactions":[{"userId":"me"},{"userId":"p"}],
+            "pinnedByUserId":" me ","pinnedAtIso":"before","deletedByUserId":"me",
+            "attachments":[{"type":" POLL ","description":poll.to_string()},{"type":"link"}]
+        })).unwrap();
+        assert!(scrub_message(&mut message, "me", "now"));
+        message.refresh_message_search_fields();
+        assert_eq!(message.text, "keep");
+        assert_eq!(message.message_read_by_user_ids, ["p"]);
+        assert_eq!(message.message_reaction_user_ids, ["p"]);
+        assert_eq!(message.poll_voter_user_ids, ["p"]);
+        assert_eq!(message.deleted_by_name, DELETED_SENDER);
+        assert!(message.pinned_at_iso.is_empty() && message.pinned_by_user_id.is_empty());
+        message.deleted_by_user_id.clear();
+        assert!(!scrub_message(&mut message, "me", "again"));
+        for raw in ["{}", "bad-me", r#"{"note":"me"}"#, r#"{"note":"me","options":[]}"#] {
+            let mut value = raw.to_owned();
+            assert!(!remove_votes(&mut value, "me"));
+            assert_eq!(value, raw);
+        }
+        for data in [json!({"readBy":[{"id":"me"}]}), json!({"reactions":[{"userId":"me"}]})] {
+            let mut m = serde_json::from_value(data).unwrap();
+            assert!(scrub_message(&mut m, "me", "now"));
+            assert!(!scrub_message(&mut m, "me", "now"));
+        }
+        let mut deleted: ChatMessage = serde_json::from_value(json!({
+            "senderAvatar":{"id":"me"},"deletedAtIso":"earlier","deletedByUserId":"admin"
+        })).unwrap();
+        assert!(scrub_message(&mut deleted, "me", "now"));
+        assert_eq!(deleted.deleted_at_iso, "earlier");
+        assert_eq!(deleted.deleted_by_user_id, "admin");
+    }
 }

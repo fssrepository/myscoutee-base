@@ -461,7 +461,7 @@ function saveMessageChange(object $db, array $message, array $change): array
             redactReplies($rows, $message);
             $db->chats->updateMany(
                 ["id" => $message["chatId"], "archivedAtIso" => ['$ne' => null], "lastMessageId" => $message["id"]],
-                ['$set' => ["lastMessage" => "Message unavailable", "lastSenderId" => ""], '$unset' => ["lastSubjectUserId" => ""]],
+                HIDDEN_CHAT_PREVIEW,
             );
         }
     } catch (\MongoDB\Driver\Exception\Exception) {
@@ -492,7 +492,7 @@ function messagePreview(array $latest): array
         "lastMessage" => $summary,
         "lastSubjectUserId" => $subject === "" ? null : $subject,
         "lastSenderId" => text($latest["senderAvatar"] ?? null, "id"),
-        "dateIso" => $latest["sentAtIso"],
+        "dateIso" => $latest["sentAtIso"] ?? "",
     ];
 }
 

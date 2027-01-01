@@ -102,11 +102,32 @@ test('quotes become visible only after a same-room source check', async () => {
 test('purge hides the source before removing text and identities from every pending quote', async () => {
   const calls = [];
   const rows = {
+    distinct(field, filter) {
+      assert.equal(filter.$or.length, 4);
+      assert.ok(filter.$or.every(row => Object.values(row)[0] === 'a'));
+      return field === 'id' ? [' room ', '', null] : ['room', 'empty'];
+    },
+    findOne(filter, options) {
+      assert.deepEqual(options.sort, { sentAtIso: -1, id: -1 });
+      return filter.chatId === 'room' ? { id: 'm', text: 'next', senderAvatar: { id: ' p ' }, sentAtIso: 'later' } : null;
+    },
     find: filter => filter['senderAvatar.id'] ? [{ _id: 'key', chatId: 'room', id: 'original' }] : [],
     updateOne: (key, update) => { calls.push([key, update]); return { matchedCount: 1 }; },
     updateMany: (key, update) => calls.push([key, update]),
   };
-  await chats({ collection: () => rows }, 'a', 0);
+  await chats(null, ' ', 0);
+  await chats({ collection: () => rows }, ' a ', 0);
+  assert.deepEqual(calls[0][1].$set.previousText, []);
+  assert.deepEqual(calls[0][1].$set.messageAttachmentKeys, []);
+  assert.deepEqual(calls.slice(-4), ['room', 'empty'].flatMap(id => [
+    [{ id, archivedAtIso: null }, { $set: id === 'room'
+      ? { lastMessageId: 'm', lastMessage: 'next', lastSenderId: 'p', lastSubjectUserId: null }
+      : { lastMessageId: '', lastMessage: '', lastSenderId: '', lastSubjectUserId: null } }],
+    [{ id, archivedAtIso: { $ne: null }, $or: [{ lastSenderId: 'a' }, { lastSubjectUserId: 'a' }] }, {
+      $set: { lastMessage: 'Message unavailable', lastSenderId: '' }, $unset: { lastSubjectUserId: '' },
+    }],
+  ]));
+  assert.equal(calls.filter(([filter]) => filter.id === 'room').length, 2);
   assert.equal(calls[0][1].$set.deletedAtIso, '1970-01-01T00:00:00.000Z');
   assert.deepEqual(calls[1], [{ chatId: 'room', 'replyTo.id': 'original' }, {
     $set: { 'replyTo.sender': 'Deleted user', 'replyTo.text': 'Message unavailable' },

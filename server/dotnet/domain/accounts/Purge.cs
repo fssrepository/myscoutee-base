@@ -40,9 +40,23 @@ public static class Purge
                     .Add("$unset", new Doc("replyTo.senderId", "").Add("replyTo.subjectUserId", "")));
     }
 
+    internal static Doc HiddenPreview() => new Doc("$set", new Doc("lastMessage", "Message unavailable")
+        .Add("lastSenderId", "")).Add("$unset", new Doc("lastSubjectUserId", ""));
+
     static async Task Chats(IMongoDatabase db, string uid, DateTime at)
     {
+        uid = uid.Trim();
+        if (uid == "") return;
         var rows = db.Table("chatMessages");
+        var rooms = db.Table("chats");
+        using var owners = await rooms.DistinctAsync<BsonValue>("id", Matches(
+            new BsonArray { "ownerUserId", "memberIds", "lastSenderId", "lastSubjectUserId" }, uid));
+        var owned = await owners.ToListAsync();
+        using var participants = await rows.DistinctAsync<BsonValue>("chatId", Matches(new BsonArray {
+            "messageSenderUserIds", "messageReadByUserIds", "messageReactionUserIds", "pollVoterUserIds"
+        }, uid));
+        var activity = await participants.ToListAsync();
+        var ids = owned.Concat(activity).OfType<BsonString>().Select(v => v.Value.Trim()).Where(v => v != "").Distinct();
         using var sent = await rows.Find(new Doc("senderAvatar.id", uid)).Project<Doc>(new Doc { { "id", 1 }, { "chatId", 1 }, { "attachments", 1 }, { "deletedAtIso", 1 } }).ToCursorAsync();
         while (await sent.MoveNextAsync()) foreach (var msg in sent.Current)
         {
@@ -63,8 +77,17 @@ public static class Purge
         await rows.UpdateManyAsync(Matches(new BsonArray { "messageReadByUserIds", "messageReactionUserIds", "readBy.id", "reactions.userId" }, uid), new Doc("$pull", new Doc { { "messageReadByUserIds", uid }, { "messageReactionUserIds", uid }, { "readBy", new Doc("id", uid) }, { "reactions", new Doc("userId", uid) } }));
         await rows.UpdateManyAsync(new Doc("pinnedByUserId", uid), new Doc("$set", new Doc { { "pinnedByUserId", "" }, { "pinnedAtIso", "" } }));
         await rows.UpdateManyAsync(new Doc("deletedByUserId", uid), new Doc("$set", new Doc("deletedByName", Policy.Object("deletedMessage").Text("deletedByName"))));
-        await db.Table("chats").UpdateManyAsync(new Doc("memberIds", uid), new Doc("$pull", new Doc("memberIds", uid)));
-        await db.Table("chats").UpdateManyAsync(new Doc("lastSenderId", uid), new Doc("$set", new Doc("lastMessage", "")));
+        await rooms.UpdateManyAsync(new Doc("memberIds", uid), new Doc("$pull", new Doc("memberIds", uid)));
+        foreach (var id in ids)
+        {
+            var latest = await rows.Find(new Doc("chatId", id)).Sort(Messages.Order).FirstOrDefaultAsync();
+            var fields = Messages.MessagePreview(latest ?? new Doc());
+            fields.Remove("dateIso");
+            await rooms.UpdateManyAsync(new Doc("id", id).Add("archivedAtIso", BsonNull.Value), new Doc("$set", fields));
+            var archived = Matches(new BsonArray { "lastSenderId", "lastSubjectUserId" }, uid)
+                .Add("id", id).Add("archivedAtIso", new Doc("$ne", BsonNull.Value));
+            await rooms.UpdateManyAsync(archived, HiddenPreview());
+        }
     }
     static async Task Clean(IMongoDatabase db, Doc u, DateTime at)
     {

@@ -43,10 +43,10 @@ public class MongoRead : DispatchProxy
         return proxy;
     }
 
-    sealed class Cursor(List<BsonDocument> rows) : IAsyncCursor<BsonDocument>
+    sealed class Cursor<T>(List<T> rows) : IAsyncCursor<T>
     {
         bool read;
-        public IEnumerable<BsonDocument> Current => rows;
+        public IEnumerable<T> Current => rows;
         public bool MoveNext(CancellationToken cancellationToken = default)
         {
             if (read) return false;
@@ -61,6 +61,7 @@ public class MongoRead : DispatchProxy
     public sealed class Script(string collection)
     {
         public List<BsonDocument> Rows = [];
+        public List<BsonValue> DistinctValues;
         public List<BsonDocument> TransactionRows;
         public long? Total;
         public string Failure;
@@ -109,13 +110,16 @@ public class MongoRead : DispatchProxy
                 case "AggregateAsync":
                     Pipeline = ((PipelineDefinition<BsonDocument, BsonDocument>)args[0]).Render(Render).Documents;
                     if (Failure == "aggregate") throw new MongoException("aggregate");
-                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor(Rows));
+                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor<BsonDocument>(Rows));
+                case "DistinctAsync" when DistinctValues != null:
+                    Filter = ((FilterDefinition<BsonDocument>)args[1]).Render(Render);
+                    return Task.FromResult<IAsyncCursor<BsonValue>>(new Cursor<BsonValue>(DistinctValues));
                 case "FindAsync":
                     Finds++;
                     if (Failure == "find") throw new MongoException("find");
                     Filter = ((FilterDefinition<BsonDocument>)args[0]).Render(Render);
                     Options = (FindOptions<BsonDocument, BsonDocument>)args[1];
-                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor(SelectRows?.Invoke(Filter) ?? (transaction ? TransactionRows ?? Rows : Rows)));
+                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor<BsonDocument>(SelectRows?.Invoke(Filter) ?? (transaction ? TransactionRows ?? Rows : Rows)));
                 case "CountDocumentsAsync":
                     Counts++;
                     if (Failure == "count") throw new MongoException("count");

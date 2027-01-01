@@ -7,7 +7,7 @@ import { nameUUID } from '../../common/bootstrap.mjs';
 import { MongoError } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import { fail, text, strings } from '../../common/bootstrap.mjs';
-import { redactReplies } from '../accounts/purge.mjs';
+import { hiddenPreview, redactReplies } from '../accounts/purge.mjs';
 import { identify } from '../accounts/session.mjs';
 import { unread } from '../notifications/inbox.mjs';
 import { accessRead, approvedPair, avatar, bounds, chatInitials, fetch, messageInstant, readCursor, profiles, requireChat, visibility } from './chats.mjs';
@@ -369,7 +369,7 @@ export async function saveChange(db, message, change) {
       await redactReplies(rows, message);
       await db.collection('chats').updateMany(
         { id: message.chatId, archivedAtIso: { $ne: null }, lastMessageId: message.id },
-        { $set: { lastMessage: 'Message unavailable', lastSenderId: '' }, $unset: { lastSubjectUserId: '' } },
+        hiddenPreview,
       );
     }
   } catch (error) {

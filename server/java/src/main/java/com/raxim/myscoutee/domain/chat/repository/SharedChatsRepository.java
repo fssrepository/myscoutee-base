@@ -10,6 +10,9 @@ import com.raxim.myscoutee.domain.chat.document.Chat;
 
 @org.springframework.data.repository.NoRepositoryBean
 public interface SharedChatsRepository extends MongoRepository<Chat, String> {
+    @Query("{'archivedAtIso': {$ne: null}, '$or': [{'ownerUserId': ?0}, {'memberIds': ?0}, {'lastSenderId': ?0}, {'lastSubjectUserId': ?0}]}")
+    List<Chat> findArchivedForPurge(String userId);
+
     @Query("{'ownerUserId': ?0, 'archivedAtIso': null}")
     List<Chat> findByOwnerUserId(String ownerUserId);
     @Query("{'ownerUserId': ?0, 'channelType': ?1, 'memberIds': ?2, 'archivedAtIso': null}")

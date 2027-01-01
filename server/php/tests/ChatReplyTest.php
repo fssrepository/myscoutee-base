@@ -129,6 +129,17 @@ $database = new class extends \MongoDB\Database {
     {
         $this->chats = $this->chatMessages = new class {
             public array $writes = [];
+            public function distinct(string $field, array $filter): array
+            {
+                if (count($filter['$or']) !== 4) throw new \RuntimeException("Missing room lookup fields");
+                return $field === "id" ? [" room ", "", null] : ["room", "empty"];
+            }
+            public function findOne(array $filter, array $options): ?array
+            {
+                if ($options["sort"] !== ["sentAtIso" => -1, "id" => -1]) throw new \RuntimeException("Wrong preview order");
+                return $filter["chatId"] === "room"
+                    ? ["id" => "m", "text" => "next", "senderAvatar" => ["id" => " p "], "sentAtIso" => "later"] : null;
+            }
             public function find(array $query, array $options): array
             {
                 return isset($query["senderAvatar.id"]) ? [["_id" => "key", "chatId" => "room", "id" => "original"]] : [];
@@ -139,8 +150,20 @@ $database = new class extends \MongoDB\Database {
         };
     }
 };
-purgeChats($database, "a", 0);
+purgeChats($database, " ", 0);
+purgeChats($database, " a ", 0);
 $writes = $database->chatMessages->writes;
+if ($writes[0][1]['$set']["previousText"] !== [] || $writes[0][1]['$set']["messageAttachmentKeys"] !== []
+    || count($writes) !== 10) throw new \RuntimeException("Purge must erase history and process each room once");
+foreach (["room", "empty"] as $i => $id) {
+    $expected = ["lastMessageId" => $i ? "" : "m", "lastMessage" => $i ? "" : "next",
+        "lastSubjectUserId" => null, "lastSenderId" => $i ? "" : "p"];
+    if ($writes[6 + 2 * $i] !== [["id" => $id, "archivedAtIso" => null], ['$set' => $expected]]
+        || $writes[7 + 2 * $i] !== [
+            ["id" => $id, "archivedAtIso" => ['$ne' => null], '$or' => [["lastSenderId" => "a"], ["lastSubjectUserId" => "a"]]],
+            ['$set' => ["lastMessage" => "Message unavailable", "lastSenderId" => ""], '$unset' => ["lastSubjectUserId" => ""]],
+        ]) throw new \RuntimeException("Only live previews may be refreshed after purge");
+}
 if (empty($writes[0][1]['$set']["deletedAtIso"]) || $writes[1] !== [
     ["chatId" => "room", "replyTo.id" => "original"],
     ['$set' => ["replyTo.sender" => "Deleted user", "replyTo.text" => "Message unavailable"],
