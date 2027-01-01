@@ -5,7 +5,8 @@ import { fail, strings, text, nameUUID } from '../../common/bootstrap.mjs';
 
 export const accessFields = { deletedAtIso: 1, workspaceGroupId: 1, blockedUserIds: 1, city: 1 };
 export function blockedIds(user) {
-  return (user.blockedUserIds ?? []).flatMap((id) => (typeof id === 'string' && id.trim() ? [id.trim()] : []));
+  if (!Array.isArray(user.blockedUserIds)) return [];
+  return user.blockedUserIds.flatMap((id) => (typeof id === 'string' && id.trim() ? [id.trim()] : []));
 }
 
 export function available(owner, peer, hidden) {
@@ -25,7 +26,7 @@ export function card(user) {
     id: user.userId,
     name: text(user, 'name') || 'Contact',
     ...strings(user, 'initials city'),
-    avatarUrl: user.images?.[0] || '',
+    avatarUrl: Array.isArray(user.images) && typeof user.images[0] === 'string' ? user.images[0] : '',
   };
 }
 

@@ -15,7 +15,8 @@ access_fields = {"accountUserId": 1, "userId": 1, "profileStatus": 1, "name": 1,
 
 
 def blocked_ids(user):
-    return [v.strip() for v in user.get("blockedUserIds") or [] if isinstance(v, str) and v.strip()]
+    values = user.get("blockedUserIds")
+    return [v.strip() for v in values if isinstance(v, str) and v.strip()] if isinstance(values, list) else []
 
 
 def available(owner, peer, excluded=None):

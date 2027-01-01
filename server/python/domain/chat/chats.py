@@ -6,6 +6,7 @@ from base.domain.accounts.profile import menu
 from base.domain.chat.access import access_fields, available, blocked_ids, change_access, leave, ordered_pair, request_room_id
 from base.domain.accounts.session import body, identify, now
 from pymongo import ReturnDocument
+from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -294,9 +295,11 @@ async def view(req):
 
 
 def contact_card(user):
+    images = user.get("images")
     return {
         "id": user["userId"], "name": text(user, "name") or "Contact",
-        **strings(user, "initials city"), "avatarUrl": (user.get("images") or [""])[0],
+        **strings(user, "initials city"),
+        "avatarUrl": images[0] if isinstance(images, list) and images and isinstance(images[0], str) else "",
     }
 
 
@@ -304,7 +307,10 @@ async def blocked_page(req):
     ids = blocked_ids(await identify(req))
     start, size = bounds(req.query_params)
     selected = ids[start:start + size]
-    people = await profiles(db(req), selected, {**profile_fields, "city": 1})
+    try:
+        people = await profiles(db(req), selected, {**profile_fields, "city": 1})
+    except PyMongoError as error:
+        raise HTTPException(503) from error
     items = [contact_card(people[uid]) if uid in people else {"id": uid} for uid in selected]
     return JSONResponse(page(items, start, len(ids)))
 
@@ -329,22 +335,25 @@ async def access_snapshot(req):
         raise HTTPException(401)
     database = db(req)
     room = None
-    if req.method == "PUT":
-        target = req.path_params["user_id"].strip()
-        room_id, pending, hidden = await change_access(req, uid, target, await body(req))
-        if hidden is not None:
-            owner["blockedUserIds"] = hidden
-        if pending is not None:
-            owner["contactRequestsPending"] = pending
-        if room_id:
-            room = await database.chats.find_one({"id": room_id, "ownerUserId": uid})
-        elif room_id == "":
-            room = await direct_chat(database, uid, target)
-    instant = datetime.now(timezone.utc)
-    query = {"$or": [{"leftUserId": uid}, {"rightUserId": uid}]}
-    rows = [r async for r in database.chatAccess.find(query) if visible_request(r, uid, instant)]
-    peers = [r.get("rightUserId") if r.get("leftUserId") == uid else r.get("leftUserId") for r in rows]
-    users = await profiles(database, peers, access_fields)
+    try:
+        if req.method == "PUT":
+            target = req.path_params["user_id"].strip()
+            room_id, pending, hidden = await change_access(req, uid, target, await body(req))
+            if hidden is not None:
+                owner["blockedUserIds"] = hidden
+            if pending is not None:
+                owner["contactRequestsPending"] = pending
+            if room_id:
+                room = await database.chats.find_one({"id": room_id, "ownerUserId": uid})
+            elif room_id == "":
+                room = await direct_chat(database, uid, target)
+        instant = datetime.now(timezone.utc)
+        query = {"$or": [{"leftUserId": uid}, {"rightUserId": uid}]}
+        rows = [r async for r in database.chatAccess.find(query) if visible_request(r, uid, instant)]
+        peers = [r.get("rightUserId") if r.get("leftUserId") == uid else r.get("leftUserId") for r in rows]
+        users = await profiles(database, peers, access_fields)
+    except PyMongoError as error:
+        raise HTTPException(503) from error
     users[uid] = owner
     hidden = blocked_ids(owner)
     excluded = set(hidden)

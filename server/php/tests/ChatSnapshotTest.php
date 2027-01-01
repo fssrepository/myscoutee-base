@@ -1,0 +1,114 @@
+<?php
+declare(strict_types=1);
+namespace MyScoutee;
+
+require __DIR__ . "/../../vendor/autoload.php";
+require __DIR__ . "/../common/modules.php";
+
+final class SnapshotRows
+{
+    public array $queries = [];
+    public array $rows = [];
+    public bool $failed = false;
+    public function find(array $query, array $options = []): array
+    {
+        $this->queries[] = $query;
+        if ($this->failed) {
+            throw new \MongoDB\Driver\Exception\RuntimeException("read");
+        }
+        return $this->rows;
+    }
+}
+
+function snapshotContext(array $owner, string $path = "/navigator/chat-access"): Context
+{
+    $app = new Server();
+    $app->real = $app->demo = new class extends \MongoDB\Database {
+        public SnapshotRows $users, $chatAccess;
+        public function __construct()
+        {
+            $this->users = new SnapshotRows();
+            $this->chatAccess = new SnapshotRows();
+        }
+    };
+    $connection = new class extends \Workerman\Connection\TcpConnection {
+        public function __construct() {}
+        public function __destruct() {}
+    };
+    $request = new \Workerman\Protocols\Http\Request("GET $path HTTP/1.1\r\nHost: local\r\n\r\n");
+    $ctx = new Context($app, $request, $connection);
+    $ctx->delegated = $owner;
+    return $ctx;
+}
+
+function rejectedSnapshot(int $status, Context $ctx, bool $blocked = false): void
+{
+    try {
+        $blocked ? blockedPage($ctx) : accessSnapshot($ctx);
+    } catch (Rejected $error) {
+        if ($error->getCode() === $status) {
+            return;
+        }
+        throw $error;
+    }
+    throw new \RuntimeException("Expected $status from chat access");
+}
+
+$owner = ["userId" => "b", "contactRequestsPending" => 1, "blockedUserIds" => [" z ", null, ""]];
+$ctx = snapshotContext($owner);
+$event = ["leftUserId" => "a", "rightUserId" => "b", "requestedBy" => "a", "status" => "pending", "eventId" => "e"];
+$ctx->db->chatAccess->rows = [
+    ["_id" => "expired", "expiresAtIso" => "2000-01-01T00:00:00Z"] + $event,
+    ["_id" => "closed", "status" => "approved"] + $event,
+    ["_id" => "outgoing", "leftUserId" => "b", "rightUserId" => "a"] + $event,
+    ["_id" => "archived", "status" => "archived"] + $event,
+    ["_id" => "group", "leftUserId" => "b", "rightUserId" => "a", "status" => "approved", "message" => "Hello",
+        "groupChatId" => "g", "version" => 3, "requestedAtIso" => "2026-01-01", "decidedAtIso" => "2026-01-02"],
+    ["_id" => "active", "requestedAtIso" => "2026-02-01", "expiresAtIso" => "2999-01-01T00:00:00Z"] + $event,
+];
+foreach (["missing", "deleted", "old", "z", "blocked", "foreign"] as $uid) {
+    $ctx->db->chatAccess->rows[] = ["_id" => $uid, "leftUserId" => $uid] + $event;
+}
+$ctx->db->users->rows = [
+    ["userId" => "a", "gender" => " woman ", "images" => [["private" => true]]],
+    ["userId" => "deleted", "profileStatus" => "DELETED"], ["userId" => "old", "deletedAtIso" => "yesterday"],
+    ["userId" => "z"], ["userId" => "blocked", "blockedUserIds" => [" b "]], ["userId" => "foreign", "workspaceGroupId" => "other"],
+];
+$result = accessSnapshot($ctx);
+$records = $result["records"];
+if (array_column($records, "id") !== ["active", "group"] || $result["contacts"] !== [] || isset($result["chat"])
+    || $result["pendingCount"] !== 1 || $result["blockedCount"] !== 1 || $records[0]["eventId"] !== "e"
+    || $records[0]["contact"]["gender"] !== "woman" || $records[0]["contact"]["name"] !== "Contact"
+    || $records[0]["contact"]["avatarUrl"] !== "" || $records[0]["contact"]["updatedAtIso"] !== "2026-02-01"
+    || $records[1]["contact"]["updatedAtIso"] !== "2026-01-02" || $records[1]["groupChatId"] !== "g"
+    || $records[1]["message"] !== "Hello" || $ctx->db->chatAccess->queries !== [['$or' => [["leftUserId" => "b"], ["rightUserId" => "b"]]]]) {
+    throw new \RuntimeException("Unexpected chat access snapshot");
+}
+echo "PASS snapshot visibility and contact cards\n";
+
+foreach (["", "anonymousUser"] as $uid) {
+    $anonymous = snapshotContext(["userId" => $uid]);
+    rejectedSnapshot(401, $anonymous);
+    if ($anonymous->db->chatAccess->queries) {
+        throw new \RuntimeException("Anonymous database read");
+    }
+}
+$ctx->db->chatAccess->failed = true;
+rejectedSnapshot(503, $ctx);
+$ctx->db->chatAccess->failed = false;
+$ctx->db->users->failed = true;
+rejectedSnapshot(503, $ctx);
+rejectedSnapshot(503, $ctx, true);
+echo "PASS anonymous access and failed reads\n";
+
+$owner["blockedUserIds"] = ["missing", " a ", "b"];
+$ctx = snapshotContext($owner, "/navigator/contacts/blocked?limit=2");
+$ctx->db->users->rows = [["userId" => "a", "name" => " A ", "initials" => "A", "city" => "Paris", "images" => ["first", "second"]]];
+$page = blockedPage($ctx);
+$empty = snapshotContext($owner, "/navigator/contacts/blocked?cursor=3");
+if ($page["items"] !== [["id" => "missing"], ["id" => "a", "name" => "A", "avatarUrl" => "first", "initials" => "A", "city" => "Paris"]]
+    || $page["total"] !== 3 || $page["nextCursor"] !== "2" || $ctx->db->users->queries !== [["userId" => ['$in' => ["missing", "a"]]]]
+    || blockedPage($empty) !== ["items" => [], "total" => 3, "nextCursor" => null] || $empty->db->users->queries) {
+    throw new \RuntimeException("Incorrect blocked page");
+}
+echo "PASS blocked page order and cursor\n";

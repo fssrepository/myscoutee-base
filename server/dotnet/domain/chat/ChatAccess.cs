@@ -25,7 +25,9 @@ public static partial class ChatAccess
         var ids = BlockedIds(await Session.Identify(ctx));
         var (start, size) = Chats.Bounds(ctx);
         var selected = ids.Skip(start).Take(size).ToArray();
-        var people = await Chats.Profiles(ctx.Db(), selected, access: true);
+        Dictionary<string, Doc> people;
+        try { people = await Chats.Profiles(ctx.Db(), selected, access: true); }
+        catch (MongoException) { throw Reject(503); }
         var items = selected.Select(id => people.TryGetValue(id, out var u) ? Card(u) : new View { { "id", id } }).ToList();
         return Results.Json(Chats.Page(items, start, ids.Length));
     }
@@ -44,6 +46,12 @@ public static partial class ChatAccess
         var owner = await Session.Identify(ctx);
         var id = owner.Text("userId");
         if (id is "" or "anonymousUser") throw Reject(401);
+        try { return await ReadSnapshot(ctx, owner, id); }
+        catch (MongoException) { throw Reject(503); }
+    }
+
+    static async Task<IResult> ReadSnapshot(HttpContext ctx, Doc owner, string id)
+    {
         Doc? room = null;
         if (HttpMethods.IsPut(ctx.Request.Method))
         {

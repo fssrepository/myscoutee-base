@@ -11,7 +11,10 @@ const ACCESS_FIELDS = PROFILE_FIELDS + ["accountUserId" => 1, "workspaceGroupId"
 function blockedIds(array $user): array
 {
     $ids = [];
-    foreach ($user["blockedUserIds"] ?? [] as $id) {
+    if (!is_array($user["blockedUserIds"] ?? null)) {
+        return [];
+    }
+    foreach ($user["blockedUserIds"] as $id) {
         if (is_string($id) && trim($id) !== "") {
             $ids[] = trim($id);
         }
@@ -34,7 +37,7 @@ function contactCard(array $user): array
     return [
         "id" => $user["userId"],
         "name" => $name === "" ? "Contact" : $name,
-        "avatarUrl" => $user["images"][0] ?? "",
+        "avatarUrl" => is_array($user["images"] ?? null) && is_string($user["images"][0] ?? null) ? $user["images"][0] : "",
     ] + strings($user, "initials city");
 }
 
@@ -43,7 +46,11 @@ function blockedPage(Context $ctx): array
     $ids = blockedIds(identify($ctx));
     [$start, $size] = bounds($ctx->query);
     $selected = array_slice($ids, $start, $size);
-    $people = profiles($ctx->db, $selected, PROFILE_FIELDS + ["city" => 1]);
+    try {
+        $people = profiles($ctx->db, $selected, PROFILE_FIELDS + ["city" => 1]);
+    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+        reject(503);
+    }
     $items = [];
     foreach ($selected as $id) {
         $items[] = isset($people[$id]) ? contactCard($people[$id]) : ["id" => $id];
@@ -59,39 +66,43 @@ function accessSnapshot(Context $ctx, ?string $target = null): array
         reject(401);
     }
     $room = null;
-    if ($target !== null) {
-        $target = trim($target);
-        [$roomId, $count, $hidden] = changeAccess($ctx, $id, $target, $ctx->body());
-        if ($hidden !== null) {
-            $owner["blockedUserIds"] = $hidden;
+    try {
+        if ($target !== null) {
+            $target = trim($target);
+            [$roomId, $count, $hidden] = changeAccess($ctx, $id, $target, $ctx->body());
+            if ($hidden !== null) {
+                $owner["blockedUserIds"] = $hidden;
+            }
+            if ($count !== null) {
+                $owner["contactRequestsPending"] = $count;
+            }
+            if ($roomId !== null) {
+                $room = $roomId === "" ? directChat($ctx->db, $id, $target) :
+                    $ctx->db->chats->findOne(["ownerUserId" => $id, "id" => $roomId]);
+            }
         }
-        if ($count !== null) {
-            $owner["contactRequestsPending"] = $count;
+        $rows = [];
+        $query = ['$or' => [["leftUserId" => $id], ["rightUserId" => $id]]];
+        $now = time();
+        foreach ($ctx->db->chatAccess->find($query) as $row) {
+            $status = text($row, "status");
+            if ($status === "archived") {
+                continue;
+            }
+            if (text($row, "eventId") !== "" && (
+                $row["rightUserId"] !== $id || $status !== "pending" ||
+                (text($row, "expiresAtIso") !== "" && strtotime($row["expiresAtIso"]) <= $now)
+            )) {
+                continue;
+            }
+            $peer = $row["leftUserId"] === $id ? $row["rightUserId"] : $row["leftUserId"];
+            $rows[] = [$peer, $row];
         }
-        if ($roomId !== null) {
-            $room = $roomId === "" ? directChat($ctx->db, $id, $target) :
-                $ctx->db->chats->findOne(["ownerUserId" => $id, "id" => $roomId]);
-        }
+        $ids = array_column($rows, 0);
+        $people = profiles($ctx->db, $ids, ACCESS_FIELDS);
+    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+        reject(503);
     }
-    $rows = [];
-    $query = ['$or' => [["leftUserId" => $id], ["rightUserId" => $id]]];
-    $now = time();
-    foreach ($ctx->db->chatAccess->find($query) as $row) {
-        $status = text($row, "status");
-        if ($status === "archived") {
-            continue;
-        }
-        if (text($row, "eventId") !== "" && (
-            $row["rightUserId"] !== $id || $status !== "pending" ||
-            (text($row, "expiresAtIso") !== "" && strtotime($row["expiresAtIso"]) <= $now)
-        )) {
-            continue;
-        }
-        $peer = $row["leftUserId"] === $id ? $row["rightUserId"] : $row["leftUserId"];
-        $rows[] = [$peer, $row];
-    }
-    $ids = array_column($rows, 0);
-    $people = profiles($ctx->db, $ids, ACCESS_FIELDS);
     $people[$id] = $owner;
     $hidden = blockedIds($owner);
     $excluded = array_fill_keys($hidden, true);

@@ -25,6 +25,12 @@ import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.bson.Document;
+import com.raxim.myscoutee.domain.chat.controller.ChatAccessController;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -106,6 +112,86 @@ class ChatServiceTest {
 
     @AfterEach
     void tearDown() { service.shutdownChatWriteExecutor(); }
+
+    @Mock
+    private ContactPermissionService contactPermissions;
+
+    private static ContactChatAccess eventRequest(String key, String peer, String status, String expires) {
+        return new ContactChatAccess(key, peer, "b", peer, status, "2026-02-01", null, 2L,
+                "e", expires, null, null);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void chatSnapshotFiltersInvisibleRequestsAndPeers() {
+        when(selectedProfile.resolveSelectedUserId(null)).thenReturn("b");
+        when(contactPermissions.findForUser("b")).thenReturn(List.of(
+                eventRequest("expired", "a", "pending", "2000-01-01T00:00:00Z"),
+                eventRequest("closed", "a", "approved", null),
+                new ContactChatAccess("outgoing", "b", "a", "b", "pending", "2026-01-01", null, 1L, "e", null, null, null),
+                eventRequest("archived", "a", "archived", null),
+                new ContactChatAccess("group", "b", "a", "b", "approved", "2026-01-01", "2026-01-02", 3L, null, null, "Hello", "g"),
+                eventRequest("active", "a", "pending", "2999-01-01T00:00:00Z"),
+                eventRequest("missing", "x", "pending", null),
+                eventRequest("deleted", "deleted", "pending", null),
+                eventRequest("old", "old", "pending", null),
+                eventRequest("hidden", "z", "pending", null),
+                eventRequest("blocked", "blocked", "pending", null),
+                eventRequest("foreign", "foreign", "pending", null)));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of(
+                new Document("userId", "b").append("blockedUserIds", List.of(" z ", 1, "")).append("contactRequestsPending", 1),
+                new Document("userId", "a").append("gender", " woman ").append("images", List.of(new Document("private", true))),
+                new Document("userId", "deleted").append("profileStatus", "DELETED"),
+                new Document("userId", "old").append("deletedAtIso", "yesterday"), new Document("userId", "z"),
+                new Document("userId", "blocked").append("blockedUserIds", List.of(" b ")),
+                new Document("userId", "foreign").append("workspaceGroupId", "other")));
+        var controller = new ChatAccessController(new ChatAccessService(service, contactPermissions));
+        var result = controller.snapshot();
+        assertThat(result).containsEntry("contacts", List.of()).containsEntry("pendingCount", 1)
+                .containsEntry("blockedCount", 1).doesNotContainKey("chat");
+        var records = (List<Map<String, Object>>) result.get("records");
+        assertThat(records).extracting(r -> r.get("id")).containsExactly("active", "group");
+        assertThat(records.getFirst()).containsEntry("eventId", "e");
+        assertThat((Map<String, Object>) records.getFirst().get("contact"))
+                .containsEntry("name", "Contact").containsEntry("gender", "woman")
+                .containsEntry("avatarUrl", "").containsEntry("updatedAtIso", "2026-02-01");
+        assertThat(records.getLast()).containsEntry("message", "Hello").containsEntry("groupChatId", "g");
+        assertThat((Map<String, Object>) records.getLast().get("contact")).containsEntry("updatedAtIso", "2026-01-02");
+    }
+
+    @Test
+    void chatSnapshotBlockedPageKeepsOrderAndMissingProfiles() {
+        when(selectedProfile.resolveSelectedUserId(null)).thenReturn("b");
+        var owner = new Document("userId", "b").append("blockedUserIds", List.of("missing", " a ", "c"));
+        var peer = new Document("userId", "a").append("name", " A ").append("initials", "A")
+                .append("city", "Paris").append("images", List.of("first", "second"));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(List.of(owner)).thenReturn(List.of(peer)).thenReturn(List.of(owner));
+        var controller = new ChatAccessController(new ChatAccessService(service, contactPermissions));
+        assertThat(controller.blocked(null, 2)).containsEntry("total", 3).containsEntry("nextCursor", "2")
+                .containsEntry("items", List.of(Map.of("id", "missing"),
+                        Map.of("id", "a", "name", "A", "initials", "A", "city", "Paris", "avatarUrl", "first")));
+        assertThat(controller.blocked("3", 2)).containsEntry("items", List.of()).containsEntry("nextCursor", null);
+        verify(mongoTemplate, times(3)).find(any(Query.class), eq(Document.class), eq("users"));
+    }
+
+    @Test
+    void chatSnapshotRejectsAnonymousActorsAndUnavailableStorage() throws Exception {
+        var controller = new ChatAccessController(new ChatAccessService(service, contactPermissions));
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        when(selectedProfile.resolveSelectedUserId(null)).thenReturn("", "anonymousUser", "b");
+        String path = "/navigator/chat-access";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        verify(contactPermissions, never()).findForUser(any());
+        when(contactPermissions.findForUser("b")).thenThrow(new DataAccessResourceFailureException("access"))
+                .thenReturn(List.of(eventRequest("active", "a", "pending", null)));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenThrow(new DataAccessResourceFailureException("profiles"));
+        mvc.perform(get(path)).andExpect(status().isServiceUnavailable());
+        mvc.perform(get(path)).andExpect(status().isServiceUnavailable());
+        mvc.perform(get("/navigator/contacts/blocked")).andExpect(status().isServiceUnavailable());
+    }
 
     @Test
     void retriedShareReturnsThePersistedMessageWithoutAnotherUnreadIncrement() {

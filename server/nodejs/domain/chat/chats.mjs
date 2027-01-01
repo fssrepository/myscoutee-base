@@ -1,3 +1,4 @@
+import { MongoError } from 'mongodb';
 import { leave, accessFields, available, blockedIds, card, changeAccess, requestRoomId, pairId } from './access.mjs';
 import { nameUUID, integer, text, strings, fail } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
@@ -328,7 +329,7 @@ async function snapshot(db, owner, room) {
       contact: {
         ...card(peer),
         userId: peer.userId,
-        gender: peer.gender === 'woman' ? 'woman' : 'man',
+        gender: text(peer, 'gender') === 'woman' ? 'woman' : 'man',
         headline: '',
         createdAtIso: r.requestedAtIso ?? '',
         updatedAtIso: r.decidedAtIso ?? r.requestedAtIso ?? '',
@@ -348,6 +349,17 @@ async function snapshot(db, owner, room) {
   };
 }
 
+function accessRead(handler) {
+  return async (req) => {
+    try {
+      return await handler(req);
+    } catch (error) {
+      if (error instanceof MongoError) fail(503);
+      throw error;
+    }
+  };
+}
+
 export function chats(app) {
   const root = '/activities/chats';
   const actor = async (req) => {
@@ -355,8 +367,8 @@ export function chats(app) {
     if (!('userId' in req.query)) fail(400);
     return u;
   };
-  app.get('/navigator/chat-access', async (req) => snapshot(req.db, await identify(req)));
-  app.put('/navigator/chat-access/:userId', async (req) => {
+  app.get('/navigator/chat-access', accessRead(async (req) => snapshot(req.db, await identify(req))));
+  app.put('/navigator/chat-access/:userId', accessRead(async (req) => {
     const owner = await identify(req);
     const target = req.params.userId.trim();
     const { roomId, pendingCount, blockedUserIds } = await changeAccess(req, owner.userId, target);
@@ -369,8 +381,8 @@ export function chats(app) {
         : await directChat(req.db, owner.userId, target);
     }
     return snapshot(req.db, owner, room);
-  });
-  app.get('/navigator/contacts/blocked', async (req) => {
+  }));
+  app.get('/navigator/contacts/blocked', accessRead(async (req) => {
     const ids = blockedIds(await identify(req));
     const [offset, size] = bounds(req.query);
     const selected = ids.slice(offset, offset + size);
@@ -380,7 +392,7 @@ export function chats(app) {
       offset,
       ids.length,
     );
-  });
+  }));
   app.post(root + '/contact', contact);
   app.post(root + '/:id/leave', async (req) => leave(req.db, await identify(req), req.params.id));
   app.get(root, async (req) => (await listing(req.db, await actor(req), req.query, true)).items);
