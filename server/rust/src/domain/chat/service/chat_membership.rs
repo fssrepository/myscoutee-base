@@ -277,7 +277,7 @@ impl Chats<'_> {
                 .session(&mut *session)
                 .await
                 .map_err(storage)?
-                .ok_or(MISSING)?;
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             hidden = profile_strings(&updated, "blockedUserIds");
         }
         let hide = block
@@ -316,7 +316,7 @@ impl Chats<'_> {
             .session(&mut *session)
             .await
             .map_err(storage)?;
-        if result.modified_count > 0 {
+        if result.matched_count > 0 {
             let total = rows.count_documents(doc!{"recipientUserId":recipient,"hiddenByBlock":{"$ne":true},"readAtIso":null})
                 .session(&mut *session).await.map_err(storage)?;
             self.db
@@ -353,6 +353,145 @@ mod tests {
 
     fn update(command: &Document) -> &Document {
         command.get_array("updates").unwrap()[0].as_document().unwrap()
+    }
+
+    fn command(action: &str) -> super::super::chat_access_changes::Command {
+        serde_json::from_value(json!({"action":action})).unwrap()
+    }
+
+    fn unchanged() -> Document {
+        doc! {"ok":1, "n":0, "nModified":0}
+    }
+
+    #[tokio::test]
+    async fn block_archives_direct_copy_preserves_groups_and_recounts_hidden_notifications() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me","accountUserId":" owner "};
+        let peer = doc! {"userId":"peer","accountUserId":" other "};
+        let rows = vec![
+            doc! {"_id":"existing","groupChatId":"g","status":"approved"},
+            doc! {"_id":"direct","leftUserId":"me","rightUserId":"peer","status":"approved","version":3},
+            doc! {"_id":"invite","groupChatId":"g","status":"pending","requestedBy":"peer",
+                "leftUserId":"me","rightUserId":"peer","version":3},
+        ];
+        let steps = vec![
+            cursor("users", vec![owner.clone(), peer]), cursor("chatAccess", rows),
+            updated(), cursor("chats", vec![doc! {"_id":"mine"}]), doc! {"ok":1,"value":null},
+            updated(), updated(), updated(), doc! {"ok":1,"value":{"contactRequestsPending":2}},
+            doc! {"ok":1,"value":{"blockedUserIds":["peer"]}},
+            doc! {"ok":1,"n":1,"nModified":0}, cursor("userNotifications", vec![doc! {"n":4}]),
+            updated(), unchanged(), doc! {"ok":1}, cursor("chatAccess", vec![]),
+        ];
+        let mongo = Mongo::new(steps.clone()).await;
+        let result = chats(&mongo, &owner, &redis).change_access("peer", command("block")).await.unwrap();
+        assert_eq!(result["pendingCount"], 2);
+        assert_eq!(result["blockedCount"], 1);
+        assert!(result.get("chat").is_none());
+        let commands = mongo.commands();
+        assert_eq!(commands[1].get_document("filter").unwrap().get_document("eventId").unwrap(), &doc! {"$exists":false});
+        assert_eq!(update(&commands[2]).get_document("q").unwrap().get_str("ownerUserId").unwrap(), "peer");
+        assert_eq!(update(&commands[2]).get_document("u").unwrap().get_document("$set").unwrap(),
+            &doc! {"title":"","avatar":"","lastSenderId":""});
+        assert_eq!(commands[3].get_document("filter").unwrap().get_str("ownerUserId").unwrap(), "me");
+        assert_eq!(commands[4].get_document("query").unwrap().get_str("_id").unwrap(), "mine");
+        assert_eq!(update(&commands[5]).get_document("q").unwrap().get_str("_id").unwrap(), "direct");
+        assert_eq!(update(&commands[6]).get_document("q").unwrap().get_str("_id").unwrap(), "invite");
+        assert_eq!(update(&commands[7]).get_document("u").unwrap(), &doc! {"$pull":{"pendingMemberIds":"me"}});
+        assert_eq!(commands[8].get_document("query").unwrap(), &doc! {"userId":"me"});
+        assert_eq!(commands[9].get_document("update").unwrap(), &doc! {"$addToSet":{"blockedUserIds":"peer"}});
+        assert_eq!(update(&commands[10]).get_document("q").unwrap(), &doc! {"recipientUserId":"owner","senderUserId":"peer"});
+        assert_eq!(update(&commands[12]).get_document("u").unwrap(), &doc! {"$set":{"activities.notifications":4_i64}});
+        assert_eq!(update(&commands[13]).get_document("q").unwrap(), &doc! {"recipientUserId":"other","senderUserId":"me"});
+        for index in 0..14 {
+            let mut replies = steps[..index].to_vec();
+            replies.push(doc! {"ok":0,"code":2,"errmsg":"storage"});
+            replies.push(doc! {"ok":1});
+            let mongo = Mongo::new(replies).await;
+            let result = chats(&mongo, &owner, &redis).change_access("peer", command("block")).await;
+            assert_eq!(result, Err(StatusCode::SERVICE_UNAVAILABLE), "step {index}");
+            let commands = mongo.commands();
+            assert_eq!(commands.len(), index + 2);
+            assert!(commands.last().unwrap().contains_key("abortTransaction"));
+        }
+    }
+
+    #[tokio::test]
+    async fn block_pending_direct_request_debits_only_the_recipient() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me","blockedUserIds":["peer"],"contactRequestsPending":2};
+        let pending = doc! {"_id":"direct","leftUserId":"me","rightUserId":"peer",
+            "requestedBy":"peer","status":"pending","version":3};
+        let mongo = Mongo::new(vec![
+            cursor("users", vec![owner.clone()]), cursor("chatAccess", vec![pending]),
+            updated(), cursor("chats", vec![]), updated(), doc! {"ok":1,"value":{"contactRequestsPending":1}},
+            unchanged(), unchanged(), doc! {"ok":1}, cursor("chatAccess", vec![]),
+        ]).await;
+        let result = chats(&mongo, &owner, &redis).change_access("peer", command("block")).await.unwrap();
+        assert_eq!(result["pendingCount"], 1);
+        let commands = mongo.commands();
+        assert_eq!(commands[5].get_document("query").unwrap(), &doc! {"userId":"me"});
+        assert_eq!(commands.iter().filter(|cmd| cmd.get_str("update").ok() == Some("chats")).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn unblock_respects_reverse_blocks_and_missing_peers() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me","blockedUserIds":[" peer ",5,"peer","keep"]};
+        for (peer, hide) in [
+            (Some(doc! {"userId":"peer","blockedUserIds":["other"," me "]}), true),
+            (Some(doc! {"userId":"peer"}), false),
+            (None, false),
+        ] {
+            let mut profiles = vec![owner.clone()];
+            profiles.extend(peer);
+            let mongo = Mongo::new(vec![
+                cursor("users", profiles), cursor("chatAccess", vec![]),
+                doc! {"ok":1,"value":{"blockedUserIds":["keep"]}},
+                unchanged(), unchanged(), doc! {"ok":1}, cursor("chatAccess", vec![]),
+            ]).await;
+            let result = chats(&mongo, &owner, &redis).change_access("peer", command("unblock")).await.unwrap();
+            assert_eq!(result["blockedCount"], 1);
+            let commands = mongo.commands();
+            assert_eq!(commands[2].get_document("update").unwrap(),
+                &doc! {"$pull":{"blockedUserIds":{"$in":[" peer ","peer"]}}});
+            let op = if hide { "$set" } else { "$unset" };
+            for command in &commands[3..5] {
+                assert!(update(command).get_document("u").unwrap().contains_key(op));
+            }
+        }
+        let mut retry = doc! {"userId":"me"};
+        for action in ["unblock", "block"] {
+            let mut steps = vec![cursor("users", vec![retry.clone()])];
+            if action == "block" {
+                steps.push(cursor("chatAccess", vec![]));
+            }
+            steps.extend([unchanged(), unchanged(), doc! {"ok":1}, cursor("chatAccess", vec![])]);
+            let mongo = Mongo::new(steps).await;
+            chats(&mongo, &retry, &redis).change_access("peer", command(action)).await.unwrap();
+            assert!(mongo.commands().iter().all(|c| !c.contains_key("findAndModify")));
+            retry.insert("blockedUserIds", vec!["peer"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn block_rejects_missing_or_foreign_targets_and_failed_profile_write() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me"};
+        for people in [vec![], vec![owner.clone()], vec![owner.clone(), doc! {"userId":"peer","workspaceGroupId":"foreign"}]] {
+            let mongo = Mongo::new(vec![cursor("users", people), doc! {"ok":1}]).await;
+            let result = chats(&mongo, &owner, &redis).change_access("peer", command("block")).await;
+            assert_eq!(result, Err(MISSING));
+            assert!(mongo.commands()[1].contains_key("abortTransaction"));
+        }
+        let profiles = cursor("users", vec![owner.clone(), doc! {"userId":"peer"}]);
+        let mongo = Mongo::new(vec![
+            profiles.clone(), cursor("chatAccess", vec![]), doc! {"ok":1,"value":null}, doc! {"ok":1},
+            profiles, cursor("chatAccess", vec![]), doc! {"ok":1},
+        ]).await;
+        let service = chats(&mongo, &owner, &redis);
+        assert_eq!(service.change_access("peer", command("block")).await, Err(StatusCode::SERVICE_UNAVAILABLE));
+        assert_eq!(service.change_access("peer", command(" block ")).await, Err(StatusCode::BAD_REQUEST));
+        assert!(mongo.commands()[3].contains_key("abortTransaction"));
     }
 
     #[tokio::test]

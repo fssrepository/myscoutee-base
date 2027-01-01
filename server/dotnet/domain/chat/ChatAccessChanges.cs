@@ -153,7 +153,7 @@ public static partial class ChatAccess
                     .Project<Doc>(new Doc { { "userId", 1 }, { "accountUserId", 1 }, { "profileStatus", 1 }, { "deletedAtIso", 1 }, { "workspaceGroupId", 1 },
                         { "blockedUserIds", 1 }, { "name", 1 }, { "gender", 1 }, { "initials", 1 } }).ToListAsync(token))
                     .ToDictionary(u => u.Text("userId"));
-                if (command.Text("action") is "block" or "unblock")
+                if (command.GetValue("action", BsonNull.Value) is BsonString { Value: "block" or "unblock" })
                     return await Block(db, tx, people, actor, target, ids, command.Text("action") == "block", token);
                 if (people.Count != 2 || !Available(people[actor], people[target])) throw Reject(404);
                 var access = db.Table("chatAccess");

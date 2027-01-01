@@ -221,7 +221,7 @@ export async function changeAccess(req, actor, target) {
           )
           .toArray();
         const users = new Map(people.map((u) => [u.userId, u]));
-        const action = text(command, 'action');
+        const action = command.action;
         if (action === 'block' || action === 'unblock')
           return personalBlock(db, session, users, actor, target, action === 'block');
         if (!available(users.get(actor), users.get(target))) fail(404);
@@ -247,7 +247,7 @@ export async function changeAccess(req, actor, target) {
           const count = await pendingCounter(db, session, pending ? target : actor, pending ? 1 : -1);
           if (!pending) pendingCount = count;
         }
-        return { group: action === 'reject' ? undefined : groupChatId, pendingCount };
+        return { group: text(command, 'action') === 'reject' ? undefined : groupChatId, pendingCount };
       }),
     );
   } catch (e) {
@@ -381,8 +381,8 @@ async function personalBlock(db, session, users, actor, target, block) {
     blockedUserIds = updated.blockedUserIds || [];
   }
   const hide = block || (peer && blockedIds(peer).includes(actor));
-  await hideSender(db, session, owner.accountUserId || actor, target, hide);
-  await hideSender(db, session, peer?.accountUserId || target, actor, hide);
+  await hideSender(db, session, text(owner, 'accountUserId') || actor, target, hide);
+  await hideSender(db, session, text(peer, 'accountUserId') || target, actor, hide);
   return { pendingCount, blockedUserIds };
 }
 

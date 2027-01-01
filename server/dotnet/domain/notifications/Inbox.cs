@@ -14,7 +14,7 @@ public static class Inbox
         var rows = db.Table("userNotifications");
         var update = hide ? new Doc("$set", new Doc("hiddenByBlock", true)) : new Doc("$unset", new Doc("hiddenByBlock", ""));
         var changed = await rows.UpdateManyAsync(tx, new Doc { { "recipientUserId", recipient }, { "senderUserId", sender } }, update);
-        if (changed.ModifiedCount == 0) return;
+        if (changed.MatchedCount == 0) return;
         var count = await rows.CountDocumentsAsync(tx, Visible(recipient).Add("readAtIso", BsonNull.Value));
         await db.Table("users").UpdateOneAsync(tx, new Doc("userId", recipient), new Doc("$set", new Doc("activities.notifications", count)));
     }

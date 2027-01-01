@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
+using MongoDB.Driver;
 using Doc = MongoDB.Bson.BsonDocument;
 
 namespace MyScoutee.Tests;
@@ -126,6 +127,133 @@ public sealed class ChatSnapshotTest
         Assert.AreEqual("g", (await Change("approve", "g")).GetProperty("chat").GetProperty("id").GetString());
         rows.TransactionRows = [new Doc(pending.Elements).Set("status", "rejected")];
         Assert.IsFalse((await Change("reject", "g")).TryGetProperty("chat", out _));
+    }
+
+    [TestMethod]
+    public async Task BlockArchivesOnlyDirectCopyAndRecountsAlreadyHiddenNotifications()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var matched = new UpdateResult.Acknowledged(1, 0, null);
+        var changes = new System.Collections.Generic.List<string>();
+        var inbox = new MongoRead.Script("userNotifications") {
+            Total = 4,
+            Update = (filter, change) => {
+                var recipient = filter["recipientUserId"].AsString;
+                changes.Add(recipient);
+                Assert.AreEqual(recipient == "owner" ? "a" : "b", filter["senderUserId"].AsString);
+                Assert.IsTrue(change["$set"]["hiddenByBlock"].AsBoolean);
+                return recipient == "owner" ? matched : new UpdateResult.Acknowledged(0, 0, null);
+            }
+        };
+        var rooms = new MongoRead.Script("chats") {
+            Related = inbox, Rows = [new Doc("_id", "mine").Add("ownerUserId", "b").Add("channelType", "contact")],
+            Update = (filter, change) => {
+                if (filter.Contains("pendingMemberIds"))
+                    Assert.AreEqual("b", change["$pull"]["pendingMemberIds"].AsString);
+                else
+                {
+                    Assert.AreEqual("a", filter["ownerUserId"].AsString);
+                    Assert.AreEqual("b", change["$pull"]["memberIds"].AsString);
+                    Assert.AreEqual("", change["$set"]["title"].AsString);
+                }
+                return matched;
+            },
+            FindAndUpdate = (filter, change, _) => {
+                changes.Add(filter["_id"].AsString);
+                Assert.AreEqual("b", filter["ownerUserId"].AsString);
+                Assert.AreEqual(0, change["$set"]["unread"].AsInt32);
+                return null;
+            }
+        };
+        var direct = new Doc { { "_id", "direct" }, { "status", "approved" }, { "version", 3 },
+            { "leftUserId", "a" }, { "rightUserId", "b" } };
+        var access = new MongoRead.Script("chatAccess") {
+            Related = rooms, TransactionRows = [
+                new Doc(direct.Elements).Set("_id", "existing").Add("groupChatId", "g"), direct,
+                new Doc(direct.Elements).Set("_id", "invite").Add("groupChatId", "g").Set("status", "pending").Add("requestedBy", "a")
+            ],
+            Update = (filter, change) => {
+                changes.Add(filter["_id"].AsString);
+                Assert.AreEqual("archived", change["$set"]["status"].AsString);
+                return matched;
+            }
+        };
+        var users = new MongoRead.Script("users") {
+            Related = access, TransactionRows = [Owner().Add("accountUserId", " owner "), new Doc("userId", "a").Add("accountUserId", " other ")],
+            FindAndUpdate = (filter, change, _) => {
+                Assert.AreEqual("b", filter["userId"].AsString);
+                if (change.IsBsonArray) return new Doc("contactRequestsPending", 2);
+                Assert.AreEqual("a", change["$addToSet"]["blockedUserIds"].AsString);
+                return new Doc("blockedUserIds", new BsonArray { "a" });
+            },
+            Update = (filter, change) => {
+                changes.Add("count");
+                Assert.AreEqual("owner", filter["userId"].AsString);
+                Assert.AreEqual(4L, change["$set"]["activities.notifications"].ToInt64());
+                return matched;
+            }
+        };
+        var result = await Put(users, app, "a", new { action = "block" });
+        Assert.AreEqual(2, result.GetProperty("pendingCount").GetInt32());
+        Assert.AreEqual(1, result.GetProperty("blockedCount").GetInt32());
+        Assert.IsFalse(result.TryGetProperty("chat", out _));
+        Assert.AreEqual(1, inbox.Counts);
+        CollectionAssert.AreEqual(new[] { "mine", "direct", "invite", "owner", "count", "other" }, changes);
+    }
+
+    [TestMethod]
+    public async Task BlockRetriesAndUnblockRespectReverseBlocksAndMissingProfiles()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var hidden = true;
+        var inbox = new MongoRead.Script("userNotifications") {
+            Update = (_, change) => {
+                Assert.IsTrue(change.Contains(hidden ? "$set" : "$unset"));
+                return new UpdateResult.Acknowledged(0, 0, null);
+            }
+        };
+        var access = new MongoRead.Script("chatAccess") { Related = new MongoRead.Script("chats") { Related = inbox } };
+        var owner = Owner().Set("blockedUserIds", new BsonArray { " a ", 5, "a", "keep" });
+        var users = new MongoRead.Script("users") { Related = access, TransactionRows = [owner] };
+        await Put(users, app, "a", new { action = "block" });
+        users.TransactionRows.Add(new Doc("userId", "a").Add("blockedUserIds", new BsonArray { " b " }));
+        users.FindAndUpdate = (_, change, _) => {
+            Assert.AreEqual(new BsonArray { " a ", "a" }, change["$pull"]["blockedUserIds"]["$in"]);
+            return new Doc("blockedUserIds", new BsonArray { "keep" });
+        };
+        var result = await Put(users, app, "a", new { action = "unblock" });
+        Assert.AreEqual(1, result.GetProperty("blockedCount").GetInt32());
+        hidden = false;
+        users.TransactionRows.RemoveAt(1);
+        await Put(users, app, "a", new { action = "unblock" });
+        users.TransactionRows = [Owner()];
+        users.FindAndUpdate = null;
+        await Put(users, app, "a", new { action = "unblock" });
+        Assert.AreEqual(0, inbox.Counts);
+    }
+
+    [TestMethod]
+    public async Task BlockFailsBeforeChangingInboxForInvalidPeerOrFailedWrite()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var access = new MongoRead.Script("chatAccess") { Related = new MongoRead.Script("chats") };
+        var users = new MongoRead.Script("users") { Related = access };
+        async Task Reject(int status, params Doc[] people)
+        {
+            users.TransactionRows = people.ToList();
+            try { await Put(users, app, "a", new { action = "block" }); Assert.Fail("Unexpected successful block"); }
+            catch (BadHttpRequestException error) { Assert.AreEqual(status, error.StatusCode); }
+        }
+        await Reject(404);
+        await Reject(404, Owner());
+        await Reject(404, Owner(), new Doc("userId", "a").Add("workspaceGroupId", "foreign"));
+        users.FindAndUpdate = (_, _, _) => null;
+        await Reject(503, Owner(), new Doc("userId", "a"));
+        users.FindAndUpdate = (_, _, _) => throw new MongoException("write");
+        await Reject(503, Owner(), new Doc("userId", "a"));
     }
 
     [TestMethod]

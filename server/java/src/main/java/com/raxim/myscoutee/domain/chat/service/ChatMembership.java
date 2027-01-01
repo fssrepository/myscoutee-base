@@ -119,10 +119,16 @@ record ChatMembership(MongoDatabase db, String actor) {
             }
         }
         if (existing != block) {
-            var change = block ? new Document("$addToSet", new Document("blockedUserIds", target)) :
-                    new Document("$pull", new Document("blockedUserIds", new Document("$in", owner.getList("blockedUserIds", String.class)
-                            .stream().filter(v -> target.equals(v.trim())).toList())));
-            db.getCollection("users").updateOne(new Document("userId", actor), change);
+            Document change;
+            if (block) {
+                change = new Document("$addToSet", new Document("blockedUserIds", target));
+            } else {
+                var matches = ((List<?>) owner.get("blockedUserIds")).stream().filter(String.class::isInstance)
+                        .map(String.class::cast).filter(v -> target.equals(v.trim())).toList();
+                change = new Document("$pull", new Document("blockedUserIds", new Document("$in", matches)));
+            }
+            if (db.getCollection("users").updateOne(new Document("userId", actor), change).getMatchedCount() != 1)
+                throw new ResponseStatusException(SERVICE_UNAVAILABLE);
         }
         boolean hide = block || peer != null && blockedIds(peer).contains(actor);
         hideSender(text(owner, "accountUserId").isEmpty() ? actor : text(owner, "accountUserId"), target, hide);
@@ -134,7 +140,7 @@ record ChatMembership(MongoDatabase db, String actor) {
         var rows = db.getCollection("userNotifications");
         var update = hide ? new Document("$set", new Document("hiddenByBlock", true)) : new Document("$unset", new Document("hiddenByBlock", ""));
         var key = new Document("recipientUserId", recipient).append("senderUserId", sender);
-        if (rows.updateMany(key, update).getModifiedCount() == 0) return;
+        if (rows.updateMany(key, update).getMatchedCount() == 0) return;
         long count = rows.countDocuments(new Document("recipientUserId", recipient).append("readAtIso", null)
                 .append("hiddenByBlock", new Document("$ne", true)));
         db.getCollection("users").updateOne(new Document("userId", recipient),

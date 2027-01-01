@@ -162,14 +162,14 @@ impl Chats<'_> {
         while let Some(u) = cursor.next(session).await.transpose().map_err(storage)? {
             people.insert(text(&u, "userId").to_string(), u);
         }
-        if matches!(command.action.trim(), "block" | "unblock") {
+        if matches!(command.action.as_str(), "block" | "unblock") {
             let (hidden, count) = self
                 .personal_block(
                     session,
                     &people,
                     actor,
                     target,
-                    command.action.trim() == "block",
+                    command.action == "block",
                 )
                 .await?;
             return Ok(Change::Block(hidden, count));

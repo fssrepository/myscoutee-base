@@ -153,7 +153,7 @@ async def change_access(req, actor, target, command):
     async def write(session):
         query = {"userId": {"$in": ids}}
         people = {u["userId"]: u async for u in database.users.find(query, access_fields, session=session)}
-        action = text(command, "action")
+        action = command.get("action")
         if action in ("block", "unblock"):
             return await personal_block(database, session, people, actor, target, action == "block")
         if not available(people.get(actor), people.get(target)):
@@ -179,7 +179,7 @@ async def change_access(req, actor, target, command):
             count = await pending_counter(database, session, target if pending else actor, 1 if pending else -1)
             if not pending:
                 pending_count = count
-        return (None if action == "reject" else group), pending_count, None
+        return (None if text(command, "action") == "reject" else group), pending_count, None
 
     return await transaction(database, write)
 
@@ -294,8 +294,8 @@ async def personal_block(database, session, people, actor, target, block):
             raise HTTPException(503)
         hidden = saved.get("blockedUserIds") or []
     hide = block or actor in blocked_ids(peer or {})
-    await hide_sender(database, session, owner.get("accountUserId") or actor, target, hide)
-    await hide_sender(database, session, (peer or {}).get("accountUserId") or target, actor, hide)
+    await hide_sender(database, session, text(owner, "accountUserId") or actor, target, hide)
+    await hide_sender(database, session, text(peer or {}, "accountUserId") or target, actor, hide)
     return None, pending, hidden
 
 

@@ -95,7 +95,7 @@ final class ChatAccessChanges {
         for (var user : users.find(new Document("userId", new Document("$in", List.of(actor, target)))).projection(fields))
             people.put(user.getString("userId"), user);
         String action = Objects.toString(command.action(), "").trim();
-        if ("block".equals(action) || "unblock".equals(action))
+        if ("block".equals(command.action()) || "unblock".equals(command.action()))
             return new ChatMembership(db, actor).block(people, target, "block".equals(action));
         if (!people.containsKey(actor) || !available(people.get(actor), people.get(target), new HashSet<>(blockedIds(people.get(actor)))))
             throw new ResponseStatusException(NOT_FOUND);

@@ -305,7 +305,7 @@ function changeAccess(Context $ctx, string $actor, string $target, array $comman
             foreach ($db->users->find(["userId" => ['$in' => $ids]], $opts + ["projection" => ACCESS_FIELDS]) as $user) {
                 $users[$user["userId"]] = $user;
             }
-            $action = text($command, "action");
+            $action = $command["action"] ?? "";
             if (in_array($action, ["block", "unblock"], true)) {
                 $result = personalBlock($db, $opts, $users, $actor, $target, $action === "block");
                 return;
@@ -337,7 +337,7 @@ function changeAccess(Context $ctx, string $actor, string $target, array $comman
                     $count = $updated;
                 }
             }
-            $result = [$action === "reject" ? null : $group, $count, null];
+            $result = [trim($action) === "reject" ? null : $group, $count, null];
         });
         return $result;
     } catch (\MongoDB\Driver\Exception\Exception $e) {
@@ -453,7 +453,7 @@ function personalBlock(Database $db, array $opts, array $users, string $actor, s
             $count = retireAccess($db, $opts, $row, $actor, $stamp) ?? $count;
         }
     }
-    $hidden = $owner["blockedUserIds"] ?? [];
+    $hidden = is_array($owner["blockedUserIds"] ?? null) ? $owner["blockedUserIds"] : [];
     if ($existing !== $block) {
         $matches = array_values(array_filter($hidden, fn($v) => is_string($v) && trim($v) === $target));
         $op = $block ? ['$addToSet' => ["blockedUserIds" => $target]] : ['$pull' => ["blockedUserIds" => ['$in' => $matches]]];

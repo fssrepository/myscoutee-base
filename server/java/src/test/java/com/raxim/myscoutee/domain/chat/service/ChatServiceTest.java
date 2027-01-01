@@ -317,6 +317,35 @@ class ChatServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void chatLeaveWithdrawsOnlyTheOutgoingDirectRequest() {
+        var db = mock(MongoDatabase.class);
+        MongoCollection<Document> rooms = mock(MongoCollection.class);
+        MongoCollection<Document> access = mock(MongoCollection.class);
+        MongoCollection<Document> users = mock(MongoCollection.class);
+        when(db.getCollection("chats")).thenReturn(rooms);
+        when(db.getCollection("chatAccess")).thenReturn(access);
+        when(db.getCollection("users")).thenReturn(users);
+        FindIterable<Document> copies = mock(FindIterable.class);
+        when(rooms.find(any(Document.class))).thenReturn(copies);
+        when(copies.first()).thenReturn(new Document("_id", "mine").append("memberIds", List.of("me", "peer")));
+        FindIterable<Document> records = mock(FindIterable.class);
+        MongoCursor<Document> cursor = mock(MongoCursor.class);
+        when(access.find(any(Document.class))).thenReturn(records);
+        when(records.iterator()).thenReturn(cursor);
+        when(cursor.hasNext()).thenReturn(true, false);
+        when(cursor.next()).thenReturn(new Document("_id", "direct").append("leftUserId", "me").append("rightUserId", "peer")
+                .append("status", "pending").append("requestedBy", "me").append("version", 1));
+        when(access.updateOne(any(Document.class), any(Document.class))).thenReturn(UpdateResult.acknowledged(1, 1L, null));
+        when(users.findOneAndUpdate(eq(new Document("userId", "peer")), anyList(), any(FindOneAndUpdateOptions.class)))
+                .thenReturn(new Document("contactRequestsPending", 0));
+        new ChatMembership(db, "me").leave(ChatService.requestRoomId("me", "peer", 1L, true));
+        verify(access).updateOne(eq(new Document("_id", "direct").append("version", 1).append("status", "pending")),
+                any(Document.class));
+        verify(rooms).updateMany(any(Document.class), any(Document.class));
+    }
+
+    @Test
     void chatLeaveDoesNotReturnStaleCountersOnStorageFailure() throws Exception {
         when(selectedProfile.resolveSelectedUserId(null)).thenReturn("anonymousUser", "me");
         var mvc = MockMvcBuilders.standaloneSetup(new ChatAccessController(new ChatAccessService(service, contactPermissions))).build();
