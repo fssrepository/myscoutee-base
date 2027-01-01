@@ -82,7 +82,7 @@ fn poll_options(a: &ChatMessageAttachmentRecord, mut visit: impl FnMut(&mut Valu
     if changed { poll.to_string() } else { raw.to_owned() }
 }
 
-fn poll_votes(
+pub(in crate::domain::chat) fn poll_votes(
     a: &ChatMessageAttachmentRecord,
     hidden: impl Fn(&str) -> bool,
     mut visit: impl FnMut(&str, &mut Value) -> bool,

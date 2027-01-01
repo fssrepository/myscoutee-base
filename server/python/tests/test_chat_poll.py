@@ -50,6 +50,8 @@ class ChatPollTests(unittest.IsolatedAsyncioTestCase):
         old = poll([a, c], [b])
         stored = [image, dict(old, id="second"), old]
         self.assertEqual(remove_votes(old, lambda uid: uid == "a"), poll([c], [b]))
+        escaped = dict(old, description=old["description"].replace('"a"', r'"\u0061"'))
+        self.assertEqual(remove_votes(escaped, lambda uid: uid == "a"), poll([c], [b]))
         submitted = dict(poll([b, dict(userId="forged")], []), title="Replaced")
         updated = merge_votes(stored, [image, submitted], "b")
         self.assertEqual(updated, [image, stored[1], poll([a, c, b], [])])

@@ -153,8 +153,20 @@ public class ChatMessage {
 
     public static void collectPollVoterUserIds(String description, Set<String> pollVoterIds) {
         // Older messages may store numeric identifiers. Keep them searchable without resolving a profile.
-        processPollVotes(description, Set.of(), vote -> Objects.toString(vote.get("userId"), "").trim(),
-                (id, vote) -> pollVoterIds.add(id));
+        processPollVotes(description, Set.of(), ChatMessage::indexedVoterId, (id, vote) -> pollVoterIds.add(id));
+    }
+
+    private static String indexedVoterId(Document voter) {
+        return Objects.toString(voter.get("userId"), "").trim();
+    }
+
+    /** Erasure also covers legacy numeric ids recorded in the voter index. */
+    public static boolean removePollVoter(ChatMessageAttachmentRecord poll, String userId) {
+        Document changed = processPollVotes(poll.getDescription(), Set.of(userId),
+                ChatMessage::indexedVoterId, (id, vote) -> false);
+        if (changed == null) return false;
+        poll.setDescription(changed.toJson());
+        return true;
     }
 
     public static String pollVoterId(Document voter) {

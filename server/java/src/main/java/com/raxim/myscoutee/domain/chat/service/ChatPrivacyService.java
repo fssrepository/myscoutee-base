@@ -1,7 +1,6 @@
 package com.raxim.myscoutee.domain.chat.service;
 import java.util.*;
 import java.time.Instant;
-import org.bson.Document;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.data.domain.PageRequest;
@@ -224,48 +223,9 @@ public class ChatPrivacyService implements ChatPrivacy {
             if (attachment == null || !"poll".equalsIgnoreCase(safeText(attachment.getType()))) {
                 continue;
             }
-            String nextDescription = removePollVotes(attachment.getDescription(), userId);
-            if (nextDescription != null) {
-                attachment.setDescription(nextDescription);
-                changed = true;
-            }
+            changed |= ChatMessage.removePollVoter(attachment, userId);
         }
         return changed;
-    }
-
-    private String removePollVotes(String description, String userId) {
-        String normalizedDescription = safeText(description);
-        if (!StringUtils.hasText(normalizedDescription) || !normalizedDescription.contains(userId)) {
-            return null;
-        }
-        try {
-            Document root = Document.parse(normalizedDescription);
-            Object optionsValue = root.get("options");
-            if (!(optionsValue instanceof List<?> optionNodes)) {
-                return null;
-            }
-            boolean changed = false;
-            for (Object option : optionNodes) {
-                if (!(option instanceof Document optionDocument)) {
-                    continue;
-                }
-                Object votesValue = optionDocument.get("votes");
-                if (!(votesValue instanceof List<?> voteNodes)) {
-                    continue;
-                }
-                List<Object> mutableVotes = new ArrayList<>(voteNodes);
-                int previousSize = mutableVotes.size();
-                mutableVotes.removeIf(vote -> vote instanceof Document voteDocument
-                        && userId.equals(safeText(Objects.toString(voteDocument.get("userId"), ""))));
-                if (mutableVotes.size() != previousSize) {
-                    optionDocument.put("votes", mutableVotes);
-                    changed = true;
-                }
-            }
-            return changed ? root.toJson() : null;
-        } catch (Exception ignored) {
-            return null;
-        }
     }
 
     // Make the reference visible to purge before copying any quoted content.

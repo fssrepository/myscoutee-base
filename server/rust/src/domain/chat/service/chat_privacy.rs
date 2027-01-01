@@ -1,7 +1,7 @@
 use crate::{
     common::{bootstrap::Error, iso},
     domain::{
-        chat::{Chat, ChatMessage, mapper::chat_message::{preview_subject, summary}, repository::queries},
+        chat::{Chat, ChatMessage, mapper::chat_message::{poll_votes, preview_subject, summary}, repository::queries},
         media::{ObjectStore, Storage},
     },
 };
@@ -9,7 +9,6 @@ use mongodb::{
     Database,
     bson::{Document, doc},
 };
-use serde_json::Value;
 use time::OffsetDateTime;
 
 pub(super) const DELETED_SENDER: &str = "Deleted user";
@@ -164,8 +163,13 @@ fn scrub_message(m: &mut ChatMessage, user: &str, now: &str) -> bool {
     m.read_by.retain(|r| r.id.trim() != user);
     m.reactions.retain(|r| r.user_id.trim() != user);
     for a in &mut m.attachments {
-        if a.r#type.trim().eq_ignore_ascii_case("poll") && remove_votes(&mut a.description, user) {
-            changed = true
+        if !a.r#type.trim().eq_ignore_ascii_case("poll") {
+            continue;
+        }
+        let visible = poll_votes(a, |id| id == user, |_, _| false);
+        if visible != a.description.trim() {
+            a.description = visible;
+            changed = true;
         }
     }
     if m.pinned_by_user_id.trim() == user {
@@ -178,31 +182,6 @@ fn scrub_message(m: &mut ChatMessage, user: &str, now: &str) -> bool {
         changed = true;
     }
     changed || m.read_by.len() != readers || m.reactions.len() != reactions
-}
-
-fn remove_votes(description: &mut String, user: &str) -> bool {
-    if !description.contains(user) {
-        return false;
-    }
-    let Ok(mut poll) = serde_json::from_str::<Value>(description) else {
-        return false;
-    };
-    let Some(options) = poll.get_mut("options").and_then(Value::as_array_mut) else {
-        return false;
-    };
-    let mut changed = false;
-    for option in options {
-        let Some(votes) = option.get_mut("votes").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        let n = votes.len();
-        votes.retain(|v| v["userId"].as_str().map(str::trim) != Some(user));
-        changed |= n != votes.len();
-    }
-    if changed {
-        *description = poll.to_string();
-    }
-    changed
 }
 
 #[cfg(test)]
@@ -325,6 +304,20 @@ mod tests {
     }
 
     #[test]
+    fn removes_escaped_voter_ids_without_touching_other_votes() {
+        let raw = r#"{"options":[{"votes":[{"userId":"\u006de","initials":"private"},{"userId":"peer"}]}]}"#;
+        assert!(!raw.contains("me"));
+        let mut message: ChatMessage = serde_json::from_value(json!({
+            "attachments":[{"type":"poll","description":raw}]
+        })).unwrap();
+        assert!(scrub_message(&mut message, "me", "now"));
+        message.refresh_message_search_fields();
+        assert_eq!(message.poll_voter_user_ids, ["peer"]);
+        assert!(!message.attachments[0].description.contains("private"));
+        assert!(!scrub_message(&mut message, "me", "again"));
+    }
+
+    #[test]
     fn keeps_earlier_deletions_and_removes_only_the_departing_members_activity() {
         let poll = json!({"options":[null,{},{"votes":[]},{"votes":[{"userId":" me "},{"userId":"p"}]}]});
         let mut message: ChatMessage = serde_json::from_value(json!({
@@ -343,9 +336,11 @@ mod tests {
         message.deleted_by_user_id.clear();
         assert!(!scrub_message(&mut message, "me", "again"));
         for raw in ["{}", "bad-me", r#"{"note":"me"}"#, r#"{"note":"me","options":[]}"#] {
-            let mut value = raw.to_owned();
-            assert!(!remove_votes(&mut value, "me"));
-            assert_eq!(value, raw);
+            let mut other: ChatMessage = serde_json::from_value(json!({
+                "attachments":[{"type":"poll","description":raw}]
+            })).unwrap();
+            assert!(!scrub_message(&mut other, "me", "now"));
+            assert_eq!(other.attachments[0].description, raw);
         }
         for data in [json!({"readBy":[{"id":"me"}]}), json!({"reactions":[{"userId":"me"}]})] {
             let mut m = serde_json::from_value(data).unwrap();

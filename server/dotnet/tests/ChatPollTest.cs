@@ -79,6 +79,8 @@ public sealed class ChatPollTest
         incoming["title"] = "Replaced";
         var next = Polls.MergeVotes(stored, new BsonArray { image, incoming }, "b");
         Assert.AreEqual(Poll(["c"], ["b"]), Polls.RemoveVotes(old, uid => uid == "a"));
+        var escaped = new Doc(old) { ["description"] = old.Text("description").Replace("\"a\"", "\"\\u0061\"") };
+        Assert.AreEqual(Poll(["c"], ["b"]), Polls.RemoveVotes(escaped, uid => uid == "a"));
         Assert.AreEqual(new BsonArray { image, second, Poll(["a", "c", "b"], []) }, next);
         Assert.AreEqual(new BsonArray { "a", "c", "b" }, Polls.Voters(new BsonArray { next[2] }));
         Assert.AreEqual(new BsonArray { "a", "c", "b" }, Polls.Voters(next));

@@ -62,7 +62,10 @@ foreach (["{}", "{", "null"] as $description) {
         throw new \RuntimeException("No submitted choice should remove only the actor's vote");
     }
 }
+$escaped = $old;
+$escaped["description"] = str_replace('"a"', '"\u0061"', $old["description"]);
 if (removePollVotes($old, fn($uid) => $uid === "a") !== $poll([$c], [$b])
+    || removePollVotes($escaped, fn($uid) => $uid === "a") !== $poll([$c], [$b])
     || $next !== [$image, $stored[1], $poll([$a, $c, $b], [])]
     || pollVoters([$next[2]]) !== ["a", "c", "b"] || pollVoters($next) !== ["a", "c", "b"]
     || mergePollVotes($next, [$poll([], [])], "b")[2] !== $poll([$a, $c], [])

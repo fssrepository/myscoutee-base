@@ -169,7 +169,11 @@ class ChatPrivacyServiceTest {
         other.setAttachments(Arrays.asList(null, attachment("voice", ""), attachment("poll", ""),
                 attachment("poll", "{}"), attachment("poll", "bad-me"), attachment("poll", "{'me':1}"),
                 attachment("poll", "{'me':1,'options':[]}")));
-        m.setAttachments(List.of(poll));
+        var escaped = attachment("poll", """
+                {"options":[{"votes":[{"userId":"\\u006de","initials":"private"},{"userId":"p"}]}]}
+                """);
+        assertThat(escaped.getDescription()).doesNotContain("me");
+        m.setAttachments(List.of(poll, escaped));
         when(rows.findByPollVoterUserId("me")).thenReturn(List.of(m));
         when(rows.privacyBatch("room", "", batch)).thenReturn(List.of(m, other));
         service.purgeUserChatActivity("me");
@@ -181,7 +185,16 @@ class ChatPrivacyServiceTest {
         assertThat(m.getDeletedByName()).isEqualTo("Deleted user");
         assertThat(m.getText()).isEqualTo("secret");
         assertThat(poll.getDescription()).doesNotContain(" me ").contains("p");
+        assertThat(escaped.getDescription()).doesNotContain("private").contains("p");
         assertThat(m.getPollVoterUserIds()).containsExactly("p");
+    }
+
+    @Test
+    void erasesLegacyNumericVotersWithoutRemovingSimilarIds() {
+        var poll = attachment("poll", "{options:[{votes:[{userId:1,name:'private'},{userId:11}]}]}");
+        assertThat(ChatMessage.removePollVoter(poll, "1")).isTrue();
+        assertThat(poll.getDescription()).doesNotContain("private").contains("11");
+        assertThat(ChatMessage.removePollVoter(poll, "1")).isFalse();
     }
 
     @Test

@@ -44,6 +44,8 @@ test('only replace the voting member, including when another vote is hidden', ()
   const stored = [image, { ...old, id: 'second' }, old];
   const visible = removeVotes(old, id => id === 'a');
   assert.deepEqual(visible, poll([c], [b]));
+  const escaped = { ...old, description: old.description.replace('"a"', '"\\u0061"') };
+  assert.deepEqual(removeVotes(escaped, id => id === 'a'), visible);
   const submitted = { ...poll([b, { userId: 'forged' }], []), title: 'Replaced' };
   const next = mergeVotes(stored, [image, submitted], 'b');
   assert.deepEqual(next, [image, stored[1], poll([a, c, b], [])]);
