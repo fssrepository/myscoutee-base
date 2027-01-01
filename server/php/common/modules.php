@@ -12,6 +12,8 @@ require __DIR__ . "/../domain/localization/bundle.php";
 require __DIR__ . "/../domain/platform/configuration.php";
 require __DIR__ . "/../domain/notifications/inbox.php";
 require __DIR__ . "/../domain/notifications/chat.php";
+require __DIR__ . "/../domain/chat/indexes.php";
+require __DIR__ . "/../domain/notifications/indexes.php";
 require __DIR__ . "/../domain/chat/chats.php";
 require __DIR__ . "/../domain/chat/access.php";
 require __DIR__ . "/../domain/chat/polls.php";

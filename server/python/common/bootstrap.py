@@ -46,7 +46,7 @@ def database(name, uri):
 
 
 @asynccontextmanager
-async def lifespan(app):
+async def lifespan(app, *, initialize=None):
     name = os.getenv("MONGODB_DATABASE", "production_db" if prod else "demo_db")
     uri = os.getenv("SPRING_MONGODB_URI")
     demo_name = os.getenv("MONGODB_DEMO_DATABASE") or name
@@ -63,22 +63,27 @@ async def lifespan(app):
 
     from base.domain.localization.bundle import Catalog
 
-    app.state.catalogs = {database: Catalog(database, database is not real) for database in {real, demo}}
-    watchers = (
-        [asyncio.create_task(c.watch()) for c in app.state.catalogs.values()]
-        if os.getenv("MONGODB_REPLICA_SET")
-        else []
-    )
-    from .runtime import start
-
-    publisher = start(app, healthy)
-    if publisher:
-        watchers.append(publisher)
-    if getattr(app.state, "jobs", None):
-        from base.domain.notifications.jobs import schedule
-
-        watchers.append(asyncio.create_task(schedule(app, app.state.jobs)))
+    watchers = []
     try:
+        if initialize:
+            await initialize(real)
+            if demo is not real:
+                await initialize(demo)
+        app.state.catalogs = {database: Catalog(database, database is not real) for database in {real, demo}}
+        watchers = (
+            [asyncio.create_task(c.watch()) for c in app.state.catalogs.values()]
+            if os.getenv("MONGODB_REPLICA_SET")
+            else []
+        )
+        from .runtime import start
+
+        publisher = start(app, healthy)
+        if publisher:
+            watchers.append(publisher)
+        if getattr(app.state, "jobs", None):
+            from base.domain.notifications.jobs import schedule
+
+            watchers.append(asyncio.create_task(schedule(app, app.state.jobs)))
         yield
     finally:
         for task in watchers:
