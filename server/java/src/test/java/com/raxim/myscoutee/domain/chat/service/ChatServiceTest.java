@@ -1198,6 +1198,21 @@ class ChatServiceTest {
     }
 
     @Test
+    void unreadLimitStillUpdatesThePreviewWithoutCreditingTheAccount() {
+        var room = chat("chat-1", "viewer", Integer.MAX_VALUE);
+        var msg = message("next", "sender", "viewer", "2026-01-03T08:00:00Z");
+        when(mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Chat.class)).thenReturn(bulkOperations);
+        var updated = service.updateChatSummaries(List.of(room), msg, "sender", true);
+        assertThat(updated.getFirst().getUnread()).isEqualTo(Integer.MAX_VALUE);
+        var change = ArgumentCaptor.forClass(Update.class);
+        verify(bulkOperations).updateOne(any(Query.class), change.capture());
+        verify(bulkOperations).execute();
+        assertThat(change.getValue().getUpdateObject().get("$set", Document.class))
+                .containsEntry("lastMessageId", "next").containsEntry("unread", Integer.MAX_VALUE);
+        verify(mongoTemplate, never()).bulkOps(BulkOperations.BulkMode.UNORDERED, Users.class);
+    }
+
+    @Test
     void initialSystemMessageIsStoredOnceAndIncrementsEveryParticipantChatCounterOnce() {
         Chat first = chat("random-room-1", "user-1", 0, "2026-05-26T08:00:00Z", "contact");
         Chat second = chat("random-room-1", "user-2", 0, "2026-05-26T08:00:00Z", "contact");

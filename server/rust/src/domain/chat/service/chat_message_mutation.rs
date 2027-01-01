@@ -1034,6 +1034,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unread_limit_updates_the_preview_without_crediting_the_account() {
+        let mongo = Mongo::new(vec![updated()]).await;
+        let actor = doc! {"userId":"v"};
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let room = Chat {
+            mongo_id:"peer".into(), owner_user_id:"p".into(), unread:Some(i32::MAX), ..Default::default()
+        };
+        let message = ChatMessage { id:"next".into(), ..Default::default() };
+        chats(&mongo, &actor, &redis).update_summaries(&[room], &message, Some("v")).await.unwrap();
+        let calls = mongo.commands();
+        assert_eq!(calls.len(), 1);
+        let stage = update(&calls[0]).get_array("u").unwrap()[0].as_document().unwrap();
+        let set = stage.get_document("$set").unwrap();
+        assert_eq!(set.get_document("lastMessageId").unwrap(), &doc! {"$literal":"next"});
+        let min = set.get_document("unread").unwrap().get_array("$min").unwrap();
+        assert_eq!(min[0].as_i32(), Some(i32::MAX));
+    }
+
+    #[tokio::test]
     async fn preview_keeps_notice_subject_and_clears_it_for_all_copies_on_send() {
         let mongo = Mongo::new(vec![updated(), updated(), updated(), updated(), updated()]).await;
         let owner = doc! {"userId":"a"};

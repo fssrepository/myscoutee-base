@@ -185,6 +185,12 @@ public sealed class ChatStreamTest
             Assert.AreEqual(1, counter["$inc"]["activities.chat.contacts"].AsInt32);
             var payload = Doc.Parse((string)writes.Single()[6]);
             Assert.AreEqual(new Doc("v", true).Add("p", true), payload["recipientIds"]);
+            rooms.Rows.Add(new Doc(room.Elements) { ["_id"] = "peer", ["ownerUserId"] = "p", ["unread"] = int.MaxValue });
+            counter = null;
+            await Messages.Write(ctx, viewer, "room", new Doc("text", "limit"));
+            Assert.AreEqual(1, repairs);
+            Assert.AreEqual(new Doc("revision", 1), summary["$inc"].AsBsonDocument);
+            Assert.IsNull(counter);
         }
     }
 
@@ -215,7 +221,15 @@ public sealed class ChatStreamTest
         };
         users.Bulk = batch => counters.Add(((UpdateModel)batch.Single()).Update.Render(users.Render).AsBsonDocument);
         messages.Insert = item => stored = item.DeepClone().AsBsonDocument;
-        messages.SelectRows = filter => latest || filter.Contains("id") ? [stored.DeepClone().AsBsonDocument] : [];
+        messages.SelectRows = filter => {
+            if (filter.Text("id") == "source")
+            {
+                Assert.AreEqual(new Doc("chatId", "room").Add("id", "source"), filter);
+                Assert.AreEqual(new Doc("id", "source").Add("sender", "").Add("text", ""), stored["replyTo"].AsBsonDocument);
+                return [new Doc("sender", "Peer").Add("senderAvatar", new Doc("id", "p")).Add("text", "full")];
+            }
+            return latest || filter.Contains("id") ? [stored.DeepClone().AsBsonDocument] : [];
+        };
         rooms.Update = messages.Update = (filter, update) => {
             if (filter.Contains("_id")) {
                 Assert.AreEqual(stored["_id"], filter["_id"]);
@@ -240,7 +254,11 @@ public sealed class ChatStreamTest
             new Doc("type", "image").Add("entityId", "file").Add("id", " thumb ").Add("previewUrl", " link ").Add("status", " unavailable "),
             new Doc("type", "voice"), new Doc("title", "missing"), BsonNull.Value
         };
-        var sent = await Apply("send", new Doc("attachments", files));
+        var reply = new Doc("id", " source ").Add("text", " excerpt ").Add("sender", "forged");
+        var sent = await Apply("send", new Doc("attachments", files).Add("replyTo", reply));
+        Assert.AreEqual("Peer", sent.GetProperty("replyTo").GetProperty("sender").GetString());
+        Assert.AreEqual("excerpt", sent.GetProperty("replyTo").GetProperty("text").GetString());
+        Assert.AreEqual("p", stored["replyTo"]["senderId"].AsString);
         var sentAt = System.DateTimeOffset.Parse(stored.Text("sentAtIso")).UtcDateTime;
         var expectedTime = $"{(sentAt.Hour + 11) % 12 + 1}:{sentAt.Minute:00} {(sentAt.Hour < 12 ? "AM" : "PM")}";
         Assert.AreEqual(expectedTime, stored.Text("time"));
@@ -279,7 +297,10 @@ public sealed class ChatStreamTest
         Assert.AreEqual("yes", stored["reactions"][1]["emoji"].AsString);
         await Apply("reaction", new Doc());
         Assert.AreEqual(new BsonArray { "p" }, stored.List("messageReactionUserIds"));
-        await Apply("attachments", new Doc("attachments", new BsonArray { new Doc("type", "event").Add("entityId", "e").Add("url", " event ") }));
+        stored.Remove("attachments");
+        await Apply("attachments", new Doc("attachments", new BsonArray {
+            new Doc("type", "event").Add("entityId", "e").Add("url", " event "), new Doc("type", "link").Add("url", "local")
+        }));
         Assert.AreEqual(new BsonArray { "event:e" }, stored.List("messageAttachmentKeys"));
         latest = false;
         await Apply("delete", new Doc());

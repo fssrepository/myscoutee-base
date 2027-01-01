@@ -195,6 +195,12 @@ $stored = $db->chatMessages = new class {
     public function insertOne(array $message): void { $this->msg = $message; }
     public function findOne(array $filter, array $options = []): ?array
     {
+        if (($filter["id"] ?? null) === "source") {
+            if ($filter !== ["chatId" => "room", "id" => "source"] || $this->msg["replyTo"] !== ["id" => "source", "sender" => "", "text" => ""]) {
+                throw new \RuntimeException("Quote must first store only the source id");
+            }
+            return ["sender" => "Peer", "senderAvatar" => ["id" => "p"], "text" => "full"];
+        }
         return isset($filter["id"]) || $this->latest ? $this->msg : null;
     }
     public function updateOne(array $filter, array $change): self
@@ -212,11 +218,15 @@ foreach (["bad", [null, ["type" => "image", "entityId" => "file"]]] as $invalid)
 }
 if ($stored->msg) throw new \RuntimeException("Invalid attachment reached storage");
 $ctx->server->redis->offline = true;
-$sent = $apply("send", ["attachments" => [
+$reply = ["id" => " source ", "text" => " excerpt ", "sender" => "forged"];
+$sent = $apply("send", ["replyTo" => $reply, "attachments" => [
     ["type" => " IMAGE ", "entityId" => " file ", "title" => " Photo ", "sizeBytes" => -5, "lifecycleRevision" => 9],
     ["type" => "image", "entityId" => "file", "id" => " thumb ", "previewUrl" => " link ", "status" => " unavailable "],
     ["type" => "voice"], ["title" => "missing"], null,
 ]]);
+if ($sent["replyTo"] != ["id" => "source", "text" => "excerpt", "sender" => "Peer"] || $stored->msg["replyTo"]["senderId"] !== "p") {
+    throw new \RuntimeException("Quote must use the stored sender");
+}
 $sentAt = new \DateTimeImmutable($stored->msg["sentAtIso"]);
 if ($sentAt->format("g:i A") !== $stored->msg["time"]) throw new \RuntimeException("Wrong send time");
 [$image, $thumb] = $stored->msg["attachments"];
@@ -253,7 +263,8 @@ if ($stored->msg["messageReactionUserIds"] !== ["p", "v"] || $reaction["emoji"] 
     throw new \RuntimeException("Wrong stored reaction");
 }
 $apply("reaction", []);
-$apply("attachments", ["attachments" => [["type" => "event", "entityId" => "e", "url" => " event "]]]);
+unset($stored->msg["attachments"]);
+$apply("attachments", ["attachments" => [["type" => "event", "entityId" => "e", "url" => " event "], ["type" => "link", "url" => "local"]]]);
 if ($stored->msg["messageReactionUserIds"] !== ["p"] || $stored->msg["messageAttachmentKeys"] !== ["event:e"]) {
     throw new \RuntimeException("Stale search fields");
 }
@@ -355,6 +366,11 @@ foreach (["permission" => 503, "denied" => 403, "count" => 503, "copy" => 503, "
         || $people->batches[0][0]["updateOne"][1]['$inc']["activities.chat.contacts"] !== 1
         || $event["recipientIds"] !== ["v" => true, "p" => true]) {
         throw new \RuntimeException("Missing peer copy or wrong unread counts");
+    }
+    $rooms->rows[] = ["unread" => 2147483647] + $copy;
+    $send();
+    if (count($rooms->writes) !== 1 || count($people->batches) !== 1 || $rooms->batches[1][1]["updateOne"][1]['$inc'] !== ["revision" => 1]) {
+        throw new \RuntimeException("Unread limit must not credit the account again");
     }
 }
 echo "PASS repair peer copy after direct approval\n";

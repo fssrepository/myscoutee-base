@@ -149,7 +149,14 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
   const events = [], summaries = [], counters = [], hidden = [];
   const messages = {
     insertOne(message) { stored = structuredClone(message); },
-    findOne(filter) { return filter.id || latest ? structuredClone(stored) : null; },
+    findOne(filter) {
+      if (filter.id === 'source') {
+        assert.deepEqual(filter, { chatId: 'room', id: 'source' });
+        assert.deepEqual(stored.replyTo, { id: 'source', sender: '', text: '' });
+        return { sender: 'Peer', senderAvatar: { id: 'p' }, text: 'full' };
+      }
+      return filter.id || latest ? structuredClone(stored) : null;
+    },
     updateOne(filter, { $set }) {
       assert.equal(filter._id, stored._id);
       Object.assign(stored, structuredClone($set));
@@ -179,7 +186,9 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
     { type: 'image', entityId: 'file', id: ' thumb ', previewUrl: ' link ', status: ' unavailable ' },
     { type: 'voice' }, { title: 'missing' }, null,
   ];
-  const sent = await apply('send', { attachments });
+  const sent = await apply('send', { attachments, replyTo: { id: ' source ', text: ' excerpt ', sender: 'forged' } });
+  assert.deepEqual(sent.replyTo, { id: 'source', text: 'excerpt', sender: 'Peer' });
+  assert.equal(stored.replyTo.senderId, 'p');
   assert.equal(warnings.length, 1);
   assert.equal(sent.senderInitials, 'VA');
   assert.equal(sent.senderGender, 'woman');
@@ -219,7 +228,8 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
   assert.equal(stored.reactions[1].emoji, 'yes');
   await apply('reaction', { emoji: '' });
   assert.deepEqual(stored.messageReactionUserIds, ['p']);
-  await apply('attachments', { attachments: [{ type: 'event', entityId: 'e', url: ' event ' }] });
+  delete stored.attachments;
+  await apply('attachments', { attachments: [{ type: 'event', entityId: 'e', url: ' event ' }, { type: 'link', url: 'local' }] });
   assert.deepEqual(stored.messageAttachmentKeys, ['event:e']);
   assert.equal(summaries.length, 8);
   for (const change of summaries.slice(1)) {
@@ -325,5 +335,12 @@ test('direct sends repair a missing peer copy only after approval and count unre
     assert.equal(updates.chats[1].update.$inc.unread, 1);
     assert.equal(updates.users[0].update.$inc['activities.chat.contacts'], 1);
     assert.deepEqual(events[0].recipientIds, { v: true, p: true });
+
+    rows.chats = [rows.chats[0], { ...change.$setOnInsert, unread: 2147483647 }];
+    delete updates.users;
+    await write({ db, query: {}, server: { redis } }, viewer, 'room', { text: 'limit' });
+    assert.equal(rows.writes.length, 1);
+    assert.deepEqual(updates.chats[1].update.$inc, { revision: 1 });
+    assert.equal(updates.users, undefined);
   }
 });

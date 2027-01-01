@@ -116,7 +116,14 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
             return MagicMock(matched_count=1)
 
         rows.insert_one = AsyncMock(side_effect=lambda msg: stored.update(deepcopy(msg)))
-        rows.find_one = AsyncMock(side_effect=lambda match, **kw: deepcopy(stored) if "id" in match or latest else None)
+        def find_message(match, *args, **kw):
+            if match.get("id") == "source":
+                self.assertEqual(match, dict(chatId="room", id="source"))
+                self.assertEqual(stored["replyTo"], dict(id="source", sender="", text=""))
+                return dict(sender="Peer", senderAvatar=dict(id="p"), text="full")
+            return deepcopy(stored) if "id" in match or latest else None
+
+        rows.find_one = AsyncMock(side_effect=find_message)
         rows.update_one = AsyncMock(side_effect=update)
         rows.update_many = AsyncMock()
         database.chats.update_many = AsyncMock()
@@ -133,11 +140,14 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         rows.insert_one.assert_not_called()
         req.app.state.redis.xadd.side_effect = RedisError("stream offline")
         with self.assertLogs("base.domain.chat.messages", level="WARNING"):
-            sent = await apply("send", attachments=[
+            reply = dict(id=" source ", text=" excerpt ", sender="forged")
+            sent = await apply("send", replyTo=reply, attachments=[
                 dict(type=" IMAGE ", entityId=" file ", title=" Photo ", sizeBytes=-5, lifecycleRevision=9),
                 dict(type="image", entityId="file", id=" thumb ", previewUrl=" link ", status=" unavailable "),
                 dict(type="voice"), dict(title="missing"), None,
             ])
+        self.assertEqual(sent["replyTo"], dict(id="source", text="excerpt", sender="Peer"))
+        self.assertEqual(stored["replyTo"]["senderId"], "p")
         hour = int(stored["sentAtIso"][11:13])
         self.assertEqual(stored["time"], f"{hour % 12 or 12}:{stored['sentAtIso'][14:16]} {'AM' if hour < 12 else 'PM'}")
         image, thumb = stored["attachments"]
@@ -167,7 +177,8 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((reaction["userInitials"], reaction["userGender"], reaction["emoji"]), ("VA", "woman", "yes"))
         await apply("reaction", emoji="")
         self.assertEqual(stored["messageReactionUserIds"], ["p"])
-        await apply("attachments", attachments=[dict(type="event", entityId="e", url=" event ")])
+        stored.pop("attachments")
+        await apply("attachments", attachments=[dict(type="event", entityId="e", url=" event "), dict(type="link", url="local")])
         self.assertEqual(stored["messageAttachmentKeys"], ["event:e"])
         self.assertEqual(summaries.await_count, 8)
         for call in summaries.await_args_list[1:]:
@@ -322,3 +333,9 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(database.users.bulk_write.await_args.args[0][0]._doc["$inc"]["activities.chat.contacts"], 1)
             event = json.loads(req.app.state.redis.xadd.await_args.args[1]["payload"])
             self.assertEqual(event["recipientIds"], {"p": True, "v": True})
+
+            database.chats.find.return_value.to_list.return_value = [room, dict(repaired, unread=2**31 - 1)]
+            await write(req, viewer, "room", dict(text="limit"))
+            repair.assert_awaited_once()
+            self.assertEqual(database.chats.bulk_write.await_args.args[0][1]._doc["$inc"], {"revision": 1})
+            database.users.bulk_write.assert_awaited_once()
