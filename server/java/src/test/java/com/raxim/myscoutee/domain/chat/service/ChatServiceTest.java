@@ -13,6 +13,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import com.raxim.myscoutee.domain.accounts.api.ChatCounters;
+import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageReplyDto;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -1692,6 +1694,105 @@ class ChatServiceTest {
             assertThat(((Number) increments.get("activities.chat.all")).intValue()).isEqualTo(1);
             assertThat(((Number) increments.get("activities.chat.contacts")).intValue()).isEqualTo(1);
         });
+    }
+
+    @Test
+    void readDeltaRepositoryFallbackPersistsOnlyTheChangedOwnerAndAppliesExactDeltas() {
+        var counters = mock(ChatCounters.class);
+        var shared = new ChatOperations<com.raxim.myscoutee.domain.accounts.api.ProfileSummaries,
+                com.raxim.myscoutee.domain.access.api.AccessPermissions, UserChatCountersDto>(
+                chatsRepository, chatMessagesRepository, mongoTemplate, profileDirectory(), accessControlService,
+                service.chatMessageMapper, selectedProfile, chatStreamPublisher, chatPushNotificationService,
+                adminTelemetryService, devices, counters, userNotificationService, homeUserProfileService) {
+            @Override boolean hasChatAccess(Chat chat, String viewer) { return service.hasChatAccess(chat, viewer); }
+            @Override String chatCounterContextField(String channel) { return service.chatCounterContextField(channel); }
+            @Override List<Chat> updateChatSummaries(List<Chat> rooms, ChatMessage message, String sender, boolean clear) {
+                return service.updateChatSummaries(rooms, message, sender, clear);
+            }
+        };
+        try {
+            var room = chat("room", "viewer", 4, "2026-05-26T08:00:00Z", "contact");
+            room.setRevision(5L);
+            assertThat(shared.reduceUnread(null, "viewer", 1, true)).isNull();
+            assertThat(shared.reduceUnread(room, "other", 1, false)).isNull();
+            assertThat(shared.reduceUnread(room, "viewer", 0, false)).isSameAs(room);
+            verify(chatsRepository, never()).save(any(Chat.class));
+            when(chatsRepository.save(any(Chat.class))).thenAnswer(call -> call.getArgument(0));
+            var reduced = shared.reduceUnread(room, "viewer", 1, false);
+            assertThat(reduced.getUnread()).isEqualTo(3);
+            assertThat(reduced.getRevision()).isEqualTo(6);
+            assertThat(room.getUnread()).isEqualTo(4);
+            var cleared = shared.reduceUnread(reduced, "viewer", 0, true);
+            assertThat(cleared.getUnread()).isZero();
+            verify(counters).increment(new ChatCounters.Change("viewer", "contacts", -1));
+            verify(counters).increment(new ChatCounters.Change("viewer", "contacts", -3));
+            shared.persistNewOwnerCopies(List.of(room));
+            verify(chatsRepository).saveAll(List.of(room));
+        } finally {
+            shared.shutdownChatWriteExecutor();
+        }
+    }
+
+    @Test
+    void systemMessageSkipsInvalidCopiesAndInvalidCounterChanges() {
+        var invalid = chat("room", " ", 0);
+        invalid.setMongoId(" ");
+        var notice = message("m", "sender", "viewer", "2026-01-03T08:00:00Z");
+        assertThat(service.updateChatSummaries(null, notice, "", false)).isEmpty();
+        assertThat(service.updateChatSummaries(List.of(), notice, "", false)).isEmpty();
+        assertThat(service.updateChatSummaries(List.of(invalid), null, "", false)).isEmpty();
+        when(mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Chat.class)).thenReturn(bulkOperations);
+        assertThat(service.updateChatSummaries(java.util.Arrays.asList(null, invalid), notice, "", false)).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(bulkOperations);
+        service.incrementStoredChatCounters(null);
+        service.incrementStoredChatCounters(java.util.Arrays.asList(null,
+                new ChatOperations.ChatCounterChange(null, 1),
+                new ChatOperations.ChatCounterChange(invalid, 1),
+                new ChatOperations.ChatCounterChange(chat("room", "viewer", 4), 0)));
+        verify(mongoTemplate, never()).bulkOps(any(), eq(Users.class));
+        assertThat(service.chatCounterContextField("appSupport")).isEqualTo("appSupport");
+        var menu = new UserMenuCountersDto(1, new UserChatCountersDto(1, 0, null, 1), 0);
+        when(homeUserProfileService.queryMenuCounters("viewer")).thenReturn(menu);
+        assertThat(service.menu("viewer")).isSameAs(menu);
+    }
+
+    @Test
+    void messageWriteRechecksMissingSnapshotsAndBuildsOnlyNonemptyQuoteReferences() {
+        assertThatThrownBy(() -> service.chatDocumentsForMutation(null, "viewer")).hasMessageContaining("403");
+        var room = chat("room", "viewer", 1);
+        room.setMemberIds(List.of("viewer"));
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room));
+        for (var missing : java.util.Arrays.<List<Chat>>asList(null, List.of())) {
+            var snapshot = new ChatOperations.ChatDocumentsSnapshot("room", null, missing);
+            assertThat(service.chatDocumentsForMutation(snapshot, "viewer")).containsExactly(room);
+        }
+        assertThat(service.normalizeReply(new ChatMessageReplyDto(" ", "sender", "stale"))).isNull();
+        var reply = service.normalizeReply(new ChatMessageReplyDto(" m ", " sender ", " text "));
+        assertThat(reply.getId()).isEqualTo("m");
+        assertThat(reply.getSender()).isEqualTo("sender");
+        assertThat(reply.getText()).isEqualTo("text");
+        assertThat(service.ensureOwnerCopies(null)).isEmpty();
+        assertThat(service.ensureOwnerCopies(java.util.Arrays.asList(null, chat(" ", "viewer", 0)))).isEmpty();
+    }
+
+    @Test
+    void directRoomCreatesASeparateSupportOwnerOnlyForAnAuthorizedAdmin() {
+        var room = chat("case", "member", 4, "2026-01-03T08:00:00Z", "supportCase");
+        room.setSupportBaseGroupId("base");
+        room.setMemberIds(List.of("member"));
+        var admin = user("admin", "Admin", "A");
+        admin.setWorkspaceGroupId("base");
+        when(usersRepository.findByUserId("admin")).thenReturn(Optional.of(admin));
+        when(adminMenuCounterService.isAdminUser(admin)).thenReturn(true);
+        when(chatsRepository.findByChatId("case")).thenReturn(List.of(room));
+        when(mongoTemplate.count(any(Query.class), eq(ChatMessage.class))).thenReturn(2L);
+        mapOwnerCopies();
+        var result = service.requireChatAccessForSend("case", "admin");
+        assertThat(result.viewerChat().getOwnerUserId()).isEqualTo("admin");
+        assertThat(result.viewerChat().getUnread()).isEqualTo(2);
+        assertThat(result.chatDocuments()).containsExactly(room, result.viewerChat());
+        verify(mongoTemplate).upsert(any(Query.class), any(Update.class), eq("chats"));
+        assertThat(room.getUnread()).isEqualTo(4);
     }
 
     @Test
