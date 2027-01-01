@@ -263,6 +263,10 @@ public sealed class ChatPageTest
         Assert.AreEqual("""{"id":"m"}""", next.GetProperty("nextCursor").GetString());
         Assert.IsNull(next.GetProperty("read").GetString());
         Assert.AreEqual(5, inbox.Counts);
+        messages.Rows = [new Doc(item) { ["deletedAtIso"] = last }];
+        Assert.AreEqual("", (await Read("")).GetProperty("items")[0].GetProperty("text").GetString());
+        messages.Rows = [new Doc(item) { ["editedAtIso"] = "" }];
+        Assert.AreEqual("last", (await Read("")).GetProperty("items")[0].GetProperty("text").GetString());
         rooms.SelectRows = _ => [new Doc("id", "room").Add("ownerUserId", "me")];
         messages.Rows = [item];
         var own = await Read(anchor);

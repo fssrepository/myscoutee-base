@@ -50,6 +50,7 @@ public sealed class ChatReplyTest
         Assert.AreEqual("room", policy.Pipeline[2]["$lookup"]["pipeline"][0]["$match"]["resourceId"].AsString);
         message["deletedAtIso"] = "now";
         await RejectEdit("edit", "m", "hello", 400);
+        await RejectEdit("attachments", "m", "", 400);
         message["senderAvatar"] = BsonNull.Value;
         await RejectEdit("edit", "m", "hello", 403);
         message["senderAvatar"] = new Doc("id", "other");

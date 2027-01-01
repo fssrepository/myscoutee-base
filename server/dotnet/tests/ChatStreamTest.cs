@@ -51,6 +51,14 @@ public sealed class ChatStreamTest
         var (_, ordinary) = await Messages.MessageDelivery(db, message, users.Rows[2], []);
         Assert.IsFalse(ordinary.ContainsKey("viewerMessages"));
         Assert.IsFalse(ordinary.ContainsKey("recipientIds"));
+        message["reactions"] = new BsonArray {
+            new Doc("userGender", "system").Add("emoji", "x"),
+            new Doc("userId", "b").Add("userGender", "deleted").Add("emoji", "y")
+        };
+        var (legacy, _) = await Messages.MessageDelivery(db, message, users.Rows[2], copies);
+        var reactions = JsonSerializer.SerializeToElement(legacy["reactions"]);
+        Assert.AreEqual("system", reactions[0].GetProperty("userGender").GetString());
+        Assert.AreEqual("deleted", reactions[1].GetProperty("userGender").GetString());
     }
 
     [TestMethod]
@@ -304,10 +312,11 @@ public sealed class ChatStreamTest
         Assert.AreEqual(new BsonArray { "event:e" }, stored.List("messageAttachmentKeys"));
         static Doc Poll(string userId) => new Doc("type", "poll").Add("id", "vote").Add("title", "Choose")
             .Add("description", JsonSerializer.Serialize(new { options = new[] { new { id = "yes", votes = new[] { new { userId } } } } }));
-        stored["attachments"] = new BsonArray { Poll("p"), BsonNull.Value };
+        stored["attachments"] = new BsonArray { Poll("p"), BsonNull.Value, new Doc("entityId", "no-kind") };
         var voted = await Apply("attachments", new Doc("attachments", new BsonArray { Poll("v") }));
         Assert.AreEqual(new BsonArray { "p", "v" }, stored.List("pollVoterUserIds"));
-        Assert.AreEqual(1, voted.GetProperty("attachments").GetArrayLength());
+        Assert.AreEqual(2, voted.GetProperty("attachments").GetArrayLength());
+        Assert.AreEqual(new BsonArray(), stored.List("messageAttachmentKeys"));
         var poll = Doc.Parse(voted.GetProperty("attachments")[0].GetProperty("description").GetString());
         Assert.AreEqual("Viewer Alex", poll["options"][0]["votes"][1]["name"].AsString);
         latest = false;
@@ -450,6 +459,58 @@ public sealed class ChatStreamTest
         chat["ownerUserId"] = "other";
         await Messages.Mark(ctx, user, chat, [new Doc("id", "m")], false);
         Assert.AreEqual(3, matches.Count);
+        await Messages.Mark(ctx, user, chat, [new Doc("id", "m")], true);
+        Assert.AreEqual(3, matches.Count);
+        Assert.AreEqual(2, counters.Count(c => c.User == "v"));
+    }
+
+    [TestMethod]
+    public async Task ReadingAnActivePageLimitsReceiptsForOffsetsCursorsAndNotificationTargets()
+    {
+        const string sent = "2026-01-03T08:00:00Z";
+        var user = new Doc("userId", "v").Add("accountUserId", "parent");
+        var room = new Doc("ownerUserId", "v").Add("id", "room").Add("channelType", "event").Add("unread", 4);
+        var rooms = new MongoRead.Script("chats") { Rows = [room], FindAndUpdate = (_, _, _) => room };
+        var messages = rooms.Related = new MongoRead.Script("chatMessages") { Total = 1 };
+        var users = messages.Related = new MongoRead.Script("users") { Rows = [user] };
+        var inbox = users.Related = new MongoRead.Script("userNotifications") { Total = 2 };
+        var writes = new List<object[]>();
+        using var services = RecordingRedis(writes);
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        ctx.Items[typeof(Clients)] = rooms.Database();
+        bool whole = false;
+        int marked = 0;
+        messages.Update = (filter, _) => {
+            Assert.AreEqual(!whole, filter.Contains("id"));
+            marked++;
+            return new MongoDB.Driver.UpdateResult.Acknowledged(1, 1, null);
+        };
+        inbox.PipelineUpdate = (filter, _) => {
+            Assert.AreEqual("parent", filter.Text("recipientUserId"));
+            Assert.AreEqual(!whole, filter.Contains("payload.messageId"));
+            return new MongoDB.Driver.UpdateResult.Acknowledged(1, 0, null);
+        };
+        users.Update = (filter, change) => {
+            Assert.AreEqual("v", filter.Text("userId"));
+            Assert.AreEqual(whole ? -4 : -1, change["$inc"]["activities.chats"].AsInt32);
+            Assert.AreEqual(2, change["$inc"].AsBsonDocument.ElementCount);
+            return new MongoDB.Driver.UpdateResult.Acknowledged(1, 1, null);
+        };
+        var anchor = System.Uri.EscapeDataString(JsonSerializer.Serialize(new { id = "z", at = sent }));
+        foreach (var query in new[] { "?cursor=2", "?cursor=" + anchor, "?targetMessageId=m", "" })
+        {
+            messages.Rows = [new Doc("id", "m").Add("sentAtIso", sent).Add("senderAvatar", new Doc("id", "p"))];
+            ctx.Request.QueryString = new QueryString(query);
+            whole = query == "";
+            var result = JsonSerializer.SerializeToElement(await Messages.History(ctx, user, "room", true));
+            Assert.AreEqual(2, result.GetProperty("notificationUnread").GetInt32());
+            Assert.AreEqual(whole ? 0 : 3, result.GetProperty("read").GetProperty("unread").GetInt32());
+            Assert.AreEqual("m", result.GetProperty("read").GetProperty("messageIds")[0].GetString());
+        }
+        messages.Rows = [];
+        Assert.IsNull((await Messages.History(ctx, user, "room", true))["read"]);
+        Assert.AreEqual(4, marked);
+        Assert.AreEqual(4, writes.Count);
     }
 
     [TestMethod]
