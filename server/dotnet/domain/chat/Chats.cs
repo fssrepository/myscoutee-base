@@ -25,8 +25,9 @@ public static class Chats
         if (!raw.StartsWith('{')) return null;
         try
         {
-            var anchor = JsonSerializer.Deserialize<Anchor>(raw);
-            return string.IsNullOrEmpty(anchor?.id) ? null : anchor;
+            // The object prefix above excludes a JSON null literal.
+            var anchor = JsonSerializer.Deserialize<Anchor>(raw)!;
+            return string.IsNullOrEmpty(anchor.id) ? null : anchor;
         }
         catch (JsonException) { return null; }
     }
@@ -74,8 +75,10 @@ public static class Chats
             return (items, total, after == null ? ((long)start + items.Count).ToString() : null);
         if (!sort.Contains("userId"))
         {
-            if (last.Text(sort.Contains("sentAtIso") ? "sentAtIso" : "dateIso") is { Length: > 0 } date) next["at"] = date;
-            if (!sort.Contains("sentAtIso") && last.GetValue("unread", BsonNull.Value).IsNumeric) next["unread"] = last.CountOf("unread");
+            var messages = sort.Contains("sentAtIso");
+            var date = last.Text(messages ? "sentAtIso" : "dateIso");
+            if (date.Length > 0) next["at"] = date;
+            if (!messages && last.GetValue("unread", BsonNull.Value).IsNumeric) next["unread"] = last.CountOf("unread");
         }
         return (items, total, JsonSerializer.Serialize(next));
     }
@@ -106,7 +109,7 @@ public static class Chats
         {
             var key = new Doc("ownerUserId", parent).Add("id", id).Add("channelType", "contact");
             var room = await db.Table("chats").Find(key).FirstOrDefaultAsync();
-            if (room?.Text("channelType") == "contact")
+            if (room.Text("channelType") == "contact")
             {
                 user = await db.Table("users").Find(new Doc("userId", parent)).FirstOrDefaultAsync();
                 if (user?.Text("userId") != parent) throw Reject(401);
@@ -268,8 +271,10 @@ public static class Chats
         }
         if (channels.Count > 0) query["channelType"] = channels.Count == 1 ? channels[0] : new Doc("$in", channels);
         var date = new Doc();
-        if (Param("rangeStartIso") is { Length: > 0 } from) date["$gte"] = from;
-        if (Param("rangeEndIso") is { Length: > 0 } to) date["$lte"] = to;
+        var from = Param("rangeStartIso");
+        var to = Param("rangeEndIso");
+        if (from.Length > 0) date["$gte"] = from;
+        if (to.Length > 0) date["$lte"] = to;
         if (date.ElementCount > 0) query["dateIso"] = date;
         var counters = Profile.Menu(user);
         var bounds = PageInstants(date);
@@ -329,7 +334,7 @@ public static class Chats
     internal static string RequestRoomId(string[] ids, long? version, bool pending = false)
     {
         var id = "c-contact-" + System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", ids)));
-        return version == null ? id : $"{id}.{version + (pending ? 1 : 0)}";
+        return version == null ? id : $"{id}.{version.Value + (pending ? 1 : 0)}";
     }
 
     static async Task<IResult> Contact(HttpContext ctx)
@@ -378,8 +383,9 @@ public static class Chats
 
     public static void MapChats(this WebApplication app)
     {
-        app.MapPut("/navigator/chat-access/{userId}", (Func<HttpContext, Task<IResult>>)ChatAccess.Snapshot);
-        app.MapGet("/navigator/chat-access", (Func<HttpContext, Task<IResult>>)ChatAccess.Snapshot);
+        Func<HttpContext, Task<IResult>> snapshot = ChatAccess.Snapshot;
+        app.MapPut("/navigator/chat-access/{userId}", snapshot);
+        app.MapGet("/navigator/chat-access", snapshot);
         app.MapGet("/navigator/contacts/blocked", (Func<HttpContext, Task<IResult>>)ChatAccess.BlockedPage);
         app.MapPost(Root + "/{id}/leave", (HttpContext ctx, string id) => ChatAccess.Leave(ctx, id));
         app.MapPost(Root + "/contact", (Func<HttpContext, Task<IResult>>)Contact);
@@ -388,9 +394,10 @@ public static class Chats
             try { return await next(context); }
             catch (MongoException) { throw Reject(503); }
         }
-        app.MapGet(Root, async (HttpContext ctx) => { return Results.Json((await Listing(ctx, await Actor(ctx), true))["items"]); }).AddEndpointFilter(Read);
-        app.MapGet(Root + "/page", async (HttpContext ctx) => { return Results.Json(await Listing(ctx, await Actor(ctx))); }).AddEndpointFilter(Read);
-        app.MapGet(Root + "/by-id/{id}", async (HttpContext ctx, string id) => Results.Json(await ById(ctx.Db(), await Actor(ctx), id))).AddEndpointFilter(Read);
+        var readFilter = Read;
+        app.MapGet(Root, async (HttpContext ctx) => { return Results.Json((await Listing(ctx, await Actor(ctx), true))["items"]); }).AddEndpointFilter(readFilter);
+        app.MapGet(Root + "/page", async (HttpContext ctx) => { return Results.Json(await Listing(ctx, await Actor(ctx))); }).AddEndpointFilter(readFilter);
+        app.MapGet(Root + "/by-id/{id}", async (HttpContext ctx, string id) => Results.Json(await ById(ctx.Db(), await Actor(ctx), id))).AddEndpointFilter(readFilter);
         app.MapGet(Root + "/{id}/members/page", async (HttpContext ctx, string id) =>
         {
             var (row, _, _, user) = await ResolveRoom(ctx.Db(), await Actor(ctx), id, false);
@@ -401,7 +408,7 @@ public static class Chats
             var query = new Doc { { "userId", allowed }, { "blockedUserIds", new Doc("$ne", user.Text("userId")) } };
             var (items, total, next) = await Fetch(ctx.Db().Table("users"), query, new Doc("userId", 1), start, size, ReadCursor(ctx.Param("cursor")), Fields);
             return Results.Json(new { items = items.Select(Member), total = Math.Min(total, int.MaxValue), nextCursor = next });
-        }).AddEndpointFilter(Read);
+        }).AddEndpointFilter(readFilter);
         app.MapGet(Root + "/{id}/header-sync", async (HttpContext ctx, string id) =>
         {
             var (row, _, peers, user) = await ResolveRoom(ctx.Db(), await Actor(ctx), id, false);
@@ -424,6 +431,6 @@ public static class Chats
             result["chats"] = counters["chats"];
             result["chatCounters"] = counters["chat"];
             return Results.Json(result);
-        }).AddEndpointFilter(Read);
+        }).AddEndpointFilter(readFilter);
     }
 }

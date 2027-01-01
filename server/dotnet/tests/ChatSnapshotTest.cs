@@ -383,6 +383,10 @@ public sealed class ChatSnapshotTest
         Assert.AreEqual(7, result.GetProperty("unread").GetInt32());
         Assert.AreEqual("Alice", result.GetProperty("members")[0].GetProperty("name").GetString());
         Assert.AreEqual(1, users.Finds);
+        room["lastSenderId"] = "a";
+        Assert.AreEqual("a", (await Read(header)).GetProperty("lastSenderId").GetString());
+        Assert.AreEqual(2, users.Finds);
+        room.Remove("lastSenderId");
         foreach (var (person, target) in new[] { (a, "b"), (b, "a") })
         {
             person["blockedUserIds"] = new BsonArray { " " + target + " " };
@@ -451,6 +455,7 @@ public sealed class ChatSnapshotTest
             Assert.AreEqual("b", policies.Pipeline[2]["$lookup"]["pipeline"][0]["$match"]["subjectUserId"].AsString);
         }
         rooms.Rows = [new Doc("ownerUserId", "child").Add("channelType", "event").Add("unread", 3)];
+        rooms.SelectRows = filter => filter.Contains("channelType") ? [] : rooms.Rows;
         Assert.AreEqual(3, await Header());
         Assert.AreEqual("child", profile["userId"].AsString);
     }
