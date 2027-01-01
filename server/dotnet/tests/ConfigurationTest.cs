@@ -167,7 +167,9 @@ public sealed class ConfigurationTest
         }
         foreach (var (key, value) in new[] {
             ("provider", "site"), ("provider", "bad name"), ("url", "https://site.test"), ("url", "http://other.test"),
-            ("url", "https://user@other.test"), ("url", "https:///a"), ("url", "%zz"), ("label", " "),
+            ("provider", ".site"), ("url", "https://@other.test"),
+            ("url", "https://:password@other.test"), ("url", "https://other.test\\page"),
+            ("url", "https://other.test/a b"), ("url", "https://user@other.test"), ("url", "https:///a"), ("url", "%zz"), ("label", " "),
             ("icon", "embedded\nnewline"), ("handle", new string('x', 81))
         })
         {

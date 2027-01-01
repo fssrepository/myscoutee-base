@@ -72,6 +72,16 @@ fn valid_logo(s: &str) -> bool {
     })
 }
 
+pub(crate) fn social_url(href: &str) -> Option<Url> {
+    // WHATWG parsing normalizes empty user info and a missing authority away.
+    let authority = href.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') || href.contains([' ', '\\']) {
+        return None;
+    }
+    let url = Url::parse(href).ok()?;
+    (url.scheme() == "https").then_some(url)
+}
+
 fn base_url(s: &str) -> Result<&str, StatusCode> {
     if s.is_empty() {
         return Ok(s);
@@ -123,7 +133,7 @@ impl ConfigurationUpdate {
             let href = public(link, "url", 2048)?;
             let icon = public(link, "icon", 64)?;
             let handle = public(link, "handle", 80)?;
-            if provider.is_empty() || label.is_empty() || href.contains([' ', '\\']) {
+            if provider.is_empty() || label.is_empty() {
                 return Err(BAD);
             }
             let item = doc! {"provider":provider,"label":label,"url":href,
@@ -131,7 +141,7 @@ impl ConfigurationUpdate {
             if links.contains(&item) {
                 continue;
             }
-            let url = Url::parse(href).map_err(|_| BAD)?;
+            let url = social_url(href).ok_or(BAD)?;
             let (_, rest) = href.split_once("://").ok_or(BAD)?;
             let suffix = &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..];
             let key = (
@@ -139,11 +149,7 @@ impl ConfigurationUpdate {
                 url.port(),
                 suffix.to_owned(),
             );
-            if url.scheme() != "https"
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || !urls.insert(key)
-            {
+            if !urls.insert(key) {
                 return Err(BAD);
             }
             links.push(item)

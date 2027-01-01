@@ -128,7 +128,9 @@ test('public deployment validates schema, branding, contact and social links', a
   ]) await read({ ...doc, privacyContact: { dataControllerName, privacyContactEmail } }, 503);
   for (const [key, value] of [
     ['provider', 'site'], ['provider', 'bad name'], ['url', link.url], ['url', 'http://other.test'],
-    ['url', 'https://user@other.test'], ['url', 'https:///a'], ['url', '%zz'], ['label', ' '],
+    ['provider', '.site'], ['url', 'https://@other.test'],
+    ['url', 'https://:password@other.test'], ['url', 'https://other.test\\page'],
+    ['url', 'https://other.test/a b'], ['url', 'https://user@other.test'], ['url', 'https:///a'], ['url', '%zz'], ['label', ' '],
     ['icon', 'embedded\nnewline'], ['handle', 'x'.repeat(81)],
   ]) await read({ ...doc, socialLinks: [link, { provider: 'other', label: 'Another', url: 'https://other.test', [key]: value }] }, 503);
 });

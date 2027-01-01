@@ -1,6 +1,6 @@
 use crate::common::bootstrap::{Databases, is_demo};
 use crate::domain::platform::firebase;
-use crate::domain::platform::service::operator_configuration_update::EMAIL;
+use crate::domain::platform::service::operator_configuration_update::{EMAIL, social_url};
 use axum::{
     Json, Router,
     extract::{OriginalUri, Query, State},
@@ -13,7 +13,6 @@ use mongodb::bson::{Document, doc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use url::Url;
 
 pub type DemoProvider = fn() -> BoxFuture<'static, Result<Option<String>, StatusCode>>;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
@@ -46,23 +45,13 @@ fn links(row: &Document) -> Option<Vec<Value>> {
         }
         let name = text(link, "provider").to_ascii_lowercase();
         let href = text(link, "url");
-        // URL parsing can otherwise turn a missing authority into a host.
-        let (_, authority) = href.split_once("://")?;
-        if authority.starts_with('/') || href.contains('\\') {
-            return None;
-        }
-        let u = Url::parse(href).ok()?;
+        social_url(href)?;
         if !name
             .bytes()
             .enumerate()
             .all(|(i, b)| b.is_ascii_alphanumeric() || (i > 0 && b"._-".contains(&b)))
             || !providers.insert(name.clone())
             || !urls.insert(href)
-            || u.scheme() != "https"
-            || !u.has_host()
-            || !u.username().is_empty()
-            || u.password().is_some()
-            || href.contains(' ')
         {
             return None;
         }
@@ -478,7 +467,9 @@ mod tests {
         }]));
         for (key, value) in [
             ("provider", "site"), ("provider", "bad name"), ("url", "https://site.test"),
-            ("url", "http://other.test"), ("url", "https://user@other.test"),
+            ("url", "http://other.test"), ("provider", ".site"), ("url", "https://@other.test"),
+            ("url", "https://:password@other.test"), ("url", "https://other.test\\page"),
+            ("url", "https://other.test/a b"), ("url", "https://user@other.test"),
             ("url", "https:///a"), ("url", "%zz"), ("label", " "),
             ("icon", "embedded\nnewline"), ("handle", &"x".repeat(81)),
         ] {
@@ -499,6 +490,11 @@ mod tests {
         };
         row.insert("payment", payment.clone());
         assert_eq!(public(&row, true).unwrap()["paymentProviderId"], "barion");
+        let mut other = payment.clone();
+        other.insert("providerId", "other");
+        other.remove("merchantAccount");
+        row.insert("payment", other);
+        assert_eq!(public(&row, true).unwrap()["paymentProviderId"], "other");
         for key in ["providerId", "publicBaseUrl", "credentialMask", "merchantAccount"] {
             let mut incomplete = payment.clone();
             incomplete.remove(key);

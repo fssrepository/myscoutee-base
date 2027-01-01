@@ -15,7 +15,8 @@ static class ConfigurationUpdate
     static string Endpoint(string value, bool local = false)
     {
         if (value.IndexOfAny([' ', '\\']) >= 0 || local && (value.IndexOfAny(['?', '#']) >= 0 || value.Contains("..")) ||
-           !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.UserInfo != "" || uri.Host == "" ||
+           !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Host == "" ||
+           Regex.IsMatch(value, @"\A[^:]+://[^/?#]*@") ||
            uri.Scheme != "https" && !(local && uri.Scheme == "http" && uri.Host is "localhost" or "127.0.0.1" or "[::1]")) throw Reject(400);
         return uri.AbsoluteUri;
     }

@@ -195,7 +195,9 @@ class OperatorConfigurationServiceTest {
         List<java.util.function.Consumer<DeploymentConfiguration.SocialLink>> invalid = List.of(
                 row -> row.setProvider("site"), row -> row.setProvider("bad name"),
                 row -> row.setUrl(first.getUrl()), row -> row.setUrl("http://other.test"),
-                row -> row.setUrl("https://user@other.test"), row -> row.setUrl("https:///a"),
+                row -> row.setProvider(".site"), row -> row.setUrl("https://@other.test"),
+                row -> row.setUrl("https://:password@other.test"), row -> row.setUrl("https://other.test\\page"),
+                row -> row.setUrl("https://other.test/a b"), row -> row.setUrl("https://user@other.test"), row -> row.setUrl("https:///a"),
                 row -> row.setUrl("%zz"), row -> row.setLabel(" "), row -> row.setIcon("embedded\nnewline"),
                 row -> row.setHandle("x".repeat(81)));
         for (var mutation : invalid) {

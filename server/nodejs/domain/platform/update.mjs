@@ -16,9 +16,7 @@ function endpoint(value, local = false, status = 400) {
   }
   if (
     !u.hostname ||
-    !/^https?:\/\/[^/]/i.test(value) ||
-    u.username ||
-    u.password ||
+    !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value) ||
     /[ \\]/.test(value) ||
     (local && (/[?#]/.test(value) || value.includes('..')))
   )
