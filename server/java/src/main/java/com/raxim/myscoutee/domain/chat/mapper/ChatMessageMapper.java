@@ -177,7 +177,7 @@ public class ChatMessageMapper {
                 message == null ? "" : safeText(message.getPinnedByUserId()),
                 toReplyDto(message == null ? null : message.getReplyTo(), "", null, List.of(), Set.of()),
                 safeReactions(message == null ? null : message.getReactions()).stream()
-                        .map(this::toReactionDto)
+                        .map(record -> toReactionDto(record, null))
                         .toList(),
                 safeAttachments(message == null ? null : message.getAttachments()).stream()
                         .map(this::toAttachmentDto)
@@ -185,8 +185,7 @@ public class ChatMessageMapper {
     }
 
     public ChatReadAvatarDto toReadAvatarDto(ChatReadAvatarRecord record) {
-        String userId = record == null ? "" : safeText(record.getId());
-        return toReadAvatarDto(record, findUser(userId));
+        return toReadAvatarDto(record, (Map<String, ProfileSummary>) null);
     }
 
     public ChatReadAvatarDto toReadAvatarDto(ChatReadAvatarRecord record, Map<String, ProfileSummary> userCache) {
@@ -267,26 +266,16 @@ public class ChatMessageMapper {
         return noticeText(action, subject, person, viewer, members, hidden.contains(subject));
     }
 
-    private ChatMessageReactionDto toReactionDto(ChatMessageReactionRecord record) {
-        String userId = record == null ? "" : safeText(record.getUserId());
-        return toReactionDto(record, findUser(userId));
-    }
-
-    private ChatMessageReactionDto toReactionDto(ChatMessageReactionRecord record, Map<String, ProfileSummary> userCache) {
-        String userId = record == null ? "" : safeText(record.getUserId());
-        return toReactionDto(record, findUser(userId, userCache));
-    }
-
-    private ChatMessageReactionDto toReactionDto(ChatMessageReactionRecord record, ProfileSummary user) {
-        String userId = record == null ? "" : safeText(record.getUserId());
-        boolean deletedUser = isDeletedOrPurgedUser(user, userId);
+    private ChatMessageReactionDto toReactionDto(ChatMessageReactionRecord record, Map<String, ProfileSummary> users) {
+        if (record == null) return new ChatMessageReactionDto("", "", "", "", "man", "");
+        String userId = safeText(record.getUserId());
+        boolean deletedUser = isDeletedOrPurgedUser(findUser(userId, users), userId);
         return new ChatMessageReactionDto(
-                record == null ? "" : safeText(record.getEmoji()),
-                userId,
-                deletedUser ? deletedUserName() : record == null ? "" : safeText(record.getUserName()),
-                deletedUser ? deletedUserInitials() : record == null ? "" : safeText(record.getUserInitials()),
-                deletedUser ? "deleted" : record == null ? "man" : normalizeGender(record.getUserGender()),
-                record == null ? "" : safeText(record.getReactedAtIso()));
+                safeText(record.getEmoji()), userId,
+                deletedUser ? deletedUserName() : safeText(record.getUserName()),
+                deletedUser ? deletedUserInitials() : safeText(record.getUserInitials()),
+                deletedUser ? "deleted" : normalizeGender(record.getUserGender()),
+                safeText(record.getReactedAtIso()));
     }
 
     private ChatMessageAttachmentDto toAttachmentDto(ChatMessageAttachmentRecord record) {
@@ -295,83 +284,28 @@ public class ChatMessageMapper {
 
     private ChatMessageAttachmentDto toAttachmentDto(ChatMessageAttachmentRecord record,
             Map<String, ProfileSummary> users, Set<String> hidden) {
-        return new ChatMessageAttachmentDto(
-                record == null ? "" : safeText(record.getId()),
-                record == null ? "link" : safeText(record.getType()),
-                record == null ? "" : safeText(record.getTitle()),
-                record == null ? "" : safeText(record.getEntityId()),
-                record == null ? "" : safeText(record.getAssetType()),
-                record == null ? "" : safeText(record.getOwnerUserId()),
-                record == null ? "available" : normalizeAttachmentStatus(record.getStatus()),
-                record == null ? "" : safeText(record.getUnavailableReason()),
-                record == null ? "" : safeText(record.getSubtitle()),
-                record == null ? "" : presentationAttachmentDescription(record, users, hidden),
-                record == null ? "" : safeText(record.getUrl()),
-                record == null ? "" : safeText(record.getPreviewUrl()),
-                record == null ? "" : safeText(record.getMimeType()),
-                record == null ? null : record.getSizeBytes());
-    }
-
-    private String presentationAttachmentDescription(ChatMessageAttachmentRecord record,
-            Map<String, ProfileSummary> users, Set<String> hidden) {
         if (record == null) {
-            return "";
+            record = new ChatMessageAttachmentRecord();
+            record.setType("link");
         }
-        String type = safeText(record.getType()).toLowerCase(Locale.US);
-        if (!"poll".equals(type)) {
-            return safeText(record.getDescription());
+        String type = safeText(record.getType());
+        String description = safeText(record.getDescription());
+        if ("poll".equalsIgnoreCase(type)) {
+            Document filtered = ChatMessage.filterPollVotes(description, hidden, (id, vote) -> {
+                if (!isDeletedOrPurgedUser(findUser(id, users), id)) return false;
+                vote.put("name", deletedUserName());
+                vote.put("initials", deletedUserInitials());
+                vote.put("gender", "deleted");
+                vote.put("imageUrl", "");
+                return true;
+            });
+            if (filtered != null) description = filtered.toJson();
         }
-        return maskDeletedPollVotes(record.getDescription(), users, hidden);
-    }
-
-    private String maskDeletedPollVotes(String description, Map<String, ProfileSummary> users, Set<String> hidden) {
-        String normalizedDescription = safeText(description);
-        if (!StringUtils.hasText(normalizedDescription)) {
-            return "";
-        }
-        try {
-            Document root = Document.parse(normalizedDescription);
-            Object optionsValue = root.get("options");
-            if (!(optionsValue instanceof List<?> optionNodes)) {
-                return normalizedDescription;
-            }
-            boolean changed = false;
-            for (Object option : optionNodes) {
-                if (!(option instanceof Document optionDocument)) {
-                    continue;
-                }
-                Object votesValue = optionDocument.get("votes");
-                if (!(votesValue instanceof List<?> voteNodes)) {
-                    continue;
-                }
-                changed |= voteNodes.removeIf(v -> v instanceof Document voter
-                        && hidden.contains(ChatMessage.pollVoterId(voter)));
-                for (Object vote : voteNodes) {
-                    if (!(vote instanceof Document voteObject)) {
-                        continue;
-                    }
-                    String userId = ChatMessage.pollVoterId(voteObject);
-                    if (!StringUtils.hasText(userId) || !isDeletedOrPurgedUser(findUser(userId, users), userId)) {
-                        continue;
-                    }
-                    changed = putIfChanged(voteObject, "name", deletedUserName()) || changed;
-                    changed = putIfChanged(voteObject, "initials", deletedUserInitials()) || changed;
-                    changed = putIfChanged(voteObject, "gender", "deleted") || changed;
-                    changed = putIfChanged(voteObject, "imageUrl", "") || changed;
-                }
-            }
-            return changed ? root.toJson() : normalizedDescription;
-        } catch (Exception ignored) {
-            return normalizedDescription;
-        }
-    }
-
-    private boolean putIfChanged(Document node, String key, String value) {
-        if (Objects.equals(safeText(Objects.toString(node.get(key), "")), safeText(value))) {
-            return false;
-        }
-        node.put(key, safeText(value));
-        return true;
+        return new ChatMessageAttachmentDto(
+                safeText(record.getId()), type, safeText(record.getTitle()), safeText(record.getEntityId()),
+                safeText(record.getAssetType()), safeText(record.getOwnerUserId()), normalizeAttachmentStatus(record.getStatus()),
+                safeText(record.getUnavailableReason()), safeText(record.getSubtitle()), description,
+                safeText(record.getUrl()), safeText(record.getPreviewUrl()), safeText(record.getMimeType()), record.getSizeBytes());
     }
 
     private ProfileSummary findUser(String userId) {

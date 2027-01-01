@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.function.BiConsumer;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.Set;
 import java.util.UUID;
@@ -152,7 +153,7 @@ public class ChatMessage {
 
     public static void collectPollVoterUserIds(String description, Set<String> pollVoterIds) {
         // Older messages may store numeric identifiers. Keep them searchable without resolving a profile.
-        visitPollVotes(description, vote -> Objects.toString(vote.get("userId"), "").trim(),
+        processPollVotes(description, Set.of(), vote -> Objects.toString(vote.get("userId"), "").trim(),
                 (id, vote) -> pollVoterIds.add(id));
     }
 
@@ -162,11 +163,19 @@ public class ChatMessage {
 
     /** Return the parsed poll only when it contains a usable voter. */
     public static Document visitPollVotes(String description, BiConsumer<String, Document> visit) {
-        return visitPollVotes(description, ChatMessage::pollVoterId, visit);
+        return processPollVotes(description, Set.of(), ChatMessage::pollVoterId, (id, vote) -> {
+            visit.accept(id, vote);
+            return true;
+        });
     }
 
-    private static Document visitPollVotes(String description, Function<Document, String> identify,
-            BiConsumer<String, Document> visit) {
+    /** Return a detached poll only if a vote was hidden or its presentation changed. */
+    public static Document filterPollVotes(String description, Set<String> hidden, BiPredicate<String, Document> update) {
+        return processPollVotes(description, hidden, ChatMessage::pollVoterId, update);
+    }
+
+    private static Document processPollVotes(String description, Set<String> hidden,
+            Function<Document, String> identify, BiPredicate<String, Document> visit) {
         String normalized = normalizeText(description);
         if (normalized.isBlank()) return null;
         Document root;
@@ -180,12 +189,16 @@ public class ChatMessage {
         boolean found = false;
         for (Object option : options) {
             if (!(option instanceof Document row) || !(row.get("votes") instanceof List<?> votes)) continue;
-            for (Object vote : votes) {
-                if (!(vote instanceof Document voter)) continue;
+            for (var it = votes.iterator(); it.hasNext();) {
+                if (!(it.next() instanceof Document voter)) continue;
                 String id = identify.apply(voter);
                 if (id.isBlank()) continue;
-                visit.accept(id, voter);
-                found = true;
+                if (hidden.contains(id)) {
+                    it.remove();
+                    found = true;
+                } else {
+                    found |= visit.test(id, voter);
+                }
             }
         }
         return found ? root : null;
