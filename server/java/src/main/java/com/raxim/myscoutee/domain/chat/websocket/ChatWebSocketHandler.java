@@ -77,8 +77,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             sendSocketError(session, chatId, null, null, "Invalid chat request.");
             return;
         }
-        if (payload == null) return;
-        if ("call".equals(payload.path("type").asText(""))) {
+        if ("call".equalsIgnoreCase(payload.path("type").asText("").trim())) {
             try {
                 if (message.getPayloadLength() > 65536) throw new IllegalArgumentException("Call signal too large.");
                 var request = objectMapper.treeToValue(payload.path("call"), ChatCallSignalingService.Request.class);
@@ -93,7 +92,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         }
         ChatSocketRequestDto request;
         try {
-            request = objectMapper.readValue(message.getPayload(), ChatSocketRequestDto.class);
+            request = objectMapper.treeToValue(payload, ChatSocketRequestDto.class);
         } catch (Exception exception) {
             sendSocketError(session, chatId, null, null, "Invalid chat request.");
             return;
@@ -233,7 +232,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             String messageId,
             String clientId,
             String error) {
-        if (session == null || !session.isOpen()) {
+        if (!session.isOpen()) {
             return;
         }
         try {
@@ -252,14 +251,15 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     }
 
     private String socketErrorMessage(Exception exception) {
-        if (exception instanceof ResponseStatusException responseStatusException) {
-            String reason = responseStatusException.getReason();
-            if (StringUtils.hasText(reason)) {
-                return reason.trim();
-            }
+        if (exception instanceof ResponseStatusException status) {
+            return switch (status.getStatusCode().value()) {
+                case 400 -> "Invalid chat request.";
+                case 403 -> "Authenticated user is not allowed to change messages in this chat.";
+                case 404 -> "Message not found.";
+                default -> "Unable to store chat update.";
+            };
         }
-        String message = exception == null ? "" : exception.getMessage();
-        return StringUtils.hasText(message) ? message.trim() : "Unable to store chat update.";
+        return "Unable to store chat update.";
     }
 
     @FunctionalInterface
