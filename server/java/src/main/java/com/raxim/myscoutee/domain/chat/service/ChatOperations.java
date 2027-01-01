@@ -162,12 +162,12 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         }
 
         ChatMessage message = buildSystemMessage(normalizedText, systemType);
-        ChatStreamEvent streamEvent = chatMessageMapper.toStreamEvent(normalizedChatId, message);
-        CompletableFuture<Boolean> redisPublish = publishChatEventAsync(streamEvent);
+        ChatStreamEvent streamEvent = messageEvent(normalizedChatId, message, chatDocuments);
         message.setChatId(normalizedChatId);
         message.setMongoId(ChatMessage.buildMongoId(normalizedChatId, message.getId()));
         message.refreshMessageSearchFields();
         chatMessagesRepository.save(message);
+        CompletableFuture<Boolean> redisPublish = publishChatEventAsync(streamEvent);
         List<Chat> updatedDocuments = updateChatSummaries(chatDocuments, message, "", false);
         observeChatEventPublish(redisPublish, streamEvent);
         chatPushNotificationService.notifyRecipients(updatedDocuments, streamEvent);
@@ -219,7 +219,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             }
         } else chatMessagesRepository.save(message);
         ChatPrivacyService.finishReply(chatMessagesRepository, message, quote);
-        ChatStreamEvent streamEvent = chatMessageMapper.toStreamEvent(accessSnapshot.chatId(), message);
+        ChatStreamEvent streamEvent = messageEvent(accessSnapshot.chatId(), message, chatDocuments);
         CompletableFuture<Boolean> redisPublish = publishChatEventAsync(streamEvent);
         List<Chat> updatedDocuments = updateChatSummaries(chatDocuments, message, userId, true);
         observeChatEventPublish(redisPublish, streamEvent);
@@ -572,9 +572,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         Query version = messageVersion(message);
         mutator.apply(message, userId, user);
         message.refreshMessageSearchFields();
-        saveChange(version, message, !java.util.Objects.equals(previousDeletion, message.getDeletedAtIso()));
+        saveChange(version, message, !Objects.equals(previousDeletion, message.getDeletedAtIso()));
         refreshChatSummaries(snapshot.chatId(), snapshot.chatDocuments());
-        publishChatEvent(chatMessageMapper.toStreamEvent(snapshot.chatId(), message));
+        publishChatEvent(messageEvent(snapshot.chatId(), message, snapshot.chatDocuments()));
         return messageForViewer(message, userId, snapshot.viewerChat());
     }
 
@@ -1826,6 +1826,14 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     private List<ChatMessageDto> messagesForViewer(List<ChatMessage> messages, String viewer, Chat chat) {
+        var ids = messageProfileIds(messages);
+        ids.remove(viewer);
+        var members = chat == null || StringUtils.hasText(chat.getArchivedAtIso())
+                ? List.<String>of() : safeMemberIds(chat.getMemberIds());
+        return chatMessageMapper.toDtos(messages, viewer, members, hiddenPeers(viewer, ids));
+    }
+
+    private Set<String> messageProfileIds(List<ChatMessage> messages) {
         var ids = new LinkedHashSet<String>();
         for (var message : messages) {
             if (message.getSenderAvatar() != null) ids.add(normalizeId(message.getSenderAvatar().getId()));
@@ -1849,10 +1857,43 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             }
         }
         ids.remove("");
-        ids.remove(viewer);
-        var members = chat == null || StringUtils.hasText(chat.getArchivedAtIso())
-                ? List.<String>of() : safeMemberIds(chat.getMemberIds());
-        return chatMessageMapper.toDtos(messages, viewer, members, hiddenPeers(viewer, ids));
+        return ids;
+    }
+
+    ChatStreamEvent messageEvent(String chatId, ChatMessage message, List<Chat> rooms) {
+        var owners = new LinkedHashMap<String, Boolean>();
+        var members = new LinkedHashSet<String>();
+        boolean contact = false;
+        for (var room : rooms) {
+            if (room == null || StringUtils.hasText(room.getArchivedAtIso())) continue;
+            contact |= "contact".equals(room.getChannelType());
+            String owner = normalizeId(room.getOwnerUserId());
+            if (!owner.isEmpty()) owners.put(owner, true);
+            members.addAll(safeMemberIds(room.getMemberIds()));
+        }
+        members.addAll(owners.keySet());
+        var ids = messageProfileIds(List.of(message));
+        var restrictions = new LinkedHashMap<String, Set<String>>();
+        if (!ids.isEmpty() && !members.isEmpty()) {
+            var relevant = new LinkedHashSet<>(members);
+            relevant.addAll(ids);
+            var query = Query.query(Criteria.where("userId").in(relevant));
+            query.fields().include("userId", "blockedUserIds");
+            for (var person : mongoTemplate.find(query, Document.class, "users")) {
+                String id = person.getString("userId");
+                for (String peer : blockedIds(person)) {
+                    if (members.contains(id) && ids.contains(peer)) {
+                        restrictions.computeIfAbsent(id, key -> new LinkedHashSet<>()).add(peer);
+                    }
+                    if (members.contains(peer) && ids.contains(id)) {
+                        restrictions.computeIfAbsent(peer, key -> new LinkedHashSet<>()).add(id);
+                    }
+                }
+            }
+        }
+        var event = chatMessageMapper.toStreamEvent(chatId, message);
+        var views = chatMessageMapper.viewerMessages(message, members, restrictions);
+        return event.forRecipients(views, contact ? owners : null);
     }
 
     Set<String> hiddenPeers(String userId, java.util.Collection<String> memberIds) {

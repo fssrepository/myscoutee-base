@@ -370,7 +370,11 @@ impl Chats<'_> {
             .await;
         }
         let result = self.room_message_dto(&message, actor, true, records).await?;
-        self.notify_recipients(records, id, &result)
+        let mut notification = result.clone();
+        if !message.subject_user_id.trim().is_empty() {
+            notification["text"] = mapper::notice_text(&message.text, &message.subject_user_id, None, None, &[]).into();
+        }
+        self.notify_recipients(records, id, &notification)
             .await
             .map_err(|_| STORAGE)?;
         Ok(result)
@@ -388,21 +392,17 @@ impl Chats<'_> {
     async fn room_message_dto(
         &self, m: &ChatMessage, actor: &str, publish: bool, records: &[Chat],
     ) -> Result<Value, StatusCode> {
+        if publish {
+            let (dto, event) = self.message_delivery(m, actor, records).await?;
+            self.publish(event).await;
+            return Ok(dto);
+        }
         let ids = mapper::profile_ids(std::slice::from_ref(m));
         let profiles = self.access_profiles(ids.iter().map(String::as_str)
             .chain(std::iter::once(actor)).collect()).await?;
         let members = records.iter().find(|room| room.owner_user_id == actor)
             .or_else(|| records.first()).map(|room| room.member_ids.as_slice()).unwrap_or_default();
         let dto = mapper::message_for_members(m, actor, &profiles, self.presentation.system_text, members);
-        if publish {
-            let mut event = dto.clone();
-            if let Some(obj) = event.as_object_mut() {
-                obj.remove("mine");
-            }
-            event["type"] = "message".into();
-            event["chatId"] = m.chat_id.clone().into();
-            self.publish(event).await;
-        }
         Ok(dto)
     }
 

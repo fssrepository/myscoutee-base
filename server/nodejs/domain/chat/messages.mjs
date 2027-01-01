@@ -1,4 +1,4 @@
-import { accessFields, increments, profileStrings } from './access.mjs';
+import { accessFields, blockedIds, increments, profileStrings } from './access.mjs';
 import { mergeVotes, mapVotes, voters } from './polls.mjs';
 import { notify } from '../notifications/chat.mjs';
 import { authorize, chatActions } from '../access/policy.mjs';
@@ -61,12 +61,42 @@ export async function preparePolls(db, attachments) {
   const people = await profiles(db, voters(attachments));
   return attachments.map(item => pollView(item, people));
 }
-async function project(db, rows, user, room) {
-  const people = await profiles(db, rows.flatMap(r => [
+function messageProfiles(rows) {
+  return rows.flatMap(r => [
     r.subjectUserId, r.replyTo?.subjectUserId, r.replyTo?.senderId, ...voters(r.attachments || []),
     r.senderAvatar?.id, r.pinnedByUserId, r.deletedByUserId, ...(r.readBy || []).map(a => a?.id),
     ...(r.reactions || []).map(a => a?.userId), ...(r.attachments || []).map(a => a?.ownerUserId),
-  ]), accessFields);
+  ]).filter(Boolean);
+}
+
+async function project(db, rows, user, room) {
+  const people = await profiles(db, messageProfiles(rows), accessFields);
+  return renderMessages(rows, user, room, people);
+}
+
+export async function messageDelivery(db, message, user, copies) {
+  const ids = new Set(messageProfiles([message]));
+  const owners = copies.map(room => room.ownerUserId).filter(Boolean);
+  const members = new Set([...owners, ...copies.flatMap(room => profileStrings(room.memberIds))]);
+  const people = await profiles(db, [...ids, ...members, user.userId], accessFields);
+  const room = { memberIds: [...members] };
+  const render = viewer => renderMessages([message], viewer, room, people)[0];
+  const affected = new Set();
+  for (const [id, person] of people) {
+    for (const peer of blockedIds(person)) {
+      if (ids.has(peer)) affected.add(id);
+      if (ids.has(id)) affected.add(peer);
+    }
+  }
+  const event = { ...render({ userId: '' }), type: 'message', chatId: message.chatId };
+  delete event.mine;
+  const views = [...affected].filter(id => members.has(id) && people.has(id));
+  if (views.length) event.viewerMessages = Object.fromEntries(views.map(id => [id, render(people.get(id))]));
+  if (copies[0]?.channelType === 'contact') event.recipientIds = Object.fromEntries(owners.map(id => [id, true]));
+  return { view: render(user), event };
+}
+
+function renderMessages(rows, user, room, people) {
   const { notice, shared, hidden: blocked } = visibility(people, user, room);
   const hidden = id => Boolean(id && id !== user.userId && blocked(id));
   return rows.map((r) => {
@@ -444,9 +474,9 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
   }
   if (updates.length) await db.collection('chats').bulkWrite(updates, { ordered: false });
   if (counters.length) await db.collection('users').bulkWrite(counters, { ordered: false });
-  const view = (await project(db, [msg], user, viewer))[0];
-  if (action === 'send') await notify(req, chatId, copies, view);
-  await publish(req, { ...view, type: 'message', chatId });
+  const { view, event } = await messageDelivery(db, msg, user, copies);
+  if (action === 'send') await notify(req, chatId, copies, event);
+  await publish(req, event);
   return view;
 }
 export function messages(app) {

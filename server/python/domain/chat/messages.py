@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .access import access_fields, increments, profile_strings
+from .access import access_fields, blocked_ids, increments, profile_strings
 from .polls import merge_votes, map_votes, voters
 from .chats import approved_pair, avatar, bounds, chat_initials, fetch, message_instant, read_cursor, profiles, resolve_room, visibility
 
@@ -71,7 +71,7 @@ async def prepare_polls(database, attachments):
     return [poll_view(item, people) for item in attachments]
 
 
-async def project(database, rows, user, room):
+def _message_profiles(rows):
     ids = {a["id"] for r in rows for a in [r.get("senderAvatar"), *(r.get("readBy") or [])] if a and a.get("id")}
     for row in rows:
         ids.update(text(row, key) for key in ("subjectUserId", "deletedByUserId", "pinnedByUserId"))
@@ -81,7 +81,42 @@ async def project(database, rows, user, room):
         if isinstance(quote := row.get("replyTo"), dict):
             ids.update([text(quote, "subjectUserId"), text(quote, "senderId")])
     ids.discard("")
-    people = await profiles(database, ids, access_fields)
+    return ids
+
+
+async def project(database, rows, user, room):
+    people = await profiles(database, _message_profiles(rows), access_fields)
+    return _render_messages(rows, user, room, people)
+
+
+async def message_delivery(database, message, user, copies):
+    ids = _message_profiles([message])
+    owners = {room["ownerUserId"] for room in copies if room.get("ownerUserId")}
+    members = owners.union(uid for room in copies for uid in profile_strings(room.get("memberIds")))
+    people = await profiles(database, ids | members | {user["userId"]}, access_fields)
+    room = dict(memberIds=list(members))
+
+    def render(viewer):
+        return _render_messages([message], viewer, room, people)[0]
+
+    affected = set()
+    for uid, person in people.items():
+        for peer in blocked_ids(person):
+            if peer in ids:
+                affected.add(uid)
+            if uid in ids:
+                affected.add(peer)
+    event = dict(render(dict(userId="")), type="message", chatId=message["chatId"])
+    del event["mine"]
+    views = {uid: render(people[uid]) for uid in affected & members if uid in people}
+    if views:
+        event["viewerMessages"] = views
+    if copies and copies[0].get("channelType") == "contact":
+        event["recipientIds"] = dict.fromkeys(owners, True)
+    return render(user), event
+
+
+def _render_messages(rows, user, room, people):
     _, blocked, shared, notice = visibility(people, user, room)
 
     def hidden(uid):
@@ -460,10 +495,10 @@ async def write(req, user, cid, data, action="send", key="", client=""):
         await database.chats.bulk_write(updates, ordered=False)
     if changes:
         await database.users.bulk_write(changes, ordered=False)
-    view = (await project(database, [msg], user, chat))[0]
+    view, event = await message_delivery(database, msg, user, copies)
     if action == "send":
-        await notify(req, cid, copies, view)
-    await publish(req, {**view, "type": "message", "chatId": cid})
+        await notify(req, cid, copies, event)
+    await publish(req, event)
     return view
 
 

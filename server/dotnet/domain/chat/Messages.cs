@@ -54,16 +54,45 @@ public static class Messages
         return new BsonArray(attachments.Select(item => item is Doc doc ? PollView(doc, people) : item));
     }
 
-    static async Task<List<View>> Project(IMongoDatabase db, List<Doc> rows, Doc user, Doc room)
-    {
-        var ids = rows.SelectMany(r => r.List("readBy").OfType<Doc>().Select(a => a.Text("id"))
+    static IEnumerable<string> MessageProfiles(List<Doc> rows) =>
+        rows.SelectMany(r => r.List("readBy").OfType<Doc>().Select(a => a.Text("id"))
             .Concat(r.List("reactions").OfType<Doc>().Select(a => a.Text("userId")))
             .Concat(Polls.Voters(r.List("attachments")).Select(v => v.AsString))
             .Concat(r.List("attachments").OfType<Doc>().Select(a => a.Text("ownerUserId")))
             .Append(r.Text("pinnedByUserId")).Append(r.Text("deletedByUserId"))
             .Append(r.Object("senderAvatar").Text("id")).Append(r.Text("subjectUserId"))
             .Append(r.Object("replyTo").Text("subjectUserId")).Append(r.Object("replyTo").Text("senderId")));
-        var people = await Profiles(db, ids, access: true);
+
+    static async Task<List<View>> Project(IMongoDatabase db, List<Doc> rows, Doc user, Doc room) =>
+        RenderMessages(rows, user, room, await Profiles(db, MessageProfiles(rows), access: true));
+
+    public static async Task<(View result, View chatEvent)> MessageDelivery(IMongoDatabase db, Doc message, Doc user, List<Doc> copies)
+    {
+        var ids = MessageProfiles([message]).Where(id => id.Length > 0).ToHashSet();
+        var owners = copies.Select(c => c.Text("ownerUserId")).Where(id => id.Length > 0).ToHashSet();
+        var members = owners.Union(copies.SelectMany(c => ChatAccess.ProfileStrings(c, "memberIds"))).ToHashSet();
+        var people = await Profiles(db, ids.Concat(members).Append(user.Text("userId")), access: true);
+        var room = new Doc("memberIds", new BsonArray(members));
+        View Render(Doc viewer) => RenderMessages([message], viewer, room, people)[0];
+        var affected = new HashSet<string>();
+        foreach (var (id, person) in people)
+            foreach (var peer in ChatAccess.BlockedIds(person))
+            {
+                if (ids.Contains(peer)) affected.Add(id);
+                if (ids.Contains(id)) affected.Add(peer);
+            }
+        var chatEvent = Render(new Doc());
+        chatEvent.Remove("mine");
+        chatEvent["type"] = "message";
+        chatEvent["chatId"] = message.Text("chatId");
+        var views = affected.Where(id => members.Contains(id) && people.ContainsKey(id)).ToDictionary(id => id, id => Render(people[id]));
+        if (views.Count > 0) chatEvent["viewerMessages"] = views;
+        if (copies.FirstOrDefault().Text("channelType") == "contact") chatEvent["recipientIds"] = owners.ToDictionary(id => id, _ => true);
+        return (Render(user), chatEvent);
+    }
+
+    static List<View> RenderMessages(List<Doc> rows, Doc user, Doc room, Dictionary<string, Doc> people)
+    {
         var visibility = new Visibility(people, user, room);
         var uid = user.Text("userId");
         bool Hidden(string id) => id != "" && id != uid && visibility.Hidden(id);
@@ -367,9 +396,9 @@ public static class Messages
         }
         await db.Table("chats").BulkWriteAsync(updates, new BulkWriteOptions { IsOrdered = false });
         if (counts.Count > 0) await db.Table("users").BulkWriteAsync(counts, new BulkWriteOptions { IsOrdered = false });
-        var result = (await Project(db, [msg], user, viewer))[0];
-        if (action == "send") await ChatAlerts.Notify(ctx, id, copies, result);
-        await Publish(ctx, new View(result) { { "type", "message" }, { "chatId", id } });
+        var (result, chatEvent) = await MessageDelivery(db, msg, user, copies);
+        if (action == "send") await ChatAlerts.Notify(ctx, id, copies, chatEvent);
+        await Publish(ctx, chatEvent);
         return result;
     }
     public static void MapMessages(this WebApplication app)

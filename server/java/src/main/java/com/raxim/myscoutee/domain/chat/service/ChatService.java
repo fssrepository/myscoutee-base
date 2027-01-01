@@ -398,7 +398,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             return new InitialSystemMessageResult(chatMessageMapper.toDto(concurrentlyInserted, ""), false);
         }
 
-        ChatStreamEvent streamEvent = chatMessageMapper.toStreamEvent(normalizedChatId, message);
+        ChatStreamEvent streamEvent = messageEvent(normalizedChatId, message, chatDocuments);
         CompletableFuture<Boolean> redisPublish = publishChatEventAsync(streamEvent);
         List<Chat> updatedDocuments = updateChatSummaries(chatDocuments, message, "", false);
         observeChatEventPublish(redisPublish, streamEvent);

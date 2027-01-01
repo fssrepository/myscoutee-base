@@ -720,6 +720,42 @@ class ChatServiceTest {
     }
 
     @Test
+    void messageDeliveryIsolatesBothBlockDirectionsAndLimitsContactRecipients() {
+        var sent = "2026-01-03T08:00:00Z";
+        var rooms = List.of("a", "b", "c").stream().map(owner -> {
+            var copy = chat("chat-1", owner, 0, sent, "contact");
+            copy.setMemberIds(List.of("other"));
+            return copy;
+        }).toList();
+        var message = message("m", "s", "s", sent);
+        message.setClientId("private");
+        message.setSender("Alex");
+        var alex = user("s", "Alex", "A");
+        when(usersRepository.findByUserId("s")).thenReturn(Optional.of(alex));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(alex));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of(
+                new Document("userId", "s").append("blockedUserIds", List.of("c", "outside")),
+                new Document("userId", "a").append("blockedUserIds", List.of("s")),
+                new Document("userId", "other").append("blockedUserIds", List.of("b"))));
+        var event = service.messageEvent("chat-1", message, rooms);
+        assertThat(event.recipientIds()).containsOnlyKeys("a", "b", "c");
+        assertThat(event.viewerMessages()).containsOnlyKeys("a", "c");
+        assertThat(event.toSocketEvent("b").message().senderName()).isEqualTo("Alex");
+        for (String id : List.of("a", "c")) {
+            var view = event.toSocketEvent(id).message();
+            assertThat(view.senderHidden()).isTrue();
+            assertThat(view.clientId()).isEmpty();
+            assertThat(view.readBy()).isEmpty();
+            assertThat(view.text()).isEqualTo("hello");
+        }
+        var ordinary = service.messageEvent("chat-1", message, List.of());
+        assertThat(ordinary.viewerMessages()).isNull();
+        assertThat(ordinary.recipientIds()).isNull();
+        verify(mongoTemplate).find(any(Query.class), eq(Document.class), eq("users"));
+        verify(usersRepository).findByUserIdIn(anyCollection());
+    }
+
+    @Test
     void personalBlockKeepsTextAndOnlyDisplaysTheProfileWhileBothMembersRemain() {
         var sent = "2026-01-03T08:00:00Z";
         var room = chat("chat-1", "viewer", 0, sent, "event");

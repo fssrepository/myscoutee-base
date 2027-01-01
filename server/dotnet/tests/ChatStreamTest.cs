@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
 using Doc = MongoDB.Bson.BsonDocument;
@@ -8,6 +10,42 @@ namespace MyScoutee.Tests;
 [TestClass]
 public sealed class ChatStreamTest
 {
+    [TestMethod]
+    public async Task DeliveryIsolatesBothBlockDirectionsAndLimitsContactRecipients()
+    {
+        var users = new MongoRead.Script("users")
+        {
+            Rows = [
+                new Doc("userId", "s").Add("blockedUserIds", new BsonArray { "c", "outside" }),
+                new Doc("userId", "a").Add("blockedUserIds", new BsonArray { "s" }),
+                new Doc("userId", "b"), new Doc("userId", "c"),
+                new Doc("userId", "other").Add("blockedUserIds", new BsonArray { "b" })
+            ]
+        };
+        var copies = new[] { "a", "b", "c" }.Select(id => new Doc("ownerUserId", id)
+            .Add("channelType", "contact").Add("memberIds", new BsonArray { "other" })).ToList();
+        var message = new Doc("chatId", "room").Add("id", "m").Add("sender", "Alex")
+            .Add("senderAvatar", new Doc("id", "s")).Add("text", "shared").Add("clientId", "private");
+        var db = users.Database();
+        var (view, published) = await Messages.MessageDelivery(db, message, users.Rows[1], copies);
+        Assert.AreEqual(1, users.Finds);
+        Assert.AreEqual(5, users.Filter["userId"]["$in"].AsBsonArray.Count);
+        var e = Doc.Parse(JsonSerializer.Serialize(published));
+        Assert.IsFalse(e.Contains("mine"));
+        Assert.AreEqual(3, e["recipientIds"].AsBsonDocument.ElementCount);
+        Assert.AreEqual(2, e["viewerMessages"].AsBsonDocument.ElementCount);
+        Assert.AreEqual(true, view["senderHidden"]);
+        Assert.AreEqual("", view["clientId"]);
+        foreach (var id in new[] { "a", "c" })
+            Assert.AreEqual(JsonSerializer.Serialize(view), JsonSerializer.Serialize(ChatRooms.Frame(e, id)["message"]));
+        var regular = JsonSerializer.SerializeToElement(ChatRooms.Frame(e, "b"));
+        Assert.AreEqual("Alex", regular.GetProperty("message").GetProperty("senderName").GetString());
+        Assert.IsNull(ChatRooms.Frame(e, "other"));
+        var (_, ordinary) = await Messages.MessageDelivery(db, message, users.Rows[2], []);
+        Assert.IsFalse(ordinary.ContainsKey("viewerMessages"));
+        Assert.IsFalse(ordinary.ContainsKey("recipientIds"));
+    }
+
     [TestMethod]
     public void OnlyTheSelectedViewIsSent()
     {

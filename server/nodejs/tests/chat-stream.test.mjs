@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fixture } from './support/chat-rooms.mjs';
+import { messageDelivery } from '../domain/chat/messages.mjs';
 import { frame } from '../domain/chat/socket.mjs';
 
 test('private views stay separate from cached sender and recipient frames', () => {
@@ -26,4 +28,28 @@ test('read and typing frames only include the permitted identity', () => {
   assert.deepEqual(JSON.parse(frame(event, 'b')).read, { userId: 's', messageIds: ['m'] });
   const typing = { ...event, type: 'typing', typing: true };
   assert.deepEqual(JSON.parse(frame(typing, 'b')).typing, { userId: 's', typing: true });
+});
+
+test('delivery projects each direction of a block without leaking the actor view', async t => {
+  const { db, rows, reads } = fixture(t);
+  rows.users = [
+    { userId: 's', blockedUserIds: ['c', 'outside'] }, { userId: 'a', blockedUserIds: ['s'] },
+    { userId: 'b' }, { userId: 'c' }, { userId: 'other', blockedUserIds: ['b'] },
+  ];
+  const copies = ['a', 'b', 'c'].map(ownerUserId => ({ ownerUserId, channelType: 'contact', memberIds: ['other'] }));
+  const message = { chatId: 'room', id: 'm', sender: 'Alex', senderAvatar: { id: 's' }, text: 'shared', clientId: 'private' };
+  const { event, view } = await messageDelivery(db, message, rows.users[1], copies);
+  assert.equal(reads.length, 1);
+  assert.deepEqual(new Set(reads[0][1].userId.$in), new Set(['s', 'a', 'b', 'c', 'other']));
+  assert.deepEqual(event.recipientIds, { a: true, b: true, c: true });
+  assert.equal(event.mine, undefined);
+  assert.deepEqual(Object.keys(event.viewerMessages).sort(), ['a', 'c']);
+  assert.equal(view.senderHidden, true);
+  assert.equal(view.clientId, '');
+  for (const id of ['a', 'c']) assert.deepEqual(JSON.parse(frame(event, id)).message, view);
+  assert.equal(JSON.parse(frame(event, 'b')).message.senderName, 'Alex');
+  assert.equal(frame(event, 'other'), null);
+  const ordinary = await messageDelivery(db, message, rows.users[2], []);
+  assert.equal(ordinary.event.viewerMessages, undefined);
+  assert.equal(ordinary.event.recipientIds, undefined);
 });

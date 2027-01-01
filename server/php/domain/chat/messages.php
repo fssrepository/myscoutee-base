@@ -69,9 +69,9 @@ function preparePolls(Database $db, array $attachments): array
     return array_map(fn($item) => is_array($item) ? pollView($item, $people) : $item, $attachments);
 }
 
-function messageViews(Database $db, array $rows, array $user, array $room): array
+function messageProfileIds(array $rows): array
 {
-    $ids = $items = [];
+    $ids = [];
     foreach ($rows as $r) {
         $quote = is_array($r["replyTo"] ?? null) ? $r["replyTo"] : [];
         $related = [text($r, "subjectUserId"), text($quote, "subjectUserId"), text($quote, "senderId"),
@@ -89,7 +89,51 @@ function messageViews(Database $db, array $rows, array $user, array $room): arra
             }
         }
     }
-    $people = profiles($db, $ids, ACCESS_FIELDS);
+    return $ids;
+}
+
+function messageViews(Database $db, array $rows, array $user, array $room): array
+{
+    return renderMessages($rows, $user, $room, profiles($db, messageProfileIds($rows), ACCESS_FIELDS));
+}
+
+function messageDelivery(Database $db, array $message, array $user, array $copies): array
+{
+    $related = messageProfileIds([$message]);
+    $ids = array_fill_keys($related, true);
+    $owners = $members = $affected = $views = [];
+    foreach ($copies as $copy) {
+        $owner = text($copy, "ownerUserId");
+        if ($owner !== "") {
+            $owners[$owner] = true;
+            $members[$owner] = $owner;
+        }
+        foreach (profileStrings($copy["memberIds"] ?? null) as $member) {
+            $members[$member] = $member;
+        }
+    }
+    $people = profiles($db, [...$related, ...array_values($members), $user["userId"]], ACCESS_FIELDS);
+    $room = ["memberIds" => array_values($members)];
+    $render = fn($viewer) => renderMessages([$message], $viewer, $room, $people)[0];
+    foreach ($people as $id => $person) {
+        foreach (blockedIds($person) as $peer) {
+            if (isset($ids[$peer])) $affected[$id] = true;
+            if (isset($ids[$id])) $affected[$peer] = true;
+        }
+    }
+    $event = $render(["userId" => ""]) + ["type" => "message", "chatId" => $message["chatId"]];
+    unset($event["mine"]);
+    foreach (array_intersect_key($people, $affected, $members) as $id => $person) {
+        $views[$id] = $render($person);
+    }
+    if ($views) $event["viewerMessages"] = (object) $views;
+    if (($copies[0]["channelType"] ?? "") === "contact") $event["recipientIds"] = (object) $owners;
+    return [$render($user), $event];
+}
+
+function renderMessages(array $rows, array $user, array $room, array $people): array
+{
+    $items = [];
     [, $blocked, $shared, $notice] = chatVisibility($people, $user, $room);
     $hidden = fn(string $id) => $id !== "" && $id !== $user["userId"] && $blocked($id);
     $visible = fn(array $rows, string $key) => array_values(array_filter($rows, fn($row) => !$hidden(text($row, $key))));
@@ -550,11 +594,11 @@ function writeMessage(
     if ($counts) {
         $db->users->bulkWrite($counts, ["ordered" => false]);
     }
-    $view = messageViews($db, [$msg], $u, $viewer)[0];
+    [$view, $event] = messageDelivery($db, $msg, $u, $copies);
     if ($action === "send") {
-        notifyChat($ctx, $cid, $copies, $view);
+        notifyChat($ctx, $cid, $copies, $event);
     }
-    publish($ctx, $view + ["type" => "message", "chatId" => $cid]);
+    publish($ctx, $event);
     return $view;
 }
 function messages(Server $app): void

@@ -49,6 +49,11 @@ public class ChatMessageMapper {
 
     public List<ChatMessageDto> toDtos(List<ChatMessage> messages, String viewerUserId,
             Collection<String> members, Set<String> hidden) {
+        var userCache = messageProfiles(messages);
+        return messages.stream().map(message -> toDto(message, viewerUserId, userCache, members, hidden)).toList();
+    }
+
+    private Map<String, ProfileSummary> messageProfiles(List<ChatMessage> messages) {
         Map<String, ProfileSummary> userCache = new java.util.LinkedHashMap<>();
         for (ChatMessage message : messages) {
             if (message == null) continue;
@@ -73,7 +78,16 @@ public class ChatMessageMapper {
                 }
             }
         }
-        return messages.stream().map(message -> toDto(message, viewerUserId, userCache, members, hidden)).toList();
+        return userCache;
+    }
+
+    public Map<String, ChatMessageDto> viewerMessages(ChatMessage message, Collection<String> members,
+            Map<String, Set<String>> restrictions) {
+        if (restrictions.isEmpty()) return null;
+        var profiles = messageProfiles(List.of(message));
+        var views = new java.util.LinkedHashMap<String, ChatMessageDto>();
+        restrictions.forEach((viewer, hidden) -> views.put(viewer, toDto(message, viewer, profiles, members, hidden)));
+        return views;
     }
 
     private void addProfileId(Map<String, ProfileSummary> userCache, String userId) {
