@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -11,13 +13,96 @@ namespace MyScoutee.Tests;
 [TestClass]
 public sealed class ChatCallTest
 {
+    static readonly Type CallType = typeof(ChatRooms).Assembly.GetType("MyScoutee.Call", true);
+
+    [TestMethod]
+    public void BindingResponseRequiresTheCorrectLengthTypeAndTransaction()
+    {
+        var valid = CallType.GetMethod("BindingResponse", BindingFlags.Static | BindingFlags.NonPublic)
+            .CreateDelegate<Func<byte[], byte[], bool>>();
+        var request = new byte[20];
+        var reply = new byte[20];
+        Assert.IsFalse(valid(request, reply[..19]));
+        Assert.IsFalse(valid(request, reply));
+        reply[0] = reply[1] = 1;
+        reply[3] = 4;
+        Assert.IsFalse(valid(request, reply));
+        reply[3] = 0;
+        reply[19] = 1;
+        Assert.IsFalse(valid(request, reply));
+        reply[19] = 0;
+        Assert.IsTrue(valid(request, reply));
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task DiscoveryChecksTheConfiguredHostAndNodeBeforeDispatch()
+    {
+        var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
+        var sent = new List<Doc>();
+        using var services = ChatStreamTest.RecordingRedis([], calls: sent);
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        ctx.Items[typeof(Clients)] = rooms.Database();
+        var call = Activator.CreateInstance(CallType, ctx, new Doc("userId", "viewer"), "room");
+        var receive = CallType.GetMethod("Receive").CreateDelegate<Func<Doc, Task<bool>>>(call);
+        var close = CallType.GetMethod("Close").CreateDelegate<Func<Task>>(call);
+        var probe = CallType.GetField("probe", BindingFlags.Static | BindingFlags.NonPublic);
+        var deadline = CallType.GetField("deadline", BindingFlags.Static | BindingFlags.NonPublic);
+        var oldProbe = probe.GetValue(null);
+        var oldDeadline = deadline.GetValue(null);
+        const string urls = "CHAT_CALL_STUN_URLS", port = "CHAT_CALL_STUN_PORT";
+        var oldUrls = Environment.GetEnvironmentVariable(urls);
+        var oldPort = Environment.GetEnvironmentVariable(port);
+        var config = new Doc("action", "configuration");
+        try
+        {
+            deadline.SetValue(null, long.MaxValue);
+            probe.SetValue(null, Task.FromResult(false));
+            Environment.SetEnvironmentVariable(urls, null);
+            Environment.SetEnvironmentVariable(port, "3479");
+            foreach (var host in new[] { "", ":443", "[]:8080", "bad/path" })
+            {
+                ctx.Request.Host = new HostString(host);
+                Assert.IsFalse(await receive(config), host);
+            }
+            Assert.AreEqual(0, sent.Count);
+            ctx.Request.Host = new HostString("[::1]:8080");
+            Assert.IsTrue(await receive(config));
+            Assert.AreEqual("stun:[::1]:3479", sent[^1]["nodes"][0]["urls"][0].AsString);
+            Assert.IsFalse(sent[^1].Flag("available"));
+            var join = new Doc("action", "join").Add("nodeId", "owned-1");
+            Assert.IsFalse(await receive(join));
+            Environment.SetEnvironmentVariable(urls, "stun:first,https://invalid");
+            Assert.IsFalse(await receive(config));
+            Environment.SetEnvironmentVariable(urls, "stun:first, ,stuns:second");
+            probe.SetValue(null, Task.FromResult(true));
+            Assert.IsTrue(await receive(config));
+            Assert.AreEqual("owned-1", sent[^1]["nodes"][1]["id"].AsString);
+            Assert.IsFalse(await receive(new Doc("action", "join").Add("nodeId", "unknown")));
+            Assert.IsTrue(await receive(join));
+            await close();
+            Assert.AreEqual("disconnect", sent[^1].Text("action"));
+            Assert.IsTrue(await receive(new Doc("action", "leave")));
+            await close();
+            Assert.AreEqual("leave", sent[^1].Text("action"));
+            Assert.IsFalse(await receive(new Doc("action", "disconnect")));
+        }
+        finally
+        {
+            probe.SetValue(null, oldProbe);
+            deadline.SetValue(null, oldDeadline);
+            Environment.SetEnvironmentVariable(urls, oldUrls);
+            Environment.SetEnvironmentVariable(port, oldPort);
+        }
+    }
+
     [TestMethod]
     public async Task OnlyTargetedSessionsWithCurrentRoomAccessReceiveCallFrames()
     {
         var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
         var ctx = new DefaultHttpContext();
         ctx.Items[typeof(Clients)] = rooms.Database();
-        var type = typeof(ChatRooms).Assembly.GetType("MyScoutee.Call", true);
+        var type = CallType;
         var call = Activator.CreateInstance(type, ctx, new Doc("userId", "viewer"), "room");
         var method = type.GetMethod("Frame");
         Task<byte[]> Frame(Doc packet) => (Task<byte[]>)method.Invoke(call, [packet]);

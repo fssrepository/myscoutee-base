@@ -189,7 +189,7 @@ public class ChatCallSignalingService {
     private List<StunNode> nodesFor(WebSocketSession session) {
         if (!nodes.isEmpty()) return nodes;
         var uri = session.getUri();
-        String host = uri == null ? "localhost" : uri.getHost();
+        String host = uri == null ? null : uri.getHost();
         if (host == null || !host.matches("[A-Za-z0-9.\\[\\]:-]+")) throw new IllegalArgumentException("Invalid STUN host.");
         if (host.contains(":") && !host.startsWith("[")) host = "[" + host + "]";
         return List.of(new StunNode("owned-0", "MyScoutee", List.of("stun:" + host + ":" + publicPort)));

@@ -1,4 +1,4 @@
-import { createSocket } from 'node:dgram';
+import dgram from 'node:dgram';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isChatAdmin, requireChat } from './chats.mjs';
@@ -12,7 +12,7 @@ function available() {
   if (Date.now() < deadline) return probe;
   deadline = Date.now() + 5000;
   return (probe = new Promise((resolve) => {
-    const client = createSocket('udp4');
+    const client = dgram.createSocket('udp4');
     const request = Buffer.concat([Buffer.from('000100002112a442', 'hex'), randomBytes(12)]);
     let done = false;
     const finish = (value) => {
@@ -43,7 +43,11 @@ function nodes(req) {
     .map((s) => s.trim())
     .filter(Boolean);
   const defaultNode = !list.length;
-  if (defaultNode) list.push('stun:' + req.hostname + ':' + (process.env.CHAT_CALL_STUN_PORT || 3478));
+  if (defaultNode) {
+    const host = req.hostname?.replace(/^\[|\]$/g, '');
+    if (!host) return [];
+    list.push('stun:' + (host.includes(':') ? '[' + host + ']' : host) + ':' + (process.env.CHAT_CALL_STUN_PORT || 3478));
+  }
   if (list.some((s) => !/^stuns?:[A-Za-z0-9.\[\]:-]+$/.test(s))) return [];
   return list.map((url, i) => ({ id: 'owned-' + i, urls: [url], label: defaultNode ? 'MyScoutee' : url }));
 }

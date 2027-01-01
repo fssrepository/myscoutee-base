@@ -61,12 +61,18 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn nodes(host: &str) -> Option<Vec<Value>> {
+    configured_nodes(
+        host,
+        &std::env::var("CHAT_CALL_STUN_URLS").unwrap_or_default(),
+        &std::env::var("CHAT_CALL_STUN_PORT").unwrap_or_default(),
+    )
+}
+
+fn configured_nodes(host: &str, endpoints: &str, port: &str) -> Option<Vec<Value>> {
     static VALID: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^stuns?:[A-Za-z0-9.\[\]:-]+$").unwrap());
     let mut result = Vec::new();
-    for endpoint in std::env::var("CHAT_CALL_STUN_URLS")
-        .unwrap_or_default()
-        .split(',')
+    for endpoint in endpoints.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -78,12 +84,13 @@ fn nodes(host: &str) -> Option<Vec<Value>> {
         );
     }
     if result.is_empty() {
-        let port = std::env::var("CHAT_CALL_STUN_PORT")
-            .ok()
-            .and_then(|v| v.parse::<u16>().ok())
-            .unwrap_or(3478);
+        let port = if port.is_empty() { "3478" } else { port };
         let authority = host.parse::<axum::http::uri::Authority>().ok()?;
-        let url = format!("stun:{}:{port}", authority.host());
+        let name = authority.host();
+        if name.trim_matches(['[', ']']).is_empty() {
+            return None;
+        }
+        let url = format!("stun:{name}:{port}");
         if !VALID.is_match(&url) {
             return None;
         }
@@ -104,10 +111,14 @@ async fn probe() -> std::io::Result<bool> {
     socket.send(&request).await?;
     let mut reply = [0u8; 2048];
     let n = socket.recv(&mut reply).await?;
-    Ok(n >= 20
+    Ok(binding_response(&request, &reply[..n]))
+}
+
+fn binding_response(request: &[u8; 20], reply: &[u8]) -> bool {
+    reply.len() >= 20
         && reply[..2] == [1, 1]
-        && u16::from_be_bytes([reply[2], reply[3]]) as usize <= n - 20
-        && reply[4..20] == request[4..20])
+        && u16::from_be_bytes([reply[2], reply[3]]) as usize <= reply.len() - 20
+        && reply[4..20] == request[4..20]
 }
 impl SessionRegistry {
     pub(super) fn check_calls(self: &Arc<Self>) {
@@ -333,5 +344,42 @@ impl Chats<'_> {
             _ => return None,
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configuration_uses_only_valid_hosts_or_the_configured_nodes() {
+        for host in ["", ":443", "[]:8080", "bad/path"] {
+            assert!(configured_nodes(host, "", "").is_none(), "{host}");
+        }
+        assert!(configured_nodes("chat.example", "", "a/b").is_none());
+        let local = configured_nodes("chat.example:8000", ", ", "").unwrap();
+        assert_eq!(local[0]["urls"][0], "stun:chat.example:3478");
+        let ipv6 = configured_nodes("[::1]:8080", "", "3479").unwrap();
+        assert_eq!(ipv6[0]["urls"][0], "stun:[::1]:3479");
+        let list = configured_nodes("", "stun:first, , stuns:second:443", "").unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1], json!({"id":"owned-1","label":"stuns:second:443","urls":["stuns:second:443"]}));
+        assert!(configured_nodes("", "stun:first,invalid", "").is_none());
+    }
+
+    #[test]
+    fn availability_requires_a_complete_reply_for_this_request() {
+        let request = [0; 20];
+        let mut reply = [0; 20];
+        assert!(!binding_response(&request, &reply[..19]));
+        assert!(!binding_response(&request, &reply));
+        reply[..2].copy_from_slice(&[1, 1]);
+        reply[3] = 4;
+        assert!(!binding_response(&request, &reply));
+        reply[3] = 0;
+        reply[19] = 5;
+        assert!(!binding_response(&request, &reply));
+        reply[19] = 0;
+        assert!(binding_response(&request, &reply));
     }
 }

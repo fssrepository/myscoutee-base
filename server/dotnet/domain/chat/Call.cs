@@ -29,10 +29,15 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
             await udp.Client.ConnectAsync(Env("CHAT_CALL_STUN_HEALTH_HOST", "stun"), 3478, timeout.Token);
             await udp.Client.SendAsync(request, SocketFlags.None, timeout.Token);
             var result = (await udp.ReceiveAsync(timeout.Token)).Buffer;
-            return result.Length >= 20 && BinaryPrimitives.ReadUInt16BigEndian(result) == 257 && BinaryPrimitives.ReadUInt16BigEndian(result.AsSpan(2)) <= result.Length - 20 && result.AsSpan(4, 16).SequenceEqual(request.AsSpan(4));
+            return BindingResponse(request, result);
         }
         catch (Exception e) when (e is OperationCanceledException or SocketException) { return false; }
     }
+    static bool BindingResponse(byte[] request, byte[] result) =>
+        result.Length >= 20 && BinaryPrimitives.ReadUInt16BigEndian(result) == 257 &&
+        BinaryPrimitives.ReadUInt16BigEndian(result.AsSpan(2)) <= result.Length - 20 &&
+        result.AsSpan(4, 16).SequenceEqual(request.AsSpan(4));
+
     static Task<bool> Available()
     {
         lock (ProbeLock)
@@ -64,7 +69,12 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
         {
             var urls = Env("CHAT_CALL_STUN_URLS").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             bool standard = urls.Length == 0;
-            if (standard) urls = ["stun:" + ctx.Request.Host.Host + ":" + Env("CHAT_CALL_STUN_PORT", "3478")];
+            if (standard)
+            {
+                var host = ctx.Request.Host.Host;
+                if (string.IsNullOrEmpty(host) || host == "[]") return false;
+                urls = ["stun:" + host + ":" + Env("CHAT_CALL_STUN_PORT", "3478")];
+            }
             if (urls.Any(url => !Regex.IsMatch(url, @"^stuns?:[A-Za-z0-9.\[\]:-]+$"))) return false;
             var nodes = urls.Select((url, i) => new Doc { { "id", "owned-" + i }, { "label", standard ? "MyScoutee" : url }, { "urls", new BsonArray { url } } }).ToArray();
             var up = await Available();

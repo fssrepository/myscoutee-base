@@ -3,6 +3,7 @@ package com.raxim.myscoutee.domain.chat.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -118,6 +119,7 @@ class ChatStreamIsolationTest {
         var offline = socket("offline");
         when(closed.isOpen()).thenReturn(false);
         when(viewer.getAttributes()).thenReturn(new java.util.HashMap<>());
+        when(viewer.getUri()).thenReturn(java.net.URI.create("ws://local.test/ws"));
         when(registry.chatIds()).thenReturn(java.util.Set.of("room"));
         when(registry.chatSessions("room")).thenReturn(java.util.List.of(
                 new ChatWebSocketSessionRegistry.SessionRef(closed, "closed", MongoSessionMode.REAL),
@@ -149,6 +151,79 @@ class ChatStreamIsolationTest {
         verify(registry).sendEvent(eq(viewer), argThat(event ->
                 event instanceof ChatCallSignalingService.Event e && e.kind().equals("declined")));
         calls.disconnected(viewer);
+    }
+
+    @Test
+    void callDiscoveryUsesTheSocketHostOnlyForDefaultNodes() throws Exception {
+        var access = mock(com.raxim.myscoutee.domain.chat.api.ChatSocketActions.class);
+        var registry = mock(ChatWebSocketSessionRegistry.class);
+        when(access.hasChatAccess("room", "viewer")).thenReturn(true);
+        var calls = new ChatCallSignalingService(access, registry, "", "unused", 3478, 3479);
+        var viewer = socket("viewer");
+        when(viewer.getAttributes()).thenReturn(new java.util.HashMap<>());
+        var config = new ChatCallSignalingService.Request("configuration", null, null, null, null, null, null, null, null, null);
+        for (var uri : java.util.Arrays.asList(null, java.net.URI.create("/ws"))) {
+            when(viewer.getUri()).thenReturn(uri);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> calls.handle(viewer, "room", "viewer", config))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        when(viewer.getUri()).thenReturn(java.net.URI.create("ws://[::1]:8080/ws"));
+        calls.handle(viewer, "room", "viewer", config);
+        verify(registry).sendEvent(viewer, Map.of("type", "call", "chatId", "room", "kind", "configuration",
+                "nodes", java.util.List.of(new ChatCallSignalingService.StunNode("owned-0", "MyScoutee",
+                        java.util.List.of("stun:[::1]:3479"))), "available", false));
+        var configured = new ChatCallSignalingService(access, registry, "stun:first, , stuns:second", "unused", 3478, 3479);
+        when(viewer.getUri()).thenReturn(null);
+        configured.handle(viewer, "room", "viewer", config);
+        verify(registry).sendEvent(eq(viewer), argThat(event -> event.toString().contains("owned-1")
+                && event.toString().contains("stuns:second")));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                new ChatCallSignalingService(access, registry, "stun:first,https://invalid", "unused", 3478, 3479))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void callAvailabilityRequiresACompleteMatchingBindingResponse() throws Exception {
+        var access = mock(com.raxim.myscoutee.domain.chat.api.ChatSocketActions.class);
+        var registry = mock(ChatWebSocketSessionRegistry.class);
+        var calls = new ChatCallSignalingService(access, registry, "", "127.0.0.1", 3478, 3478);
+        var viewer = socket("viewer");
+        when(registry.chatIds()).thenReturn(java.util.Set.of("room"));
+        when(registry.chatSessions("room")).thenReturn(java.util.List.of(
+                new ChatWebSocketSessionRegistry.SessionRef(viewer, "viewer", MongoSessionMode.REAL)));
+        when(access.hasChatAccess("room", "viewer")).thenReturn(true);
+        for (String failure : java.util.List.of("read", "short", "type", "length", "cookie", "transaction", "ok", "ok", "read")) {
+            try (var sockets = mockConstruction(java.net.DatagramSocket.class, (socket, context) -> {
+                var sent = new byte[20];
+                doAnswer(call -> {
+                    var packet = call.getArgument(0, java.net.DatagramPacket.class);
+                    System.arraycopy(packet.getData(), 0, sent, 0, 20);
+                    assertThat(sent[1]).isEqualTo((byte) 1);
+                    return null;
+                }).when(socket).send(any());
+                doAnswer(call -> {
+                    if ("read".equals(failure)) throw new IOException("offline");
+                    var packet = call.getArgument(0, java.net.DatagramPacket.class);
+                    var reply = packet.getData();
+                    System.arraycopy(sent, 0, reply, 0, 20);
+                    reply[0] = 1;
+                    packet.setLength("short".equals(failure) ? 19 : 20);
+                    switch (failure) {
+                        case "type" -> reply[0] = 0;
+                        case "length" -> reply[3] = 4;
+                        case "cookie" -> reply[4] ^= 1;
+                        case "transaction" -> reply[8] ^= 1;
+                    }
+                    return null;
+                }).when(socket).receive(any());
+            })) {
+                calls.refreshAvailability();
+                verify(sockets.constructed().getFirst()).close();
+            }
+        }
+        for (boolean value : java.util.List.of(true, false)) {
+            verify(registry).sendEvent(viewer, Map.of("type", "call", "chatId", "room", "kind", "availability", "available", value));
+        }
     }
 
     private static WebSocketSession socket(String id) {

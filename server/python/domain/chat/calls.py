@@ -39,6 +39,8 @@ def nodes(ws):
     default = not urls
     if default:
         host = ws.url.hostname or ""
+        if not host or host == "[]":
+            return []
         if ":" in host:
             host = f"[{host}]"
         urls = [f"stun:{host}:{os.getenv('CHAT_CALL_STUN_PORT') or '3478'}"]
@@ -79,11 +81,11 @@ class Call:
         await require(db(self.ws), self.user, self.cid)
         action = data.get("action")
         if action in ("configuration", "join"):
-            if time.monotonic() >= probe[0]:
-                probe = (time.monotonic() + 5, await asyncio.to_thread(stun))
             servers = nodes(self.ws)
             if not servers:
                 return False
+            if time.monotonic() >= probe[0]:
+                probe = (time.monotonic() + 5, await asyncio.to_thread(stun))
             if action == "configuration":
                 data = {"action": action, "nodes": servers, "available": probe[1]}
             elif not probe[1] or not any(data.get("nodeId") == n["id"] for n in servers):

@@ -70,7 +70,7 @@ pub(crate) async fn serve(
     Ok(upgrade.max_message_size(65536).on_upgrade(move|mut socket|async move{
  let Ok(chats)=chats(&a,state)else{return};
  let (mut session,mut incoming)=chats.sessions.register(chats.demo,&id,&user);
- session.host=h.get("host").and_then(|v|v.to_str().ok()).unwrap_or("localhost").to_string();
+ session.host=h.get("host").and_then(|v|v.to_str().ok()).unwrap_or_default().to_string();
  loop{
  tokio::select!{
  frame=socket.recv()=>match frame{

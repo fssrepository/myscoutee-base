@@ -2,6 +2,12 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use std::collections::BTreeMap;
 pub fn handshake(uri: &Uri, headers: &HeaderMap) -> Result<BTreeMap<String, String>, StatusCode> {
     let query = uri.query().unwrap_or_default().replace('+', "%2B");
+    if query.split('%').skip(1).any(|part| {
+        let bytes = part.as_bytes();
+        bytes.len() < 2 || !bytes[..2].iter().all(u8::is_ascii_hexdigit)
+    }) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let get = |key: &str| {
         url::form_urlencoded::parse(query.as_bytes())
             .find(|(k, _)| k == key)
@@ -30,4 +36,26 @@ pub fn handshake(uri: &Uri, headers: &HeaderMap) -> Result<BTreeMap<String, Stri
         result.insert("chatId".into(), id);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_and_admin_handshake_preserve_ids_and_session_overrides() {
+        let mut headers = HeaderMap::new();
+        let parse = |path: &str, headers: &HeaderMap| handshake(&path.parse().unwrap(), headers);
+        for path in ["/ws", "/ws?chatId=%20", "/ws?chatId=%zz", "/ws?chatId=room%"] {
+            assert_eq!(parse(path, &headers), Err(StatusCode::BAD_REQUEST));
+        }
+        assert!(parse("/admin/notifications/ws", &headers).unwrap().is_empty());
+        headers.insert("x-app-session-kind", " demo ".parse().unwrap());
+        let attrs = parse("/ws?chatId=event%3Aone+two&userId=%20alice", &headers).unwrap();
+        assert_eq!(attrs["chatId"], "event:one+two");
+        assert_eq!(attrs["userId"], "alice");
+        assert_eq!(attrs["sessionKind"], "demo");
+        let admin = parse("/admin/notifications/ws?sessionKind=real", &headers).unwrap();
+        assert_eq!(admin, BTreeMap::from([("sessionKind".into(), "real".into())]));
+    }
 }

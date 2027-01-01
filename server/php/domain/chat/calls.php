@@ -48,7 +48,14 @@ final class ChatCall
         $urls = array_filter(array_map("trim", explode(",", getenv("CHAT_CALL_STUN_URLS") ?: "")));
         $default = !$urls;
         if ($default) {
-            $host = parse_url("http://" . $this->ctx->request->header("host", ""), PHP_URL_HOST);
+            $authority = $this->ctx->request->header("host", "");
+            if (!preg_match('/^[A-Za-z0-9.\[\]:-]+$/D', $authority)) {
+                return [];
+            }
+            $host = parse_url("http://" . $authority, PHP_URL_HOST);
+            if (!is_string($host) || trim($host, "[]") === "") {
+                return [];
+            }
             $urls[] = "stun:" . $host . ":" . (getenv("CHAT_CALL_STUN_PORT") ?: 3478);
         }
         $nodes = [];
