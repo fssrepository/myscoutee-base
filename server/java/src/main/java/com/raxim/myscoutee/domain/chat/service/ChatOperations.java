@@ -1751,16 +1751,19 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     private ChatMessageDto messageForViewer(ChatMessage message, String viewer, Chat chat) {
-        if (message.getReplyTo() == null && !StringUtils.hasText(message.getSubjectUserId())) {
-            return chatMessageMapper.toDto(message, viewer);
-        }
         return messagesForViewer(List.of(message), viewer, chat).getFirst();
     }
 
     private List<ChatMessageDto> messagesForViewer(List<ChatMessage> messages, String viewer, Chat chat) {
         var ids = new LinkedHashSet<String>();
         for (var message : messages) {
+            if (message.getSenderAvatar() != null) ids.add(normalizeId(message.getSenderAvatar().getId()));
+            ids.add(normalizeId(message.getDeletedByUserId()));
             if (StringUtils.hasText(message.getDeletedAtIso())) continue;
+            ids.add(normalizeId(message.getPinnedByUserId()));
+            for (var reader : safeReadBy(message.getReadBy())) if (reader != null) ids.add(normalizeId(reader.getId()));
+            for (var reaction : safeReactions(message.getReactions())) if (reaction != null) ids.add(normalizeId(reaction.getUserId()));
+            for (var attachment : safeAttachments(message.getAttachments())) if (attachment != null) ids.add(normalizeId(attachment.getOwnerUserId()));
             ids.add(normalizeId(message.getSubjectUserId()));
             var quote = message.getReplyTo();
             if (quote != null) {
@@ -1769,6 +1772,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             }
         }
         ids.remove("");
+        ids.remove(viewer);
         var members = chat == null || StringUtils.hasText(chat.getArchivedAtIso())
                 ? List.<String>of() : safeMemberIds(chat.getMemberIds());
         return chatMessageMapper.toDtos(messages, viewer, members, hiddenPeers(viewer, ids));

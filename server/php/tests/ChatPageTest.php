@@ -390,15 +390,33 @@ if ($item["memberIds"] !== ["me", "c"] || $item["lastSenderId"] !== "") {
 echo "PASS integration room shares the same profile restrictions\n";
 
 $db = new ChatDatabase([]);
-$db->users = new PageRows([["userId" => "a", "name" => " Alex ", "blockedUserIds" => ["me"]]]);
+$db->users = new PageRows([["userId" => "a", "name" => " Alex ", "images" => ["photo"], "blockedUserIds" => ["me"]], ["userId" => "c"]]);
 $notice = ["id" => "m", "subjectUserId" => "a", "text" => "joined.", "sender" => "System"];
 $quote = ["id" => "t", "senderId" => "a", "sender" => "Alex", "text" => "Hello"];
 $history = [$notice, ["id" => "n", "replyTo" => $notice], ["id" => "p", "replyTo" => $quote],
     ["id" => "q", "deletedAtIso" => "now", "replyTo" => $notice] + $notice,
     ["id" => "r", "replyTo" => ["senderId" => "c"] + $quote]];
+$message = [
+    "id" => "s", "sender" => "Alex", "senderAvatar" => ["id" => "a", "initials" => "A"], "clientId" => "private", "text" => "hello",
+    "readBy" => [["id" => "a"], ["id" => "c"]], "reactions" => [["userId" => "a"], ["userId" => "c"]],
+    "attachments" => [["ownerUserId" => "a"], ["ownerUserId" => "c"]], "pinnedByUserId" => "a",
+];
+$history[] = $message;
+$history[] = ["id" => "v", "senderAvatar" => ["id" => "c"]] + $message;
+$history[] = ["id" => "d", "deletedAtIso" => "now", "deletedByUserId" => "a", "deletedByName" => "Alex"];
 foreach ([[["a", "me"], true], [["me"], false], [["a"], false]] as [$members, $visible]) {
     $items = messageViews($db, $history, ["userId" => "me"], ["memberIds" => $members]);
     $expected = $visible ? "Alex joined." : "A member joined.";
+    $blocked = $items[5];
+    if ($blocked["text"] !== "hello" || $blocked["senderId"] !== "" || $blocked["clientId"] !== ""
+        || ($blocked["senderHidden"] ?? null) !== ($visible ? null : true)
+        || $blocked["senderName"] !== ($visible ? "Alex" : "") || $blocked["senderImageUrl"] !== ($visible ? "photo" : "")
+        || $blocked["pinnedByUserId"] !== "" || array_column($blocked["readBy"], "id") !== ["c"]
+        || $blocked["reactions"] !== [["userId" => "c"]] || $blocked["attachments"] !== []
+        || $items[6]["attachments"] !== [["ownerUserId" => "c"]] || $items[6]["senderId"] !== "c"
+        || $items[7]["deletedByName"] !== "" || $items[7]["deletedByUserId"] !== "") {
+        throw new \RuntimeException("Block must hide private fields without dropping the message");
+    }
     if ($items[0]["text"] !== $expected || $items[1]["replyTo"] !== ["id" => "m", "sender" => "System", "text" => $expected]
         || $items[2]["replyTo"] !== ["id" => "t", "sender" => $visible ? "Alex" : "", "text" => "Hello"]
         || $items[3]["text"] !== "" || $items[3]["replyTo"] !== null || $items[4]["replyTo"]["sender"] !== "Alex"

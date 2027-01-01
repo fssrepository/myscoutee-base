@@ -312,18 +312,25 @@ mod tests {
         let redis = Client::new("127.0.0.1:0").unwrap();
         let owner = doc! {"userId":"me"};
         let notice = doc! {"id":"m","subjectUserId":"a","text":"joined.","sender":"System"};
-        let alex = doc! {"userId":"a","name":" Alex ","blockedUserIds":["me"]};
+        let alex = doc! {"userId":"a","name":" Alex ","blockedUserIds":["me"],"images":["photo"]};
+        let blocked = doc! {"id":"s","sender":"Alex","senderAvatar":{"id":"a","initials":"A"},
+            "clientId":"private","text":"hello","pinnedByUserId":"a","readBy":[{"id":"a"},{"id":"c"}],
+            "reactions":[{"userId":"a"},{"userId":"c"}],"attachments":[{"ownerUserId":"a"},{"ownerUserId":"c"}]};
+        let mut other = blocked.clone();
+        other.insert("id","v");
+        other.insert("senderAvatar",doc! {"id":"c"});
         let messages = cursor("chatMessages", vec![
             notice.clone(), doc! {"id":"n","replyTo":notice},
             doc! {"id":"p","replyTo":{"id":"t","senderId":"a","sender":"Alex","text":"Hello"}},
             doc! {"id":"q","deletedAtIso":"now","text":"hidden","subjectUserId":"a","replyTo":{"id":"m"}},
             doc! {"id":"r","replyTo":{"id":"t","senderId":"c","sender":"Chris","text":"Hello"}},
+            blocked, other, doc! {"id":"d","deletedAtIso":"now","deletedByUserId":"a","deletedByName":"Alex"},
         ]);
         for (members, visible) in [(vec!["a","me"],true),(vec!["me"],false),(vec!["a"],false)] {
             let room = doc! {"id":"room","ownerUserId":"me","channelType":"event","memberIds":members};
             let mongo = Mongo::new(vec![
-                cursor("chats",vec![room]), cursor("chatMessages",vec![doc! {"n":5}]),
-                messages.clone(), cursor("users",vec![alex.clone()]), cursor("userNotifications",vec![]),
+                cursor("chats",vec![room]), cursor("chatMessages",vec![doc! {"n":8}]),
+                messages.clone(), cursor("users",vec![alex.clone(),doc! {"userId":"c"}]), cursor("userNotifications",vec![]),
             ]).await;
             let page = chats(&mongo,&owner,&redis).messages("room", "", "", 10, false).await.unwrap();
             let items = &page["items"];
@@ -334,6 +341,24 @@ mod tests {
             assert_eq!(items[3]["text"], "");
             assert!(items[3]["replyTo"].is_null());
             assert_eq!(items[4]["replyTo"]["sender"], "Chris");
+            let blocked = &items[5];
+            assert_eq!(blocked["text"], "hello");
+            assert_eq!(blocked["senderId"], "");
+            assert_eq!(blocked["clientId"], "");
+            assert_eq!(blocked["senderHidden"].as_bool(), (!visible).then_some(true));
+            assert_eq!(blocked["senderName"], if visible { "Alex" } else { "" });
+            assert_eq!(blocked["senderImageUrl"], if visible { "photo" } else { "" });
+            assert_eq!(blocked["pinnedByUserId"], "");
+            for (key, field) in [("readBy","id"), ("reactions","userId")] {
+                assert_eq!(blocked[key].as_array().unwrap().len(), 1);
+                assert_eq!(blocked[key][0][field], "c");
+            }
+            assert_eq!(blocked["attachments"], json!([]));
+            assert_eq!(items[6]["attachments"].as_array().unwrap().len(), 1);
+            assert_eq!(items[6]["attachments"][0]["ownerUserId"], "c");
+            assert_eq!(items[6]["senderId"], "c");
+            assert_eq!(items[7]["deletedByName"], "");
+            assert_eq!(items[7]["deletedByUserId"], "");
             assert!(!items.to_string().contains("subjectUserId"));
             let calls = mongo.commands();
             assert_eq!(calls[3].get_document("filter").unwrap(), &doc! {"userId":{"$in":["a","c"]}});

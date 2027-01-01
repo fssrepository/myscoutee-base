@@ -45,12 +45,18 @@ def icon(record, people):
 async def project(database, rows, user, room):
     ids = {a["id"] for r in rows for a in [r.get("senderAvatar"), *(r.get("readBy") or [])] if a and a.get("id")}
     for row in rows:
-        ids.add(text(row, "subjectUserId"))
+        ids.update(text(row, key) for key in ("subjectUserId", "deletedByUserId", "pinnedByUserId"))
+        ids.update(text(a, "userId") for a in row.get("reactions") or [])
+        ids.update(text(a, "ownerUserId") for a in row.get("attachments") or [])
         if isinstance(quote := row.get("replyTo"), dict):
             ids.update([text(quote, "subjectUserId"), text(quote, "senderId")])
     ids.discard("")
     people = await profiles(database, ids, access_fields)
-    _, hidden, shared, notice = visibility(people, user, room)
+    _, blocked, shared, notice = visibility(people, user, room)
+
+    def hidden(uid):
+        return uid and uid != user["userId"] and blocked(uid)
+
     items = []
     for r in rows:
         sender = icon(r.get("senderAvatar") or {}, people)
@@ -62,23 +68,33 @@ async def project(database, rows, user, room):
             reply["text"] = notice(reply["text"], text(quote, "subjectUserId"))
             if (author := text(quote, "senderId")) and hidden(author) and not shared(author):
                 reply["sender"] = ""
-        items.append(
-            {
-                **strings(r, "id clientId sentAtIso deletedAtIso deletedByUserId deletedByName"),
-                **strings(content, "editedAtIso pinnedAtIso pinnedByUserId"),
-                "text": notice(text(content, "text"), text(content, "subjectUserId")),
-                "senderId": sender["id"],
-                "senderName": "Deleted user" if sender["gender"] == "deleted" else text(r, "sender"),
-                "senderInitials": sender["initials"],
-                "senderGender": sender["gender"],
-                "senderImageUrl": sender["imageUrl"],
-                "mine": sender["id"] == user["userId"],
-                "readBy": [icon(a, people) for a in content.get("readBy") or []],
-                "replyTo": reply,
-                "reactions": content.get("reactions") or [],
-                "attachments": content.get("attachments") or [],
-            }
-        )
+        restricted = hidden(sender["id"])
+        view = {
+            **strings(r, "id clientId sentAtIso deletedAtIso deletedByUserId deletedByName"),
+            **strings(content, "editedAtIso pinnedAtIso pinnedByUserId"),
+            "text": notice(text(content, "text"), text(content, "subjectUserId")),
+            "senderId": sender["id"],
+            "senderName": "Deleted user" if sender["gender"] == "deleted" else text(r, "sender"),
+            "senderInitials": sender["initials"],
+            "senderGender": sender["gender"],
+            "senderImageUrl": sender["imageUrl"],
+            "mine": sender["id"] == user["userId"],
+            "readBy": [icon(a, people) for a in content.get("readBy") or [] if not hidden(text(a, "id"))],
+            "replyTo": reply,
+            "reactions": [a for a in content.get("reactions") or [] if not hidden(text(a, "userId"))],
+            "attachments": [] if restricted else [
+                a for a in content.get("attachments") or [] if not hidden(text(a, "ownerUserId"))
+            ],
+        }
+        if hidden(view["pinnedByUserId"]):
+            view["pinnedByUserId"] = ""
+        if hidden(view["deletedByUserId"]):
+            view["deletedByUserId"] = view["deletedByName"] = ""
+        if restricted:
+            view["clientId"] = view["senderId"] = ""
+            if not shared(sender["id"]):
+                view.update(senderHidden=True, senderName="", senderInitials="", senderGender="", senderImageUrl="")
+        items.append(view)
     return items
 
 

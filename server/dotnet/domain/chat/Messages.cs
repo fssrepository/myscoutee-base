@@ -22,10 +22,17 @@ public static class Messages
     static async Task<List<View>> Project(IMongoDatabase db, List<Doc> rows, Doc user, Doc room)
     {
         var ids = rows.SelectMany(r => r.List("readBy").OfType<Doc>().Select(a => a.Text("id"))
+            .Concat(r.List("reactions").OfType<Doc>().Select(a => a.Text("userId")))
+            .Concat(r.List("attachments").OfType<Doc>().Select(a => a.Text("ownerUserId")))
+            .Append(r.Text("pinnedByUserId")).Append(r.Text("deletedByUserId"))
             .Append(r.Object("senderAvatar").Text("id")).Append(r.Text("subjectUserId"))
             .Append(r.Object("replyTo").Text("subjectUserId")).Append(r.Object("replyTo").Text("senderId")));
         var people = await Profiles(db, ids, access: true);
         var visibility = new Visibility(people, user, room);
+        var uid = user.Text("userId");
+        bool Hidden(string id) => id != "" && id != uid && visibility.Hidden(id);
+        IEnumerable<Doc> Visible(Doc source, string key, string field) =>
+            source.List(key).OfType<Doc>().Where(a => !Hidden(a.Text(field)));
         var items = new List<View>();
         foreach (var row in rows)
         {
@@ -39,19 +46,34 @@ public static class Messages
             view["senderInitials"] = sender["initials"];
             view["senderGender"] = sender["gender"];
             view["senderImageUrl"] = sender["imageUrl"];
-            view["mine"] = (string?)sender["id"] == user.Text("userId");
-            view["readBy"] = content.List("readBy").OfType<Doc>().Select(a => Icon(a, people)).ToArray();
+            var authorId = row.Object("senderAvatar").Text("id");
+            var restricted = Hidden(authorId);
+            view["mine"] = authorId == uid;
+            view["readBy"] = Visible(content, "readBy", "id").Select(a => Icon(a, people)).ToArray();
             var quote = content.Object("replyTo");
             var reply = quote.Text("id") != "" ? quote.Strings("id sender text") : null;
             if (reply != null)
             {
                 reply["text"] = visibility.Notice(quote.Text("text"), quote.Text("subjectUserId"));
-                if (quote.Text("senderId") is { Length: > 0 } author && visibility.Hidden(author) && !visibility.Shared(author))
+                var author = quote.Text("senderId");
+                if (Hidden(author) && !visibility.Shared(author))
                     reply["sender"] = "";
             }
             view["replyTo"] = reply;
-            view["reactions"] = content.Value("reactions") ?? Array.Empty<object>();
-            view["attachments"] = content.Value("attachments") ?? Array.Empty<object>();
+            view["reactions"] = Visible(content, "reactions", "userId").Select(a => BsonTypeMapper.MapToDotNetValue(a)).ToArray();
+            view["attachments"] = restricted ? Array.Empty<object>() : Visible(content, "attachments", "ownerUserId")
+                .Select(a => BsonTypeMapper.MapToDotNetValue(a)).ToArray();
+            if (Hidden(content.Text("pinnedByUserId"))) view["pinnedByUserId"] = "";
+            if (Hidden(row.Text("deletedByUserId"))) view["deletedByUserId"] = view["deletedByName"] = "";
+            if (restricted)
+            {
+                view["clientId"] = view["senderId"] = "";
+                if (!visibility.Shared(authorId))
+                {
+                    view["senderHidden"] = true;
+                    view["senderName"] = view["senderInitials"] = view["senderGender"] = view["senderImageUrl"] = "";
+                }
+            }
             items.Add(view);
         }
         return items;

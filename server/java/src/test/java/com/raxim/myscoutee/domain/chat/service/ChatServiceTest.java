@@ -627,6 +627,63 @@ class ChatServiceTest {
     }
 
     @Test
+    void personalBlockKeepsTextAndOnlyDisplaysTheProfileWhileBothMembersRemain() {
+        var sent = "2026-01-03T08:00:00Z";
+        var room = chat("chat-1", "viewer", 0, sent, "event");
+        var blocked = message("s", "a", "a", sent);
+        blocked.setClientId("private");
+        blocked.setPinnedByUserId("a");
+        blocked.setReadBy(List.of(readAvatar("a", "A"), readAvatar("c", "C")));
+        var first = new ChatMessage.ChatMessageReactionRecord();
+        first.setUserId("a");
+        var second = new ChatMessage.ChatMessageReactionRecord();
+        second.setUserId("c");
+        blocked.setReactions(List.of(first, second));
+        var privateFile = new ChatMessage.ChatMessageAttachmentRecord();
+        privateFile.setOwnerUserId("a");
+        var visibleFile = new ChatMessage.ChatMessageAttachmentRecord();
+        visibleFile.setOwnerUserId("c");
+        blocked.setAttachments(List.of(privateFile, visibleFile));
+        var other = message("v", "c", "c", sent);
+        other.setAttachments(blocked.getAttachments());
+        var deleted = message("d", "c", "c", sent);
+        deleted.setDeletedAtIso(sent);
+        deleted.setDeletedByUserId("a");
+        deleted.setDeletedByName("Alex");
+        var alex = user("a", "Alex", "A");
+        alex.setImages(List.of("photo"));
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(room));
+        when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(3L);
+        when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(eq("chat-1"), any(Pageable.class)))
+                .thenReturn(List.of(blocked, other, deleted));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(List.of(new Document("userId", "a").append("blockedUserIds", List.of("viewer"))));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(alex, user("c", "Chris", "C")));
+        for (var members : List.of(List.of("a", "viewer"), List.of("viewer"), List.of("a"))) {
+            room.setMemberIds(members);
+            var items = service.queryMessagesPage("chat-1", "viewer", 10, null, null, false).items();
+            var view = items.getFirst();
+            boolean visible = members.size() == 2;
+            assertThat(view.text()).isEqualTo("hello");
+            assertThat(view.senderId()).isEmpty();
+            assertThat(view.clientId()).isEmpty();
+            assertThat(view.senderHidden()).isEqualTo(visible ? null : Boolean.TRUE);
+            assertThat(view.senderName()).isEqualTo(visible ? "Sender User" : "");
+            assertThat(view.senderImageUrl()).isEqualTo(visible ? "photo" : "");
+            assertThat(view.pinnedByUserId()).isEmpty();
+            assertThat(view.readBy()).extracting("id").containsExactly("c");
+            assertThat(view.reactions()).extracting("userId").containsExactly("c");
+            assertThat(view.attachments()).isEmpty();
+            assertThat(items.get(1).attachments()).extracting("ownerUserId").containsExactly("c");
+            assertThat(items.get(1).senderId()).isEqualTo("c");
+            assertThat(items.get(2).deletedByUserId()).isEmpty();
+            assertThat(items.get(2).deletedByName()).isEmpty();
+        }
+    }
+
+    @Test
     void memberNoticeBodiesAndQuotedRepliesMatchPreviewVisibility() {
         var room = chat("room", "viewer", 0, "2026-01-03T08:00:00Z", "event");
         var notice = new ChatMessage();

@@ -38,9 +38,11 @@ function icon(a, people) {
 async function project(db, rows, user, room) {
   const people = await profiles(db, rows.flatMap(r => [
     r.subjectUserId, r.replyTo?.subjectUserId, r.replyTo?.senderId,
-    r.senderAvatar?.id, ...(r.readBy || []).map(a => a.id),
+    r.senderAvatar?.id, r.pinnedByUserId, r.deletedByUserId, ...(r.readBy || []).map(a => a?.id),
+    ...(r.reactions || []).map(a => a?.userId), ...(r.attachments || []).map(a => a?.ownerUserId),
   ]), accessFields);
-  const { notice, shared, hidden } = visibility(people, user, room);
+  const { notice, shared, hidden: blocked } = visibility(people, user, room);
+  const hidden = id => Boolean(id && id !== user.userId && blocked(id));
   return rows.map((r) => {
     const sender = icon(r.senderAvatar, people),
       content = r.deletedAtIso ? {} : r;
@@ -49,9 +51,10 @@ async function project(db, rows, user, room) {
     if (reply) {
       reply.text = notice(reply.text, text(quote, 'subjectUserId'));
       const author = text(quote, 'senderId');
-      if (author && hidden(author) && !shared(author)) reply.sender = '';
+      if (hidden(author) && !shared(author)) reply.sender = '';
     }
-    return {
+    const restricted = hidden(sender.id);
+    const view = {
       ...strings(r, 'id clientId sentAtIso deletedAtIso deletedByUserId deletedByName'),
       ...strings(content, 'editedAtIso pinnedAtIso pinnedByUserId'),
       text: notice(text(content, 'text'), text(content, 'subjectUserId')),
@@ -61,11 +64,21 @@ async function project(db, rows, user, room) {
       senderGender: sender.gender,
       senderImageUrl: sender.imageUrl,
       mine: sender.id === user.userId,
-      readBy: (content.readBy || []).map((a) => icon(a, people)),
+      readBy: (content.readBy || []).filter(a => !hidden(a.id)).map(a => icon(a, people)),
       replyTo: reply,
-      reactions: content.reactions || [],
-      attachments: content.attachments || [],
+      reactions: (content.reactions || []).filter(a => !hidden(a.userId)),
+      attachments: restricted ? [] : (content.attachments || []).filter(a => !hidden(a.ownerUserId)),
     };
+    if (hidden(view.pinnedByUserId)) view.pinnedByUserId = '';
+    if (hidden(view.deletedByUserId)) view.deletedByUserId = view.deletedByName = '';
+    if (restricted) {
+      view.clientId = view.senderId = '';
+      if (!shared(sender.id)) {
+        view.senderHidden = true;
+        view.senderName = view.senderInitials = view.senderGender = view.senderImageUrl = '';
+      }
+    }
+    return view;
   });
 }
 

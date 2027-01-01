@@ -24,5 +24,6 @@ sourceSets {
 }
 
 dependencies {
+    api 'com.fasterxml.jackson.core:jackson-annotations'
     api 'org.springframework:spring-context'
 }

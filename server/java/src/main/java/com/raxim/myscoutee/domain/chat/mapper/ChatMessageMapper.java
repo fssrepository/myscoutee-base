@@ -92,34 +92,42 @@ public class ChatMessageMapper {
         String senderInitials = deletedSender ? deletedUserInitials() : senderAvatar == null ? buildInitials(senderId) : safeText(senderAvatar.getInitials());
         String senderGender = deletedSender ? "deleted" : senderAvatar == null ? "man" : normalizeGender(senderAvatar.getGender());
         boolean deleted = StringUtils.hasText(message == null ? "" : message.getDeletedAtIso());
+        boolean blocked = hidden.contains(senderId);
+        boolean hideProfile = blocked && !(members.contains(senderId) && members.contains(viewerUserId));
+        String deletedBy = message == null ? "" : safeText(message.getDeletedByUserId());
+        String pinnedBy = message == null ? "" : safeText(message.getPinnedByUserId());
         return new ChatMessageDto(
                 message == null ? "" : safeText(message.getId()),
-                message == null ? "" : safeText(message.getClientId()),
-                senderId,
-                senderName,
-                senderInitials,
-                senderGender,
-                "deleted".equals(senderGender) ? "" : resolveUserImageUrl(sender),
+                blocked || message == null ? "" : safeText(message.getClientId()),
+                blocked ? "" : senderId,
+                hideProfile ? "" : senderName,
+                hideProfile ? "" : senderInitials,
+                hideProfile ? "" : senderGender,
+                hideProfile || "deleted".equals(senderGender) ? "" : resolveUserImageUrl(sender),
                 deleted ? "" : presentationText(message, viewerUserId, userCache, members, hidden),
                 message == null ? Instant.now().toString() : safeText(message.getSentAtIso()),
                 Objects.equals(senderId, normalizeId(viewerUserId)),
                 deleted ? List.of() : safeReadBy(message == null ? null : message.getReadBy()).stream()
+                        .filter(r -> r != null && !hidden.contains(safeText(r.getId())))
                         .map(readRecord -> toReadAvatarDto(readRecord, userCache))
                         .toList(),
                 message == null ? "" : safeText(message.getDeletedAtIso()),
-                message == null ? "" : safeText(message.getDeletedByUserId()),
-                message == null ? "" : safeText(message.getDeletedByName()),
+                hidden.contains(deletedBy) ? "" : deletedBy,
+                hidden.contains(deletedBy) || message == null ? "" : safeText(message.getDeletedByName()),
                 deleted ? "" : message == null ? "" : safeText(message.getEditedAtIso()),
                 deleted ? "" : message == null ? "" : safeText(message.getPinnedAtIso()),
-                deleted ? "" : message == null ? "" : safeText(message.getPinnedByUserId()),
+                deleted || hidden.contains(pinnedBy) ? "" : pinnedBy,
                 deleted ? null : toReplyDto(message == null ? null : message.getReplyTo(),
                         viewerUserId, userCache, members, hidden),
                 deleted ? List.of() : safeReactions(message == null ? null : message.getReactions()).stream()
+                        .filter(r -> r != null && !hidden.contains(safeText(r.getUserId())))
                         .map(reactionRecord -> toReactionDto(reactionRecord, userCache))
                         .toList(),
-                deleted ? List.of() : safeAttachments(message == null ? null : message.getAttachments()).stream()
+                blocked || deleted ? List.of() : safeAttachments(message == null ? null : message.getAttachments()).stream()
+                        .filter(a -> a != null && !hidden.contains(safeText(a.getOwnerUserId())))
                         .map(this::toAttachmentDto)
-                        .toList());
+                        .toList(),
+                hideProfile ? true : null);
     }
 
     public ChatStreamEvent toStreamEvent(String chatId, ChatMessage message) {

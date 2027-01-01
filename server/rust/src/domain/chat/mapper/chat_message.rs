@@ -99,7 +99,9 @@ fn poll_votes(
 pub fn profile_ids(messages: &[ChatMessage]) -> Vec<String> {
     let mut ids = Vec::new();
     for m in messages {
-        ids.extend(nullable(&m.subject_user_id).map(str::to_owned));
+        for id in [&m.subject_user_id, &m.pinned_by_user_id, &m.deleted_by_user_id] {
+            ids.extend(nullable(id).map(str::to_owned));
+        }
         if let Some(reply) = &m.reply_to {
             ids.extend(nullable(&reply.subject_user_id).map(str::to_owned));
             ids.extend(nullable(&reply.sender_id).map(str::to_owned));
@@ -110,6 +112,7 @@ pub fn profile_ids(messages: &[ChatMessage]) -> Vec<String> {
         ids.extend(m.read_by.iter().map(|r| r.id.clone()));
         ids.extend(m.reactions.iter().map(|r| r.user_id.clone()));
         for a in &m.attachments {
+            ids.extend(nullable(&a.owner_user_id).map(str::to_owned));
             poll_votes(a, |id, _| {
                 ids.push(id.to_owned());
                 false
@@ -141,12 +144,15 @@ fn attachment(a: &ChatMessageAttachmentRecord, profiles: &HashMap<String, Docume
  "url":a.url.trim(),"previewUrl":a.preview_url.trim(),"mimeType":a.mime_type.trim(),"sizeBytes":a.size_bytes})
 }
 
-fn hidden_outside_room(id: &str, user: Option<&Document>, viewer: Option<&Document>, members: &[String]) -> bool {
+fn hidden(id: &str, user: Option<&Document>, viewer: Option<&Document>) -> bool {
     viewer.zip(user).is_some_and(|(viewer, user)| {
-        (blocked(viewer, user) || blocked(user, viewer))
-            && !(members.iter().any(|member| member == id)
-                && members.iter().any(|member| member == text(viewer, "userId")))
+        id != text(viewer, "userId") && (blocked(viewer, user) || blocked(user, viewer))
     })
+}
+
+fn shared(id: &str, viewer: Option<&Document>, members: &[String]) -> bool {
+    members.iter().any(|member| member == id)
+        && viewer.is_some_and(|u| members.iter().any(|member| member == text(u, "userId")))
 }
 
 pub(in crate::domain::chat) fn notice_text(
@@ -156,7 +162,7 @@ pub(in crate::domain::chat) fn notice_text(
     if subject.is_empty() {
         return action.to_owned();
     }
-    let name = user.filter(|_| !missing(user, subject) && !hidden_outside_room(subject, user, viewer, members))
+    let name = user.filter(|_| !missing(user, subject) && (!hidden(subject, user, viewer) || shared(subject, viewer, members)))
         .and_then(|u| nullable(text(u, "name"))).unwrap_or("A member");
     format!("{name} {}", action.trim())
 }
@@ -178,6 +184,7 @@ pub(in crate::domain::chat) fn message_for_members(
     members: &[String],
 ) -> Value {
     let actor = profiles.get(viewer);
+    let restricted = |id: &str| hidden(id.trim(), profiles.get(id.trim()), actor);
     let notice = |action: &str, subject: &str| notice_text(
         action.trim(), subject, profiles.get(subject.trim()), actor, members,
     );
@@ -196,6 +203,21 @@ pub(in crate::domain::chat) fn message_for_members(
     let mut out = json!({"id":m.id.trim(),"clientId":m.client_id.trim(),"senderId":id,"senderName":name,"senderInitials":a["initials"],"senderGender":a["gender"],"senderImageUrl":a["imageUrl"],
  "text":"","sentAtIso":m.sent_at_iso.trim(),"mine":id==viewer.trim(),"readBy":[],"deletedAtIso":m.deleted_at_iso.trim(),"deletedByUserId":m.deleted_by_user_id.trim(),"deletedByName":m.deleted_by_name.trim(),
  "editedAtIso":"","pinnedAtIso":"","pinnedByUserId":"","replyTo":null,"reactions":[],"attachments":[]});
+    let sender_blocked = restricted(id);
+    if sender_blocked {
+        out["clientId"] = "".into();
+        out["senderId"] = "".into();
+        if !shared(id, actor, members) {
+            out["senderHidden"] = true.into();
+            for key in ["senderName", "senderInitials", "senderGender", "senderImageUrl"] {
+                out[key] = "".into();
+            }
+        }
+    }
+    if restricted(&m.deleted_by_user_id) {
+        out["deletedByUserId"] = "".into();
+        out["deletedByName"] = "".into();
+    }
     if !m.deleted_at_iso.trim().is_empty() {
         return out;
     }
@@ -207,12 +229,14 @@ pub(in crate::domain::chat) fn message_for_members(
         .into();
     out["editedAtIso"] = m.edited_at_iso.trim().into();
     out["pinnedAtIso"] = m.pinned_at_iso.trim().into();
-    out["pinnedByUserId"] = m.pinned_by_user_id.trim().into();
+    if !restricted(&m.pinned_by_user_id) {
+        out["pinnedByUserId"] = m.pinned_by_user_id.trim().into();
+    }
     if let Some(r) = &m.reply_to
         && !r.id.trim().is_empty()
     {
         let author = r.sender_id.trim();
-        let sender = if hidden_outside_room(author, profiles.get(author), actor, members) {
+        let sender = if restricted(author) && !shared(author, actor, members) {
             ""
         } else {
             r.sender.trim()
@@ -222,10 +246,11 @@ pub(in crate::domain::chat) fn message_for_members(
     out["readBy"] = Value::Array(
         m.read_by
             .iter()
+            .filter(|r| !restricted(&r.id))
             .map(|r| avatar(&r.id, &r.initials, &r.gender, profiles.get(r.id.trim())))
             .collect(),
     );
-    out["reactions"]=Value::Array(m.reactions.iter().map(|r|{
+    out["reactions"]=Value::Array(m.reactions.iter().filter(|r| !restricted(&r.user_id)).map(|r|{
  let id=r.user_id.trim();
  let (name,initials,kind)=if missing(profiles.get(id),id){("Deleted user","DU","deleted")}else{(r.user_name.trim(),r.user_initials.trim(),gender(&r.user_gender))};
  json!({"emoji":r.emoji.trim(),"userId":id,"userName":name,"userInitials":initials,"userGender":kind,"reactedAtIso":r.reacted_at_iso.trim()})
@@ -233,6 +258,7 @@ pub(in crate::domain::chat) fn message_for_members(
     out["attachments"] = Value::Array(
         m.attachments
             .iter()
+            .filter(|a| !sender_blocked && !restricted(&a.owner_user_id))
             .map(|a| attachment(a, profiles))
             .collect(),
     );

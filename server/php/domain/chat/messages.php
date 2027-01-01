@@ -40,7 +40,10 @@ function messageViews(Database $db, array $rows, array $user, array $room): arra
     $ids = $items = [];
     foreach ($rows as $r) {
         $quote = is_array($r["replyTo"] ?? null) ? $r["replyTo"] : [];
-        foreach ([text($r, "subjectUserId"), text($quote, "subjectUserId"), text($quote, "senderId")] as $id) {
+        $related = [text($r, "subjectUserId"), text($quote, "subjectUserId"), text($quote, "senderId"),
+            text($r, "pinnedByUserId"), text($r, "deletedByUserId"),
+            ...array_column($r["reactions"] ?? [], "userId"), ...array_column($r["attachments"] ?? [], "ownerUserId")];
+        foreach ($related as $id) {
             if ($id !== "") {
                 $ids[] = $id;
             }
@@ -52,7 +55,9 @@ function messageViews(Database $db, array $rows, array $user, array $room): arra
         }
     }
     $people = profiles($db, $ids, ACCESS_FIELDS);
-    [, $hidden, $shared, $notice] = chatVisibility($people, $user, $room);
+    [, $blocked, $shared, $notice] = chatVisibility($people, $user, $room);
+    $hidden = fn(string $id) => $id !== "" && $id !== $user["userId"] && $blocked($id);
+    $visible = fn(array $rows, string $key) => array_values(array_filter($rows, fn($row) => !$hidden(text($row, $key))));
     foreach ($rows as $r) {
         $sender = icon($r["senderAvatar"] ?? [], $people);
         $content = empty($r["deletedAtIso"]) ? $r : [];
@@ -61,11 +66,12 @@ function messageViews(Database $db, array $rows, array $user, array $room): arra
         if ($reply !== null) {
             $reply["text"] = $notice($reply["text"], text($quote, "subjectUserId"));
             $author = text($quote, "senderId");
-            if ($author !== "" && $hidden($author) && !$shared($author)) {
+            if ($hidden($author) && !$shared($author)) {
                 $reply["sender"] = "";
             }
         }
-        $items[] = strings($r, "id clientId sentAtIso deletedAtIso deletedByUserId deletedByName") +
+        $restricted = $hidden($sender["id"]);
+        $view = strings($r, "id clientId sentAtIso deletedAtIso deletedByUserId deletedByName") +
             strings($content, "editedAtIso pinnedAtIso pinnedByUserId") + [
                 "text" => $notice(text($content, "text"), text($content, "subjectUserId")),
                 "senderId" => $sender["id"],
@@ -74,11 +80,25 @@ function messageViews(Database $db, array $rows, array $user, array $room): arra
                 "senderGender" => $sender["gender"],
                 "senderImageUrl" => $sender["imageUrl"],
                 "mine" => $user["userId"] === $sender["id"],
-                "readBy" => array_map(fn($a) => icon($a, $people), $content["readBy"] ?? []),
+                "readBy" => array_map(fn($a) => icon($a, $people), $visible($content["readBy"] ?? [], "id")),
                 "replyTo" => $reply,
-                "reactions" => $content["reactions"] ?? [],
-                "attachments" => $content["attachments"] ?? [],
+                "reactions" => $visible($content["reactions"] ?? [], "userId"),
+                "attachments" => $restricted ? [] : $visible($content["attachments"] ?? [], "ownerUserId"),
             ];
+        if ($hidden($view["pinnedByUserId"])) {
+            $view["pinnedByUserId"] = "";
+        }
+        if ($hidden($view["deletedByUserId"])) {
+            $view["deletedByUserId"] = $view["deletedByName"] = "";
+        }
+        if ($restricted) {
+            $view["clientId"] = $view["senderId"] = "";
+            if (!$shared($sender["id"])) {
+                $view["senderHidden"] = true;
+                $view["senderName"] = $view["senderInitials"] = $view["senderGender"] = $view["senderImageUrl"] = "";
+            }
+        }
+        $items[] = $view;
     }
     return $items;
 }

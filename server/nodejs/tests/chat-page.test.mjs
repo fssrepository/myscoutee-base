@@ -306,11 +306,18 @@ test('personal blocks hide group labels and senders across page, room and header
 
 test('notice bodies and quoted replies share preview visibility without exposing internal IDs', async t => {
   const { db, rows, reads } = roomFixture(t);
-  rows.users = [{ userId: 'a', name: ' Alex ', blockedUserIds: ['me'] }];
+  rows.users = [{ userId: 'a', name: ' Alex ', images: ['photo'], blockedUserIds: ['me'] }, { userId: 'c' }];
   const notice = { id: 'm', subjectUserId: 'a', text: 'joined.', sender: 'System' };
   const regular = { id: 't', senderId: 'a', sender: 'Alex', text: 'Hello' };
   rows.chatMessages = [notice, { id: 'n', replyTo: notice }, { id: 'p', replyTo: regular },
     { ...notice, id: 'q', deletedAtIso: 'now', replyTo: notice }, { id: 'r', replyTo: { ...regular, senderId: 'c' } }];
+  const message = {
+    id: 's', sender: 'Alex', senderAvatar: { id: 'a', initials: 'A' }, clientId: 'private', text: 'hello',
+    readBy: [{ id: 'a' }, { id: 'c' }], reactions: [{ userId: 'a' }, { userId: 'c' }],
+    attachments: [{ ownerUserId: 'a' }, { ownerUserId: 'c' }], pinnedByUserId: 'a',
+  };
+  rows.chatMessages.push(message, { ...message, id: 'v', senderAvatar: { id: 'c' } },
+    { id: 'd', deletedAtIso: 'now', deletedByUserId: 'a', deletedByName: 'Alex' });
   rows.total = rows.chatMessages.length;
   for (const [memberIds, visible] of [[['a', 'me'], true], [['me'], false], [['a'], false]]) {
     rows.chats = [{ id: 'room', ownerUserId: 'me', memberIds, channelType: 'event' }];
@@ -322,6 +329,21 @@ test('notice bodies and quoted replies share preview visibility without exposing
     assert.equal(items[3].text, '');
     assert.equal(items[3].replyTo, null);
     assert.equal(items[4].replyTo.sender, 'Alex');
+    const blocked = items[5];
+    assert.equal(blocked.text, 'hello');
+    assert.equal(blocked.senderId, '');
+    assert.equal(blocked.clientId, '');
+    assert.equal(blocked.senderHidden, visible ? undefined : true);
+    assert.equal(blocked.senderName, visible ? 'Alex' : '');
+    assert.equal(blocked.senderImageUrl, visible ? 'photo' : '');
+    assert.equal(blocked.pinnedByUserId, '');
+    assert.deepEqual(blocked.readBy.map(r => r.id), ['c']);
+    assert.deepEqual(blocked.reactions, [{ userId: 'c' }]);
+    assert.deepEqual(blocked.attachments, []);
+    assert.deepEqual(items[6].attachments, [{ ownerUserId: 'c' }]);
+    assert.equal(items[6].senderId, 'c');
+    assert.equal(items[7].deletedByName, '');
+    assert.equal(items[7].deletedByUserId, '');
     assert.equal(JSON.stringify(items).includes('subjectUserId'), false);
     assert.deepEqual(reads.findLast(([name]) => name === 'users')[1].userId.$in, ['a', 'c']);
   }

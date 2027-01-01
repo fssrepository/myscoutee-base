@@ -2,6 +2,8 @@ package com.raxim.myscoutee.domain.chat.dto;
 
 import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 public final class ChatMessageDtos {
     private ChatMessageDtos() {
     }
@@ -33,7 +35,8 @@ public final class ChatMessageDtos {
             String pinnedByUserId,
             ChatMessageReplyDto replyTo,
             List<ChatMessageReactionDto> reactions,
-            List<ChatMessageAttachmentDto> attachments) {
+            List<ChatMessageAttachmentDto> attachments,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean senderHidden) {
     }
 
     public record ChatMessageReplyDto(

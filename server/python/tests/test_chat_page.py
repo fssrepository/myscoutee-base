@@ -29,18 +29,23 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
         self.match = {"ownerUserId": "me", "archivedAtIso": None}
 
     async def test_notice_text_and_quotes_match_preview_without_internal_ids(self):
-        self.database.users.find.return_value.__aiter__.return_value = [dict(userId="a", name=" Alex ", blockedUserIds=["me"])]
+        self.database.users.find.return_value.__aiter__.return_value = [dict(userId="a", name=" Alex ", images=["photo"], blockedUserIds=["me"]), dict(userId="c")]
         self.database.userNotifications.count_documents = AsyncMock(return_value=0)
         rows = self.database.chatMessages
         window = rows.find.return_value
         window.sort.return_value = window.skip.return_value = window.limit.return_value = window
         notice = dict(id="m", subjectUserId="a", text="joined.", sender="System")
         quote = dict(id="t", senderId="a", sender="Alex", text="Hello")
+        message = dict(id="s", sender="Alex", senderAvatar=dict(id="a", initials="A"), clientId="private", text="hello",
+                       readBy=[dict(id="a"), dict(id="c")], reactions=[dict(userId="a"), dict(userId="c")],
+                       attachments=[dict(ownerUserId="a"), dict(ownerUserId="c")], pinnedByUserId="a")
         window.to_list = AsyncMock(return_value=[
             notice, dict(id="n", replyTo=notice), dict(id="p", replyTo=quote),
             dict(notice, id="q", deletedAtIso="now", replyTo=notice), dict(id="r", replyTo=dict(quote, senderId="c")),
+            message, dict(message, id="v", senderAvatar=dict(id="c")),
+            dict(id="d", deletedAtIso="now", deletedByUserId="a", deletedByName="Alex"),
         ])
-        rows.count_documents = AsyncMock(return_value=5)
+        rows.count_documents = AsyncMock(return_value=8)
         for members, visible in [(["a", "me"], True), (["me"], False), (["a"], False)]:
             room = dict(id="room", ownerUserId="me", memberIds=members, channelType="event")
             self.rows.find.return_value.to_list = AsyncMock(return_value=[room])
@@ -52,6 +57,21 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(items[3]["text"], "")
             self.assertIsNone(items[3]["replyTo"])
             self.assertEqual(items[4]["replyTo"]["sender"], "Alex")
+            blocked = items[5]
+            self.assertEqual(blocked["text"], "hello")
+            self.assertEqual(blocked["senderId"], "")
+            self.assertEqual(blocked["clientId"], "")
+            self.assertIs(blocked.get("senderHidden"), None if visible else True)
+            self.assertEqual(blocked["senderName"], "Alex" if visible else "")
+            self.assertEqual(blocked["senderImageUrl"], "photo" if visible else "")
+            self.assertEqual(blocked["pinnedByUserId"], "")
+            self.assertEqual([reader["id"] for reader in blocked["readBy"]], ["c"])
+            self.assertEqual(blocked["reactions"], [dict(userId="c")])
+            self.assertEqual(blocked["attachments"], [])
+            self.assertEqual(items[6]["attachments"], [dict(ownerUserId="c")])
+            self.assertEqual(items[6]["senderId"], "c")
+            self.assertEqual(items[7]["deletedByName"], "")
+            self.assertEqual(items[7]["deletedByUserId"], "")
             self.assertNotIn("subjectUserId", json.dumps(items))
             self.assertCountEqual(self.database.users.find.call_args.args[0]["userId"]["$in"], ["a", "c"])
 
