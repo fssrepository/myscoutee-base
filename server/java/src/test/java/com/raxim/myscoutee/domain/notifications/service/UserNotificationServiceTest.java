@@ -60,6 +60,65 @@ class UserNotificationServiceTest {
     }
 
     @Test
+    void materializeSkipsMissingDestinationsAndRequiresAnIdempotencyKey() {
+        service.materialize(null);
+        service.materialize(outbox("chat", List.of(" ")));
+        var missing = outbox("chat", List.of("owner"));
+        missing.setId(null);
+        missing.setSyncKey(" ");
+        service.materialize(missing);
+        org.mockito.Mockito.verifyNoInteractions(accounts, userNotificationPageRepository);
+    }
+
+    @Test
+    void materializePreservesCategoryPrecedenceAndInternalLinks() {
+        String[][] cases = {
+                {"case-reminder", "scheduled", "", "/game"},
+                {"announcement-closed", "scheduled", "https://example.test", "/game"},
+                {"event-member-approved", "event-admin", "https://example.test/events/1?a=2#seat", "/events/1?a=2#seat"},
+                {"scheduled-asset", "scheduled", "///chat", "/chat"},
+                {"event-scheduler", "scheduled", "https://example.test//chat", "/chat"},
+                {"random-group", "scheduled", "/cards/one%20two", "/cards/one%20two"},
+                {"random-room", "scheduled", "/invalid%", "/game"},
+                {"app-admin", "app-admin", "cards/1", "/cards/1"},
+                {"admin-param", "app-admin", "?id=a", "/game"},
+                {"moderation-asset", "app-admin"}, {"chat-asset", "asset"}, {"chat-message", "chat"},
+                {"event-invite", "event"}, {"event-manager", "event-admin"}, {"event-admin", "event-admin"},
+                {"event-stage", "event-admin"}, {"event-tournament", "event-admin"},
+                {"event-ticketing", "event-admin"}, {"event-checkout", "event-admin"}, {"profile", "user"}
+        };
+        for (String[] current : cases) {
+            var item = outbox(current[0], List.of("owner"));
+            item.setEntityType("user");
+            if (current.length == 4) item.setClickUrl(current[2]);
+            service.materialize(item);
+        }
+        var rows = ArgumentCaptor.forClass(UserNotification.class);
+        verify(userNotificationPageRepository, org.mockito.Mockito.times(cases.length)).insertIfAbsent(rows.capture());
+        for (int i = 0; i < cases.length; i++) {
+            var row = rows.getAllValues().get(i);
+            assertThat(row.getCategory()).as(cases[i][0]).isEqualTo(cases[i][1]);
+            if (cases[i].length == 4) assertThat(row.getActionPath()).isEqualTo(cases[i][3]);
+        }
+    }
+
+    @Test
+    void materializeUsesStoredIdAndNormalizesLegacyPayloads() {
+        var item = outbox("chat", List.of("owner"));
+        item.setSyncKey(null);
+        item.setPayload(Map.of(" ", "ignored", " actorUserId ", " actor "));
+        service.materialize(item);
+        org.springframework.test.util.ReflectionTestUtils.setField(item, "payload", null);
+        service.materialize(item);
+        var rows = ArgumentCaptor.forClass(UserNotification.class);
+        verify(userNotificationPageRepository, org.mockito.Mockito.times(2)).insertIfAbsent(rows.capture());
+        assertThat(rows.getAllValues().getFirst().getPayload()).isEqualTo(Map.of("actorUserId", "actor"));
+        assertThat(rows.getAllValues().getFirst().getSenderUserId()).isEqualTo("actor");
+        assertThat(rows.getValue().getSyncKey()).isEqualTo("outbox-1:owner");
+        assertThat(rows.getValue().getPayload()).isEmpty();
+    }
+
+    @Test
     void materializeFansOutOneUnreadRecordPerRecipientAndIsSchedulerCategorized() {
         when(userNotificationPageRepository.insertIfAbsent(any(UserNotification.class))).thenReturn(true);
         NotificationOutboxItem outbox = outbox(
@@ -223,6 +282,25 @@ class UserNotificationServiceTest {
         row.setRevision(revision);
         row.setPayload(Map.of("workspaceGroupId", workspace));
         return row;
+    }
+
+    @Test
+    void syncToleratesLegacyRowsAndSelectsTheLatestCachedCopy() {
+        var legacy = stored("notice", 2, "");
+        legacy.setRevision(null);
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "payload", null);
+        var ids = List.of(new UserNotificationSyncKnownItemDto("notice", 1L));
+        when(userNotificationPageRepository.findByRecipientAndIds("owner", List.of("notice")))
+                .thenReturn(List.of(stored("notice", 8, "g"), legacy));
+        for (String workspace : new String[] { null, " ", "all", "main" }) {
+            var request = new UserNotificationsSyncRequestDto("new", null, ids, null, workspace);
+            var result = service.sync("owner", request);
+            assertThat(result.removedIds()).isEmpty();
+            assertThat(result.upserts()).isEmpty();
+        }
+        verify(userNotificationMapper, org.mockito.Mockito.times(4)).toDtos(List.of());
+        service.sync("owner", new UserNotificationsSyncRequestDto(null, null, null, null));
+        verify(userNotificationPageRepository).findByRecipientAndIds("owner", List.of());
     }
 
     @Test

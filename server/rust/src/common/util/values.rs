@@ -50,6 +50,12 @@ pub fn trimmed_strings<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<Str
 pub fn first_non_blank<'a>(values: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     values.into_iter().map(str::trim).find(|s| !s.is_empty())
 }
+pub(crate) fn valid_percent_escapes(raw: &str) -> bool {
+    raw.split('%').skip(1).all(|part| {
+        part.as_bytes().get(..2).is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+    })
+}
+
 pub fn parse_exact_instant(s: &str) -> Option<time::OffsetDateTime> {
     if !matches!(s.as_bytes().get(10), Some(b'T' | b't')) {
         return None;

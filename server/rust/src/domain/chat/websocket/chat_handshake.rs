@@ -2,12 +2,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use std::collections::BTreeMap;
 pub fn handshake(uri: &Uri, headers: &HeaderMap) -> Result<BTreeMap<String, String>, StatusCode> {
     let query = uri.query().unwrap_or_default().replace('+', "%2B");
-    if query.contains(';')
-        || query.split('%').skip(1).any(|part| {
-            let bytes = part.as_bytes();
-            bytes.len() < 2 || !bytes[..2].iter().all(u8::is_ascii_hexdigit)
-        })
-    {
+    if query.contains(';') || !crate::common::valid_percent_escapes(&query) {
         return Err(StatusCode::BAD_REQUEST);
     }
     let get = |key: &str| {

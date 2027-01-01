@@ -573,13 +573,31 @@ fn category(i: &NotificationOutboxItem) -> &'static str {
     }
 }
 fn internal_path(raw: &str) -> String {
-    if raw.trim().is_empty() {
+    let raw = raw.trim();
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if path.is_empty() || !crate::common::valid_percent_escapes(path) {
         return "/game".into();
     }
-    let Ok(u) = url::Url::parse("https://localhost/").and_then(|b| b.join(raw)) else {
+    // URL joining would turn a bare authority into "/" and treat "///chat" as a host.
+    let normalized;
+    let link = if raw.starts_with("///") {
+        normalized = format!("/{}", raw.trim_start_matches('/'));
+        &normalized
+    } else {
+        let authority = path.strip_prefix("//").or_else(|| {
+            path.split_once("://")
+                .filter(|(scheme, _)| !scheme.contains('/'))
+                .map(|(_, rest)| rest)
+        });
+        if authority.is_some_and(|rest| !rest.contains('/')) {
+            return "/game".into();
+        }
+        raw
+    };
+    let Ok(u) = url::Url::parse("https://localhost/").and_then(|b| b.join(link)) else {
         return "/game".into();
     };
-    if u.cannot_be_a_base() || u.path().is_empty() {
+    if u.cannot_be_a_base() {
         return "/game".into();
     }
     format!(
@@ -695,6 +713,37 @@ mod tests {
 
     fn update(command: &Document) -> &Document {
         command.get_array("updates").unwrap()[0].as_document().unwrap()
+    }
+
+    #[test]
+    fn notification_links_keep_only_internal_paths_and_valid_escapes() {
+        for (link, expected) in [
+            ("", "/game"), ("?a=b", "/game"), ("https://example.test", "/game"),
+            ("//example.test", "/game"), ("https://example.test/", "/"),
+            ("https://example.test/events/1?a=2#seat", "/events/1?a=2#seat"),
+            ("///chat", "/chat"), ("https://example.test//chat", "/chat"),
+            ("/cards/one%20two", "/cards/one%20two"), ("/invalid%", "/game"),
+            ("/bad%xx", "/game"), ("https://[bad/path", "/game"), ("mailto:abc", "/game"),
+            ("cards/1", "/cards/1"), ("file://host", "/game"),
+            ("/cards/https://a", "/cards/https://a"),
+        ] {
+            assert_eq!(internal_path(link), expected, "{link}");
+        }
+    }
+
+    #[test]
+    fn notification_category_precedence_matches_the_inbox() {
+        let mut alert = item(false);
+        for (kind, expected) in [
+            ("case-reminder", "scheduled"), ("announcement-closed", "scheduled"),
+            ("event-member-approved", "event-admin"), ("chat-message", "chat"),
+            ("event-invite", "event"), ("asset-review", "asset"), ("event-stage", "event-admin"),
+            ("event-scheduler", "scheduled"), ("moderation", "app-admin"), ("profile", "user"),
+            ("chat-asset", "asset"), ("moderation-asset", "app-admin"),
+        ] {
+            alert.notification_type = kind.into();
+            assert_eq!(category(&alert), expected);
+        }
     }
 
     #[tokio::test]

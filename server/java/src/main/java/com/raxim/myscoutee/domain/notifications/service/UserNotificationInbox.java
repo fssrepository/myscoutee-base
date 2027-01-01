@@ -76,7 +76,8 @@ public abstract class UserNotificationInbox implements com.raxim.myscoutee.domai
                 limit,
                 parsedCursor, workspace);
         List<UserNotificationDto> records = userNotificationMapper.toDtos(slice.records());
-        String nextCursor = slice.hasNext() && !slice.records().isEmpty()
+        // findPage retains at least one row when the extra row signals another page.
+        String nextCursor = slice.hasNext()
                 ? encodeCursor(bucket, slice.records().getLast())
                 : null;
         int unreadCount = currentUnreadCount(normalizedRecipientUserId);
@@ -340,7 +341,7 @@ public abstract class UserNotificationInbox implements com.raxim.myscoutee.domai
     }
 
     private long notificationRevision(UserNotification notification) {
-        return notification == null || notification.getRevision() == null
+        return notification.getRevision() == null
                 ? 1L
                 : Math.max(1L, notification.getRevision());
     }
@@ -393,7 +394,7 @@ public abstract class UserNotificationInbox implements com.raxim.myscoutee.domai
             if (!StringUtils.hasText(path)) {
                 return "/game";
             }
-            StringBuilder actionPath = new StringBuilder(path.startsWith("/") ? path : "/" + path);
+            StringBuilder actionPath = new StringBuilder("/").append(path.replaceFirst("^/+", ""));
             if (StringUtils.hasText(uri.getRawQuery())) {
                 actionPath.append('?').append(uri.getRawQuery());
             }
@@ -432,9 +433,9 @@ public abstract class UserNotificationInbox implements com.raxim.myscoutee.domai
     private String encodeCursor(String bucket, UserNotification notification) {
         String value = bucket
                 + "\n"
-                + safeText(notification == null ? null : notification.getCreatedDate())
+                + safeText(notification.getCreatedDate())
                 + "\n"
-                + safeText(notification == null ? null : notification.getId());
+                + safeText(notification.getId());
         return Base64.getUrlEncoder()
                 .withoutPadding()
                 .encodeToString(value.getBytes(StandardCharsets.UTF_8));
