@@ -2,7 +2,43 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chats } from '../domain/accounts/purge.mjs';
 import { MongoServerError } from 'mongodb';
-import { finishReply, pendingReply, saveChange } from '../domain/chat/messages.mjs';
+import { fixture } from './support/chat-rooms.mjs';
+import { finishReply, pendingReply, saveChange, write } from '../domain/chat/messages.mjs';
+
+test('unchanged edits validate the owner and return the existing view without writing', async t => {
+  const { db, rows, reads } = fixture(t);
+  const owner = { userId: 'v', name: 'Viewer' };
+  const msg = { id: 'm', chatId: 'room', senderAvatar: { id: 'v' }, text: 'hello', editedAtIso: 'then' };
+  rows.users = [owner];
+  rows.chats = [{ id: 'room', ownerUserId: 'v' }];
+  rows.accessPolicyDefinitions = [{ permission: 'chat.message.edit', resourceType: 'chat', grants: [] }];
+  const collection = db.collection;
+  let stored = msg;
+  db.collection = name => name !== 'chatMessages' ? collection(name) : {
+    async findOne(filter) {
+      assert.deepEqual(filter, { chatId: 'room', id: 'm' });
+      return stored;
+    },
+  };
+  const edit = (action = 'edit', id = ' m ', text = ' hello ') =>
+    write({ db, query: { userId: ' v ' } }, owner, ' room ', { text }, action, id);
+  await assert.rejects(edit('unknown'), { statusCode: 404 });
+  await assert.rejects(edit('edit', ' '), { statusCode: 400 });
+  assert.equal(reads.length, 0);
+  await assert.rejects(edit('edit', 'm', ' '), { statusCode: 400 });
+  const result = await edit();
+  assert.equal(result.text, 'hello');
+  assert.equal(result.editedAtIso, 'then');
+  assert.equal(msg.previousText, undefined);
+  const policy = reads.find(([table]) => table === 'accessPolicyDefinitions')[1];
+  assert.equal(policy[2].$lookup.pipeline[0].$match.resourceId, 'room');
+  for (const [row, statusCode] of [[null, 404], [{ ...msg, senderAvatar: null }, 403],
+    [{ ...msg, senderAvatar: { id: 'other' } }, 403], [{ ...msg, deletedAtIso: 'now' }, 400]]) {
+    stored = row;
+    await assert.rejects(edit(), { statusCode });
+  }
+  assert.deepEqual(rows.writes, []);
+});
 
 test('changes require the original room, version and unredacted quote', async () => {
   const identity = { _id: 'key', chatId: 'room' };

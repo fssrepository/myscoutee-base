@@ -238,9 +238,11 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             if (StringUtils.hasText(message.getDeletedAtIso())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Deleted messages cannot be edited.");
             }
+            if (normalizedText.equals(message.getText())) return false;
             message.getPreviousText().add(new ChatMessage.TextVersion(message.getText(), message.getEditedAtIso()));
             message.setText(normalizedText);
             message.setEditedAtIso(Instant.now().toString());
+            return true;
         });
     }
 
@@ -259,6 +261,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             message.setEditedAtIso(null);
             message.setPinnedAtIso(null);
             message.setPinnedByUserId(null);
+            return true;
         });
     }
 
@@ -271,6 +274,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 message.setPinnedAtIso(null);
                 message.setPinnedByUserId(null);
             }
+            return true;
         });
     }
 
@@ -294,6 +298,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 reactions.add(reaction);
             }
             message.setReactions(reactions);
+            return true;
         });
     }
 
@@ -307,6 +312,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Deleted messages cannot be updated.");
             }
             mergePollVotes(message, normalizeAttachments(attachments), userId);
+            return true;
         });
     }
 
@@ -570,7 +576,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found."));
         String previousDeletion = message.getDeletedAtIso();
         Query version = messageVersion(message);
-        mutator.apply(message, userId, user);
+        if (!mutator.apply(message, userId, user)) {
+            return messageForViewer(message, userId, snapshot.viewerChat());
+        }
         message.refreshMessageSearchFields();
         saveChange(version, message, !Objects.equals(previousDeletion, message.getDeletedAtIso()));
         refreshChatSummaries(snapshot.chatId(), snapshot.chatDocuments());
@@ -644,7 +652,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
 
     @FunctionalInterface
     private interface ChatMessageMutator {
-        void apply(ChatMessage message, String userId, ProfileSummary user);
+        boolean apply(ChatMessage message, String userId, ProfileSummary user);
     }
 
     record ChatCounterChange(Chat chat, int delta) {

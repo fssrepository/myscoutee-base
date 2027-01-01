@@ -367,10 +367,15 @@ public static class Messages
     public static async Task<View> Write(HttpContext ctx, Doc user, string id, Doc data, string action = "send", string key = "", string client = "")
     {
         var db = ctx.Db();
+        if (!Policy.ChatActions.TryGetValue(action, out var policy)) throw Reject(404);
+        key = key.Trim();
+        client = client.Trim();
+        if (action != "send" && key == "") throw Reject(400);
         var profileId = user.Text("userId");
         (var viewer, var copies, _, user) = await ResolveRoom(db, user, id, false);
         var uid = user.Text("userId");
-        await Policy.Authorize(db, Policy.ChatActions[action], uid, uid, id, "actorCanAccessChat");
+        id = viewer.Text("id");
+        await Policy.Authorize(db, policy, uid, uid, id, "actorCanAccessChat");
         if (ctx.Param("userId") is { Length: > 0 } subject && subject != uid && subject != profileId) throw Reject(403);
         var ts = Iso();
         var content = data.Text("text");
@@ -407,6 +412,7 @@ public static class Messages
             switch (action)
             {
                 case "edit":
+                    if (msg.GetValue("text", BsonNull.Value) == content) return (await Project(db, [msg], user, viewer))[0];
                     var previous = new BsonArray(msg.List("previousText"));
                     previous.Add(new Doc { { "text", msg.Text("text") }, { "editedAtIso", msg.Text("editedAtIso") } });
                     change = new Doc { { "text", content }, { "editedAtIso", ts }, { "previousText", previous } };

@@ -480,11 +480,16 @@ function writeMessage(
     string $client = "",
 ): array {
     $db = $ctx->db;
+    if (!isset(CHAT_ACTIONS[$action])) reject(404);
+    $id = trim($id);
+    $client = trim($client);
+    if ($action !== "send" && $id === "") reject(400);
     $profileId = $u["userId"];
     [$viewer, $copies, , $u] = requireChat($db, $u, $cid);
     $uid = $u["userId"];
-    requirePermission($db, CHAT_ACTIONS[$action] ?? "", $uid, $uid, $cid, ["actorCanAccessChat" => true]);
-    if (!in_array($ctx->query["userId"] ?? $uid, [$uid, $profileId], true)) {
+    $cid = $viewer["id"];
+    requirePermission($db, CHAT_ACTIONS[$action], $uid, $uid, $cid, ["actorCanAccessChat" => true]);
+    if (!in_array(text($ctx->query, "userId"), ["", $uid, $profileId], true)) {
         reject(403);
     }
     $ts = now();
@@ -541,14 +546,15 @@ function writeMessage(
         if (!$msg) {
             reject(404);
         }
-        if (in_array($action, ["edit", "delete"], true) && ($msg["senderAvatar"]["id"] ?? null) !== $uid) {
+        if (in_array($action, ["edit", "delete"], true) && text($msg["senderAvatar"] ?? null, "id") !== $uid) {
             reject(403);
         }
-        if (!empty($msg["deletedAtIso"]) && in_array($action, ["edit", "attachments"], true)) {
+        if (text($msg, "deletedAtIso") !== "" && in_array($action, ["edit", "attachments"], true)) {
             reject(400);
         }
         switch ($action) {
             case "edit":
+                if (($msg["text"] ?? "") === $content) return messageViews($db, [$msg], $u, $viewer)[0];
                 $previous = $msg["previousText"] ?? [];
                 $previous[] = ["text" => $msg["text"], "editedAtIso" => $msg["editedAtIso"] ?? ""];
                 $change = ["text" => $content, "editedAtIso" => $ts, "previousText" => $previous];

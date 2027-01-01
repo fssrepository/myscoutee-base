@@ -48,13 +48,14 @@ function snapshotContext(array $owner, string $path = "/navigator/chat-access", 
 {
     $app = new Server();
     $app->real = $app->demo = $database ?? new class extends \MongoDB\Database {
-        public SnapshotRows $users, $chatAccess, $chats, $accessPolicyDefinitions;
+        public SnapshotRows $users, $chatAccess, $chats, $accessPolicyDefinitions, $chatMessages;
         public function __construct()
         {
             $this->users = new SnapshotRows();
             $this->chatAccess = new SnapshotRows();
             $this->chats = new SnapshotRows();
             $this->accessPolicyDefinitions = new SnapshotRows();
+            $this->chatMessages = new SnapshotRows();
         }
     };
     $connection = new class extends \Workerman\Connection\TcpConnection {

@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+from starlette.requests import Request
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
@@ -6,10 +8,44 @@ from base.domain.accounts.purge import chats
 
 from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
-from base.domain.chat.messages import finish_reply, pending_reply, save_change
+from base.domain.chat.messages import finish_reply, pending_reply, save_change, write
 
 
 class ChatReplyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unchanged_edit_checks_owner_without_writing(self):
+        owner = dict(userId="v", name="Viewer")
+        message = dict(id="m", chatId="room", senderAvatar=dict(id="v"), text="hello", editedAtIso="then")
+        database = MagicMock()
+        req = Request({
+            "type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b"userId=%20v%20",
+            "state": {"delegated": owner}, "app": SimpleNamespace(state=SimpleNamespace(real=database)),
+        })
+        database.chats.find.return_value.to_list = AsyncMock(return_value=[dict(id="room", ownerUserId="v")])
+        policies = database.accessPolicyDefinitions.aggregate = AsyncMock()
+        policies.return_value.to_list.return_value = [dict(permission="chat.message.edit", resourceType="chat", grants=[])]
+        database.users.find.return_value.__aiter__.return_value = [owner]
+        find = database.chatMessages.find_one = AsyncMock(return_value=message)
+        async def edit(action="edit", key=" m ", text=" hello "):
+            return await write(req, owner, " room ", dict(text=text), action, key)
+        for action, key, text, status in [("unknown", "m", "", 404), ("edit", " ", "hello", 400), ("edit", "m", " ", 400)]:
+            with self.assertRaises(HTTPException) as error:
+                await edit(action, key, text)
+            self.assertEqual(error.exception.status_code, status)
+        find.assert_not_awaited()
+        result = await edit()
+        self.assertEqual((result["text"], result["editedAtIso"]), ("hello", "then"))
+        self.assertNotIn("previousText", message)
+        find.assert_awaited_once_with(dict(chatId="room", id="m"))
+        self.assertEqual(policies.await_args.args[0][2]["$lookup"]["pipeline"][0]["$match"]["resourceId"], "room")
+        for row, status in [(None, 404), (dict(message, senderAvatar=None), 403),
+                            (dict(message, senderAvatar=dict(id="other")), 403), (dict(message, deletedAtIso="now"), 400)]:
+            find.return_value = row
+            with self.assertRaises(HTTPException) as error:
+                await edit()
+            self.assertEqual(error.exception.status_code, status)
+        database.chatMessages.update_one.assert_not_called()
+        database.chats.update_many.assert_not_called()
+
     async def test_changes_require_original_room_version_and_quote(self):
         identity = {"_id": "key", "chatId": "room"}
         blank = {"$in": [None, ""]}

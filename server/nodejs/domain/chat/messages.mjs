@@ -386,10 +386,16 @@ export async function saveChange(rows, message, change) {
 
 export async function write(req, profile, chatId, data, action = 'send', id = '', clientId = '') {
   const db = req.db;
+  if (!Object.hasOwn(chatActions, action)) fail(404);
+  id = id.trim();
+  clientId = clientId.trim();
+  if (action !== 'send' && !id) fail(400);
   const { viewer, copies, actor: user } = await requireChat(db, profile, chatId);
+  chatId = viewer.id;
   const uid = user.userId;
   await authorize(db, chatActions[action], uid, uid, chatId, { actorCanAccessChat: true });
-  if (req.query.userId && req.query.userId !== uid && req.query.userId !== profile.userId) fail(403);
+  const subject = text(req.query, 'userId');
+  if (subject && subject !== uid && subject !== profile.userId) fail(403);
   const ts = new Date().toISOString(),
     content = text(data, 'text');
   let attachments = data?.attachments || [];
@@ -433,11 +439,12 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
   } else {
     msg = await rows.findOne({ chatId, id });
     if (!msg) fail(404);
-    if (['edit', 'delete'].includes(action) && msg.senderAvatar?.id !== uid) fail(403);
-    if (msg.deletedAtIso && ['edit', 'attachments'].includes(action)) fail(400);
+    if (['edit', 'delete'].includes(action) && text(msg.senderAvatar, 'id') !== uid) fail(403);
+    if (text(msg, 'deletedAtIso') && ['edit', 'attachments'].includes(action)) fail(400);
     let change;
     switch (action) {
       case 'edit':
+        if (msg.text === content) return (await project(db, [msg], user, viewer))[0];
         change = {
           text: content,
           editedAtIso: ts,

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -12,6 +13,51 @@ namespace MyScoutee.Tests;
 [TestClass]
 public sealed class ChatReplyTest
 {
+    [TestMethod]
+    public async Task UnchangedEditsCheckOwnershipAndPreserveStoredEditTime()
+    {
+        var owner = new Doc("userId", "v").Add("name", "Viewer");
+        var message = new Doc {
+            { "id", "m" }, { "chatId", "room" }, { "senderAvatar", new Doc("id", "v") },
+            { "text", "hello" }, { "editedAtIso", "then" }
+        };
+        var policy = new MongoRead.Script("accessPolicyDefinitions") {
+            Rows = [new Doc("permission", "chat.message.edit").Add("resourceType", "chat").Add("grants", new BsonArray())]
+        };
+        var messages = new MongoRead.Script("chatMessages") { Rows = [message], Related = policy };
+        var users = new MongoRead.Script("users") { Rows = [owner], Related = messages };
+        var rooms = new MongoRead.Script("chats") {
+            Rows = [new Doc("id", "room").Add("ownerUserId", "v")], Related = users
+        };
+        var ctx = new DefaultHttpContext();
+        ctx.Items[typeof(Clients)] = rooms.Database();
+        ctx.Request.QueryString = new QueryString("?userId=%20v%20");
+        async Task RejectEdit(string action, string key, string text, int status)
+        {
+            var error = await Assert.ThrowsAsync<BadHttpRequestException>(() =>
+                Messages.Write(ctx, owner, " room ", new Doc("text", text), action, key));
+            Assert.AreEqual(status, error.StatusCode);
+        }
+        await RejectEdit("unknown", "m", "hello", 404);
+        await RejectEdit("edit", " ", "hello", 400);
+        await RejectEdit("edit", "m", " ", 400);
+        Assert.AreEqual(0, messages.Finds);
+        var result = await Messages.Write(ctx, owner, " room ", new Doc("text", " hello "), "edit", " m ");
+        Assert.AreEqual("hello", result["text"]);
+        Assert.AreEqual("then", result["editedAtIso"]);
+        Assert.IsFalse(message.Contains("previousText"));
+        Assert.AreEqual(new Doc("chatId", "room").Add("id", "m"), messages.Filter);
+        Assert.AreEqual("room", policy.Pipeline[2]["$lookup"]["pipeline"][0]["$match"]["resourceId"].AsString);
+        message["deletedAtIso"] = "now";
+        await RejectEdit("edit", "m", "hello", 400);
+        message["senderAvatar"] = BsonNull.Value;
+        await RejectEdit("edit", "m", "hello", 403);
+        message["senderAvatar"] = new Doc("id", "other");
+        await RejectEdit("edit", "m", "hello", 403);
+        messages.Rows = [];
+        await RejectEdit("edit", "m", "hello", 404);
+    }
+
     [TestMethod]
     public async Task ChangesRequireTheOriginalRoomVersionAndQuote()
     {

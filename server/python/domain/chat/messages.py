@@ -399,11 +399,16 @@ async def save_change(rows, message, change):
 
 
 async def write(req, user, cid, data, action="send", key="", client=""):
+    if action not in chat_actions:
+        raise HTTPException(404)
+    key, client = key.strip(), client.strip()
+    if action != "send" and not key:
+        raise HTTPException(400)
     database, profile_id = db(req), user["userId"]
     chat, copies, _, user = await resolve_room(database, user, cid)
-    uid = user["userId"]
-    await authorize(database, chat_actions.get(action), uid, uid, cid, actorCanAccessChat=True)
-    if req.query_params.get("userId", uid) not in (uid, profile_id):
+    uid, cid = user["userId"], chat["id"]
+    await authorize(database, chat_actions[action], uid, uid, cid, actorCanAccessChat=True)
+    if text(req.query_params, "userId") not in ("", uid, profile_id):
         raise HTTPException(403)
     ts, content = now(), text(data, "text")
     attachments = data.get("attachments") or []
@@ -455,11 +460,13 @@ async def write(req, user, cid, data, action="send", key="", client=""):
         msg = await rows.find_one({"chatId": cid, "id": key})
         if not msg:
             raise HTTPException(404)
-        if action in ("edit", "delete") and msg.get("senderAvatar", {}).get("id") != uid:
+        if action in ("edit", "delete") and text(msg.get("senderAvatar") or {}, "id") != uid:
             raise HTTPException(403)
-        if msg.get("deletedAtIso") and action in ("edit", "attachments"):
+        if text(msg, "deletedAtIso") and action in ("edit", "attachments"):
             raise HTTPException(400)
         if action == "edit":
+            if msg.get("text") == content:
+                return (await project(database, [msg], user, chat))[0]
             previous = msg.get("previousText") or []
             previous.append({"text": msg.get("text", ""), "editedAtIso": msg.get("editedAtIso") or ""})
             change = {"text": content, "editedAtIso": ts, "previousText": previous}

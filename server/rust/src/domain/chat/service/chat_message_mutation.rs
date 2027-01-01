@@ -217,6 +217,9 @@ impl Chats<'_> {
             }
             let version = message_version(&message);
             match action {
+                "edit" if message.text == req.text => {
+                    return self.room_message_dto(&message, &actor, false, &snap.records).await;
+                }
                 "edit" => {
                     message.previous_text.push(crate::domain::chat::TextVersion {
                         text: std::mem::take(&mut message.text),
@@ -514,6 +517,51 @@ mod tests {
     use super::*;
     use super::super::test_support::{chats, update, updated};
     use crate::{common::redis::Client, mongo_test::Mongo};
+
+    #[tokio::test]
+    async fn unchanged_edits_require_ownership_and_do_not_republish() {
+        use crate::mongo_test::cursor;
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {"userId":"v","name":"Viewer"};
+        let policy = doc! {"permission":"chat.message.edit","resourceType":"chat","required":["actorMatchesSubject"]};
+        let room = doc! {"id":"room","ownerUserId":"v"};
+        let edited = "2026-02-01T11:00:00Z";
+        let message = doc! {"id":"m","chatId":"room","senderAvatar":{"id":"v"},"text":"hello","editedAtIso":edited};
+        let mut deleted = message.clone();
+        deleted.insert("deletedAtIso", "now");
+        let mut other = message.clone();
+        other.insert("senderAvatar", doc! {"id":"other"});
+        let request = || MessageRequest { text: " hello ".into(), ..Default::default() };
+        for (row, expected) in [(None, StatusCode::NOT_FOUND), (Some(other), DENIED), (Some(deleted), BAD), (Some(message), StatusCode::OK)] {
+            let mut replies = vec![
+                cursor("chats",vec![room.clone()]), cursor("accessPolicyDefinitions",vec![policy.clone()]),
+                cursor("accessGrants", vec![]), cursor("chatMessages", row.into_iter().collect()),
+            ];
+            if expected == StatusCode::OK {
+                replies.push(cursor("users", vec![profile.clone()]));
+            }
+            let mongo = Mongo::new(replies).await;
+            let service = chats(&mongo, &profile, &redis);
+            let result = service.write_message(" room ", " m ", "edit", " v ", "", request()).await;
+            if expected == StatusCode::OK {
+                let item = result.unwrap();
+                assert_eq!(item["text"], "hello");
+                assert_eq!(item["editedAtIso"], edited);
+            } else {
+                assert_eq!(result.unwrap_err(), expected);
+            }
+            let calls = mongo.commands();
+            assert_eq!(calls[3].get_document("filter").unwrap(), &doc! {"chatId":"room","id":"m"});
+            assert!(!calls.iter().any(|c| c.contains_key("update")));
+        }
+        let mongo = Mongo::new(vec![]).await;
+        let service = chats(&mongo, &profile, &redis);
+        for (action, key, expected) in [("unknown", "m", StatusCode::NOT_FOUND), ("edit"," ",BAD), ("edit","m",BAD), ("send","",BAD)] {
+            let result = service.write_message("room", key, action, "", "", MessageRequest::default()).await;
+            assert_eq!(result.unwrap_err(), expected);
+        }
+        assert!(mongo.commands().is_empty());
+    }
 
     #[tokio::test]
     async fn changes_require_the_original_room_version_and_quote() {

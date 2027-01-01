@@ -572,6 +572,31 @@ class ChatServiceTest {
     }
 
     @Test
+    void messageChangeSkipsAnUnchangedEditOnlyForTheCurrentOwner() {
+        var viewer = user("viewer", "Viewer", "V");
+        var stored = message("m", "viewer", "viewer", "2026-02-01T10:00:00Z");
+        stored.setEditedAtIso("2026-02-01T11:00:00Z");
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(accessControlService.canCurrentActorEditChatMessage("viewer", "chat-1")).thenReturn(true);
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", "viewer", 0)));
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(viewer));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(viewer));
+        when(chatMessagesRepository.findByChatIdAndMessageId("chat-1", "m")).thenReturn(Optional.of(stored));
+        var result = service.editMessage("chat-1", "viewer", " m ", " hello ");
+        assertThat(result.text()).isEqualTo("hello");
+        assertThat(result.editedAtIso()).isEqualTo(stored.getEditedAtIso());
+        assertThat(stored.getPreviousText()).isEmpty();
+        stored.setDeletedAtIso("2026-02-01T12:00:00Z");
+        assertThatThrownBy(() -> service.editMessage("chat-1", "viewer", "m", "hello"))
+                .hasMessageContaining("Deleted messages");
+        stored.setSenderAvatar(null);
+        assertThatThrownBy(() -> service.editMessage("chat-1", "viewer", "m", "hello"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class).hasMessageContaining("403");
+        verify(mongoTemplate, never()).replace(any(Query.class), any(ChatMessage.class));
+        verify(chatStreamPublisher, never()).publish(any());
+    }
+
+    @Test
     void messageChangeRequiresTheOriginalVersionAndUnredactedQuote() {
         var message = new ChatMessage();
         message.setMongoId("key");

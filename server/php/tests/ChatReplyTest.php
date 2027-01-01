@@ -5,6 +5,45 @@ namespace MyScoutee;
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
 
+require __DIR__ . "/support/ChatRooms.php";
+
+function unchangedEdit(): void
+{
+    $owner = ["userId" => "v", "name" => "Viewer"];
+    $message = ["id" => "m", "chatId" => "room", "senderAvatar" => ["id" => "v"], "text" => "hello", "editedAtIso" => "then"];
+    $ctx = snapshotContext($owner, "/activities/chats/room/messages?userId=%20v%20");
+    $db = $ctx->db;
+    $db->chats->rows = [["id" => "room", "ownerUserId" => "v"]];
+    $db->users->rows = [$owner];
+    $db->accessPolicyDefinitions->rows = [["permission" => "chat.message.edit", "resourceType" => "chat", "grants" => []]];
+    $db->chatMessages->rows = [$message];
+    $edit = fn($action, $key, $text) => writeMessage($ctx, $owner, " room ", ["text" => $text], $action, $key);
+    $result = $edit("edit", " m ", " hello ");
+    if ($result["text"] !== "hello" || $result["editedAtIso"] !== "then"
+        || $db->chatMessages->queries !== [["chatId" => "room", "id" => "m"]]
+        || $db->accessPolicyDefinitions->queries[0][2]['$lookup']["pipeline"][0]['$match']["resourceId"] !== "room") {
+        throw new \RuntimeException("Unchanged message must keep its stored edit time");
+    }
+    foreach ([
+        ["unknown", "m", "hello", [$message], 404], ["edit", " ", "hello", [$message], 400],
+        ["edit", "m", " ", [$message], 400], ["edit", "m", "hello", [], 404],
+        ["edit", "m", "hello", [["senderAvatar" => null] + $message], 403],
+        ["edit", "m", "hello", [["senderAvatar" => ["id" => "other"]] + $message], 403],
+        ["edit", "m", "hello", [["deletedAtIso" => "now"] + $message], 400],
+    ] as [$action, $key, $text, $rows, $status]) {
+        $db->chatMessages->rows = $rows;
+        try {
+            $edit($action, $key, $text);
+            throw new \RuntimeException("Invalid edit accepted");
+        } catch (Rejected $error) {
+            if ($error->getCode() !== $status) throw $error;
+        }
+    }
+    if ($db->chatMessages->writes || $db->chats->writes) throw new \RuntimeException("Unexpected write");
+}
+unchangedEdit();
+echo "PASS unchanged edits require ownership and keep the original timestamp\n";
+
 $identity = ["_id" => "key", "chatId" => "room"];
 $blank = ['$in' => [null, ""]];
 foreach ([
