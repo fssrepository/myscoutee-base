@@ -300,6 +300,14 @@ pub(in crate::domain::chat) fn message_for_members(
     out
 }
 
+pub(crate) fn preview_subject(m: &ChatMessage) -> Option<&str> {
+    if m.deleted_at_iso.trim().is_empty() {
+        nullable(&m.subject_user_id)
+    } else {
+        None
+    }
+}
+
 pub fn summary(m: &ChatMessage) -> &str {
     if !m.deleted_at_iso.trim().is_empty() {
         return "Deleted a message";

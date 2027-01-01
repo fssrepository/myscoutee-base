@@ -202,13 +202,30 @@ public static class Messages
         return result.MatchedCount > 0 ? reply : unavailable;
     }
 
-    public static Doc MessagePreview(Doc latest) => new()
+    public static Doc MessagePreview(Doc latest)
     {
-        { "lastMessage", latest.Text("text") },
-        { "lastSubjectUserId", latest.Text("subjectUserId") is { Length: > 0 } subject ? new BsonString(subject) : BsonNull.Value },
-        { "lastSenderId", latest.Object("senderAvatar").Text("id") },
-        { "dateIso", latest.Text("sentAtIso") }
-    };
+        var deleted = latest.Text("deletedAtIso").Length > 0;
+        var summary = deleted ? "Deleted a message" : latest.Text("text");
+        if (summary.Length == 0 && latest.List("attachments").FirstOrDefault() is Doc first)
+            summary = first.Text("type").ToLowerInvariant() switch
+            {
+                "image" => "Sent an image",
+                "event" => "Shared an event",
+                "asset" => "Shared an asset",
+                "voice" => "Sent a voice clip",
+                "poll" => "Created a poll",
+                "link" => "Shared a link",
+                _ => first.Text("title") is { Length: > 0 } title ? title : "Shared an attachment"
+            };
+        return new Doc
+        {
+            { "lastMessageId", latest.Text("id") },
+            { "lastMessage", summary },
+            { "lastSubjectUserId", !deleted && latest.Text("subjectUserId") is { Length: > 0 } subject ? new BsonString(subject) : BsonNull.Value },
+            { "lastSenderId", latest.Object("senderAvatar").Text("id") },
+            { "dateIso", latest.Text("sentAtIso") }
+        };
+    }
 
     public static async Task<View> Write(HttpContext ctx, Doc user, string id, Doc data, string action = "send", string key = "", string client = "")
     {

@@ -9,6 +9,7 @@ import com.raxim.myscoutee.domain.chat.api.ChatPrivacy;
 import com.raxim.myscoutee.domain.chat.document.Chat;
 import com.raxim.myscoutee.domain.chat.document.ChatMessage;
 import com.raxim.myscoutee.domain.chat.document.ChatMessage.*;
+import com.raxim.myscoutee.domain.chat.mapper.ChatMessageMapper;
 import com.raxim.myscoutee.domain.chat.repository.*;
 import com.raxim.myscoutee.domain.media.api.MediaCleanup;
 @Service
@@ -349,46 +350,12 @@ public class ChatPrivacyService implements ChatPrivacy {
             if (chat == null) {
                 continue;
             }
-            if (latest == null) {
-                chat.setLastMessage("");
-                chat.setLastSubjectUserId(null);
-                chat.setLastSenderId("");
-            } else {
-                ChatAvatarRecord senderAvatar = latest.getSenderAvatar();
-                chat.setLastSenderId(senderAvatar == null ? "" : safeText(senderAvatar.getId()));
-                chat.setLastMessage(messageSummary(latest));
-                chat.setLastSubjectUserId(latest.getSubjectUserId());
-            }
+            ChatMessageMapper.applyPreview(chat, latest);
             changedChats.add(chat);
         }
         if (!changedChats.isEmpty()) {
             chatsRepository.saveAll(changedChats);
         }
-    }
-
-    private String messageSummary(ChatMessage message) {
-        if (StringUtils.hasText(message.getDeletedAtIso())) {
-            return "Deleted a message";
-        }
-        String text = safeText(message.getText());
-        if (StringUtils.hasText(text)) {
-            return text;
-        }
-        ChatMessageAttachmentRecord attachment = message.getAttachments() == null || message.getAttachments().isEmpty()
-                ? null
-                : message.getAttachments().get(0);
-        if (attachment == null) {
-            return "";
-        }
-        return switch (safeText(attachment.getType()).toLowerCase()) {
-            case "image" -> "Sent an image";
-            case "event" -> "Shared an event";
-            case "asset" -> "Shared an asset";
-            case "voice" -> "Sent a voice clip";
-            case "poll" -> "Created a poll";
-            case "link" -> "Shared a link";
-            default -> StringUtils.hasText(attachment.getTitle()) ? safeText(attachment.getTitle()) : "Shared an attachment";
-        };
     }
 
     private void deletePurgeMedia(String mediaUrlOrKey) {

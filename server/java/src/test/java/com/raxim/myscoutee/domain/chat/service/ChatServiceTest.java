@@ -885,6 +885,42 @@ class ChatServiceTest {
     }
 
     @Test
+    void attachmentSummaryUsesTheFirstItemAndClearsDeletedNotices() {
+        var room = new Chat();
+        var latest = new ChatMessage();
+        latest.setId("m");
+        latest.setSubjectUserId("b");
+        var attachment = new ChatMessage.ChatMessageAttachmentRecord();
+        latest.setAttachments(List.of(attachment, new ChatMessage.ChatMessageAttachmentRecord()));
+        Map.of(
+                " IMAGE ", "Sent an image",
+                "event", "Shared an event",
+                "asset", "Shared an asset",
+                "voice", "Sent a voice clip",
+                "poll", "Created a poll",
+                "link", "Shared a link",
+                "doc", "Notes",
+                "file", "Shared an attachment"
+        ).forEach((kind, expected) -> {
+            attachment.setType(kind);
+            attachment.setTitle(kind.equals("doc") ? " Notes " : " ");
+            ChatMessageMapper.applyPreview(room, latest);
+            assertThat(room.getLastMessageId()).isEqualTo("m");
+            assertThat(room.getLastMessage()).isEqualTo(expected);
+            assertThat(room.getLastSubjectUserId()).isEqualTo("b");
+        });
+        latest.setText(" hi ");
+        assertThat(ChatMessageMapper.summary(latest)).isEqualTo("hi");
+        latest.setDeletedAtIso("now");
+        ChatMessageMapper.applyPreview(room, latest);
+        assertThat(room.getLastMessage()).isEqualTo("Deleted a message");
+        assertThat(room.getLastSubjectUserId()).isNull();
+        ChatMessageMapper.applyPreview(room, null);
+        assertThat(room.getLastMessageId()).isNull();
+        assertThat(room.getLastMessage()).isEmpty();
+    }
+
+    @Test
     void initialSystemMessageIsStoredOnceAndIncrementsEveryParticipantChatCounterOnce() {
         Chat first = chat("random-room-1", "user-1", 0, "2026-05-26T08:00:00Z", "contact");
         Chat second = chat("random-room-1", "user-2", 0, "2026-05-26T08:00:00Z", "contact");
@@ -928,7 +964,8 @@ class ChatServiceTest {
         ArgumentCaptor<Update> chatUpdates = ArgumentCaptor.forClass(Update.class);
         verify(bulkOperations, times(2)).updateOne(any(Query.class), chatUpdates.capture());
         assertThat(chatUpdates.getAllValues()).allSatisfy(update -> {
-            assertThat(update.getUpdateObject().get("$set", Document.class)).containsEntry("lastSubjectUserId", null);
+            assertThat(update.getUpdateObject().get("$set", Document.class))
+                    .containsEntry("lastSubjectUserId", null).containsEntry("lastMessageId", "system:random-room-welcome");
             Document increments = update.getUpdateObject().get("$inc", Document.class);
             assertThat(((Number) increments.get("revision")).longValue()).isEqualTo(1L);
         });

@@ -15,12 +15,33 @@ test('default profile reads omit block lists and deduplicate participants', asyn
   assert.equal((await profiles(db, ['a', '', 'a'])).get('a').name, 'Alex');
 });
 
+test('preview uses the first attachment unless text or a deletion supersedes it', () => {
+  for (const [type, title, expected] of [
+    [' IMAGE ', ' ', 'Sent an image'],
+    ['event', ' ', 'Shared an event'],
+    ['asset', ' ', 'Shared an asset'],
+    ['voice', ' ', 'Sent a voice clip'],
+    ['poll', ' ', 'Created a poll'],
+    ['link', ' ', 'Shared a link'],
+    ['doc', ' Notes ', 'Notes'],
+    ['file', ' ', 'Shared an attachment'],
+  ]) {
+    const attachments = [{ type, title }, { type: 'poll' }];
+    assert.equal(messagePreview({ attachments, text: ' ' }).lastMessage, expected);
+    assert.equal(messagePreview({ attachments, text: ' hi ' }).lastMessage, 'hi');
+  }
+  assert.equal(messagePreview({}).lastMessage, '');
+  const deleted = messagePreview({ deletedAtIso: 'now', subjectUserId: 'b', text: 'secret' });
+  assert.equal(deleted.lastMessage, 'Deleted a message');
+  assert.equal(deleted.lastSubjectUserId, null);
+});
+
 test('a normal message clears the previous notice subject', () => {
   const notice = messagePreview({ text: 'joined', subjectUserId: 'b' });
   assert.equal(notice.lastSubjectUserId, 'b');
-  const next = messagePreview({ text: 'hello', senderAvatar: { id: 'a' }, sentAtIso: 'now' });
+  const next = messagePreview({ id: 'm', text: ' hello ', senderAvatar: { id: 'a' }, sentAtIso: 'now' });
   assert.deepEqual({ ...notice, ...next }, {
-    lastSubjectUserId: null, lastSenderId: 'a', lastMessage: 'hello', dateIso: 'now',
+    lastMessageId: 'm', lastSubjectUserId: null, lastSenderId: 'a', lastMessage: 'hello', dateIso: 'now',
   });
 });
 

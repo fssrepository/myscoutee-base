@@ -13,6 +13,7 @@ import org.bson.Document;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import com.raxim.myscoutee.domain.chat.document.Chat;
 import com.raxim.myscoutee.domain.chat.document.ChatMessage;
 import com.raxim.myscoutee.domain.chat.document.ChatMessage.ChatAvatarRecord;
 import com.raxim.myscoutee.domain.chat.document.ChatMessage.ChatMessageAttachmentRecord;
@@ -196,7 +197,19 @@ public class ChatMessageMapper {
         return new ChatReadAvatarDto("", "", "man", "");
     }
 
-    public String summary(ChatMessage message) {
+    public static void applyPreview(Chat chat, ChatMessage latest) {
+        chat.setLastMessageId(latest == null ? null : latest.getId());
+        chat.setLastMessage(summary(latest));
+        chat.setLastSubjectUserId(previewSubject(latest));
+        ChatAvatarRecord sender = latest == null ? null : latest.getSenderAvatar();
+        chat.setLastSenderId(sender == null ? "" : safeText(sender.getId()));
+    }
+
+    public static String previewSubject(ChatMessage latest) {
+        return latest == null || StringUtils.hasText(latest.getDeletedAtIso()) ? null : latest.getSubjectUserId();
+    }
+
+    public static String summary(ChatMessage message) {
         if (StringUtils.hasText(message == null ? "" : message.getDeletedAtIso())) {
             return "Deleted a message";
         }
@@ -204,9 +217,8 @@ public class ChatMessageMapper {
         if (StringUtils.hasText(text)) {
             return text;
         }
-        ChatMessageAttachmentRecord attachment = safeAttachments(message == null ? null : message.getAttachments()).stream()
-                .findFirst()
-                .orElse(null);
+        var attachments = message == null ? null : message.getAttachments();
+        var attachment = attachments == null || attachments.isEmpty() ? null : attachments.get(0);
         if (attachment == null) {
             return "";
         }

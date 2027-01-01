@@ -25,12 +25,38 @@ public sealed class ChatPageTest
     }
 
     [TestMethod]
+    public void AttachmentAndDeletedPreviews()
+    {
+        foreach (var (type, title, expected) in new[]
+        {
+            (" IMAGE ", " ", "Sent an image"),
+            ("event", " ", "Shared an event"),
+            ("asset", " ", "Shared an asset"),
+            ("voice", " ", "Sent a voice clip"),
+            ("poll", " ", "Created a poll"),
+            ("link", " ", "Shared a link"),
+            ("doc", " Notes ", "Notes"),
+            ("file", " ", "Shared an attachment"),
+        })
+        {
+            var row = new Doc("attachments", new BsonArray { new Doc("type", type).Add("title", title), new Doc("type", "poll") });
+            Assert.AreEqual(expected, Messages.MessagePreview(row)["lastMessage"].AsString);
+            Assert.AreEqual("hi", Messages.MessagePreview(row.Add("text", " hi "))["lastMessage"].AsString);
+        }
+        Assert.AreEqual("", Messages.MessagePreview(new Doc())["lastMessage"].AsString);
+        var deleted = Messages.MessagePreview(new Doc("deletedAtIso", "now").Add("text", "secret").Add("subjectUserId", "b"));
+        Assert.AreEqual("Deleted a message", deleted["lastMessage"].AsString);
+        Assert.IsTrue(deleted["lastSubjectUserId"].IsBsonNull);
+    }
+
+    [TestMethod]
     public void NormalMessageClearsPreviousNoticeSubject()
     {
         var preview = Messages.MessagePreview(new Doc("text", "joined").Add("subjectUserId", "b"));
         Assert.AreEqual("b", preview["lastSubjectUserId"].AsString);
-        preview.Merge(Messages.MessagePreview(new Doc("text", "hello").Add("senderAvatar", new Doc("id", "a"))
+        preview.Merge(Messages.MessagePreview(new Doc("id", "m").Add("text", " hello ").Add("senderAvatar", new Doc("id", "a"))
             .Add("sentAtIso", "now")), true);
+        Assert.AreEqual("m", preview["lastMessageId"].AsString);
         Assert.IsTrue(preview["lastSubjectUserId"].IsBsonNull);
         Assert.AreEqual("hello", preview["lastMessage"].AsString);
         Assert.AreEqual("a", preview["lastSenderId"].AsString);

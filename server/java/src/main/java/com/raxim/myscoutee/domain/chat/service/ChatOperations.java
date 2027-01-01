@@ -606,17 +606,8 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 continue;
             }
             Chat next = copyChat(existing);
-            if (latest == null) {
-                next.setLastMessage("");
-                next.setLastSubjectUserId(null);
-                next.setLastSenderId("");
-            } else {
-                next.setLastMessage(chatMessageMapper.summary(latest));
-                next.setLastSubjectUserId(latest.getSubjectUserId());
-                ChatAvatarRecord latestSender = latest.getSenderAvatar();
-                next.setLastSenderId(latestSender == null ? "" : normalizeId(latestSender.getId()));
-                next.setDateIso(latest.getSentAtIso());
-            }
+            ChatMessageMapper.applyPreview(next, latest);
+            if (latest != null) next.setDateIso(latest.getSentAtIso());
             next.setRevision(nextChatRevision(existing));
             updatedDocuments.add(next);
         }
@@ -855,6 +846,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         copy.setOwnerUserId(source.getOwnerUserId());
         copy.setAvatar(source.getAvatar());
         copy.setTitle(source.getTitle());
+        copy.setLastMessageId(source.getLastMessageId());
         copy.setLastMessage(source.getLastMessage());
         copy.setLastSubjectUserId(source.getLastSubjectUserId());
         copy.setLastSenderId(source.getLastSenderId());

@@ -432,7 +432,8 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         List<ChatCounterChange> counterChanges = new ArrayList<>();
         BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Chat.class);
         boolean hasBulkUpdates = false;
-        String summary = chatMessageMapper.summary(message);
+        String summary = ChatMessageMapper.summary(message);
+        String subject = ChatMessageMapper.previewSubject(message);
         String sentAtIso = message.getSentAtIso();
         String normalizedLastSenderId = normalizeId(lastSenderId);
         for (Chat existing : chatDocuments) {
@@ -440,8 +441,9 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
                 continue;
             }
             Chat next = copyChat(existing);
+            next.setLastMessageId(message.getId());
             next.setLastMessage(summary);
-            next.setLastSubjectUserId(message.getSubjectUserId());
+            next.setLastSubjectUserId(subject);
             next.setLastSenderId(normalizedLastSenderId);
             next.setDateIso(sentAtIso);
             boolean senderCopy = clearUnreadForSender && normalizedLastSenderId.equals(normalizeId(next.getOwnerUserId()));
@@ -454,6 +456,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             }
 
             Update update = new Update()
+                    .set("lastMessageId", next.getLastMessageId())
                     .set("lastMessage", next.getLastMessage())
                     .set("lastSubjectUserId", next.getLastSubjectUserId())
                     .set("lastSenderId", next.getLastSenderId())

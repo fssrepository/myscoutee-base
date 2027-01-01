@@ -1,7 +1,7 @@
 use crate::{
     common::{bootstrap::Error, iso},
     domain::{
-        chat::{Chat, ChatMessage, mapper::chat_message::summary, repository::queries},
+        chat::{Chat, ChatMessage, mapper::chat_message::{preview_subject, summary}, repository::queries},
         media::{ObjectStore, Storage},
     },
 };
@@ -55,8 +55,8 @@ pub async fn purge_user_chat_activity<S: ObjectStore>(
         chats
             .update_many(
                 doc! {"id":&id},
-                doc! {"$set":{"lastMessage":text,"lastSenderId":sender,
-                    "lastSubjectUserId":page.first().and_then(|m| super::super::mapper::chat::nullable(&m.subject_user_id))}},
+                doc! {"$set":{"lastMessageId":page.first().map(|m| &m.id),"lastMessage":text,"lastSenderId":sender,
+                    "lastSubjectUserId":page.first().and_then(preview_subject)}},
             )
             .await?;
     }

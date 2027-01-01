@@ -41,6 +41,7 @@ public class Chat implements com.raxim.myscoutee.domain.chat.api.ChatDirectory.C
 
     private String avatar;
     private String title;
+    private String lastMessageId;
     private String lastMessage;
     private String lastSubjectUserId;
     private String lastSenderId;

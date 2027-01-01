@@ -7,9 +7,31 @@ require __DIR__ . "/../common/modules.php";
 require __DIR__ . "/support/ChatDatabase.php";
 require __DIR__ . "/support/ChatRooms.php";
 
+foreach ([
+    [" IMAGE ", " ", "Sent an image"],
+    ["event", " ", "Shared an event"],
+    ["asset", " ", "Shared an asset"],
+    ["voice", " ", "Sent a voice clip"],
+    ["poll", " ", "Created a poll"],
+    ["link", " ", "Shared a link"],
+    ["doc", " Notes ", "Notes"],
+    ["file", " ", "Shared an attachment"],
+] as [$kind, $title, $expected]) {
+    $row = ["sentAtIso" => "now", "attachments" => [["type" => $kind, "title" => $title], ["type" => "poll"]]];
+    if (messagePreview(["text" => " "] + $row)["lastMessage"] !== $expected
+        || messagePreview(["text" => " hi "] + $row)["lastMessage"] !== "hi") {
+        throw new \RuntimeException("Wrong preview for " . $kind);
+    }
+}
+$deleted = messagePreview(["sentAtIso" => "then", "deletedAtIso" => "now", "subjectUserId" => "b", "text" => "secret"]);
+if ($deleted["lastMessage"] !== "Deleted a message" || $deleted["lastSubjectUserId"] !== null
+    || messagePreview(["sentAtIso" => "now"])["lastMessage"] !== "") {
+    throw new \RuntimeException("Deleted and empty message previews");
+}
+
 $notice = messagePreview(["text" => "joined", "subjectUserId" => "b", "sentAtIso" => "then"]);
-$next = messagePreview(["text" => "hello", "senderAvatar" => ["id" => "a"], "sentAtIso" => "now"]) + $notice;
-if ($notice["lastSubjectUserId"] !== "b" || $next["lastSubjectUserId"] !== null
+$next = messagePreview(["id" => "m", "text" => " hello ", "senderAvatar" => ["id" => "a"], "sentAtIso" => "now"]) + $notice;
+if ($next["lastMessageId"] !== "m" || $notice["lastSubjectUserId"] !== "b" || $next["lastSubjectUserId"] !== null
     || $next["lastMessage"] !== "hello" || $next["lastSenderId"] !== "a" || $next["dateIso"] !== "now") {
     throw new \RuntimeException("Normal message must clear the notice subject");
 }

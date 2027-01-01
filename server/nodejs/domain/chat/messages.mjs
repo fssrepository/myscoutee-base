@@ -252,11 +252,29 @@ export async function finishReply(rows, message, input) {
   return result.matchedCount ? reply : unavailable;
 }
 
+const attachmentSummaries = new Map([
+  ['image', 'Sent an image'],
+  ['event', 'Shared an event'],
+  ['asset', 'Shared an asset'],
+  ['voice', 'Sent a voice clip'],
+  ['poll', 'Created a poll'],
+  ['link', 'Shared a link'],
+]);
+
+function messageSummary(latest) {
+  const body = text(latest, 'text');
+  const first = latest.attachments?.[0];
+  if (body || !first) return body;
+  return attachmentSummaries.get(text(first, 'type').toLowerCase()) || text(first, 'title') || 'Shared an attachment';
+}
+
 export function messagePreview(latest) {
+  const deleted = text(latest, 'deletedAtIso');
   return {
-    lastMessage: text(latest, 'text'),
-    lastSubjectUserId: text(latest, 'subjectUserId') || null,
-    lastSenderId: latest.senderAvatar?.id,
+    lastMessageId: text(latest, 'id'),
+    lastMessage: deleted ? 'Deleted a message' : messageSummary(latest),
+    lastSubjectUserId: deleted ? null : text(latest, 'subjectUserId') || null,
+    lastSenderId: text(latest.senderAvatar, 'id'),
     dateIso: latest.sentAtIso,
   };
 }

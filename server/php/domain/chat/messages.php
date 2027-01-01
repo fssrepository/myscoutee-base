@@ -311,11 +311,26 @@ function finishReply(object $rows, array $message, array $input): array
 
 function messagePreview(array $latest): array
 {
-    $subject = text($latest, "subjectUserId");
+    $deleted = text($latest, "deletedAtIso") !== "";
+    $subject = $deleted ? "" : text($latest, "subjectUserId");
+    $summary = $deleted ? "Deleted a message" : text($latest, "text");
+    if ($summary === "" && isset($latest["attachments"][0])) {
+        $first = $latest["attachments"][0];
+        $summary = match (strtolower(text($first, "type"))) {
+            "image" => "Sent an image",
+            "event" => "Shared an event",
+            "asset" => "Shared an asset",
+            "voice" => "Sent a voice clip",
+            "poll" => "Created a poll",
+            "link" => "Shared a link",
+            default => ($title = text($first, "title")) !== "" ? $title : "Shared an attachment",
+        };
+    }
     return [
-        "lastMessage" => text($latest, "text"),
+        "lastMessageId" => text($latest, "id"),
+        "lastMessage" => $summary,
         "lastSubjectUserId" => $subject === "" ? null : $subject,
-        "lastSenderId" => $latest["senderAvatar"]["id"] ?? null,
+        "lastSenderId" => text($latest["senderAvatar"] ?? null, "id"),
         "dateIso" => $latest["sentAtIso"],
     ];
 }

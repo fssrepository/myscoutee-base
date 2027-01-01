@@ -15,8 +15,27 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
     def test_normal_message_clears_the_previous_notice_subject(self):
         preview = message_preview(dict(text="joined", subjectUserId="b", sentAtIso="then"))
         self.assertEqual(preview["lastSubjectUserId"], "b")
-        preview.update(message_preview(dict(text="hello", senderAvatar=dict(id="a"), sentAtIso="now")))
-        self.assertEqual(preview, dict(lastMessage="hello", lastSenderId="a", lastSubjectUserId=None, dateIso="now"))
+        preview.update(message_preview(dict(id="m", text=" hello ", senderAvatar=dict(id="a"), sentAtIso="now")))
+        self.assertEqual(preview, dict(lastMessageId="m", lastMessage="hello", lastSenderId="a", lastSubjectUserId=None, dateIso="now"))
+
+    def test_attachment_and_deleted_previews(self):
+        for kind, title, expected in [
+            (" IMAGE ", " ", "Sent an image"),
+            ("event", " ", "Shared an event"),
+            ("asset", " ", "Shared an asset"),
+            ("voice", " ", "Sent a voice clip"),
+            ("poll", " ", "Created a poll"),
+            ("link", " ", "Shared a link"),
+            ("doc", " Notes ", "Notes"),
+            ("file", " ", "Shared an attachment"),
+        ]:
+            row = dict(sentAtIso="now", text=" ", attachments=[dict(type=kind, title=title), dict(type="poll")])
+            self.assertEqual(message_preview(row)["lastMessage"], expected)
+            self.assertEqual(message_preview(dict(row, text=" hi "))["lastMessage"], "hi")
+        self.assertEqual(message_preview(dict(sentAtIso="now"))["lastMessage"], "")
+        deleted = message_preview(dict(sentAtIso="then", deletedAtIso="now", subjectUserId="b", text="secret"))
+        self.assertEqual(deleted["lastMessage"], "Deleted a message")
+        self.assertIsNone(deleted["lastSubjectUserId"])
 
     def setUp(self):
         self.owner = {"userId": "me", "activities": {"chats": 7}}
