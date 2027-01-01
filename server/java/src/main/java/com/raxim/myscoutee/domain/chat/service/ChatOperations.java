@@ -355,13 +355,17 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (!StringUtils.hasText(normalizedChatId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found.");
         }
-        List<Chat> chatDocuments = prepareOwnerCopies
-                ? ensureOwnerCopies(chatsRepository.findByChatId(normalizedChatId))
-                : chatsRepository.findByChatId(normalizedChatId);
-        if (chatDocuments.isEmpty() || chatDocuments.stream().noneMatch(chat -> hasChatAccess(chat, userId))) {
+        List<Chat> chatDocuments = chatsRepository.findByChatId(normalizedChatId);
+        Chat viewerChat = findOwnerChat(chatDocuments, userId);
+        boolean allowed = viewerChat != null ? hasChatAccess(viewerChat, userId)
+                : chatDocuments.stream().anyMatch(chat -> hasChatAccess(chat, userId));
+        if (!allowed) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found.");
         }
-        Chat viewerChat = findOwnerChat(chatDocuments, userId);
+        if (prepareOwnerCopies) {
+            chatDocuments = ensureOwnerCopies(chatDocuments);
+            viewerChat = findOwnerChat(chatDocuments, userId);
+        }
         if (prepareOwnerCopies && viewerChat == null) {
             Chat baseChat = chatDocuments.get(0);
             Chat createdViewerChat = createOwnerCopy(baseChat, userId);
@@ -1732,6 +1736,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         }
         Chat chat = chatsRepository.findByOwnerUserIdAndChatId(userId, normalizedChatId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found."));
+        if ("contact".equals(chat.getChannelType()) && !hasChatAccess(chat, userId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found.");
+        }
         long revision = normalizeChatRevision(chat.getRevision());
         boolean changed = knownRevision == null || knownRevision.longValue() != revision;
         var counters = counterLookup.queryMenuCounters(userId);

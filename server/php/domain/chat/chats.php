@@ -110,6 +110,13 @@ function fetchPage(
 }
 function requireChat(Database $db, array $u, string $id, bool $history = false): array
 {
+    $id = trim($id);
+    if ($id === "") {
+        reject(404);
+    }
+    if (text($u, "userId") === "") {
+        reject(401);
+    }
     $copies = $db->chats->find(["id" => $id, "archivedAtIso" => null])->toArray();
     $viewer = null;
     foreach ($copies as $r) {
@@ -119,7 +126,7 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
         }
         if (
             in_array($u["userId"], $r["memberIds"] ?? [], true) ||
-            ($u["admin"] &&
+            (($u["admin"] ?? false) &&
                 in_array($r["channelType"], ["appSupport", "supportCase"], true) &&
                 ($u["workspaceGroupId"] ?? null) === ($r["supportBaseGroupId"] ?? null))
         ) {
@@ -135,7 +142,20 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
     if (!$viewer) {
         reject(404);
     }
-    return [$viewer, $copies];
+    $peers = null;
+    $ids = $viewer["memberIds"] ?? [];
+    if (($viewer["channelType"] ?? "") === "contact" && empty($viewer["contactGroup"]) && count($ids) === 2) {
+        try {
+            $peers = profiles($db, $ids, ACCESS_FIELDS);
+        } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+            reject(503);
+        }
+        [$a, $b] = $ids;
+        if (in_array($b, blockedIds($peers[$a] ?? []), true) || in_array($a, blockedIds($peers[$b] ?? []), true)) {
+            reject(404);
+        }
+    }
+    return [$viewer, $copies, $peers];
 }
 function profiles(Database $db, array $ids, array $fields = PROFILE_FIELDS): array
 {
@@ -427,8 +447,8 @@ function chats(Server $app): void
     $app->route("GET", $path, fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query, true)["items"]);
     $app->route("GET", $path . "/page", fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query));
     $app->route("GET", $path . "/by-id/{id}", function (Context $ctx, string $id) {
-        [$r] = requireChat($ctx->db, chatActor($ctx), $id);
-        return chatView($r, profiles($ctx->db, $r["memberIds"]));
+        [$r, , $peers] = requireChat($ctx->db, chatActor($ctx), $id);
+        return chatView($r, $peers ?? profiles($ctx->db, $r["memberIds"]));
     });
     $app->route("GET", $path . "/{id}/members/page", function (Context $ctx, string $id) {
         $user = chatActor($ctx);

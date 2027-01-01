@@ -70,6 +70,9 @@ export async function fetch(rows, match, sort, skip, limit, anchor, projection) 
   return { items, total, nextCursor };
 }
 export async function requireChat(db, user, id, history = false) {
+  id = id.trim();
+  if (!id) fail(404);
+  if (!user.userId) fail(401);
   const copies = await db.collection('chats').find({ id, archivedAtIso: null }).toArray();
   const viewer =
     copies.find((c) => c.ownerUserId === user.userId) ||
@@ -87,7 +90,18 @@ export async function requireChat(db, user, id, history = false) {
     if (archived && Number.isFinite(Date.parse(archived.archivedAtIso))) return { viewer: archived, copies: [] };
   }
   if (!viewer) fail(404);
-  return { viewer, copies };
+  if (viewer.channelType !== 'contact' || viewer.contactGroup || viewer.memberIds?.length !== 2)
+    return { viewer, copies };
+  const [a, b] = viewer.memberIds;
+  let peers;
+  try {
+    peers = await profiles(db, [a, b], accessFields);
+  } catch (error) {
+    if (error instanceof MongoError) fail(503);
+    throw error;
+  }
+  if (blockedIds(peers.get(a) || {}).includes(b) || blockedIds(peers.get(b) || {}).includes(a)) fail(404);
+  return { viewer, copies, peers };
 }
 
 export async function profiles(db, ids, extra = {}) {
@@ -222,8 +236,8 @@ export async function listing(db, user, q, simple = false) {
   };
 }
 export async function byId(db, user, id) {
-  const { viewer } = await requireChat(db, user, id);
-  return chat(viewer, await profiles(db, viewer.memberIds || []));
+  const { viewer, peers } = await requireChat(db, user, id);
+  return chat(viewer, peers || await profiles(db, viewer.memberIds || []));
 }
 
 export async function approvedPair(db, members) {

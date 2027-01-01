@@ -166,6 +166,27 @@ impl Chats<'_> {
     }
 
     pub(super) async fn resolve_room(&self, id: &str, history: bool) -> Result<Snapshot, StatusCode> {
+        Ok(self.room_with_peers(id, history).await?.0)
+    }
+
+    async fn direct_peers(&self, chat: &Chat) -> Result<Option<HashMap<String, Document>>, StatusCode> {
+        use super::chat_access::blocked;
+        if chat.channel_type != "contact" || chat.contact_group {
+            return Ok(None);
+        }
+        let [a, b] = chat.member_ids.as_slice() else { return Ok(None) };
+        let peers = self.access_profiles(vec![a, b]).await?;
+        if let (Some(first), Some(second)) = (peers.get(a), peers.get(b))
+            && (blocked(first, second) || blocked(second, first))
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(Some(peers))
+    }
+
+    async fn room_with_peers(
+        &self, id: &str, history: bool,
+    ) -> Result<(Snapshot, Option<HashMap<String, Document>>), StatusCode> {
         let id = id.trim();
         if id.is_empty() {
             return Err(StatusCode::NOT_FOUND);
@@ -197,21 +218,20 @@ impl Chats<'_> {
                 .await.map_err(|_| STORAGE)?
                 .filter(|r| crate::common::parse_instant(&r.archived_at_iso).is_some())
                 .ok_or(StatusCode::NOT_FOUND)?;
-            return Ok(Snapshot { actor, records: vec![room], viewer: 0 });
+            return Ok((Snapshot { actor, records: vec![room], viewer: 0 }, None));
         }
-        Ok(Snapshot {
-            actor,
-            records,
-            viewer: viewer.ok_or(StatusCode::NOT_FOUND)?,
-        })
+        let viewer = viewer.ok_or(StatusCode::NOT_FOUND)?;
+        let peers = self.direct_peers(&records[viewer]).await?;
+        Ok((Snapshot { actor, records, viewer }, peers))
     }
 
     pub async fn by_id(&self, id: &str) -> Result<Value, StatusCode> {
-        let snapshot = self.require(id).await?;
+        let (snapshot, peers) = self.room_with_peers(id, false).await?;
         let chat = snapshot.chat();
-        let users = self
-            .profiles(chat.member_ids.iter().map(String::as_str).collect())
-            .await?;
+        let users = match peers {
+            Some(users) => users,
+            None => self.profiles(chat.member_ids.iter().map(String::as_str).collect()).await?,
+        };
         Ok(mapper::chat(
             chat,
             &users,
@@ -231,6 +251,7 @@ impl Chats<'_> {
             .await
             .map_err(|_| STORAGE)?
             .ok_or(StatusCode::NOT_FOUND)?;
+        self.direct_peers(&chat).await?;
         Ok(mapper::header(&chat, known, &self.menu(&u)))
     }
 
@@ -327,5 +348,121 @@ impl Chats<'_> {
                 .map_err(|_| STORAGE)?;
         }
         self.by_id(&id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::test_support::chats;
+    use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
+
+    fn room() -> Document {
+        doc! {"id":"room","ownerUserId":"b","channelType":"contact","memberIds":["a","b"],"unread":7}
+    }
+
+    fn failure() -> Document {
+        doc! {"ok":0,"code":2,"errmsg":"read"}
+    }
+
+    #[tokio::test]
+    async fn direct_room_and_header_recheck_personal_blocks() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {"userId":"b"};
+        let a = doc! {"userId":"a","name":"Alice"};
+        let b = profile.clone();
+        let chats_row = cursor("chats", vec![room()]);
+        for (peers, status) in [
+            (cursor("users", vec![a.clone(), doc! {"userId":"b","blockedUserIds":[" a "]}]), StatusCode::NOT_FOUND),
+            (cursor("users", vec![doc! {"userId":"a","blockedUserIds":[" b "]}, b.clone()]), StatusCode::NOT_FOUND),
+            (failure(), STORAGE),
+        ] {
+            let mongo = Mongo::new(vec![chats_row.clone(), peers.clone(), chats_row.clone(), peers]).await;
+            let service = chats(&mongo, &profile, &redis);
+            assert_eq!(service.require("room").await.err(), Some(status));
+            assert_eq!(service.header("room", None).await, Err(status));
+            assert_eq!(mongo.commands().len(), 4);
+        }
+        let mongo = Mongo::new(vec![chats_row.clone(), cursor("users", vec![a, b]), chats_row, cursor("users", vec![])]).await;
+        let service = chats(&mongo, &profile, &redis);
+        let view = service.by_id(" room ").await.unwrap();
+        assert_eq!(view["unread"], 7);
+        assert_eq!(view["members"][0]["name"], "Alice");
+        assert_eq!(service.header("room", Some(1)).await.unwrap()["changed"], false);
+        let operations = mongo.commands();
+        assert_eq!(operations.len(), 4);
+        assert_eq!(text(operations[0].get_document("filter").unwrap(), "id"), "room");
+        assert_eq!(operations[1].get_document("projection").unwrap().get_i32("blockedUserIds"), Ok(1));
+    }
+
+    #[tokio::test]
+    async fn groups_and_support_rooms_do_not_consult_personal_blocks() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {"userId":"b","blockedUserIds":["a"]};
+        for extra in [doc! {"contactGroup":true}, doc! {"memberIds":["b"]}, doc! {"channelType":"event"}] {
+            let mut row = room();
+            row.extend(extra);
+            let rooms = cursor("chats", vec![row]);
+            let mongo = Mongo::new(vec![rooms.clone(), rooms]).await;
+            let service = chats(&mongo, &profile, &redis);
+            assert!(service.require("room").await.is_ok());
+            assert_eq!(service.header("room", None).await.unwrap()["unread"], 7);
+            assert_eq!(mongo.commands().len(), 2);
+        }
+        let support = cursor("chats", vec![doc! {"ownerUserId":"a","channelType":"supportCase","supportBaseGroupId":"g"}]);
+        for (owner, allowed) in [
+            (doc! {"userId":"b"}, false),
+            (doc! {"userId":"admin-demo-ava","workspaceGroupId":"other"}, false),
+            (doc! {"userId":"admin-demo-noel","workspaceGroupId":"g"}, true),
+            (doc! {"userId":"b","workspaceGroupId":"g","hostTier":"ADMIN"}, true),
+            (doc! {"userId":"b","workspaceGroupId":"g","statusText":"Admin Workspace"}, true),
+        ] {
+            let mongo = Mongo::new(vec![support.clone()]).await;
+            assert_eq!(chats(&mongo, &owner, &redis).require("room").await.is_ok(), allowed);
+            assert_eq!(mongo.commands().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn prefers_owner_copy_and_limits_archived_rooms_to_history() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"b"};
+        let member = doc! {"ownerUserId":"a","channelType":"event","memberIds":["a"," b "]};
+        let mine = doc! {"ownerUserId":"b","channelType":"event","memberIds":["b"]};
+        let missing = cursor("chats", vec![]);
+        let archive = |stamp| cursor("chats", vec![doc! {"ownerUserId":"b","archivedAtIso":stamp}]);
+        let mongo = Mongo::new(vec![
+            cursor("chats", vec![member.clone(), member.clone(), mine]), cursor("users", vec![owner.clone()]),
+            cursor("chats", vec![member]), missing.clone(), missing.clone(), archive("bad"),
+            missing, archive("2026-01-03T08:00:00Z"),
+        ]).await;
+        let service = chats(&mongo, &owner, &redis);
+        assert_eq!(service.by_id("room").await.unwrap()["memberIds"], serde_json::json!(["b"]));
+        assert_eq!(service.require("room").await.unwrap().chat().owner_user_id, "a");
+        assert_eq!(service.require("room").await.err(), Some(StatusCode::NOT_FOUND));
+        assert_eq!(service.resolve_room("room", true).await.err(), Some(StatusCode::NOT_FOUND));
+        assert_eq!(service.resolve_room("room", true).await.unwrap().chat().archived_at_iso, "2026-01-03T08:00:00Z");
+        assert_eq!(mongo.commands().len(), 8);
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_actors_and_reports_room_lookup_failures() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {};
+        let mongo = Mongo::new(vec![]).await;
+        let service = chats(&mongo, &profile, &redis);
+        assert_eq!(service.require(" ").await.err(), Some(StatusCode::NOT_FOUND));
+        assert_eq!(service.require("room").await.err(), Some(StatusCode::UNAUTHORIZED));
+        assert_eq!(service.header(" ", None).await, Err(StatusCode::BAD_REQUEST));
+        assert_eq!(service.header("room", None).await, Err(StatusCode::UNAUTHORIZED));
+        assert!(mongo.commands().is_empty());
+
+        let owner = doc! {"userId":"b"};
+        let mongo = Mongo::new(vec![failure(), failure(), cursor("chats", vec![])]).await;
+        let service = chats(&mongo, &owner, &redis);
+        assert_eq!(service.require("room").await.err(), Some(STORAGE));
+        assert_eq!(service.header("room", None).await, Err(STORAGE));
+        assert_eq!(service.header("room", None).await, Err(StatusCode::NOT_FOUND));
+        assert_eq!(mongo.commands().len(), 3);
     }
 }

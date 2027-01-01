@@ -512,18 +512,32 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         }
         String normalizedUserId = normalizeId(userId);
         if (normalizedUserId.equals(normalizeId(chat.getOwnerUserId()))) {
-            return true;
+            return !directChatBlocked(chat);
         }
         ProfileSummary admin = isSupportCaseChat(chat) ? findUser(normalizedUserId) : null;
-        if (admin != null && isSupportCaseChat(chat) && isAdminUser(admin)) {
+        if (admin != null && isAdminUser(admin)) {
             return Objects.equals(admin.getWorkspaceGroupId(), chat.getSupportBaseGroupId());
         }
-        if (chat.getMemberIds() == null) {
-            return false;
-        }
-        return chat.getMemberIds().stream()
+        return safeMemberIds(chat.getMemberIds()).stream()
                 .map(ChatRecordValues::normalizeId)
-                .anyMatch(normalizedUserId::equals);
+                .anyMatch(normalizedUserId::equals) && !directChatBlocked(chat);
+    }
+
+    private boolean directChatBlocked(Chat chat) {
+        if (!"contact".equals(chat.getChannelType()) || Boolean.TRUE.equals(chat.getContactGroup())) return false;
+        var ids = safeMemberIds(chat.getMemberIds());
+        if (ids.size() != 2) return false;
+        var query = Query.query(Criteria.where("userId").in(ids));
+        query.fields().include("userId", "blockedUserIds");
+        try {
+            for (var user : mongoTemplate.find(query, Document.class, "users")) {
+                String peer = ids.getFirst().equals(user.getString("userId")) ? ids.getLast() : ids.getFirst();
+                if (ChatAccessService.blockedIds(user).contains(peer)) return true;
+            }
+            return false;
+        } catch (org.springframework.dao.DataAccessException e) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, null, e);
+        }
     }
 
     private String normalizeChatContextFilter(String value) {

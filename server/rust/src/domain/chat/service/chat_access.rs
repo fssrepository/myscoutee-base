@@ -27,7 +27,7 @@ fn visible_profile(owner: &Document, peer: &Document) -> bool {
             == peer.get("workspaceGroupId").unwrap_or(&Bson::Null)
 }
 
-fn blocked(owner: &Document, peer: &Document) -> bool {
+pub(super) fn blocked(owner: &Document, peer: &Document) -> bool {
     owner
         .get_array("blockedUserIds")
         .into_iter()

@@ -809,6 +809,73 @@ class ChatServiceTest {
     }
 
     @Test
+    void directRoomRechecksBlocksBeforeReadsHeaderAndCopyRepair() {
+        var room = chat("room", "viewer", 7, "2026-01-03T08:00:00Z", "contact");
+        var other = chat("room", "sender", 0, "2026-01-03T08:00:00Z", "contact");
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(other, room));
+        when(chatsRepository.findByOwnerUserIdAndChatId("viewer", "room")).thenReturn(Optional.of(room));
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        var viewer = new Document("userId", "viewer");
+        var sender = new Document("userId", "sender");
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of(viewer, sender));
+        assertThat(service.hasChatAccess("room", "viewer")).isTrue();
+        assertThat(service.hasChatAccess(other, "viewer")).isTrue();
+        for (var blocker : List.of(viewer, sender)) {
+            blocker.put("blockedUserIds", List.of(blocker == viewer ? " sender " : " viewer "));
+            assertThat(service.hasChatAccess("room", "viewer")).isFalse();
+            assertThat(service.hasChatAccess(other, "viewer")).isFalse();
+            assertThatThrownBy(() -> service.queryChatById("room", "viewer")).hasMessageContaining("404");
+            assertThatThrownBy(() -> service.syncChatHeader("room", "viewer", null)).hasMessageContaining("404");
+            assertThatThrownBy(() -> service.requireChatAccessForSend("room", "viewer")).hasMessageContaining("404");
+            blocker.remove("blockedUserIds");
+        }
+        verify(chatsRepository, never()).save(any(Chat.class));
+        verify(chatsRepository, never()).saveAll(anyList());
+    }
+
+    @Test
+    void directRoomBlocksDoNotHideGroupsOrOtherChannels() {
+        var room = chat("room", "viewer", 7, "2026-01-03T08:00:00Z", "contact");
+        room.setContactGroup(true);
+        assertThat(service.hasChatAccess(room, "viewer")).isTrue();
+        room.setContactGroup(false);
+        room.setMemberIds(List.of("viewer"));
+        assertThat(service.hasChatAccess(room, "viewer")).isTrue();
+        room.setChannelType("event");
+        room.setMemberIds(List.of("viewer", "sender"));
+        assertThat(service.hasChatAccess(room, "sender")).isTrue();
+        assertThat(service.hasChatAccess(room, "other")).isFalse();
+        org.mockito.Mockito.verifyNoInteractions(mongoTemplate);
+    }
+
+    @Test
+    void directRoomAccessRejectsInvalidIdentitiesAndKeepsSupportScoped() {
+        var room = chat("room", "owner", 0, "2026-01-03T08:00:00Z", "supportCase");
+        assertThat(service.hasChatAccess((Chat) null, "viewer")).isFalse();
+        assertThat(service.hasChatAccess(room, " ")).isFalse();
+        room.setMemberIds(null);
+        assertThat(service.hasChatAccess(room, "unknown")).isFalse();
+        var profile = user("admin", "Admin", "A");
+        profile.setWorkspaceGroupId("g");
+        when(usersRepository.findByUserId("admin")).thenReturn(Optional.of(profile));
+        when(adminMenuCounterService.isAdminUser(any())).thenReturn(false, true, true);
+        room.setSupportBaseGroupId("g");
+        assertThat(service.hasChatAccess(room, "admin")).isFalse();
+        assertThat(service.hasChatAccess(room, "admin")).isTrue();
+        room.setSupportBaseGroupId("other");
+        assertThat(service.hasChatAccess(room, "admin")).isFalse();
+    }
+
+    @Test
+    void directRoomFailsClosedOnProfileLookupFailure() {
+        var room = chat("room", "viewer", 7, "2026-01-03T08:00:00Z", "contact");
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("read"));
+        assertThatThrownBy(() -> service.requireChat("room", "viewer")).hasMessageContaining("503");
+    }
+
+    @Test
     void anUnrelatedMemberCannotReadTheConversation() {
         when(selectedProfile.resolveSelectedIdentity("outsider")).thenReturn(
                 new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("outsider", null, null));

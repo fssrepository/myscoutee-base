@@ -355,4 +355,95 @@ public sealed class ChatSnapshotTest
         await Rejects(Blocked, Owner(), 503);
         Assert.AreEqual(2, rows.Related.Finds);
     }
+
+    [TestMethod]
+    public async Task RechecksBothProfilesOnOpenRoomsAndHeaderSync()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var a = new Doc("userId", "a").Add("name", "Alice");
+        var b = new Doc("userId", "b");
+        var room = new Doc("id", "room").Add("ownerUserId", "b").Add("channelType", "contact")
+            .Add("memberIds", new BsonArray { "a", "b" }).Add("unread", 7);
+        var users = new MongoRead.Script("users") { Rows = [a, b] };
+        var rooms = new MongoRead.Script("chats") { Rows = [room], Related = users };
+        const string view = "/activities/chats/by-id/{id}";
+        const string header = "/activities/chats/{id}/header-sync";
+        async Task<JsonElement> Read(string path)
+        {
+            var ctx = await rooms.Get(app, path, "?userId=b", Owner(), req => req.Request.RouteValues["id"] = "room");
+            return await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+        }
+        async Task Denied(string path, int status)
+        {
+            try { await Read(path); Assert.Fail("Unexpected room access"); }
+            catch (BadHttpRequestException error) { Assert.AreEqual(status, error.StatusCode); }
+        }
+        var result = await Read(view);
+        Assert.AreEqual(7, result.GetProperty("unread").GetInt32());
+        Assert.AreEqual("Alice", result.GetProperty("members")[0].GetProperty("name").GetString());
+        Assert.AreEqual(1, users.Finds);
+        foreach (var (person, target) in new[] { (a, "b"), (b, "a") })
+        {
+            person["blockedUserIds"] = new BsonArray { " " + target + " " };
+            await Denied(view, 404);
+            await Denied(header, 404);
+            person.Remove("blockedUserIds");
+        }
+        users.Rows.Clear();
+        Assert.AreEqual(0, (await Read(view)).GetProperty("members").GetArrayLength());
+        users.Failure = "find";
+        await Denied(header, 503);
+        foreach (var copy in new[] {
+            new Doc(room.Elements).Add("contactGroup", true),
+            new Doc(room.Elements).Set("memberIds", new BsonArray { "b" }),
+            new Doc(room.Elements).Set("channelType", "event")
+        })
+        {
+            rooms.Rows = [copy];
+            Assert.AreEqual(7, (await Read(header)).GetProperty("unread").GetInt32());
+        }
+        users.Failure = null;
+        Assert.AreEqual(7, (await Read(view)).GetProperty("unread").GetInt32());
+    }
+
+    [TestMethod]
+    public async Task RoomSelectionRespectsOwnerSupportWorkspaceAndHistory()
+    {
+        var other = new Doc("ownerUserId", "a").Add("memberIds", new BsonArray { "b" });
+        var mine = new Doc("ownerUserId", "b");
+        var rooms = new MongoRead.Script("chats") { Rows = [other, mine] };
+        var db = rooms.Database();
+        async Task Denied(Doc user, string id = "room", bool history = false, int status = 404)
+        {
+            try { await Chats.Require(db, user, id, history); Assert.Fail("Unexpected room access"); }
+            catch (BadHttpRequestException error) { Assert.AreEqual(status, error.StatusCode); }
+        }
+        Assert.AreSame(mine, (await Chats.Require(db, Owner(), " room ")).viewer);
+        Assert.AreEqual("room", rooms.Filter["id"].AsString);
+        rooms.Rows = [other];
+        Assert.AreSame(other, (await Chats.Require(db, Owner(), "room")).viewer);
+        var admin = Owner().Add("admin", true);
+        var support = new Doc("ownerUserId", "a").Add("channelType", "supportCase");
+        rooms.Rows = [support];
+        await Denied(Owner());
+        await Denied(Owner().Add("admin", true).Add("workspaceGroupId", "other"));
+        Assert.AreSame(support, (await Chats.Require(db, admin, "room")).viewer);
+        support["channelType"] = "appSupport";
+        Assert.AreSame(support, (await Chats.Require(db, admin, "room")).viewer);
+        support["channelType"] = "event";
+        await Denied(admin);
+        await Denied(Owner(), " ");
+        await Denied(new Doc(), status: 401);
+        rooms.Rows.Clear();
+        await Denied(Owner(), history: true);
+        rooms.SelectRows = filter => filter["archivedAtIso"].IsBsonNull ? [] : [mine];
+        mine.Add("archivedAtIso", "bad");
+        await Denied(Owner(), history: true);
+        mine["archivedAtIso"] = "2026-01-03T08:00:00Z";
+        await Denied(Owner());
+        var archived = await Chats.Require(db, Owner(), "room", true);
+        Assert.AreSame(mine, archived.viewer);
+        Assert.AreEqual(0, archived.copies.Count);
+    }
 }

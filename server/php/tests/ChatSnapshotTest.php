@@ -15,7 +15,7 @@ final class SnapshotRows
     {
         return $this->find($query)[0] ?? null;
     }
-    public function find(array $query, array $options = []): array
+    public function find(array $query, array $options = []): \ArrayObject
     {
         $this->queries[] = $query;
         if ($this->libraryFailure) {
@@ -24,7 +24,9 @@ final class SnapshotRows
         if ($this->failed) {
             throw new \MongoDB\Driver\Exception\RuntimeException("read");
         }
-        return $this->rows;
+        return new class($this->rows) extends \ArrayObject {
+            public function toArray(): array { return $this->getArrayCopy(); }
+        };
     }
 }
 
@@ -176,3 +178,80 @@ foreach ([["", [], 404], ["b", [], 404], ["a", ["action" => 1], 400], ["a", ["me
     }
 }
 echo "PASS invalid targets and commands before transaction\n";
+
+function readRoom(Context $ctx, string $path): array
+{
+    $patterns = (new \ReflectionProperty(Server::class, "patterns"))->getValue($ctx->server);
+    foreach ($patterns["GET"] as $pattern => $handler) {
+        if (preg_match($pattern, $path, $match)) {
+            return $handler($ctx, $match[1]);
+        }
+    }
+    throw new \RuntimeException("Missing route $path");
+}
+
+function expectRoomStatus(int $status, callable $call): void
+{
+    try {
+        $call();
+        throw new \RuntimeException("Expected $status from room lookup");
+    } catch (Rejected $error) {
+        if ($error->getCode() !== $status) {
+            throw $error;
+        }
+    }
+}
+
+$ctx = snapshotContext(["userId" => "b"], "/activities/chats/by-id/room?userId=b");
+chats($ctx->server);
+$db = $ctx->db;
+$room = ["id" => "room", "ownerUserId" => "b", "channelType" => "contact", "memberIds" => ["a", "b"], "unread" => 7];
+$db->chats->rows = [$room];
+$db->users->rows = [["userId" => "a", "name" => "Alice"], ["userId" => "b"]];
+$view = "/activities/chats/by-id/room";
+$header = "/activities/chats/room/header-sync";
+$result = readRoom($ctx, $view);
+if ($result["unread"] !== 7 || $result["members"][0]["name"] !== "Alice" || count($db->users->queries) !== 1) {
+    throw new \RuntimeException("Unexpected room or redundant profile reads");
+}
+foreach ([0 => "b", 1 => "a"] as $index => $blocked) {
+    $db->users->rows[$index]["blockedUserIds"] = [" $blocked "];
+    foreach ([$view, $header] as $path) {
+        expectRoomStatus(404, fn() => readRoom($ctx, $path));
+    }
+    unset($db->users->rows[$index]["blockedUserIds"]);
+}
+$db->users->failed = true;
+expectRoomStatus(503, fn() => readRoom($ctx, $header));
+$db->users->libraryFailure = true;
+expectRoomStatus(503, fn() => readRoom($ctx, $header));
+foreach ([["contactGroup" => true], ["memberIds" => ["b"]], ["channelType" => "event"]] as $override) {
+    $db->chats->rows = [$override + $room];
+    if (readRoom($ctx, $header)["unread"] !== 7) {
+        throw new \RuntimeException("Personal blocks must not hide groups");
+    }
+}
+$db->users->failed = $db->users->libraryFailure = false;
+if (readRoom($ctx, $view)["members"][0]["name"] !== "Alice") {
+    throw new \RuntimeException("Missing event members");
+}
+echo "PASS fresh block checks on direct rooms and header sync\n";
+
+$me = ["userId" => "b"];
+$other = ["ownerUserId" => "a", "memberIds" => ["b"], "channelType" => "event"];
+$db->chats->rows = [$other, $room];
+if (requireChat($db, $me, " room ")[0] !== $room) {
+    throw new \RuntimeException("Expected owner copy");
+}
+$db->chats->rows = [["ownerUserId" => "a", "channelType" => "supportCase"]];
+expectRoomStatus(404, fn() => requireChat($db, $me, "room"));
+$admin = ["admin" => true] + $me;
+expectRoomStatus(404, fn() => requireChat($db, $admin + ["workspaceGroupId" => "foreign"], "room"));
+if (requireChat($db, $admin, "room")[0]["ownerUserId"] !== "a") {
+    throw new \RuntimeException("Missing local support case");
+}
+expectRoomStatus(401, fn() => requireChat($db, [], "room"));
+expectRoomStatus(404, fn() => requireChat($db, $me, " "));
+$db->chats->rows = [];
+expectRoomStatus(404, fn() => requireChat($db, $me, "room", true));
+echo "PASS owner copy and workspace scope\n";

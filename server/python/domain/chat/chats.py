@@ -101,7 +101,17 @@ async def fetch(rows, query, sort, offset, limit, anchor, projection=None):
 
 
 async def require(database, user, chat_id, history=False):
-    uid = user["userId"]
+    viewer, records, _ = await resolve_room(database, user, chat_id, history)
+    return viewer, records
+
+
+async def resolve_room(database, user, chat_id, history=False):
+    chat_id = chat_id.strip()
+    if not chat_id:
+        raise HTTPException(404)
+    uid = user.get("userId")
+    if not uid:
+        raise HTTPException(401)
     records = await database.chats.find({"id": chat_id, "archivedAtIso": None}).to_list()
     viewer = next((r for r in records if r.get("ownerUserId") == uid), None)
     if not viewer:
@@ -111,7 +121,7 @@ async def require(database, user, chat_id, history=False):
                 for r in records
                 if uid in r.get("memberIds", [])
                 or (
-                    user["admin"]
+                    user.get("admin")
                     and r.get("channelType") in ("appSupport", "supportCase")
                     and user.get("workspaceGroupId") == r.get("supportBaseGroupId")
                 )
@@ -123,12 +133,22 @@ async def require(database, user, chat_id, history=False):
         if archived:
             try:
                 datetime.fromisoformat(archived["archivedAtIso"])
-                return archived, []
+                return archived, [], None
             except (TypeError, ValueError):
                 pass
     if not viewer:
         raise HTTPException(404)
-    return viewer, records
+    peers = None
+    ids = viewer.get("memberIds") or []
+    if viewer.get("channelType") == "contact" and not viewer.get("contactGroup") and len(ids) == 2:
+        try:
+            peers = await profiles(database, ids, access_fields)
+        except PyMongoError:
+            raise HTTPException(503)
+        a, b = ids
+        if b in blocked_ids(peers.get(a, {})) or a in blocked_ids(peers.get(b, {})):
+            raise HTTPException(404)
+    return viewer, records, peers
 
 
 async def profiles(database, ids, fields=profile_fields):
@@ -264,7 +284,7 @@ async def view(req):
         simple = req.url.path.endswith("/chats")
         result = await listing(database, user, q, simple)
         return JSONResponse(result["items"] if simple else result)
-    row, _ = await require(database, user, chat_id)
+    row, _, peers = await resolve_room(database, user, chat_id)
     if req.url.path.endswith("/members/page"):
         start, size = bounds(q)
         if q.get("pendingOnly") == "true":
@@ -291,7 +311,9 @@ async def view(req):
                 "chatCounters": counters["chat"],
             }
         )
-    return JSONResponse(chat(row, await profiles(database, row.get("memberIds"))))
+    if peers is None:
+        peers = await profiles(database, row.get("memberIds"))
+    return JSONResponse(chat(row, peers))
 
 
 def contact_card(user):

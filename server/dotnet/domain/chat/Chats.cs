@@ -79,16 +79,34 @@ public static class Chats
 
     public static async Task<(Doc viewer, List<Doc> copies)> Require(IMongoDatabase db, Doc user, string id, bool history = false)
     {
-        var copies = await db.Table("chats").Find(new Doc { { "id", id }, { "archivedAtIso", BsonNull.Value } }).ToListAsync();
+        var (viewer, copies, _) = await ResolveRoom(db, user, id, history);
+        return (viewer, copies);
+    }
+
+    static async Task<(Doc viewer, List<Doc> copies, Dictionary<string, Doc>? peers)> ResolveRoom(
+        IMongoDatabase db, Doc user, string id, bool history)
+    {
+        id = id.Trim();
+        if (id == "") throw Reject(404);
         var uid = user.Text("userId");
+        if (uid == "") throw Reject(401);
+        var copies = await db.Table("chats").Find(new Doc { { "id", id }, { "archivedAtIso", BsonNull.Value } }).ToListAsync();
         var viewer = copies.FirstOrDefault(c => c.Text("ownerUserId") == uid) ?? copies.FirstOrDefault(c => c.List("memberIds").Contains(uid) ||
             user.Flag("admin") && (c.Text("channelType") is "appSupport" or "supportCase") && user.Text("workspaceGroupId") == c.Text("supportBaseGroupId"));
         if (viewer == null && history)
         {
             var archived = await db.Table("chats").Find(new Doc { { "id", id }, { "ownerUserId", uid }, { "archivedAtIso", new Doc("$ne", BsonNull.Value) } }).FirstOrDefaultAsync();
-            if (archived != null && DateTimeOffset.TryParse(archived.Text("archivedAtIso"), out _)) return (archived, []);
+            if (archived != null && DateTimeOffset.TryParse(archived.Text("archivedAtIso"), out _)) return (archived, [], null);
         }
-        return (viewer ?? throw Reject(404), copies);
+        if (viewer == null) throw Reject(404);
+        if (viewer.Text("channelType") != "contact" || viewer.Flag("contactGroup") ||
+            Ids(viewer).ToArray() is not [var a, var b]) return (viewer, copies, null);
+        Dictionary<string, Doc> peers;
+        try { peers = await Profiles(db, [a, b], access: true); }
+        catch (MongoException) { throw Reject(503); }
+        if (peers.TryGetValue(a, out var first) && ChatAccess.BlockedIds(first).Contains(b) ||
+            peers.TryGetValue(b, out var second) && ChatAccess.BlockedIds(second).Contains(a)) throw Reject(404);
+        return (viewer, copies, peers);
     }
     public static async Task<Dictionary<string, Doc>> Profiles(IMongoDatabase db, IEnumerable<string> ids, bool access = false)
     {
@@ -202,8 +220,8 @@ public static class Chats
     }
     public static async Task<View> ById(IMongoDatabase db, Doc user, string id)
     {
-        var (row, _) = await Require(db, user, id);
-        return Chat(row, await Profiles(db, Ids(row)));
+        var (row, _, peers) = await ResolveRoom(db, user, id, false);
+        return Chat(row, peers ?? await Profiles(db, Ids(row)));
     }
     public static async Task<Doc> Actor(HttpContext ctx)
     {

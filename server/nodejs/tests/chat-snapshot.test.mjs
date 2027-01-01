@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import Fastify from 'fastify';
 import { MongoServerError } from 'mongodb';
-import { chats } from '../domain/chat/chats.mjs';
+import { chats, requireChat } from '../domain/chat/chats.mjs';
 
 const path = '/navigator/chat-access';
 const blocked = '/navigator/contacts/blocked';
@@ -144,4 +144,67 @@ test('PUT rejects invalid targets and commands before accessing storage', async 
   owner.userId = 'anonymousUser';
   assert.equal((await put('a', { action: 'request' })).statusCode, 401);
   assert.deepEqual(reads, []);
+});
+
+test('personal blocks revoke direct reads, including header sync on an open session', async t => {
+  const { app, rows, reads } = fixture(t);
+  const a = { userId: 'a', name: 'Alice' }, b = { userId: 'b' };
+  const room = { id: 'room', ownerUserId: 'b', channelType: 'contact', memberIds: ['a', 'b'], unread: 7 };
+  rows.chats = [room];
+  rows.users = [a, b];
+  const view = '/activities/chats/by-id/room?userId=b';
+  const header = '/activities/chats/room/header-sync?userId=b';
+  const result = (await app.inject(view)).json();
+  assert.equal(result.unread, 7);
+  assert.equal(result.members[0].name, 'Alice');
+  assert.equal(reads.filter(([name]) => name === 'users').length, 1);
+  for (const [user, target] of [[a, 'b'], [b, 'a']]) {
+    user.blockedUserIds = [' ' + target + ' '];
+    for (const url of [view, header]) assert.equal((await app.inject(url)).statusCode, 404);
+    delete user.blockedUserIds;
+  }
+  rows.users = new MongoServerError({ message: 'unavailable' });
+  assert.equal((await app.inject(header)).statusCode, 503);
+  rows.users = new Error('unexpected');
+  assert.equal((await app.inject(header)).statusCode, 500);
+  for (const copy of [{ ...room, contactGroup: true }, { ...room, memberIds: ['b'] }, { ...room, channelType: 'event' }]) {
+    rows.chats = [copy];
+    assert.equal((await app.inject(header)).statusCode, 200);
+  }
+  rows.users = [];
+  assert.deepEqual((await app.inject(view)).json().members, []);
+});
+
+test('room selection prefers owner, honors scoped support and limits archives to history', async () => {
+  const room = { id: 'room', ownerUserId: 'a', memberIds: ['b'], channelType: 'event' };
+  const me = { userId: 'b' };
+  const mine = { ...room, ownerUserId: 'b' };
+  let copies = [room, mine], archive;
+  const db = { collection: () => ({
+    find: filter => {
+      assert.deepEqual(filter, { id: 'room', archivedAtIso: null });
+      return { toArray: async () => copies };
+    },
+    findOne: async filter => {
+      assert.equal(filter.ownerUserId, 'b');
+      return archive;
+    },
+  }) };
+  const read = (user = me, history = false) => requireChat(db, user, ' room ', history);
+  assert.equal((await read()).viewer, mine);
+  copies = [room];
+  assert.equal((await read()).viewer, room);
+  copies = [{ ownerUserId: 'a', channelType: 'supportCase' }];
+  await assert.rejects(read(), { statusCode: 404 });
+  await assert.rejects(read({ ...me, admin: true, workspaceGroupId: 'foreign' }), { statusCode: 404 });
+  assert.equal((await read({ ...me, admin: true })).viewer, copies[0]);
+  copies = [];
+  await assert.rejects(requireChat(db, me, ' '), { statusCode: 404 });
+  await assert.rejects(read({}), { statusCode: 401 });
+  await assert.rejects(read(me, true), { statusCode: 404 });
+  archive = { ...mine, archivedAtIso: 'bad' };
+  await assert.rejects(read(me, true), { statusCode: 404 });
+  archive.archivedAtIso = '2026-01-03T08:00:00Z';
+  await assert.rejects(read(), { statusCode: 404 });
+  assert.deepEqual(await read(me, true), { viewer: archive, copies: [] });
 });

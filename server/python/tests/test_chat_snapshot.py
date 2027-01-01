@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from base.domain.chat.chats import access_snapshot, blocked_page
+from base.domain.chat.chats import access_snapshot, blocked_page, require, view
 
 
 async def cursor(rows):
@@ -147,3 +147,67 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 await self.put(target, **command)
             self.assertEqual(error.exception.status_code, status)
         self.database.client.start_session.assert_not_called()
+
+    async def test_open_room_and_header_recheck_blocks_but_not_for_groups(self):
+        a, b = {"userId": "a", "name": "Alice"}, {"userId": "b"}
+        room = dict(id="room", ownerUserId="b", channelType="contact", memberIds=["a", "b"], unread=7)
+        self.database.chats.find.return_value.to_list = AsyncMock(return_value=[room])
+        users = self.database.users.find
+        users.return_value.__aiter__.return_value = [a, b]
+
+        async def read(path):
+            req = self.request(b"userId=b")
+            req.scope.update(path="/activities/chats/" + path, path_params={"chat_id": "room"})
+            return json.loads((await view(req)).body)
+
+        result = await read("by-id/room")
+        self.assertEqual(result["unread"], 7)
+        self.assertEqual(result["members"][0]["name"], "Alice")
+        self.assertEqual(users.call_count, 1)
+        for user, target in [(a, "b"), (b, "a")]:
+            user["blockedUserIds"] = [" " + target + " "]
+            for path in ["by-id/room", "room/header-sync"]:
+                with self.assertRaises(HTTPException) as error:
+                    await read(path)
+                self.assertEqual(error.exception.status_code, 404)
+            del user["blockedUserIds"]
+        users.side_effect = OperationFailure("read")
+        with self.assertRaises(HTTPException) as error:
+            await read("room/header-sync")
+        self.assertEqual(error.exception.status_code, 503)
+        for copy in [dict(room, contactGroup=True), dict(room, memberIds=["b"]), dict(room, channelType="event")]:
+            self.database.chats.find.return_value.to_list.return_value = [copy]
+            self.assertEqual((await read("room/header-sync"))["unread"], 7)
+        users.side_effect = None
+        self.assertEqual((await read("by-id/room"))["members"][0]["name"], "Alice")
+
+    async def test_room_selection_and_archived_history(self):
+        rooms = self.database.chats
+        other = dict(ownerUserId="a", memberIds=["b"])
+        mine = dict(ownerUserId="b")
+        rows = rooms.find.return_value.to_list = AsyncMock(return_value=[other, mine])
+        rooms.find_one = AsyncMock(return_value=None)
+
+        async def missing(user, history=False, room="room", status=404):
+            with self.assertRaises(HTTPException) as error:
+                await require(self.database, user, room, history)
+            self.assertEqual(error.exception.status_code, status)
+
+        self.assertEqual((await require(self.database, self.owner, " room "))[0], mine)
+        rooms.find.assert_called_with({"id": "room", "archivedAtIso": None})
+        rows.return_value = [other]
+        self.assertEqual((await require(self.database, self.owner, "room"))[0], other)
+        support = dict(ownerUserId="a", channelType="appSupport")
+        rows.return_value = [support]
+        await missing(self.owner)
+        await missing(dict(self.owner, admin=True, workspaceGroupId="foreign"))
+        self.assertEqual((await require(self.database, dict(self.owner, admin=True), "room"))[0], support)
+        rows.return_value = []
+        await missing(self.owner, room=" ")
+        await missing({}, status=401)
+        await missing(self.owner, True)
+        rooms.find_one.return_value = dict(mine, archivedAtIso="invalid")
+        await missing(self.owner, True)
+        rooms.find_one.return_value["archivedAtIso"] = "2026-01-03T08:00:00Z"
+        await missing(self.owner)
+        self.assertEqual(await require(self.database, self.owner, "room", True), (rooms.find_one.return_value, []))
