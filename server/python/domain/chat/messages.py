@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .access import access_fields, increments
+from .polls import merge_votes, remove_votes, voters
 from .chats import approved_pair, avatar, bounds, fetch, message_instant, read_cursor, profiles, resolve_room, visibility
 
 stream = "activities:chat:messages"
@@ -48,6 +49,7 @@ async def project(database, rows, user, room):
         ids.update(text(row, key) for key in ("subjectUserId", "deletedByUserId", "pinnedByUserId"))
         ids.update(text(a, "userId") for a in row.get("reactions") or [])
         ids.update(text(a, "ownerUserId") for a in row.get("attachments") or [])
+        ids.update(voters(row.get("attachments") or []))
         if isinstance(quote := row.get("replyTo"), dict):
             ids.update([text(quote, "subjectUserId"), text(quote, "senderId")])
     ids.discard("")
@@ -83,7 +85,7 @@ async def project(database, rows, user, room):
             "replyTo": reply,
             "reactions": [a for a in content.get("reactions") or [] if not hidden(text(a, "userId"))],
             "attachments": [] if restricted else [
-                a for a in content.get("attachments") or [] if not hidden(text(a, "ownerUserId"))
+                remove_votes(a, hidden) for a in content.get("attachments") or [] if not hidden(text(a, "ownerUserId"))
             ],
         }
         if hidden(view["pinnedByUserId"]):
@@ -309,6 +311,7 @@ async def write(req, user, cid, data, action="send", key="", client=""):
             "reactions": [],
             "readBy": [],
             "attachments": attachments,
+            "pollVoterUserIds": voters(attachments),
             "messageSenderUserIds": [uid],
             "messageReadByUserIds": [],
         }
@@ -341,6 +344,7 @@ async def write(req, user, cid, data, action="send", key="", client=""):
                 "deletedByUserId": uid,
                 "deletedByName": user["name"],
                 "attachments": [],
+                "pollVoterUserIds": [],
                 "replyTo": None,
                 "editedAtIso": "",
                 "pinnedAtIso": "",
@@ -352,7 +356,8 @@ async def write(req, user, cid, data, action="send", key="", client=""):
                 "pinnedByUserId": uid if data.get("pinned") else "",
             }
         elif action == "attachments":
-            change = {"attachments": attachments}
+            merged = merge_votes(msg.get("attachments") or [], attachments, uid)
+            change = {"attachments": merged, "pollVoterUserIds": voters(merged)}
         elif action == "reaction":
             reactions = [r for r in msg.get("reactions") or [] if r.get("userId") != uid]
             if text(data, "emoji"):

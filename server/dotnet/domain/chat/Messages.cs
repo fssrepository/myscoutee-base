@@ -23,6 +23,7 @@ public static class Messages
     {
         var ids = rows.SelectMany(r => r.List("readBy").OfType<Doc>().Select(a => a.Text("id"))
             .Concat(r.List("reactions").OfType<Doc>().Select(a => a.Text("userId")))
+            .Concat(Polls.Voters(r.List("attachments")).Select(v => v.AsString))
             .Concat(r.List("attachments").OfType<Doc>().Select(a => a.Text("ownerUserId")))
             .Append(r.Text("pinnedByUserId")).Append(r.Text("deletedByUserId"))
             .Append(r.Object("senderAvatar").Text("id")).Append(r.Text("subjectUserId"))
@@ -62,7 +63,7 @@ public static class Messages
             view["replyTo"] = reply;
             view["reactions"] = Visible(content, "reactions", "userId").Select(a => BsonTypeMapper.MapToDotNetValue(a)).ToArray();
             view["attachments"] = restricted ? Array.Empty<object>() : Visible(content, "attachments", "ownerUserId")
-                .Select(a => BsonTypeMapper.MapToDotNetValue(a)).ToArray();
+                .Select(a => BsonTypeMapper.MapToDotNetValue(Polls.RemoveVotes(a, Hidden))).ToArray();
             if (Hidden(content.Text("pinnedByUserId"))) view["pinnedByUserId"] = "";
             if (Hidden(row.Text("deletedByUserId"))) view["deletedByUserId"] = view["deletedByName"] = "";
             if (restricted)
@@ -233,7 +234,7 @@ public static class Messages
             key = client == "" ? Guid.NewGuid().ToString() : NameUuid(uid + "\n" + client);
             msg = new Doc{{"_id",$"chat-message:{id}:{key}"},{"chatId",id},{"id",key},{"clientId",client},{"sender",user.Text("name")},{"senderAvatar",Avatar(user)},
                 {"text",content},{"sentAtIso",ts},{"mine",false},{"replyTo",PendingReply(data.Object("replyTo"))},{"reactions",new BsonArray()},{"readBy",new BsonArray()},
-                {"attachments",attachments},{"messageSenderUserIds",new BsonArray{uid}},{"messageReadByUserIds",new BsonArray()}};
+                {"attachments",attachments},{"pollVoterUserIds",Polls.Voters(attachments)},{"messageSenderUserIds",new BsonArray{uid}},{"messageReadByUserIds",new BsonArray()}};
             try { await rows.InsertOneAsync(msg); }
             catch (MongoWriteException e) when (e.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
@@ -256,10 +257,13 @@ public static class Messages
                     change = new Doc { { "text", content }, { "editedAtIso", ts }, { "previousText", previous } };
                     break;
                 case "delete":
-                    change = new Doc{{"text",""},{"deletedAtIso",ts},{"previousText",new BsonArray()},{"deletedByUserId",uid},{"deletedByName",user.Text("name")},{"attachments",new BsonArray()},
+                    change = new Doc{{"text",""},{"deletedAtIso",ts},{"previousText",new BsonArray()},{"deletedByUserId",uid},{"deletedByName",user.Text("name")},{"attachments",new BsonArray()},{"pollVoterUserIds",new BsonArray()},
                     {"replyTo",BsonNull.Value},{"editedAtIso",""},{"pinnedAtIso",""},{"pinnedByUserId",""}}; break;
                 case "pin": change = new Doc { { "pinnedAtIso", data.Flag("pinned") ? ts : "" }, { "pinnedByUserId", data.Flag("pinned") ? uid : "" } }; break;
-                case "attachments": change = new Doc("attachments", attachments); break;
+                case "attachments":
+                    var merged = Polls.MergeVotes(msg.List("attachments"), attachments, uid);
+                    change = new Doc("attachments", merged).Add("pollVoterUserIds", Polls.Voters(merged));
+                    break;
                 case "reaction":
                     var reactions = new BsonArray(msg.List("reactions").OfType<Doc>().Where(r => r.Text("userId") != uid));
                     if (data.Text("emoji") is { Length: > 0 } emoji) reactions.Add(new Doc{{"userId",uid},{"userName",user.Text("name")},{"userInitials",user.Text("initials")},

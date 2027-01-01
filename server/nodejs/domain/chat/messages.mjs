@@ -1,4 +1,5 @@
 import { accessFields, increments } from './access.mjs';
+import { mergeVotes, removeVotes, voters } from './polls.mjs';
 import { notify } from '../notifications/chat.mjs';
 import { authorize, chatActions } from '../access/policy.mjs';
 import { nameUUID } from '../../common/bootstrap.mjs';
@@ -37,7 +38,7 @@ function icon(a, people) {
 }
 async function project(db, rows, user, room) {
   const people = await profiles(db, rows.flatMap(r => [
-    r.subjectUserId, r.replyTo?.subjectUserId, r.replyTo?.senderId,
+    r.subjectUserId, r.replyTo?.subjectUserId, r.replyTo?.senderId, ...voters(r.attachments || []),
     r.senderAvatar?.id, r.pinnedByUserId, r.deletedByUserId, ...(r.readBy || []).map(a => a?.id),
     ...(r.reactions || []).map(a => a?.userId), ...(r.attachments || []).map(a => a?.ownerUserId),
   ]), accessFields);
@@ -67,7 +68,7 @@ async function project(db, rows, user, room) {
       readBy: (content.readBy || []).filter(a => !hidden(a.id)).map(a => icon(a, people)),
       replyTo: reply,
       reactions: (content.reactions || []).filter(a => !hidden(a.userId)),
-      attachments: restricted ? [] : (content.attachments || []).filter(a => !hidden(a.ownerUserId)),
+      attachments: restricted ? [] : (content.attachments || []).filter(a => !hidden(a.ownerUserId)).map(a => removeVotes(a, hidden)),
     };
     if (hidden(view.pinnedByUserId)) view.pinnedByUserId = '';
     if (hidden(view.deletedByUserId)) view.deletedByUserId = view.deletedByName = '';
@@ -292,6 +293,7 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
       reactions: [],
       readBy: [],
       attachments,
+      pollVoterUserIds: voters(attachments),
       messageSenderUserIds: [uid],
       messageReadByUserIds: [],
     };
@@ -326,6 +328,7 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
           deletedByUserId: uid,
           deletedByName: user.name,
           attachments: [],
+          pollVoterUserIds: [],
           replyTo: null,
           editedAtIso: '',
           pinnedAtIso: '',
@@ -336,7 +339,8 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
         change = { pinnedAtIso: data?.pinned ? ts : '', pinnedByUserId: data?.pinned ? uid : '' };
         break;
       case 'attachments':
-        change = { attachments };
+        change = { attachments: mergeVotes(msg.attachments || [], attachments, uid) };
+        change.pollVoterUserIds = voters(change.attachments);
         break;
       case 'reaction': {
         const reactions = (msg.reactions || []).filter((r) => r.userId !== uid);

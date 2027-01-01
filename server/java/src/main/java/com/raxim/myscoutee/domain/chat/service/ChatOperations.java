@@ -306,8 +306,61 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             if (StringUtils.hasText(message.getDeletedAtIso())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Deleted messages cannot be updated.");
             }
-            message.setAttachments(normalizeAttachments(attachments));
+            mergePollVotes(message, normalizeAttachments(attachments), userId);
         });
+    }
+
+    void mergePollVotes(ChatMessage message, List<ChatMessageAttachmentRecord> submitted, String actor) {
+        boolean matched = false;
+        for (var poll : submitted) {
+            if (!"poll".equals(poll.getType())) continue;
+            for (var stored : safeAttachments(message.getAttachments())) {
+                if (stored == null || !"poll".equals(stored.getType()) || !Objects.equals(stored.getId(), poll.getId())) continue;
+                matched = true;
+                applyPollVote(stored, poll, actor);
+                break;
+            }
+        }
+        if (!matched) message.setAttachments(submitted);
+    }
+
+    private void applyPollVote(ChatMessageAttachmentRecord stored, ChatMessageAttachmentRecord incoming, String actor) {
+        Document root;
+        Document submitted;
+        try {
+            root = Document.parse(safeText(stored.getDescription()));
+            submitted = Document.parse(safeText(incoming.getDescription()));
+        } catch (IllegalArgumentException | org.bson.json.JsonParseException | org.bson.BsonInvalidOperationException invalid) {
+            return;
+        }
+        if (!(root.get("options") instanceof List<?> options)) return;
+        String choice = "";
+        Document selected = null;
+        if (submitted.get("options") instanceof List<?> choices) {
+            for (var option : choices) {
+                if (!(option instanceof Document row) || !(row.get("votes") instanceof List<?> votes)) continue;
+                for (var vote : votes) {
+                    if (vote instanceof Document voter && actor.equals(Objects.toString(voter.get("userId"), "").trim())) {
+                        choice = Objects.toString(row.get("id"), "").trim();
+                        selected = voter;
+                    }
+                }
+            }
+        }
+        boolean changed = false;
+        for (var option : options) {
+            if (!(option instanceof Document row)) continue;
+            List<?> votes = row.get("votes") instanceof List<?> list ? list : List.of();
+            var others = new ArrayList<Object>(votes);
+            boolean removed = others.removeIf(v -> v instanceof Document voter
+                    && actor.equals(Objects.toString(voter.get("userId"), "").trim()));
+            if (!choice.isEmpty() && choice.equals(Objects.toString(row.get("id"), "").trim())) {
+                others.add(selected);
+            } else if (!removed) continue;
+            row.put("votes", others);
+            changed = true;
+        }
+        if (changed) stored.setDescription(root.toJson());
     }
 
     public void sendTypingSignal(String chatId, String requestedUserId, Boolean typing) {
@@ -1763,7 +1816,13 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             ids.add(normalizeId(message.getPinnedByUserId()));
             for (var reader : safeReadBy(message.getReadBy())) if (reader != null) ids.add(normalizeId(reader.getId()));
             for (var reaction : safeReactions(message.getReactions())) if (reaction != null) ids.add(normalizeId(reaction.getUserId()));
-            for (var attachment : safeAttachments(message.getAttachments())) if (attachment != null) ids.add(normalizeId(attachment.getOwnerUserId()));
+            for (var attachment : safeAttachments(message.getAttachments())) {
+                if (attachment == null) continue;
+                ids.add(normalizeId(attachment.getOwnerUserId()));
+                if ("poll".equalsIgnoreCase(safeText(attachment.getType()))) {
+                    ChatMessage.collectPollVoterUserIds(attachment.getDescription(), ids);
+                }
+            }
             ids.add(normalizeId(message.getSubjectUserId()));
             var quote = message.getReplyTo();
             if (quote != null) {

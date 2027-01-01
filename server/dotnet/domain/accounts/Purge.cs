@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.WebUtilities;
 using static MyScoutee.Jobs;
 namespace MyScoutee;
@@ -51,19 +50,8 @@ public static class Purge
         using var polls = await rows.Find(new Doc("pollVoterUserIds", uid)).Project<Doc>(new Doc("attachments", 1)).ToCursorAsync();
         while (await polls.MoveNextAsync()) foreach (var msg in polls.Current)
         {
-            var items = msg.List("attachments").DeepClone().AsBsonArray;
-            foreach (var item in items.OfType<Doc>().Where(a => a.Text("type") == "poll"))
-            {
-                JsonNode? poll;
-                try { poll = JsonNode.Parse(item.Text("description")); } catch (System.Text.Json.JsonException) { continue; }
-                if (poll?["options"] is not JsonArray options) continue;
-                foreach (var option in options)
-                {
-                    if (option?["votes"] is not JsonArray votes) continue;
-                    for (var i = votes.Count - 1; i >= 0; i--) if (votes[i]?["userId"]?.ToString() == uid) votes.RemoveAt(i);
-                }
-                item["description"] = poll.ToJsonString();
-            }
+            var items = new BsonArray(msg.List("attachments").OfType<Doc>()
+                .Select(item => Polls.RemoveVotes(item, voter => voter == uid)));
             var change = await rows.UpdateOneAsync(new Doc { { "_id", msg["_id"] }, { "attachments", msg.List("attachments") } }, new Doc { { "$set", new Doc("attachments", items) }, { "$pull", new Doc("pollVoterUserIds", uid) } });
             if (change.MatchedCount == 0) throw new InvalidOperationException("Poll changed");
         }

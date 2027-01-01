@@ -42,6 +42,7 @@ function messageViews(Database $db, array $rows, array $user, array $room): arra
         $quote = is_array($r["replyTo"] ?? null) ? $r["replyTo"] : [];
         $related = [text($r, "subjectUserId"), text($quote, "subjectUserId"), text($quote, "senderId"),
             text($r, "pinnedByUserId"), text($r, "deletedByUserId"),
+            ...pollVoters($r["attachments"] ?? []),
             ...array_column($r["reactions"] ?? [], "userId"), ...array_column($r["attachments"] ?? [], "ownerUserId")];
         foreach ($related as $id) {
             if ($id !== "") {
@@ -83,7 +84,10 @@ function messageViews(Database $db, array $rows, array $user, array $room): arra
                 "readBy" => array_map(fn($a) => icon($a, $people), $visible($content["readBy"] ?? [], "id")),
                 "replyTo" => $reply,
                 "reactions" => $visible($content["reactions"] ?? [], "userId"),
-                "attachments" => $restricted ? [] : $visible($content["attachments"] ?? [], "ownerUserId"),
+                "attachments" => $restricted ? [] : array_map(
+                    fn($item) => removePollVotes($item, $hidden),
+                    $visible($content["attachments"] ?? [], "ownerUserId"),
+                ),
             ];
         if ($hidden($view["pinnedByUserId"])) {
             $view["pinnedByUserId"] = "";
@@ -360,6 +364,7 @@ function writeMessage(
             "reactions" => [],
             "readBy" => [],
             "attachments" => $attachments,
+            "pollVoterUserIds" => pollVoters($attachments),
             "messageSenderUserIds" => [$uid],
             "messageReadByUserIds" => [],
         ];
@@ -403,6 +408,7 @@ function writeMessage(
                     "deletedByUserId" => $uid,
                     "deletedByName" => $u["name"],
                     "attachments" => [],
+                    "pollVoterUserIds" => [],
                     "replyTo" => null,
                     "editedAtIso" => "",
                     "pinnedAtIso" => "",
@@ -416,7 +422,8 @@ function writeMessage(
                 ];
                 break;
             case "attachments":
-                $change = ["attachments" => $attachments];
+                $merged = mergePollVotes($msg["attachments"] ?? [], $attachments, $uid);
+                $change = ["attachments" => $merged, "pollVoterUserIds" => pollVoters($merged)];
                 break;
             case "reaction":
                 $reactions = array_values(array_filter($msg["reactions"] ?? [], fn($r) => $r["userId"] !== $uid));

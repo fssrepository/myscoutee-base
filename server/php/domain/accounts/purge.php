@@ -106,21 +106,7 @@ function purgeChats(Database $db, string $uid, float $at): void
     }
     foreach ($rows->find(["pollVoterUserIds" => $uid], ["projection" => ["attachments" => 1]]) as $msg) {
         $items = $msg["attachments"] ?? [];
-        foreach ($items as $i => $item) {
-            if (($item["type"] ?? "") !== "poll") {
-                continue;
-            }
-            $poll = json_decode($item["description"] ?? "", true);
-            if (!is_array($poll["options"] ?? null)) {
-                continue;
-            }
-            foreach ($poll["options"] as $n => $option) {
-                $poll["options"][$n]["votes"] = array_values(
-                    array_filter($option["votes"] ?? [], fn($v) => ($v["userId"] ?? "") !== $uid),
-                );
-            }
-            $items[$i]["description"] = json_encode($poll, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-        }
+        $items = array_map(fn($item) => removePollVotes($item, fn($voter) => $voter === $uid), $items);
         if (
             !$rows
                 ->updateOne(

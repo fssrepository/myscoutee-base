@@ -56,10 +56,7 @@ pub fn avatar(id: &str, initials: &str, kind: &str, u: Option<&Document>) -> Val
     json!({"id":id,"initials":initials,"gender":gender,"imageUrl":image})
 }
 
-fn poll_votes(
-    a: &ChatMessageAttachmentRecord,
-    mut visit: impl FnMut(&str, &mut Value) -> bool,
-) -> String {
+fn poll_options(a: &ChatMessageAttachmentRecord, mut visit: impl FnMut(&mut Value) -> bool) -> String {
     let raw = a.description.trim();
     if !a.r#type.trim().eq_ignore_ascii_case("poll") {
         return raw.to_owned();
@@ -68,34 +65,72 @@ fn poll_votes(
         return raw.to_owned();
     };
     let mut changed = false;
-    for opt in poll
-        .get_mut("options")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        for vote in opt
-            .get_mut("votes")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            let id = match &vote["userId"] {
-                Value::Null => continue,
-                Value::String(s) => s.trim().to_owned(),
-                v => v.to_string(),
-            };
-            if !id.is_empty() {
-                changed |= visit(&id, vote)
-            }
+    for opt in poll.get_mut("options").and_then(Value::as_array_mut).into_iter().flatten() {
+        if opt.is_object() {
+            changed |= visit(opt);
         }
     }
-    if changed {
-        poll.to_string()
-    } else {
-        raw.to_owned()
+    if changed { poll.to_string() } else { raw.to_owned() }
+}
+
+fn poll_votes(
+    a: &ChatMessageAttachmentRecord,
+    hidden: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&str, &mut Value) -> bool,
+) -> String {
+    poll_options(a, |option| {
+        let Some(votes) = option.get_mut("votes").and_then(Value::as_array_mut) else { return false };
+        let count = votes.len();
+        votes.retain(|v| !hidden(v["userId"].as_str().unwrap_or_default().trim()));
+        let mut changed = count != votes.len();
+        for vote in votes {
+            if let Some(id) = vote["userId"].as_str().and_then(nullable).map(str::to_owned) {
+                changed |= visit(&id, vote);
+            }
+        }
+        changed
+    })
+}
+
+// A client may see only some voters. Merge its own choice into the complete stored poll.
+pub(in crate::domain::chat) fn merge_votes(
+    stored: &mut Vec<ChatMessageAttachmentRecord>, submitted: Vec<ChatMessageAttachmentRecord>, actor: &str,
+) {
+    let mut matched = false;
+    for poll in submitted.iter().filter(|a| a.r#type == "poll") {
+        let Some(item) = stored.iter_mut().find(|a| a.r#type == "poll" && a.id == poll.id) else {
+            continue;
+        };
+        matched = true;
+        let mut choice = String::new();
+        let mut selected = Value::Null;
+        let mine = |vote: &Value| vote["userId"].as_str().is_some_and(|id| id.trim() == actor);
+        poll_options(poll, |option| {
+            for vote in option["votes"].as_array().into_iter().flatten().filter(|v| mine(v)) {
+                choice = option["id"].as_str().unwrap_or_default().trim().to_owned();
+                selected = vote.clone();
+            }
+            false
+        });
+        item.description = poll_options(item, |option| {
+            let add = !choice.is_empty() && option["id"].as_str().is_some_and(|id| id.trim() == choice);
+            if add && !option["votes"].is_array() {
+                option["votes"] = json!([]);
+            }
+            let Some(votes) = option.get_mut("votes").and_then(Value::as_array_mut) else { return false };
+            let count = votes.len();
+            votes.retain(|v| !mine(v));
+            if add {
+                votes.push(selected.clone());
+            }
+            add || votes.len() != count
+        });
+    }
+    if !matched {
+        *stored = submitted;
     }
 }
+
 pub fn profile_ids(messages: &[ChatMessage]) -> Vec<String> {
     let mut ids = Vec::new();
     for m in messages {
@@ -113,7 +148,7 @@ pub fn profile_ids(messages: &[ChatMessage]) -> Vec<String> {
         ids.extend(m.reactions.iter().map(|r| r.user_id.clone()));
         for a in &m.attachments {
             ids.extend(nullable(&a.owner_user_id).map(str::to_owned));
-            poll_votes(a, |id, _| {
+            poll_votes(a, |_| false, |id, _| {
                 ids.push(id.to_owned());
                 false
             });
@@ -121,8 +156,8 @@ pub fn profile_ids(messages: &[ChatMessage]) -> Vec<String> {
     }
     ids
 }
-fn attachment(a: &ChatMessageAttachmentRecord, profiles: &HashMap<String, Document>) -> Value {
-    let description = poll_votes(a, |id, v| {
+fn attachment(a: &ChatMessageAttachmentRecord, profiles: &HashMap<String, Document>, hidden: impl Fn(&str) -> bool) -> Value {
+    let description = poll_votes(a, hidden, |id, v| {
         if !missing(profiles.get(id), id) {
             return false;
         }
@@ -259,7 +294,7 @@ pub(in crate::domain::chat) fn message_for_members(
         m.attachments
             .iter()
             .filter(|a| !sender_blocked && !restricted(&a.owner_user_id))
-            .map(|a| attachment(a, profiles))
+            .map(|a| attachment(a, profiles, restricted))
             .collect(),
     );
     out
@@ -290,7 +325,7 @@ pub fn canonicalize_poll(
     a: &mut ChatMessageAttachmentRecord,
     profiles: &HashMap<String, Document>,
 ) {
-    a.description = poll_votes(a, |id, item| {
+    a.description = poll_votes(a, |_| false, |id, item| {
         let u = profiles.get(id);
         let field = |k: &str| u.map(|d| text(d, k)).filter(|s| !s.is_empty());
         let name = field("name").unwrap_or(id);
@@ -304,4 +339,154 @@ pub fn canonicalize_poll(
         }
         true
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mongodb::bson::doc;
+
+    fn poll(yes: Value, no: Value) -> ChatMessageAttachmentRecord {
+        ChatMessageAttachmentRecord {
+            id: "vote".into(), r#type: "poll".into(), title: "Choose".into(),
+            description: json!({"options":[null,{"id":"yes","votes":yes},
+                {"id":"no","votes":no},{"id":"maybe"}]}).to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_change_the_actor_vote_and_filter_blocked_voters_at_read_time() {
+        let old = poll(json!([{"userId":"a","name":"Alex"},{"userId":"c"}]), json!([{"userId":"b"}]));
+        let image = ChatMessageAttachmentRecord { id:"other".into(), r#type:"image".into(), ..Default::default() };
+        let mut second = old.clone();
+        second.id = "second".into();
+        let mut stored = vec![image.clone(), second.clone(), old.clone()];
+        let mut incoming = poll(json!([{"userId":"b"},{"userId":"forged"}]), json!([]));
+        incoming.title = "Replaced".into();
+        merge_votes(&mut stored, vec![image.clone(),incoming], "b");
+        assert_eq!(stored.len(),3);
+        assert!(stored[0] == image && stored[1] == second);
+        assert_eq!(stored[2].title,"Choose");
+        let mut msg = ChatMessage { attachments:vec![stored[2].clone()], ..Default::default() };
+        assert_eq!(profile_ids(std::slice::from_ref(&msg)), ["a","c","b"]);
+        let users = HashMap::from([
+            ("a".into(), doc! {"userId":"a","blockedUserIds":["b"]}),
+            ("b".into(), doc! {"userId":"b"}),
+            ("c".into(), doc! {"userId":"c"}),
+        ]);
+        let view = message(&msg, "b", &users, &[]);
+        let description = view["attachments"][0]["description"].as_str().unwrap();
+        assert_eq!(description, poll(json!([{"userId":"c"},{"userId":"b"}]),json!([])).description);
+        let other = message(&msg, "c", &users, &[]);
+        assert!(other["attachments"][0]["description"].as_str().unwrap().contains("Alex"));
+        merge_votes(&mut msg.attachments, vec![poll(json!([]),json!([]))], "b");
+        assert_eq!(profile_ids(&[msg]), ["a","c"]);
+        merge_votes(&mut stored, vec![image.clone()], "b");
+        assert!(stored == [image]);
+    }
+
+    #[test]
+    fn new_option_and_unmatched_poll_do_not_disturb_the_other_votes() {
+        let mut stored = vec![];
+        let initial = poll(json!([{"userId":"a"}]),json!([]));
+        merge_votes(&mut stored, vec![initial.clone()], "b");
+        assert!(stored == [initial]);
+        let submitted = ChatMessageAttachmentRecord {
+            description: json!({"options":[{"id":"maybe","votes":[{"userId":"b"}]}]}).to_string(),
+            ..stored[0].clone()
+        };
+        merge_votes(&mut stored, vec![submitted], "b");
+        let body: Value = serde_json::from_str(&stored[0].description).unwrap();
+        assert_eq!(body["options"][3]["votes"], json!([{"userId":"b"}]));
+        assert_eq!(body["options"][1]["votes"], json!([{"userId":"a"}]));
+    }
+
+    #[test]
+    fn current_profiles_replace_submitted_names_and_deleted_votes_are_anonymous() {
+        let users = HashMap::from([
+            ("a".into(), doc! {"userId":"a","name":"Ada Del Mar","gender":"female","images":["photo"]}),
+            ("b".into(), doc! {"userId":"b","name":"Bob","initials":"BB","gender":"system"}),
+            ("c".into(), doc! {"userId":"c","profileStatus":"deleted"}),
+            ("d".into(), doc! {"userId":"d","status":"D"}),
+        ]);
+        let mut item = poll(json!([{"userId":"a","name":"forged"},{"userId":"b"},{"userId":"c"},{"userId":"missing"}]),json!([]));
+        canonicalize_poll(&mut item, &users);
+        let canonical: Value = serde_json::from_str(&item.description).unwrap();
+        let votes = &canonical["options"][1]["votes"];
+        assert_eq!(votes[0],json!({"userId":"a","name":"Ada Del Mar","initials":"AM","gender":"woman","imageUrl":"photo"}));
+        assert_eq!(votes[1]["initials"], "BB");
+        assert_eq!(votes[1]["gender"], "system");
+        for i in [2,3] {
+            assert_eq!(votes[i]["name"],"Deleted user");
+            assert_eq!(votes[i]["gender"],"deleted");
+            assert_eq!(votes[i]["initials"],"DU");
+        }
+        let masked = poll(json!([
+            {"userId":"c","name":"Old"},
+            {"userId":"c","name":"Deleted user"},
+            {"userId":"d","name":"Deleted user","initials":"DU"},
+            {"userId":"d","name":"Deleted user","initials":"DU","gender":"deleted","imageUrl":"old"},
+        ]),json!([]));
+        let rendered = attachment(&masked, &users, |_| false);
+        let raw = rendered["description"].as_str().unwrap();
+        assert!(!raw.contains("Old") && !raw.contains("old"));
+        item.status = "unavailable".into();
+        item.unavailable_reason = "removed".into();
+        let unavailable = attachment(&item, &users, |_| false);
+        assert_eq!(unavailable["status"], "unavailable");
+        assert_eq!(unavailable["unavailableReason"], "removed");
+        assert_eq!(unavailable["description"], item.description);
+        assert_eq!(message_initials(" "), "CH");
+        assert_eq!(message_initials("éva"), "ÉV");
+        assert_eq!(gender("deleted"), "deleted");
+    }
+
+    #[test]
+    fn deleted_senders_reactions_and_empty_replies_do_not_expose_stale_metadata() {
+        use crate::domain::chat::{ChatAvatarRecord, ChatMessageReactionRecord, ChatMessageReplyRecord};
+        let users = HashMap::from([("a".into(),doc! {"userId":"a","status":"d"})]);
+        let msg = ChatMessage {
+            id:"m".into(), sender:"Old".into(), text:"welcome".into(),
+            sender_avatar:Some(ChatAvatarRecord {id:"a".into(),..Default::default()}),
+            reactions:vec![ChatMessageReactionRecord {user_id:"a".into(),..Default::default()}],
+            reply_to:Some(ChatMessageReplyRecord::default()), ..Default::default()
+        };
+        let row = message(&msg, "a", &users, &[("m","Welcome!")]);
+        assert_eq!(row["text"],"Welcome!");
+        assert_eq!(row["senderName"],"Deleted user");
+        assert_eq!(row["reactions"][0]["userName"],"Deleted user");
+        assert!(row["replyTo"].is_null());
+    }
+
+    #[test]
+    fn preview_prefers_deletion_then_text_then_the_first_attachment() {
+        let mut msg = ChatMessage::default();
+        assert_eq!(summary(&msg), "");
+        for (kind, expected) in [
+            ("image","Sent an image"), ("voice","Sent a voice clip"), ("poll","Created a poll"),
+            ("asset","Shared an asset"), ("link","Shared a link"), ("event","Shared an event"),
+            ("unknown","Shared an attachment"),
+        ] {
+            msg.attachments = vec![ChatMessageAttachmentRecord {r#type:kind.into(),..Default::default()}];
+            assert_eq!(summary(&msg), expected);
+        }
+        msg.attachments[0].title = " Book ".into();
+        assert_eq!(summary(&msg), "Book");
+        msg.text = " Hello ".into();
+        assert_eq!(summary(&msg), "Hello");
+        msg.deleted_at_iso = "now".into();
+        assert_eq!(summary(&msg), "Deleted a message");
+    }
+
+    #[test]
+    fn malformed_and_unchanged_polls_are_preserved() {
+        for raw in ["{","null","{}",r#"{"options":{}}"#,r#"{"options":[1,[],{"votes":[null,{}]}]}"#] {
+            let item = ChatMessageAttachmentRecord { description:raw.into(), ..poll(json!([]),json!([])) };
+            let mut stored = vec![item.clone()];
+            merge_votes(&mut stored, vec![item], "x");
+            assert_eq!(stored[0].description, raw);
+            assert_eq!(poll_votes(&stored[0], |_| false, |_,_| false), raw);
+        }
+    }
 }

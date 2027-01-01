@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { segment, validate } from '../media/assets.mjs';
+import { removeVotes } from '../chat/polls.mjs';
 import { adjustPending } from './lifecycle.mjs';
 const policy = JSON.parse(readFileSync(new URL('../../../resources/accounts/erasure.json', import.meta.url)));
 export function retention() {
@@ -66,17 +67,7 @@ export async function chats(db, uid, at) {
     );
   }
   for await (const msg of rows.find({ pollVoterUserIds: uid }, { projection: { attachments: 1 } })) {
-    const attachments = (msg.attachments || []).map((item) => {
-      if (item.type !== 'poll') return item;
-      let poll;
-      try {
-        poll = JSON.parse(item.description);
-      } catch {
-        return item;
-      }
-      for (const option of poll.options || []) option.votes = (option.votes || []).filter((v) => v.userId !== uid);
-      return { ...item, description: JSON.stringify(poll) };
-    });
+    const attachments = (msg.attachments || []).map(item => removeVotes(item, id => id === uid));
     const r = await rows.updateOne(
       { _id: msg._id, attachments: msg.attachments },
       { $set: { attachments }, $pull: { pollVoterUserIds: uid } },

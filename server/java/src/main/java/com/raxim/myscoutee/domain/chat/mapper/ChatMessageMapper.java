@@ -54,6 +54,12 @@ public class ChatMessageMapper {
             addProfileId(userCache, message.getSenderAvatar() == null ? null : message.getSenderAvatar().getId());
             if (StringUtils.hasText(message.getDeletedAtIso())) continue;
             addProfileId(userCache, message.getSubjectUserId());
+            for (var attachment : safeAttachments(message.getAttachments())) {
+                if (attachment == null || !"poll".equalsIgnoreCase(safeText(attachment.getType()))) continue;
+                var voters = new java.util.LinkedHashSet<String>();
+                ChatMessage.collectPollVoterUserIds(attachment.getDescription(), voters);
+                voters.forEach(id -> addProfileId(userCache, id));
+            }
             if (message.getReplyTo() != null) addProfileId(userCache, message.getReplyTo().getSubjectUserId());
             for (var reader : safeReadBy(message.getReadBy())) addProfileId(userCache, reader == null ? null : reader.getId());
             for (var reaction : safeReactions(message.getReactions())) addProfileId(userCache, reaction == null ? null : reaction.getUserId());
@@ -125,7 +131,7 @@ public class ChatMessageMapper {
                         .toList(),
                 blocked || deleted ? List.of() : safeAttachments(message == null ? null : message.getAttachments()).stream()
                         .filter(a -> a != null && !hidden.contains(safeText(a.getOwnerUserId())))
-                        .map(this::toAttachmentDto)
+                        .map(a -> toAttachmentDto(a, userCache, hidden))
                         .toList(),
                 hideProfile ? true : null);
     }
@@ -258,6 +264,11 @@ public class ChatMessageMapper {
     }
 
     private ChatMessageAttachmentDto toAttachmentDto(ChatMessageAttachmentRecord record) {
+        return toAttachmentDto(record, null, Set.of());
+    }
+
+    private ChatMessageAttachmentDto toAttachmentDto(ChatMessageAttachmentRecord record,
+            Map<String, ProfileSummary> users, Set<String> hidden) {
         return new ChatMessageAttachmentDto(
                 record == null ? "" : safeText(record.getId()),
                 record == null ? "link" : safeText(record.getType()),
@@ -268,14 +279,15 @@ public class ChatMessageMapper {
                 record == null ? "available" : normalizeAttachmentStatus(record.getStatus()),
                 record == null ? "" : safeText(record.getUnavailableReason()),
                 record == null ? "" : safeText(record.getSubtitle()),
-                record == null ? "" : presentationAttachmentDescription(record),
+                record == null ? "" : presentationAttachmentDescription(record, users, hidden),
                 record == null ? "" : safeText(record.getUrl()),
                 record == null ? "" : safeText(record.getPreviewUrl()),
                 record == null ? "" : safeText(record.getMimeType()),
                 record == null ? null : record.getSizeBytes());
     }
 
-    private String presentationAttachmentDescription(ChatMessageAttachmentRecord record) {
+    private String presentationAttachmentDescription(ChatMessageAttachmentRecord record,
+            Map<String, ProfileSummary> users, Set<String> hidden) {
         if (record == null) {
             return "";
         }
@@ -283,10 +295,10 @@ public class ChatMessageMapper {
         if (!"poll".equals(type)) {
             return safeText(record.getDescription());
         }
-        return maskDeletedPollVotes(record.getDescription());
+        return maskDeletedPollVotes(record.getDescription(), users, hidden);
     }
 
-    private String maskDeletedPollVotes(String description) {
+    private String maskDeletedPollVotes(String description, Map<String, ProfileSummary> users, Set<String> hidden) {
         String normalizedDescription = safeText(description);
         if (!StringUtils.hasText(normalizedDescription)) {
             return "";
@@ -306,12 +318,14 @@ public class ChatMessageMapper {
                 if (!(votesValue instanceof List<?> voteNodes)) {
                     continue;
                 }
+                changed |= voteNodes.removeIf(v -> v instanceof Document voter
+                        && hidden.contains(Objects.toString(voter.get("userId"), "").trim()));
                 for (Object vote : voteNodes) {
                     if (!(vote instanceof Document voteObject)) {
                         continue;
                     }
                     String userId = safeText(Objects.toString(voteObject.get("userId"), ""));
-                    if (!StringUtils.hasText(userId) || !isDeletedOrPurgedUser(findUser(userId), userId)) {
+                    if (!StringUtils.hasText(userId) || !isDeletedOrPurgedUser(findUser(userId, users), userId)) {
                         continue;
                     }
                     changed = putIfChanged(voteObject, "name", deletedUserName()) || changed;

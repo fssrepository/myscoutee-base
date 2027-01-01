@@ -246,7 +246,7 @@ impl Chats<'_> {
                         });
                     }
                 }
-                "attachments" => message.attachments = attachments,
+                "attachments" => mapper::merge_votes(&mut message.attachments, attachments, &actor),
                 _ => return Err(StatusCode::NOT_FOUND),
             }
             message.refresh_message_search_fields();

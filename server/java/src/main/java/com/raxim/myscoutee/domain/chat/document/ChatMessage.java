@@ -148,7 +148,7 @@ public class ChatMessage {
         return normalizedType + ":" + normalizedEntityId;
     }
 
-    private static void collectPollVoterUserIds(String description, Set<String> pollVoterIds) {
+    public static void collectPollVoterUserIds(String description, Set<String> pollVoterIds) {
         String normalizedDescription = normalizeText(description);
         if (normalizedDescription.isBlank()) {
             return;

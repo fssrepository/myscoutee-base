@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from base.domain.chat.polls import remove_votes
 from base.domain.media.assets import segment, validate
 from base.domain.notifications.jobs import stamp
 from pymongo import ReturnDocument, UpdateOne
@@ -85,16 +86,7 @@ async def chats(db, uid, at):
     async for msg in rows.find({"pollVoterUserIds": uid}, {"attachments": 1}):
         items = msg.get("attachments") or []
         original = items.copy()
-        for i, item in enumerate(items):
-            if item.get("type") != "poll":
-                continue
-            try:
-                poll = json.loads(item.get("description") or "")
-            except ValueError:
-                continue
-            for option in poll.get("options", []):
-                option["votes"] = [v for v in option.get("votes", []) if v.get("userId") != uid]
-            items[i] = {**item, "description": json.dumps(poll, separators=(",", ":"))}
+        items = [remove_votes(item, lambda voter: voter == uid) for item in items]
         if not (
             await rows.update_one(
                 {"_id": msg["_id"], "attachments": original},

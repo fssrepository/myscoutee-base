@@ -627,6 +627,63 @@ class ChatServiceTest {
     }
 
     @Test
+    void pollVoteOnlyChangesActorAndNeverDropsInvisibleVotersOrUnrelatedAttachments() {
+        var poll = new ChatMessage.ChatMessageAttachmentRecord();
+        poll.setId("vote");
+        poll.setType("poll");
+        poll.setTitle("Choose");
+        poll.setDescription("{options:[null,{id:'yes',votes:[{userId:'a',name:'Alex'},{userId:'c'}]},"
+                + "{id:'no',votes:[{userId:'b'}]},{id:'maybe'}]}");
+        var second = new ChatMessage.ChatMessageAttachmentRecord();
+        second.setId("other-poll");
+        second.setType("poll");
+        second.setDescription("{options:[]}");
+        var image = new ChatMessage.ChatMessageAttachmentRecord();
+        image.setType("image");
+        image.setUrl("photo");
+        var message = new ChatMessage();
+        message.setAttachments(List.of(image, second, poll));
+        var incoming = new ChatMessage.ChatMessageAttachmentRecord();
+        incoming.setId("vote");
+        incoming.setType("poll");
+        incoming.setTitle("Replaced");
+        incoming.setDescription("{options:[null,{id:'yes',votes:[{userId:'b'},{userId:'forged'}]},{id:'maybe'}]}");
+        service.mergePollVotes(message, List.of(image, incoming), "b");
+        message.refreshMessageSearchFields();
+        assertThat(message.getAttachments()).containsExactly(image, second, poll);
+        assertThat(poll.getTitle()).isEqualTo("Choose");
+        assertThat(message.getPollVoterUserIds()).containsExactly("a", "c", "b");
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(
+                user("a", "Alex", "A"), user("b", "Bea", "B"), user("c", "Chris", "C")));
+        var mapper = new ChatMessageMapper(profileDirectory(), Optional.empty());
+        var visible = mapper.toDtos(List.of(message), "b", List.of(), java.util.Set.of("a")).getFirst();
+        assertThat(visible.attachments().get(2).description()).doesNotContain("Alex");
+        assertThat(mapper.toDtos(List.of(message), "c").getFirst().attachments().get(2).description()).contains("Alex");
+        incoming.setDescription("{options:[]}");
+        service.mergePollVotes(message, List.of(incoming), "b");
+        message.refreshMessageSearchFields();
+        assertThat(message.getPollVoterUserIds()).containsExactly("a", "c");
+        service.mergePollVotes(message, List.of(image), "b");
+        assertThat(message.getAttachments()).containsExactly(image);
+        service.mergePollVotes(message, List.of(incoming), "b");
+        assertThat(message.getAttachments()).containsExactly(incoming);
+    }
+
+    @Test
+    void pollVotePreservesMalformedAndUnchangedDescriptions() {
+        for (String raw : List.of("{", "null", "{}", "{options:{}}", "{options:[1,[],{votes:[null,{}]}]}")) {
+            var poll = new ChatMessage.ChatMessageAttachmentRecord();
+            poll.setId("vote");
+            poll.setType("poll");
+            poll.setDescription(raw);
+            var message = new ChatMessage();
+            message.setAttachments(List.of(poll));
+            service.mergePollVotes(message, List.of(poll), "x");
+            assertThat(poll.getDescription()).isEqualTo(raw);
+        }
+    }
+
+    @Test
     void personalBlockKeepsTextAndOnlyDisplaysTheProfileWhileBothMembersRemain() {
         var sent = "2026-01-03T08:00:00Z";
         var room = chat("chat-1", "viewer", 0, sent, "event");
