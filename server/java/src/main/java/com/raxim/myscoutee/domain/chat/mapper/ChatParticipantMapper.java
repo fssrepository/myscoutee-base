@@ -5,6 +5,8 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import com.raxim.myscoutee.domain.chat.dto.ConversationDtos.OwnedChat;
 import java.util.List;
+import java.util.Locale;
+import com.raxim.myscoutee.domain.chat.api.ChatDirectory;
 import java.util.Map;
 import org.springframework.util.StringUtils;
 import com.raxim.myscoutee.domain.chat.document.Chat;
@@ -96,16 +98,11 @@ public abstract class ChatParticipantMapper<T extends OwnedChat> {
     }
 
     boolean isSupportCaseChat(Chat record) {
-        if (record == null) {
-            return false;
-        }
-        return "supportCase".equalsIgnoreCase(safeText(record.getChannelType()))
-                || record.getSupportCase() != null
-                || normalizeId(record.getChatId()).startsWith("c-support-admin-");
+        return ChatDirectory.isSupportCase(record);
     }
 
     String normalizeSupportCaseStatus(String value) {
-        String normalized = safeText(value).toLowerCase();
+        String normalized = safeText(value).toLowerCase(Locale.ROOT);
         return switch (normalized) {
             case SUPPORT_CASE_STATUS_WARNED -> SUPPORT_CASE_STATUS_WARNED;
             case SUPPORT_CASE_STATUS_PICKED -> SUPPORT_CASE_STATUS_PICKED;
@@ -128,7 +125,7 @@ public abstract class ChatParticipantMapper<T extends OwnedChat> {
     }
 
     String normalizeGender(String value) {
-        String normalized = safeText(value).toLowerCase();
+        String normalized = safeText(value).toLowerCase(Locale.ROOT);
         return "woman".equals(normalized) ? "woman" : "man";
     }
 

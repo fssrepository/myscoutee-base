@@ -495,6 +495,33 @@ public sealed class ChatPageTest
     }
 
     [TestMethod]
+    public async Task SupportCasesOnlyExposeNormalizedPublicFields()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var rows = new MongoRead.Script("chats") {
+            Rows = [new Doc("id", "plain"), new Doc("id", "c-support-admin-42"), new Doc("channelType", " SUPPORTCASE "),
+                new Doc("supportCase", new Doc("status", "other").Add("assignee", new Doc("userId", "  ")))]
+        };
+        string[] statuses = ["Warned", "Picked", "Solved", "Blocked"];
+        foreach (var status in statuses)
+            rows.Rows.Add(new Doc("supportCase", new Doc("status", $" {status} ").Add("updatedAtIso", " now ")
+                .Add("internal", "private").Add("assignee", new Doc("userId", " a ").Add("name", " Ada ")
+                .Add("initials", " A ").Add("internal", "private"))));
+        var ctx = await rows.Get(app, Path, "?userId=me&limit=20", Owner());
+        using var json = await JsonDocument.ParseAsync(ctx.Response.Body);
+        var items = json.RootElement.GetProperty("items");
+        Assert.AreEqual(JsonValueKind.Null, items[0].GetProperty("supportCase").ValueKind);
+        for (int i = 1; i < 4; i++)
+            Assert.AreEqual(JsonSerializer.Serialize(new { status = "pending", assignee = (object)null, updatedAtIso = "" }),
+                items[i].GetProperty("supportCase").GetRawText());
+        for (int i = 0; i < statuses.Length; i++)
+            Assert.AreEqual(JsonSerializer.Serialize(new { status = statuses[i].ToLowerInvariant(),
+                assignee = new { userId = "a", name = "Ada", initials = "A" }, updatedAtIso = "now" }),
+                items[i + 4].GetProperty("supportCase").GetRawText());
+    }
+
+    [TestMethod]
     public async Task CombinedContextsKeepOwnerDatesAndStableOrdering()
     {
         await using var app = WebApplication.CreateSlimBuilder().Build();

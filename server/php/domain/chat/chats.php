@@ -129,12 +129,32 @@ function fetchPage(
     }
     return [$items, $total, $cursor];
 }
+function isSupportCaseChat(array $row): bool
+{
+    return strtolower(text($row, "channelType")) === "supportcase" || isset($row["supportCase"])
+        || str_starts_with(text($row, "id"), "c-support-admin-");
+}
+
+function supportCaseView(array $row): ?array
+{
+    if (!isSupportCaseChat($row)) {
+        return null;
+    }
+    $record = is_array($row["supportCase"] ?? null) ? $row["supportCase"] : [];
+    $status = strtolower(text($record, "status"));
+    $assignee = $record["assignee"] ?? null;
+    return [
+        "status" => in_array($status, ["warned", "picked", "solved", "blocked"], true) ? $status : "pending",
+        "assignee" => is_array($assignee) && text($assignee, "userId") !== ""
+            ? strings($assignee, "userId name initials") : null,
+        "updatedAtIso" => text($record, "updatedAtIso"),
+    ];
+}
+
 function canViewChatCopy(array $row, array $user): bool
 {
-    $channel = text($row, "channelType");
-    $support = strtolower($channel) === "supportcase" || isset($row["supportCase"])
-        || str_starts_with(text($row, "id"), "c-support-admin-");
-    if (($support && (!empty($user["admin"]) || isChatAdmin($user))) || ($channel === "appSupport" && !empty($user["admin"]))) {
+    if ((isSupportCaseChat($row) && (!empty($user["admin"]) || isChatAdmin($user)))
+        || (text($row, "channelType") === "appSupport" && !empty($user["admin"]))) {
         return text($user, "workspaceGroupId") === text($row, "supportBaseGroupId");
     }
     return in_array($user["userId"], profileStrings($row["memberIds"] ?? null), true);
@@ -306,13 +326,13 @@ function chatView(array $r, array $people, array $viewer, bool $extended = false
             "ownerStatus",
             "distanceKm",
             "distanceMetersExact",
-            "supportCase",
         ]
         as $k
     ) {
         $view[$k] = $r[$k] ?? null;
     }
     return $view + [
+        "supportCase" => supportCaseView($r),
         "memberIds" => $ids,
         "members" => $members,
         "unread" => max(0, $r["unread"] ?? 0),

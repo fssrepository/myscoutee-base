@@ -158,6 +158,27 @@ function fixture(items = [], total) {
   return { db, traces };
 }
 
+test('support cases only expose normalized status, time and public assignee fields', async () => {
+  const hidden = { internal: 'private' };
+  const rows = [
+    { id: 'plain' }, { id: 'c-support-admin-42' }, { channelType: ' SUPPORTCASE ' },
+    { supportCase: { status: 'other', assignee: { userId: '  ' } } },
+    ...['Warned', 'Picked', 'Solved', 'Blocked'].map(status => ({
+      supportCase: { ...hidden, status: ' ' + status + ' ', updatedAtIso: ' now ',
+        assignee: { ...hidden, userId: ' a ', name: ' Ada ', initials: ' A ' } },
+    })),
+  ];
+  const { db } = fixture(rows);
+  const { items } = await listing(db, owner, { limit: '20' });
+  assert.equal(items[0].supportCase, null);
+  for (const item of items.slice(1, 4))
+    assert.deepEqual(item.supportCase, { status: 'pending', assignee: null, updatedAtIso: '' });
+  for (const [index, status] of ['warned', 'picked', 'solved', 'blocked'].entries())
+    assert.deepEqual(items[index + 4].supportCase, {
+      status, assignee: { userId: 'a', name: 'Ada', initials: 'A' }, updatedAtIso: 'now',
+    });
+});
+
 test('combined contexts retain the owner filter, dates, counters and stable relevance order', async () => {
   const { db, traces } = fixture([{ id: 'a', title: ' Ada ' }]);
   const result = await listing(db, owner, {

@@ -88,11 +88,25 @@ export async function fetch(rows, match, sort, skip, limit, anchor, projection) 
   }
   return { items, total, nextCursor };
 }
-function canViewCopy(row, user) {
-  const channel = text(row, 'channelType');
-  const support = channel.toLowerCase() === 'supportcase' || row.supportCase != null ||
+function isSupportCase(row) {
+  return text(row, 'channelType').toLowerCase() === 'supportcase' || row.supportCase != null ||
     text(row, 'id').startsWith('c-support-admin-');
-  if ((support && (user.admin || isChatAdmin(user))) || (channel === 'appSupport' && user.admin))
+}
+
+function supportCaseView(row) {
+  if (!isSupportCase(row)) return null;
+  const record = row.supportCase;
+  const status = text(record, 'status').toLowerCase();
+  const assignee = record?.assignee;
+  return {
+    status: ['warned', 'picked', 'solved', 'blocked'].includes(status) ? status : 'pending',
+    assignee: text(assignee, 'userId') ? strings(assignee, 'userId name initials') : null,
+    updatedAtIso: text(record, 'updatedAtIso'),
+  };
+}
+
+function canViewCopy(row, user) {
+  if ((isSupportCase(row) && (user.admin || isChatAdmin(user))) || (text(row, 'channelType') === 'appSupport' && user.admin))
     return text(user, 'workspaceGroupId') === text(row, 'supportBaseGroupId');
   return profileStrings(row.memberIds).includes(user.userId);
 }
@@ -211,7 +225,7 @@ function chat(row, people, viewer, extended = false) {
     ownerStatus: row.ownerStatus || null,
     distanceKm: row.distanceKm ?? null,
     distanceMetersExact: row.distanceMetersExact ?? null,
-    supportCase: row.supportCase || null,
+    supportCase: supportCaseView(row),
     unread: Math.max(0, row.unread || 0),
     revision: Math.max(1, row.revision || 0),
   };

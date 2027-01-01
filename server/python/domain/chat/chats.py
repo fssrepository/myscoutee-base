@@ -131,11 +131,29 @@ async def require(database, user, chat_id, history=False):
     return viewer, records
 
 
+def is_support_case(row):
+    return (text(row, "channelType").lower() == "supportcase" or row.get("supportCase") is not None
+            or text(row, "id").startswith("c-support-admin-"))
+
+
+def support_case_view(row):
+    if not is_support_case(row):
+        return None
+    record = row.get("supportCase")
+    record = record if isinstance(record, dict) else {}
+    status = text(record, "status").lower()
+    assignee = record.get("assignee")
+    return {
+        "status": status if status in ("warned", "picked", "solved", "blocked") else "pending",
+        "assignee": strings(assignee, "userId name initials")
+        if isinstance(assignee, dict) and text(assignee, "userId") else None,
+        "updatedAtIso": text(record, "updatedAtIso"),
+    }
+
+
 def can_view_copy(row, user):
-    channel = text(row, "channelType")
-    support = (channel.lower() == "supportcase" or row.get("supportCase") is not None
-               or text(row, "id").startswith("c-support-admin-"))
-    if (support and (user.get("admin") or is_chat_admin(user))) or (channel == "appSupport" and user.get("admin")):
+    if ((is_support_case(row) and (user.get("admin") or is_chat_admin(user)))
+            or (text(row, "channelType") == "appSupport" and user.get("admin"))):
         return text(user, "workspaceGroupId") == text(row, "supportBaseGroupId")
     return user["userId"] in profile_strings(row.get("memberIds"))
 
@@ -254,7 +272,7 @@ def chat(row, people, viewer, extended=False):
         },
         "distanceKm": row.get("distanceKm"),
         "distanceMetersExact": row.get("distanceMetersExact"),
-        "supportCase": row.get("supportCase"),
+        "supportCase": support_case_view(row),
         "unread": max(0, row.get("unread") or 0),
         "revision": max(1, row.get("revision") or 0),
     }

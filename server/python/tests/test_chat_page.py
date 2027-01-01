@@ -8,10 +8,26 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
 from base.domain.chat.messages import message_preview, messages
-from base.domain.chat.chats import bounds, listing, page, read_cursor, view
+from base.domain.chat.chats import bounds, chat, listing, page, read_cursor, view
 
 
 class ChatPageTests(unittest.IsolatedAsyncioTestCase):
+    def test_support_case_only_exposes_normalized_public_fields(self):
+        def project(row):
+            return chat(row, {}, {"userId": "me"})["supportCase"]
+
+        self.assertIsNone(project({"id": "plain"}))
+        for row in ({"id": "c-support-admin-42"}, {"channelType": " SUPPORTCASE "},
+                    {"supportCase": {"status": "other", "assignee": {"userId": "  "}}}):
+            self.assertEqual(project(row), {"status": "pending", "assignee": None, "updatedAtIso": ""})
+        for status in ("Warned", "Picked", "Solved", "Blocked"):
+            record = {"status": f" {status} ", "internal": "private", "updatedAtIso": " now ",
+                      "assignee": {"userId": " a ", "name": " Ada ", "initials": " A ", "internal": "private"}}
+            self.assertEqual(project({"supportCase": record}), {
+                "status": status.lower(), "updatedAtIso": "now",
+                "assignee": {"userId": "a", "name": "Ada", "initials": "A"},
+            })
+
     def test_normal_message_clears_the_previous_notice_subject(self):
         preview = message_preview(dict(text="joined", subjectUserId="b", sentAtIso="then"))
         self.assertEqual(preview["lastSubjectUserId"], "b")

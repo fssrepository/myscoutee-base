@@ -106,12 +106,27 @@ public static class Chats
         return (viewer, copies);
     }
 
+    static bool IsSupportCase(Doc row) =>
+        row.Text("channelType").Equals("supportCase", StringComparison.OrdinalIgnoreCase) ||
+        row.GetValue("supportCase", BsonNull.Value) is Doc || row.Text("id").StartsWith("c-support-admin-", StringComparison.Ordinal);
+
+    static object? SupportCaseView(Doc row)
+    {
+        if (!IsSupportCase(row)) return null;
+        var record = row.Object("supportCase");
+        var status = record.Text("status").ToLowerInvariant();
+        var assignee = record.Object("assignee");
+        return new
+        {
+            status = status is "warned" or "picked" or "solved" or "blocked" ? status : "pending",
+            assignee = assignee.Text("userId") == "" ? null : assignee.Strings("userId name initials"),
+            updatedAtIso = record.Text("updatedAtIso")
+        };
+    }
+
     static bool CanViewCopy(Doc row, Doc user)
     {
-        var channel = row.Text("channelType");
-        var support = channel.Equals("supportCase", StringComparison.OrdinalIgnoreCase) ||
-            row.GetValue("supportCase", BsonNull.Value) is Doc || row.Text("id").StartsWith("c-support-admin-", StringComparison.Ordinal);
-        if (support && (user.Flag("admin") || IsChatAdmin(user)) || channel == "appSupport" && user.Flag("admin"))
+        if (IsSupportCase(row) && (user.Flag("admin") || IsChatAdmin(user)) || row.Text("channelType") == "appSupport" && user.Flag("admin"))
             return user.Text("workspaceGroupId") == row.Text("supportBaseGroupId");
         return ChatAccess.ProfileStrings(row, "memberIds").Contains(user.Text("userId"));
     }
@@ -229,7 +244,8 @@ public static class Chats
         }
         view["memberIds"] = ids;
         view["members"] = ids.Where(people.ContainsKey).Select(id => Member(people[id])).ToArray();
-        foreach (var k in "dateIso contextStartAtIso contextEndAtIso channelType ownerId ownerStatus distanceKm distanceMetersExact supportCase".Split(' ')) view[k] = row.Value(k);
+        foreach (var k in "dateIso contextStartAtIso contextEndAtIso channelType ownerId ownerStatus distanceKm distanceMetersExact".Split(' ')) view[k] = row.Value(k);
+        view["supportCase"] = SupportCaseView(row);
         view["unread"] = row.CountOf("unread");
         view["revision"] = Math.Max(1, row.CountOf("revision"));
         return view;

@@ -7,6 +7,26 @@ require __DIR__ . "/../common/modules.php";
 require __DIR__ . "/support/ChatDatabase.php";
 require __DIR__ . "/support/ChatRooms.php";
 
+$case = fn(array $row) => chatView($row, [], ["userId" => "me"])["supportCase"];
+if ($case(["id" => "plain"]) !== null) {
+    throw new \RuntimeException("Unexpected support case");
+}
+foreach ([["id" => "c-support-admin-42"], ["channelType" => " SUPPORTCASE "],
+    ["supportCase" => ["status" => "other", "assignee" => ["userId" => "  "]]]] as $row) {
+    if ($case($row) !== ["status" => "pending", "assignee" => null, "updatedAtIso" => ""]) {
+        throw new \RuntimeException("Wrong support defaults");
+    }
+}
+foreach (["Warned", "Picked", "Solved", "Blocked"] as $status) {
+    $record = ["status" => " $status ", "internal" => "private", "updatedAtIso" => " now ",
+        "assignee" => ["userId" => " a ", "name" => " Ada ", "initials" => " A ", "internal" => "private"]];
+    if ($case(["supportCase" => $record]) !== ["status" => strtolower($status),
+        "assignee" => ["userId" => "a", "name" => "Ada", "initials" => "A"], "updatedAtIso" => "now"]) {
+        throw new \RuntimeException("Wrong support fields");
+    }
+}
+echo "PASS normalized public support fields\n";
+
 foreach ([
     [" IMAGE ", " ", "Sent an image"],
     ["event", " ", "Shared an event"],
