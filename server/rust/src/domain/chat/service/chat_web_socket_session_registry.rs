@@ -3,7 +3,7 @@ use crate::common::redis::Client;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    sync::{Arc, RwLock},
+    sync::{Arc, OnceLock, RwLock},
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -30,22 +30,37 @@ impl Session {
 
 #[derive(Default)]
 pub struct SessionRegistry {
+    reader: OnceLock<tokio::task::JoinHandle<()>>,
     pub(super) calls: super::chat_call_signaling::Calls,
     pub(super) rooms: RwLock<HashMap<RoomKey, HashMap<String, Session>>>,
 }
+impl Drop for SessionRegistry {
+    fn drop(&mut self) {
+        // A healthy Redis connection can stay inside XREAD indefinitely.
+        if let Some(reader) = self.reader.get() {
+            reader.abort();
+        }
+    }
+}
+
 impl SessionRegistry {
     pub fn start(client: Client) -> Arc<Self> {
         let registry = Arc::new(Self::default());
         registry.check_calls(crate::common::bootstrap::env_or("CHAT_CALL_STUN_HEALTH_HOST", "stun"), 3478);
-        let weak = Arc::downgrade(&registry);
-        tokio::spawn(async move {
+        registry.listen(client);
+        registry
+    }
+
+    fn listen(self: &Arc<Self>, client: Client) {
+        let weak = Arc::downgrade(self);
+        self.reader.get_or_init(|| tokio::spawn(async move {
             let ms = std::env::var("CHAT_STREAM_BLOCK_MS")
                 .ok()
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(10000)
                 .max(0);
             let mut last = String::from("0-0");
-            while weak.strong_count() > 0 {
+            loop {
                 let _ = client
                     .read_session_stream(
                         CHAT_STREAM,
@@ -60,9 +75,9 @@ impl SessionRegistry {
                     .await;
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-        });
-        registry
+        }));
     }
+
     pub fn register(
         &self,
         demo: bool,
@@ -184,6 +199,56 @@ fn socket_event(e: &Value, mine: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn reader_advances_over_untagged_events_and_stops_with_its_registry() {
+        let batch = concat!(
+            "*1\r\n*2\r\n+activities:chat:messages\r\n*4\r\n",
+            "*2\r\n+1-0\r\n*2\r\n+payload\r\n+{\"chatId\":\"room\",\"text\":\"legacy\"}\r\n",
+            "*2\r\n+2-0\r\n*4\r\n+demo\r\n+unknown\r\n+payload\r\n+{\"chatId\":\"room\",\"text\":\"unknown\"}\r\n",
+            "*2\r\n+3-0\r\n*4\r\n+demo\r\n+true\r\n+payload\r\n+{\"chatId\":\"room\",\"text\":\"demo\"}\r\n",
+            "*2\r\n+4-0\r\n*4\r\n+demo\r\n+false\r\n+payload\r\n+{\"chatId\":\"room\",\"text\":\"real\"}\r\n"
+        );
+        let (redis, commands) = crate::redis_test::recording(vec![batch, "*0\r\n"]).await;
+        let registry = Arc::new(SessionRegistry::default());
+        let (_, mut real) = registry.register(false, "room", "user");
+        let (_, mut demo) = registry.register(true, "room", "user");
+        registry.listen(redis);
+        let reader = registry.reader.get().unwrap().abort_handle();
+        let log = tokio::time::timeout(Duration::from_secs(2), commands).await.unwrap().unwrap();
+        for (command, offset) in log.iter().zip(["0-0", "4-0"]) {
+            assert_eq!(command[0], "XREAD");
+            assert_eq!(command.last().unwrap(), offset);
+        }
+        for (queue, text) in [(&mut real, "real"), (&mut demo, "demo")] {
+            let frame = serde_json::from_str::<Value>(&queue.try_recv().unwrap()).unwrap();
+            assert_eq!(frame["message"]["text"], text);
+            assert!(queue.try_recv().is_err());
+        }
+        assert!(!reader.is_finished());
+        drop(registry);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !reader.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+    }
+
+    #[test]
+    fn disconnect_only_removes_the_matching_session() {
+        let registry = SessionRegistry::default();
+        let (a, first) = registry.register(false, "room", "user");
+        let (b, second) = registry.register(false, "room", "user");
+        assert!(registry.connected(false, "room", "user"));
+        drop(first);
+        assert!(registry.connected(false, "room", "user"));
+        registry.unregister(&b);
+        assert!(!registry.connected(false, "room", "user"));
+        registry.unregister(&a);
+        registry.unregister(&a);
+        assert!(registry.rooms.read().unwrap().is_empty());
+        drop(second);
+    }
+
     #[test]
     fn viewer_messages_are_isolated_from_shared_frames() {
         let registry = SessionRegistry::default();
