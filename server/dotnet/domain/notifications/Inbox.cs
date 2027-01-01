@@ -127,7 +127,9 @@ public static class Inbox
         var count = bucket == "new" && !query.Contains("payload.workspaceGroupId") ? total : await Unread(db, uid);
         var result = new View { { "total", total }, { "unreadCount", Math.Min(int.MaxValue, count) }, { "muted", user.Object("notificationPreferences").Flag("muted") } };
         var match = new Doc(query.Elements);
-        if (tail.Text("createdAtIso") is { Length: > 0 } date && tail.Text("id") is { Length: > 0 } last)
+        var date = tail.Text("createdAtIso");
+        var last = tail.Text("id");
+        if (date.Length > 0 && last.Length > 0)
         {
             match.Add("$or", new BsonArray{new Doc("createdDate",new Doc(sync?"$gt":"$lt",date)),
                 new Doc{{"createdDate",date},{"_id",new Doc(sync?"$gte":"$lt",Key(last))}}});
