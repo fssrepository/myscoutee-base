@@ -1,8 +1,7 @@
 package com.raxim.myscoutee.microservices.transport.chat;
 
-import java.io.IOException;
+import com.raxim.myscoutee.microservices.transport.common.InternalReadCredentialFilter;
 
-import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -23,26 +22,18 @@ public class ChatDirectoryServerConfiguration {
     @Bean @Order(90)
     SecurityFilterChain chatDirectoryReadAccess(HttpSecurity http,
             @Value("${myscoutee.remote.chat-directory.read-token}") String token) throws Exception {
-        var filter = new com.raxim.myscoutee.microservices.transport.common.InternalReadCredentialFilter(token, "chat:directory:read");
+        var filter = new InternalReadCredentialFilter(token, "chat:directory:read");
         return http.securityMatcher(ChatDirectoryProtocol.paths())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.ignoringRequestMatchers(
-                        com.raxim.myscoutee.microservices.transport.common.InternalReadCredentialFilter::verifiedServiceRequest))
+                        InternalReadCredentialFilter::verifiedServiceRequest))
                 .requestCache(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(rules -> rules
                         .requestMatchers(org.springframework.http.HttpMethod.GET, ChatDirectoryProtocol.paths())
                         .hasAuthority("chat:directory:read").anyRequest().denyAll())
                 .addFilterBefore(filter, CsrfFilter.class)
                 .exceptionHandling(errors -> errors.accessDeniedHandler((request, response, error) ->
-                        fail(response, 403, "FORBIDDEN")))
+                        InternalReadCredentialFilter.fail(response, 403, "FORBIDDEN")))
                 .build();
     }
-
-    static void fail(HttpServletResponse response, int status, String code) throws IOException {
-        response.setStatus(status);
-        response.setContentType("application/json");
-        response.setHeader("Cache-Control", "no-store");
-        response.getWriter().write("{\"code\":\"" + code + "\"}");
-    }
-
 }

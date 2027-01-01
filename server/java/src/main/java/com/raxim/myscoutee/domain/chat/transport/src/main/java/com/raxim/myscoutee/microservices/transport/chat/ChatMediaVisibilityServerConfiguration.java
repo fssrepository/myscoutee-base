@@ -1,8 +1,7 @@
 package com.raxim.myscoutee.microservices.transport.chat;
 
-import java.io.IOException;
+import com.raxim.myscoutee.microservices.transport.common.InternalReadCredentialFilter;
 
-import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -23,26 +22,18 @@ public class ChatMediaVisibilityServerConfiguration {
     @Bean @Order(80)
     SecurityFilterChain chatMediaReadAccess(HttpSecurity http,
             @Value("${myscoutee.remote.chat-media.read-token}") String token) throws Exception {
-        var filter = new com.raxim.myscoutee.microservices.transport.common.InternalReadCredentialFilter(token, "chat:media:read");
+        var filter = new InternalReadCredentialFilter(token, "chat:media:read");
         return http.securityMatcher(ChatMediaVisibilityProtocol.PATH)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.ignoringRequestMatchers(
-                        com.raxim.myscoutee.microservices.transport.common.InternalReadCredentialFilter::verifiedServiceRequest))
+                        InternalReadCredentialFilter::verifiedServiceRequest))
                 .requestCache(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(rules -> rules
                         .requestMatchers(org.springframework.http.HttpMethod.POST, ChatMediaVisibilityProtocol.PATH)
                         .hasAuthority("chat:media:read").anyRequest().denyAll())
                 .addFilterBefore(filter, CsrfFilter.class)
                 .exceptionHandling(errors -> errors.accessDeniedHandler((request, response, error) ->
-                        fail(response, 403, "FORBIDDEN")))
+                        InternalReadCredentialFilter.fail(response, 403, "FORBIDDEN")))
                 .build();
     }
-
-    static void fail(HttpServletResponse response, int status, String code) throws IOException {
-        response.setStatus(status);
-        response.setContentType("application/json");
-        response.setHeader("Cache-Control", "no-store");
-        response.getWriter().write("{\"code\":\"" + code + "\"}");
-    }
-
 }

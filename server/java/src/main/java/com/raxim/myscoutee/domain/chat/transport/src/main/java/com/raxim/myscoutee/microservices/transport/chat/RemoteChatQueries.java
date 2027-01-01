@@ -1,7 +1,9 @@
 package com.raxim.myscoutee.microservices.transport.chat;
 
 import com.raxim.myscoutee.domain.chat.api.ChatQueries;
+import com.raxim.myscoutee.microservices.transport.security.ActorDelegation;
 import java.net.URI;
+import java.util.Map;
 import java.time.Duration;
 import com.raxim.myscoutee.microservices.transport.common.RemoteReadTransport;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -14,9 +16,9 @@ public final class RemoteChatQueries<Detail, Page, Messages> extends RemoteReadT
     private final TypeReference<ChatQueriesProtocol.Result<Page>> pageType;
     private final TypeReference<ChatQueriesProtocol.Result<Messages>> messagesType;
     private final ObjectMapper mapper;
-    private final com.raxim.myscoutee.microservices.transport.security.ActorDelegation.Signer signer;
+    private final ActorDelegation.Signer signer;
     public RemoteChatQueries(URI origin, String token, boolean allowHttp, Duration connectTimeout,
-            Duration requestTimeout, ObjectMapper mapper, MeterRegistry metrics, com.raxim.myscoutee.microservices.transport.security.ActorDelegation.Signer signer,
+            Duration requestTimeout, ObjectMapper mapper, MeterRegistry metrics, ActorDelegation.Signer signer,
             TypeReference<ChatQueriesProtocol.Result<Detail>> detailType,
             TypeReference<ChatQueriesProtocol.Result<Page>> pageType,
             TypeReference<ChatQueriesProtocol.Result<Messages>> messagesType) {
@@ -27,58 +29,42 @@ public final class RemoteChatQueries<Detail, Page, Messages> extends RemoteReadT
     }
     @Override public Detail queryChatById(String chatId, String requestedUserId) {
         var command = new ChatQueriesProtocol.QueryChatById1(ChatQueriesProtocol.Scope.current(), chatId, requestedUserId);
-        if (!ChatQueriesProtocol.valid(command)) throw new IllegalArgumentException("Invalid chat-queries request");
-        byte[] bytes = mapper.writeValueAsBytes(command);
-        if (bytes.length > ChatQueriesProtocol.MAX_REQUEST_BYTES) throw new IllegalArgumentException("chat-queries request exceeds byte limit");
-        var result = ownerExchange(ChatQueriesProtocol.QUERYCHATBYID_1, bytes, detailType,
-                "chat-queries.querychatbyid_1", ChatQueriesProtocol.MAX_RESPONSE_BYTES, v -> Boolean.TRUE.equals(v.resolved()));
-        return result.value();
+        return ownerExchange(ChatQueriesProtocol.QUERYCHATBYID_1, command, ChatQueriesProtocol.valid(command),
+                detailType, "chat-queries.querychatbyid_1");
     }
     @Override public Page queryChatPage(String requestedUserId, String contextFilterValue, String sortValue, String sortDirectionValue, String secondaryFilterValue, String cursor, Integer limitValue, String rangeStartIso, String rangeEndIso, Boolean adminServiceOnly, String supportCaseFilterValue) {
         var command = new ChatQueriesProtocol.QueryChatPage1(ChatQueriesProtocol.Scope.current(), requestedUserId, contextFilterValue, sortValue, sortDirectionValue, secondaryFilterValue, cursor, limitValue, rangeStartIso, rangeEndIso, adminServiceOnly, supportCaseFilterValue);
-        if (!ChatQueriesProtocol.valid(command)) throw new IllegalArgumentException("Invalid chat-queries request");
-        byte[] bytes = mapper.writeValueAsBytes(command);
-        if (bytes.length > ChatQueriesProtocol.MAX_REQUEST_BYTES) throw new IllegalArgumentException("chat-queries request exceeds byte limit");
-        var result = ownerExchange(ChatQueriesProtocol.QUERYCHATPAGE_1, bytes, pageType,
-                "chat-queries.querychatpage_1", ChatQueriesProtocol.MAX_RESPONSE_BYTES, v -> Boolean.TRUE.equals(v.resolved()));
-        return result.value();
+        return ownerExchange(ChatQueriesProtocol.QUERYCHATPAGE_1, command, ChatQueriesProtocol.valid(command),
+                pageType, "chat-queries.querychatpage_1");
     }
     @Override public Messages queryMessagesPage(String chatId, String requestedUserId, Integer limit, String cursor) {
         var command = new ChatQueriesProtocol.QueryMessagesPage1(ChatQueriesProtocol.Scope.current(), chatId, requestedUserId, limit, cursor);
-        if (!ChatQueriesProtocol.valid(command)) throw new IllegalArgumentException("Invalid chat-queries request");
-        byte[] bytes = mapper.writeValueAsBytes(command);
-        if (bytes.length > ChatQueriesProtocol.MAX_REQUEST_BYTES) throw new IllegalArgumentException("chat-queries request exceeds byte limit");
-        var result = ownerExchange(ChatQueriesProtocol.QUERYMESSAGESPAGE_1, bytes, messagesType,
-                "chat-queries.querymessagespage_1", ChatQueriesProtocol.MAX_RESPONSE_BYTES, v -> Boolean.TRUE.equals(v.resolved()));
-        return result.value();
+        return ownerExchange(ChatQueriesProtocol.QUERYMESSAGESPAGE_1, command, ChatQueriesProtocol.valid(command),
+                messagesType, "chat-queries.querymessagespage_1");
     }
     @Override public Messages queryMessagesPage(String chatId, String requestedUserId, Integer limit, String cursor, String targetMessageId) {
         var command = new ChatQueriesProtocol.QueryMessagesPage2(ChatQueriesProtocol.Scope.current(), chatId, requestedUserId, limit, cursor, targetMessageId);
-        if (!ChatQueriesProtocol.valid(command)) throw new IllegalArgumentException("Invalid chat-queries request");
-        byte[] bytes = mapper.writeValueAsBytes(command);
-        if (bytes.length > ChatQueriesProtocol.MAX_REQUEST_BYTES) throw new IllegalArgumentException("chat-queries request exceeds byte limit");
-        var result = ownerExchange(ChatQueriesProtocol.QUERYMESSAGESPAGE_2, bytes, messagesType,
-                "chat-queries.querymessagespage_2", ChatQueriesProtocol.MAX_RESPONSE_BYTES, v -> Boolean.TRUE.equals(v.resolved()));
-        return result.value();
+        return ownerExchange(ChatQueriesProtocol.QUERYMESSAGESPAGE_2, command, ChatQueriesProtocol.valid(command),
+                messagesType, "chat-queries.querymessagespage_2");
     }
     @Override public Messages queryMessagesPage(String chatId, String requestedUserId, Integer limit, String cursor, String targetMessageId, boolean markViewed) {
         var command = new ChatQueriesProtocol.QueryMessagesPage3(ChatQueriesProtocol.Scope.current(), chatId, requestedUserId, limit, cursor, targetMessageId, markViewed);
-        if (!ChatQueriesProtocol.valid(command)) throw new IllegalArgumentException("Invalid chat-queries request");
-        byte[] bytes = mapper.writeValueAsBytes(command);
-        if (bytes.length > ChatQueriesProtocol.MAX_REQUEST_BYTES) throw new IllegalArgumentException("chat-queries request exceeds byte limit");
-        var result = ownerExchange(ChatQueriesProtocol.QUERYMESSAGESPAGE_3, bytes, messagesType,
-                "chat-queries.querymessagespage_3", ChatQueriesProtocol.MAX_RESPONSE_BYTES, v -> Boolean.TRUE.equals(v.resolved()));
-        return result.value();
+        return ownerExchange(ChatQueriesProtocol.QUERYMESSAGESPAGE_3, command, ChatQueriesProtocol.valid(command),
+                messagesType, "chat-queries.querymessagespage_3");
     }
-    private <T> T ownerExchange(String path, byte[] bytes, TypeReference<T> type, String operation, int limit,
-            java.util.function.Predicate<T> valid) {
-        try {
-            if (ChatQueriesProtocol.delegated(path)) return exchangeAuthorized(path, bytes, type, operation, limit, valid,
-                    java.util.Map.of(com.raxim.myscoutee.microservices.transport.security.ActorDelegation.HEADER,
-                            signer.issueForCurrent(ChatQueriesProtocol.AUDIENCE, "POST", path, bytes)));
-            return exchange(path, bytes, type, operation, limit, valid);
+
+    private <T> T ownerExchange(String path, Object command, boolean valid,
+            TypeReference<ChatQueriesProtocol.Result<T>> type, String operation) {
+        if (!valid) throw new IllegalArgumentException("Invalid chat-queries request");
+        byte[] bytes = mapper.writeValueAsBytes(command);
+        if (bytes.length > ChatQueriesProtocol.MAX_REQUEST_BYTES) {
+            throw new IllegalArgumentException("chat-queries request exceeds byte limit");
         }
-        catch (RemoteReadException failure) {
+        try {
+            var proof = signer.issueForCurrent(ChatQueriesProtocol.AUDIENCE, "POST", path, bytes);
+            return exchangeAuthorized(path, bytes, type, operation, ChatQueriesProtocol.MAX_RESPONSE_BYTES,
+                    result -> Boolean.TRUE.equals(result.resolved()), Map.of(ActorDelegation.HEADER, proof)).value();
+        } catch (RemoteReadException failure) {
             if (failure.status() >= 400 && failure.status() < 500 && "OWNER_REJECTED".equals(failure.remoteCode()))
                 throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatusCode.valueOf(failure.status()));
             throw failure;
