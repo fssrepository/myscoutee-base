@@ -910,7 +910,8 @@ class ChatServiceTest {
             assertThat(room.getLastSubjectUserId()).isEqualTo("b");
         });
         latest.setText(" hi ");
-        assertThat(ChatMessageMapper.summary(latest)).isEqualTo("hi");
+        ChatMessageMapper.applyPreview(room, latest);
+        assertThat(room.getLastMessage()).isEqualTo("hi");
         latest.setDeletedAtIso("now");
         ChatMessageMapper.applyPreview(room, latest);
         assertThat(room.getLastMessage()).isEqualTo("Deleted a message");

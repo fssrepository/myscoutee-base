@@ -199,7 +199,7 @@ public class ChatMessageMapper {
 
     public static void applyPreview(Chat chat, ChatMessage latest) {
         chat.setLastMessageId(latest == null ? null : latest.getId());
-        chat.setLastMessage(summary(latest));
+        chat.setLastMessage(previewText(latest));
         chat.setLastSubjectUserId(previewSubject(latest));
         ChatAvatarRecord sender = latest == null ? null : latest.getSenderAvatar();
         chat.setLastSenderId(sender == null ? "" : safeText(sender.getId()));
@@ -209,7 +209,11 @@ public class ChatMessageMapper {
         return latest == null || StringUtils.hasText(latest.getDeletedAtIso()) ? null : latest.getSubjectUserId();
     }
 
-    public static String summary(ChatMessage message) {
+    public String summary(ChatMessage message) {
+        return previewText(message);
+    }
+
+    private static String previewText(ChatMessage message) {
         if (StringUtils.hasText(message == null ? "" : message.getDeletedAtIso())) {
             return "Deleted a message";
         }

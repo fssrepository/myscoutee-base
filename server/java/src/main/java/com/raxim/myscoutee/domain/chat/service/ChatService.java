@@ -432,7 +432,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         List<ChatCounterChange> counterChanges = new ArrayList<>();
         BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Chat.class);
         boolean hasBulkUpdates = false;
-        String summary = ChatMessageMapper.summary(message);
+        String summary = chatMessageMapper.summary(message);
         String subject = ChatMessageMapper.previewSubject(message);
         String sentAtIso = message.getSentAtIso();
         String normalizedLastSenderId = normalizeId(lastSenderId);
