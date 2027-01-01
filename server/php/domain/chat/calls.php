@@ -68,39 +68,153 @@ final class ChatCall
         }
         return $nodes;
     }
+    private static function validId(mixed $id): bool
+    {
+        return is_string($id) && preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D', $id);
+    }
+
+    private function transition(?array $room, array $data): ?array
+    {
+        $action = $data["action"] ?? "";
+        $uid = $this->user["userId"];
+        $moderator = isChatAdmin($this->user);
+        $packets = [];
+        $send = function (string $kind, ?array $targets = null, ?string $sender = null, ?string $except = null,
+            ?string $payload = null) use (&$room, &$packets) {
+            $frame = [
+                "type" => "call", "chatId" => $this->cid, "kind" => $kind, "callId" => $room["id"],
+                "video" => $room["video"], "nodeId" => $room["node"], "epoch" => $room["epoch"],
+                "senderSessionId" => $sender, "data" => $payload,
+            ];
+            if ($kind === "roster") $frame["participants"] = $room["participants"];
+            $packet = ["chatId" => $this->cid, "frame" => $frame];
+            if ($targets !== null) $packet["targets"] = $targets;
+            if ($except !== null) $packet["except"] = $except;
+            $packets[] = $packet;
+        };
+        $members = static function () use (&$room) {
+            return array_fill_keys(array_column($room["participants"], "sessionId"), true);
+        };
+        if ($action === "configuration") {
+            $packets[] = [
+                "chatId" => $this->cid, "targets" => [$this->session => true],
+                "frame" => ["type" => "call", "chatId" => $this->cid, "kind" => $action,
+                    "nodes" => $data["nodes"], "available" => $data["available"]],
+            ];
+            if ($room) $send("invite", [$this->session => true]);
+            return ["read", $room, $packets];
+        }
+        $id = $data["callId"] ?? null;
+        if ($action !== "disconnect" && (!self::validId($id) || ($room && $room["id"] !== $id))) return null;
+        $created = !$room;
+        $indices = array_flip(array_column($room["participants"] ?? [], "sessionId"));
+        $me = $indices[$this->session] ?? null;
+        if ($action === "join") {
+            $client = $data["clientId"] ?? null;
+            $bundle = $data["bundle"] ?? null;
+            if (!self::validId($client) || !is_string($bundle) || strlen($bundle) > 8192
+                || !preg_match('/^[a-zA-Z0-9+\/]+={0,2}$/D', $bundle)) return null;
+            $video = ($data["video"] ?? false) === true;
+            $room ??= ["id" => $id, "node" => $data["nodeId"], "video" => $video, "epoch" => 0,
+                "participants" => [], "muted" => []];
+            if ($room["node"] !== $data["nodeId"] || ($me === null && count($indices) >= 16)) return null;
+            foreach ($room["participants"] as $index => $p) {
+                if ($index !== $me && $p["clientId"] === $client) return null;
+            }
+            $participant = ["sessionId" => $this->session, "userId" => $uid, "clientId" => $client,
+                "bundle" => $bundle, "video" => $video, "moderator" => $moderator];
+            if ($me === null) {
+                $room["participants"][] = $participant;
+            } else {
+                foreach ($participant as $key => $value) {
+                    if ($room["participants"][$me][$key] !== $value) return null;
+                }
+            }
+        } elseif ($room && $action === "decline") {
+            $send("declined", $members(), $this->session);
+            return ["read", $room, $packets];
+        } elseif ($me === null) {
+            return null;
+        } elseif ($action === "leave" || $action === "disconnect") {
+            array_splice($room["participants"], $me, 1);
+            if (!$room["participants"]) {
+                $send("ended");
+                return ["delete", $room, $packets];
+            }
+        } else {
+            $targetId = $data["targetSessionId"] ?? null;
+            $target = is_string($targetId) ? ($indices[$targetId] ?? null) : null;
+            if ($action === "mute") {
+                if (!$moderator || $target === null || !is_bool($data["muted"] ?? null)) return null;
+                $peer = $room["participants"][$target]["userId"];
+                if ($peer === $uid) return null;
+                $room["muted"][$peer] = $data["muted"];
+            } else {
+                $payload = $data["data"] ?? null;
+                if (!is_string($payload) || strlen(mb_convert_encoding($payload, "UTF-16LE", "UTF-8")) > 2 * 49152) return null;
+                if ($action === "commit") {
+                    if ($me !== 0 || ($data["epoch"] ?? null) !== $room["epoch"]) return null;
+                    $room["epoch"]++;
+                    $send("mls", $members(), $this->session, $this->session, $payload);
+                    $send("committed", [$this->session => true]);
+                    return ["save", $room, $packets];
+                }
+                if ($action !== "signal" || $target === null || $target === $me) return null;
+                $send("signal", $members(), $this->session, $this->session, $payload);
+                return ["refresh", $room, $packets];
+            }
+        }
+        foreach ($room["participants"] as $i => $p) {
+            $room["participants"][$i]["mutedByAdmin"] = $room["muted"][$p["userId"]] ?? false;
+        }
+        $send("roster", $members());
+        if ($created) $send("invite", null, $this->session, $this->session);
+        return ["save", $room, $packets];
+    }
+
     private function dispatch(array $data): bool
     {
-        static $lua = null,
-            $sha = null;
-        $lua ??= file_get_contents(dirname(__DIR__, 3) . "/resources/chat/call.lua");
-        $sha ??= sha1($lua);
-        $u = $this->user;
-        $admin = isChatAdmin($u);
         $demo = $this->ctx->demo ? "true" : "false";
-        $params = [
-            "call:" . $demo . ":" . $this->cid,
-            CALL_STREAM,
-            $demo,
-            $this->cid,
-            $this->session,
-            $u["userId"],
-            $admin ? "true" : "false",
-            json_encode($data, JSON_THROW_ON_ERROR),
-        ];
+        $key = "call:" . $demo . ":" . $this->cid;
         $redis = $this->ctx->server->redis;
-        try {
-            $result = $redis->evalSha($sha, $params, 2);
-        } catch (\RedisException $e) {
-            if (!str_contains($e->getMessage(), "NOSCRIPT")) {
-                throw $e;
+        for ($attempt = 0; $attempt < 16; $attempt++) {
+            if (!$redis->watch($key)) return false;
+            $queued = false;
+            $finished = false;
+            try {
+                $stored = $redis->get($key);
+                $change = $this->transition($stored === false ? null : json_decode($stored, true, flags: JSON_THROW_ON_ERROR), $data);
+                if (!$change) return false;
+                [$operation, $room, $packets] = $change;
+                $floor = ((int) $redis->time()[0] - 30) * 1000 . "-0";
+                if (!$redis->multi()) return false;
+                $queued = true;
+                if ($operation === "save") {
+                    $room["muted"] = (object) $room["muted"];
+                    $redis->set($key, json_encode($room, JSON_THROW_ON_ERROR), ["ex" => 7200]);
+                } elseif ($operation === "delete") {
+                    $redis->del($key);
+                } elseif ($operation === "refresh") {
+                    $redis->expire($key, 7200);
+                }
+                foreach ($packets as $packet) {
+                    $redis->rawCommand("XADD", CALL_STREAM, "MINID", "~", $floor, "*",
+                        "payload", json_encode($packet, JSON_THROW_ON_ERROR), "demo", $demo);
+                }
+                $redis->expire(CALL_STREAM, 45);
+                $result = $redis->exec();
+                $finished = true;
+                if ($result !== false) return !in_array(false, $result, true);
+            } finally {
+                if (!$finished) {
+                    if ($queued) $redis->discard();
+                    else $redis->unwatch();
+                }
             }
-            $result = false;
         }
-        if ($result === false) {
-            $result = $redis->eval($lua, $params, 2);
-        }
-        return $result === 1;
+        return false;
     }
+
     public function receive(mixed $data): bool
     {
         $minute = intdiv(time(), 60);

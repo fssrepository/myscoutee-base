@@ -10,7 +10,6 @@ namespace MyScoutee;
 sealed class Call(HttpContext ctx, Doc user, string chatId)
 {
     public const string Stream = "activities:chat:calls";
-    static readonly Lazy<string> Lua = new(() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "../../resources/chat/call.lua")));
     readonly string session = Guid.NewGuid().ToString();
     long minute;
     int count;
@@ -51,14 +50,148 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
             return probe;
         }
     }
+    enum Mutation { Read, Save, Delete, Refresh }
+    sealed record Transition(Mutation Operation, Doc? Room, List<Doc> Packets);
+
+    Transition? Apply(Doc? room, Doc request)
+    {
+        string Field(string key) => request.GetValue(key, BsonNull.Value) is BsonString s ? s.Value : "";
+        static bool ValidId(string id) => Guid.TryParseExact(id, "D", out var guid) && guid.ToString() == id;
+        var action = Field("action");
+        var uid = user.Text("userId");
+        var moderator = Chats.IsChatAdmin(user);
+        var packets = new List<Doc>();
+        var members = room.List("participants");
+        Doc Targets() => new(members.Select(p => new BsonElement(p["sessionId"].AsString, true)));
+        void Send(string kind, Doc? targets = null, string? sender = null, string? except = null, string? payload = null)
+        {
+            var frame = new Doc {
+                { "type", "call" }, { "chatId", chatId }, { "kind", kind }, { "callId", room!["id"] },
+                { "video", room["video"] }, { "nodeId", room["node"] }, { "epoch", room["epoch"] },
+                { "senderSessionId", BsonValue.Create(sender) }, { "data", BsonValue.Create(payload) }
+            };
+            if (kind == "roster") frame["participants"] = members;
+            var packet = new Doc("chatId", chatId).Add("frame", frame);
+            if (targets != null) packet["targets"] = targets;
+            if (except != null) packet["except"] = except;
+            packets.Add(packet);
+        }
+        if (action == "configuration")
+        {
+            var frame = new Doc {
+                { "type", "call" }, { "chatId", chatId }, { "kind", action },
+                { "nodes", request["nodes"] }, { "available", request["available"] }
+            };
+            packets.Add(new Doc("chatId", chatId).Add("targets", new Doc(session, true)).Add("frame", frame));
+            if (room != null) Send("invite", new Doc(session, true));
+            return new(Mutation.Read, room, packets);
+        }
+        var id = Field("callId");
+        if (action != "disconnect" && (!ValidId(id) || room != null && room.Text("id") != id)) return null;
+        var created = room == null;
+        var me = members.OfType<Doc>().FirstOrDefault(p => p.Text("sessionId") == session);
+        if (action == "join")
+        {
+            var client = Field("clientId");
+            var bundle = Field("bundle");
+            var node = Field("nodeId");
+            if (!ValidId(client) || bundle.Length > 8192 || !Regex.IsMatch(bundle, @"\A[A-Za-z0-9+/]+={0,2}\z")) return null;
+            room ??= new Doc {
+                { "id", id }, { "node", node }, { "video", request.Flag("video") },
+                { "epoch", 0 }, { "participants", members }, { "muted", new Doc() }
+            };
+            if (room.Text("node") != node || me == null && members.Count >= 16) return null;
+            if (members.OfType<Doc>().Any(p => p.Text("clientId") == client && p.Text("sessionId") != session)) return null;
+            var member = new Doc {
+                { "sessionId", session }, { "userId", uid }, { "clientId", client }, { "bundle", bundle },
+                { "video", request.Flag("video") }, { "moderator", moderator }
+            };
+            if (me == null) members.Add(member);
+            else if (member.Elements.Any(e => me[e.Name] != e.Value)) return null;
+        }
+        else if (room != null && action == "decline")
+        {
+            Send("declined", Targets(), session);
+            return new(Mutation.Read, room, packets);
+        }
+        else if (me == null || room == null) return null;
+        else if (action is "leave" or "disconnect")
+        {
+            members.Remove(me);
+            if (members.Count == 0)
+            {
+                Send("ended");
+                return new(Mutation.Delete, room, packets);
+            }
+        }
+        else
+        {
+            var target = members.OfType<Doc>().FirstOrDefault(p => p.Text("sessionId") == Field("targetSessionId"));
+            if (action == "mute")
+            {
+                if (!moderator || target == null || target.Text("userId") == uid ||
+                    request.GetValue("muted", BsonNull.Value) is not BsonBoolean muted) return null;
+                room.Object("muted")[target.Text("userId")] = muted;
+            }
+            else
+            {
+                if (request.GetValue("data", BsonNull.Value) is not BsonString data || data.Value.Length > 49152) return null;
+                if (action == "commit")
+                {
+                    if (members[0] != me || request.GetValue("epoch", BsonNull.Value) != room["epoch"]) return null;
+                    room["epoch"] = room["epoch"].AsInt32 + 1;
+                    Send("mls", Targets(), session, session, data.Value);
+                    Send("committed", new Doc(session, true));
+                    return new(Mutation.Save, room, packets);
+                }
+                if (action != "signal" || target == null || target == me) return null;
+                Send("signal", Targets(), session, session, data.Value);
+                return new(Mutation.Refresh, room, packets);
+            }
+        }
+        foreach (var member in members.OfType<Doc>())
+            member["mutedByAdmin"] = room.Object("muted").Flag(member.Text("userId"));
+        Send("roster", Targets());
+        if (created) Send("invite", sender: session, except: session);
+        return new(Mutation.Save, room, packets);
+    }
+
     async Task<bool> Dispatch(Doc request)
     {
-        var uid = user.Text("userId");
+        var redis = ctx.Databases().Redis.GetDatabase();
         var demo = ctx.IsDemo() ? "true" : "false";
-        var moderator = Chats.IsChatAdmin(user);
-        var result = await ctx.Databases().Redis.GetDatabase().ScriptEvaluateAsync(Lua.Value, new RedisKey[] { "call:" + demo + ":" + chatId, Stream }, new RedisValue[] { demo, chatId, session, uid, moderator ? "true" : "false", request.ToJson() });
-        return (int)result == 1;
+        RedisKey key = "call:" + demo + ":" + chatId;
+        for (var attempt = 0; attempt < 16; ++attempt)
+        {
+            var stored = await redis.StringGetAsync(key);
+            var change = Apply(stored.IsNull ? null : Doc.Parse(stored.ToString()), request);
+            if (change == null) return false;
+            var floor = ((long)(await redis.ExecuteAsync("TIME"))[0] - 30) * 1000 + "-0";
+            var tx = redis.CreateTransaction();
+            tx.AddCondition(stored.IsNull ? Condition.KeyNotExists(key) : Condition.StringEqual(key, stored));
+            var writes = new List<Task>();
+            switch (change.Operation)
+            {
+                case Mutation.Save:
+                    writes.Add(tx.StringSetAsync(key, change.Room!.ToJson(), TimeSpan.FromHours(2)));
+                    break;
+                case Mutation.Delete:
+                    writes.Add(tx.KeyDeleteAsync(key));
+                    break;
+                case Mutation.Refresh:
+                    writes.Add(tx.KeyExpireAsync(key, TimeSpan.FromHours(2)));
+                    break;
+            }
+            foreach (var packet in change.Packets)
+                writes.Add(tx.ExecuteAsync("XADD", Stream, "MINID", "~", floor, "*", "payload", packet.ToJson(), "demo", demo));
+            writes.Add(tx.KeyExpireAsync(Stream, TimeSpan.FromSeconds(45)));
+            if (!await tx.ExecuteAsync()) continue;
+            await Task.WhenAll(writes);
+            return true;
+        }
+        return false;
     }
+
     public async Task<bool> Receive(Doc data)
     {
         var current = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;

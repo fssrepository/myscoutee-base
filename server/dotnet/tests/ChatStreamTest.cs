@@ -108,7 +108,7 @@ public sealed class ChatStreamTest
         Assert.AreEqual(0, (await Messages.ActivityRecipients(db, rooms, "s")).Count);
     }
 
-    internal static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false, List<string[]> presence = null, List<Doc> calls = null, System.Func<string, string, bool> acceptCall = null)
+    internal static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false, List<string[]> presence = null, ChatCallTest.RoomStore calls = null)
     {
         var sockets = new HashSet<string>();
         if (presence == null) sockets.Add("p:" + System.Guid.NewGuid());
@@ -116,6 +116,8 @@ public sealed class ChatStreamTest
         {
             if (method.Name == "ExecuteAsync" && args[0].ToString() == "TIME")
                 return Task.FromResult(RedisResult.Create(new RedisValue[] { "1000", "0" }));
+            if (calls != null && method.Name == "StringGetAsync") return calls.Get(args[0].ToString());
+            if (calls != null && method.Name == "CreateTransaction") return calls.Transaction();
             if (method.Name == "SortedSetRemoveAsync")
             {
                 var value = args[1].ToString();
@@ -146,25 +148,6 @@ public sealed class ChatStreamTest
                         throw new System.NotSupportedException(operation.Name);
                 }
             });
-            if (method.Name == "ScriptEvaluateAsync")
-            {
-                var values = (RedisValue[])args[2];
-                if (calls != null)
-                {
-                    var key = ((RedisKey[])args[1])[0].ToString();
-                    var moderator = values[4].ToString();
-                    bool accepted = acceptCall?.Invoke(key, moderator) ?? true;
-                    if (acceptCall == null)
-                    {
-                        Assert.AreEqual("call:false:room", key);
-                        Assert.AreEqual("false", moderator);
-                    }
-                    Assert.AreEqual("viewer", values[3].ToString());
-                    calls.Add(Doc.Parse(values[5].ToString()));
-                    return Task.FromResult(RedisResult.Create((RedisValue)(accepted ? 1 : 0)));
-                }
-                throw new System.NotSupportedException("Unexpected script evaluation");
-            }
             Assert.AreEqual("ExecuteAsync", method.Name);
             Assert.AreEqual("XADD", args[0]);
             writes.Add((object[])args[1]);

@@ -4,15 +4,16 @@ import os
 import re
 import socket
 import time
-from pathlib import Path
 from uuid import uuid4
+
+from redis.exceptions import WatchError
 
 from base.common.bootstrap import db, is_demo
 
 from .chats import is_chat_admin, require
 
 stream = "activities:chat:calls"
-script = (Path(__file__).resolve().parents[3] / "resources/chat/call.lua").read_text()
+call_id = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 probe = (0, False)
 
 
@@ -57,19 +58,126 @@ class Call:
         self.joined = False
         self.closed = False
 
+    def transition(self, room, data):
+        action = data.get("action")
+        uid = self.user["userId"]
+        moderator = is_chat_admin(self.user)
+        packets = []
+
+        def send(kind, targets=None, sender=None, exclude=None, payload=None):
+            frame = dict(type="call", chatId=self.cid, kind=kind, callId=room["id"], video=room["video"],
+                         nodeId=room["node"], epoch=room["epoch"], senderSessionId=sender, data=payload)
+            if kind == "roster":
+                frame["participants"] = room["participants"]
+            packet = dict(chatId=self.cid, frame=frame)
+            if targets is not None:
+                packet["targets"] = targets
+            if exclude:
+                packet["except"] = exclude
+            packets.append(packet)
+
+        def members():
+            return {p["sessionId"]: True for p in room["participants"]}
+
+        if action == "configuration":
+            frame = dict(type="call", chatId=self.cid, kind=action, nodes=data["nodes"], available=data["available"])
+            packets.append(dict(chatId=self.cid, frame=frame, targets={self.id: True}))
+            if room:
+                send("invite", {self.id: True})
+            return "read", room, packets
+
+        cid = data.get("callId")
+        if action != "disconnect" and (not isinstance(cid, str) or not call_id.fullmatch(cid) or room and room["id"] != cid):
+            return
+        created = not room
+        current = room and next((p for p in room["participants"] if p["sessionId"] == self.id), None)
+        if action == "join":
+            client, bundle, node = data.get("clientId"), data.get("bundle"), data["nodeId"]
+            if not isinstance(client, str) or not call_id.fullmatch(client):
+                return
+            if not isinstance(bundle, str) or len(bundle) > 8192 or not re.fullmatch(r"[a-zA-Z0-9+/]+={0,2}", bundle):
+                return
+            video = data.get("video") is True
+            if created:
+                room = dict(id=cid, node=node, video=video, epoch=0, participants=[], muted={})
+            if room["node"] != node or not current and len(room["participants"]) >= 16:
+                return
+            if any(p["clientId"] == client and p is not current for p in room["participants"]):
+                return
+            member = dict(sessionId=self.id, userId=uid, clientId=client, bundle=bundle, video=video, moderator=moderator)
+            if current:
+                if any(current[k] != v for k, v in member.items()):
+                    return
+            else:
+                room["participants"].append(member)
+        elif room and action == "decline":
+            send("declined", members(), self.id)
+            return "read", room, packets
+        elif not current:
+            return
+        elif action in ("leave", "disconnect"):
+            room["participants"].remove(current)
+            if not room["participants"]:
+                send("ended")
+                return "delete", room, packets
+        else:
+            target = next((p for p in room["participants"] if p["sessionId"] == data.get("targetSessionId")), None)
+            if action == "mute":
+                if not moderator or not target or target["userId"] == uid or not isinstance(data.get("muted"), bool):
+                    return
+                room["muted"][target["userId"]] = data["muted"]
+            else:
+                payload = data.get("data")
+                if not isinstance(payload, str) or len(payload.encode("utf-16-le")) > 2 * 49152:
+                    return
+                if action == "commit":
+                    epoch = data.get("epoch")
+                    if current is not room["participants"][0] or type(epoch) is not int or epoch != room["epoch"]:
+                        return
+                    room["epoch"] += 1
+                    send("mls", members(), self.id, self.id, payload)
+                    send("committed", {self.id: True})
+                    return "save", room, packets
+                if action != "signal" or not target or target is current:
+                    return
+                send("signal", members(), self.id, self.id, payload)
+                return "refresh", room, packets
+        for p in room["participants"]:
+            p["mutedByAdmin"] = room["muted"].get(p["userId"], False)
+        send("roster", members())
+        if created:
+            send("invite", sender=self.id, exclude=self.id)
+        return "save", room, packets
+
     async def dispatch(self, data):
-        u = self.user
         demo = str(is_demo(self.ws)).lower()
-        admin = is_chat_admin(u)
-        redis = self.ws.app.state.redis
-        if not hasattr(self.ws.app.state, "call_transition"):
-            self.ws.app.state.call_transition = redis.register_script(script)
-        return bool(
-            await self.ws.app.state.call_transition(
-                keys=["call:" + demo + ":" + self.cid, stream],
-                args=[demo, self.cid, self.id, u["userId"], str(admin).lower(), json.dumps(data, allow_nan=False)],
-            )
-        )
+        key = f"call:{demo}:{self.cid}"
+        async with self.ws.app.state.redis.pipeline(transaction=True) as tx:
+            for _ in range(16):
+                try:
+                    await tx.watch(key)
+                    stored = await tx.get(key)
+                    change = self.transition(json.loads(stored) if stored else None, data)
+                    if not change:
+                        return False
+                    operation, room, packets = change
+                    now, _ = await tx.time()
+                    tx.multi()
+                    if operation == "save":
+                        tx.set(key, json.dumps(room, allow_nan=False), ex=7200)
+                    elif operation == "delete":
+                        tx.delete(key)
+                    elif operation == "refresh":
+                        tx.expire(key, 7200)
+                    for packet in packets:
+                        tx.xadd(stream, {"payload": json.dumps(packet, allow_nan=False), "demo": demo},
+                                minid=f"{(now - 30) * 1000}-0", approximate=True)
+                    tx.expire(stream, 45)
+                    await tx.execute()
+                    return True
+                except WatchError:
+                    continue
+        return False
 
     async def receive(self, data):
         global probe

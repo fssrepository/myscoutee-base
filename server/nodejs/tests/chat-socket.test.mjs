@@ -16,6 +16,7 @@ function setup(t) {
   const presence = [], reader = new EventEmitter();
   let deliver, authorize, open;
   const redis = {
+    createPool: () => new EventEmitter(),
     duplicate: () => reader,
     sendCommand: async command => {
       assert.deepEqual(command, ['TIME']);
@@ -39,7 +40,7 @@ function setup(t) {
   reader.xRead = () => new Promise(resolve => { deliver = resolve; });
   reader.destroy = () => { reader.isOpen = false; deliver?.(null); };
   localization({ realDB: db, demoDB: db, get() {} });
-  socket({ redis, get(path, options, start) {
+  socket({ redis, addHook() {}, get(path, options, start) {
     assert.equal(path, '/activities/chats/ws');
     authorize = options.preValidation;
     open = start;

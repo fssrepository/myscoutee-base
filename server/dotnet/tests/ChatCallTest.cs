@@ -9,6 +9,9 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Driver;
+using MongoDB.Bson;
+using StackExchange.Redis;
+using System.Linq;
 using Doc = MongoDB.Bson.BsonDocument;
 
 namespace MyScoutee.Tests;
@@ -17,6 +20,75 @@ namespace MyScoutee.Tests;
 public sealed class ChatCallTest
 {
     static readonly Type CallType = typeof(ChatRooms).Assembly.GetType("MyScoutee.Call", true);
+
+    internal sealed class RoomStore
+    {
+        public string Demo = "false";
+        public string State;
+        public List<Doc> Events = [];
+        public List<Doc> Frames = [];
+        public Action Conflict;
+        public int Reads;
+
+        public Task<RedisValue> Get(string key)
+        {
+            Assert.AreEqual($"call:{Demo}:room", key);
+            Reads++;
+            return Task.FromResult((RedisValue)State);
+        }
+
+        public ITransaction Transaction()
+        {
+            var pending = new List<Doc>();
+            var updated = State;
+            var guarded = false;
+            return MongoRead.Mock<ITransaction>((operation, args) =>
+            {
+                switch (operation.Name)
+                {
+                    case "AddCondition":
+                        guarded = args[0] is Condition;
+                        return null;
+                    case "StringSetAsync":
+                        Assert.AreEqual($"call:{Demo}:room", args[0].ToString());
+                        updated = args[1].ToString();
+                        return Task.FromResult(true);
+                    case "KeyDeleteAsync":
+                        updated = null;
+                        return Task.FromResult(true);
+                    case "KeyExpireAsync":
+                        Assert.AreEqual(TimeSpan.FromSeconds(args[0].ToString() == "activities:chat:calls" ? 45 : 7200), args[1]);
+                        return Task.FromResult(true);
+                    case "ExecuteAsync" when args[0] is string command:
+                        Assert.AreEqual("XADD", command);
+                        var values = (object[])args[1];
+                        CollectionAssert.AreEqual(new[] { "activities:chat:calls", "MINID", "~", "970000-0", "*", "payload" },
+                            values.Take(6).Select(v => v.ToString()).ToArray());
+                        Assert.AreEqual("demo", values[7]);
+                        Assert.AreEqual(Demo, values[8]);
+                        pending.Add(Doc.Parse(values[6].ToString()));
+                        return Task.FromResult<RedisResult>(null);
+                    case "ExecuteAsync":
+                        Assert.IsTrue(guarded);
+                        if (Conflict != null)
+                        {
+                            Conflict();
+                            return Task.FromResult(false);
+                        }
+                        State = updated;
+                        Events.AddRange(pending);
+                        Frames.AddRange(pending.Select(p => p.Object("frame")));
+                        return Task.FromResult(true);
+                    default:
+                        throw new NotSupportedException(operation.Name);
+                }
+            });
+        }
+    }
+
+    static readonly string Id = Guid.NewGuid().ToString();
+    static Doc Join() => new Doc("action", "join").Add("callId", Id).Add("clientId", Guid.NewGuid().ToString())
+        .Add("bundle", "AQ==").Add("nodeId", "owned-0");
 
     [TestMethod]
     public void BindingResponseRequiresTheCorrectLengthTypeAndTransaction()
@@ -42,8 +114,9 @@ public sealed class ChatCallTest
     public async Task DiscoveryChecksTheConfiguredHostAndNodeBeforeDispatch()
     {
         var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
-        var sent = new List<Doc>();
-        using var services = ChatStreamTest.RecordingRedis([], calls: sent);
+        var store = new RoomStore();
+        var sent = store.Frames;
+        using var services = ChatStreamTest.RecordingRedis([], calls: store);
         var ctx = new DefaultHttpContext { RequestServices = services };
         ctx.Items[typeof(Clients)] = rooms.Database();
         var call = Activator.CreateInstance(CallType, ctx, new Doc("userId", "viewer"), "room");
@@ -73,7 +146,8 @@ public sealed class ChatCallTest
             Assert.IsTrue(await receive(config));
             Assert.AreEqual("stun:[::1]:3479", sent[^1]["nodes"][0]["urls"][0].AsString);
             Assert.IsFalse(sent[^1].Flag("available"));
-            var join = new Doc("action", "join").Add("nodeId", "owned-1");
+            var join = Join();
+            join["nodeId"] = "owned-1";
             Assert.IsFalse(await receive(join));
             Environment.SetEnvironmentVariable(urls, "stun:first,https://invalid");
             Assert.IsFalse(await receive(config));
@@ -84,7 +158,7 @@ public sealed class ChatCallTest
             Assert.IsFalse(await receive(new Doc("action", "join").Add("nodeId", "unknown")));
             Assert.IsTrue(await receive(join));
             await close();
-            Assert.AreEqual("disconnect", sent[^1].Text("action"));
+            Assert.AreEqual("ended", sent[^1].Text("kind"));
             var end = sent.Count;
             await close();
             Assert.IsFalse(await receive(new Doc("action", "signal")));
@@ -96,9 +170,9 @@ public sealed class ChatCallTest
             receive = CallType.GetMethod("Receive").CreateDelegate<Func<Doc, Task<bool>>>(next);
             Assert.IsFalse(await receive(new Doc("action", "disconnect")));
             Assert.IsTrue(await receive(join));
-            Assert.IsTrue(await receive(new Doc("action", "leave")));
+            Assert.IsTrue(await receive(new Doc("action", "leave").Add("callId", Id)));
             await CallType.GetMethod("Close").CreateDelegate<Func<Task>>(next)();
-            Assert.AreEqual("leave", sent[^1].Text("action"));
+            Assert.AreEqual("ended", sent[^1].Text("kind"));
         }
         finally
         {
@@ -152,22 +226,118 @@ public sealed class ChatCallTest
     public async Task RejectedDemoTransitionDoesNotRequireADisconnect()
     {
         var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
-        var sent = new List<Doc>();
-        using var services = ChatStreamTest.RecordingRedis([], calls: sent, acceptCall: (key, moderator) =>
-        {
-            Assert.AreEqual("call:true:room", key);
-            Assert.AreEqual("true", moderator);
-            return false;
-        });
+        var store = new RoomStore { Demo = "true" };
+        using var services = ChatStreamTest.RecordingRedis([], calls: store);
         var ctx = new DefaultHttpContext { RequestServices = services };
         ctx.Items[typeof(Clients)] = rooms.Database();
         ctx.Request.Headers["X-App-Session-Kind"] = "demo";
         var call = Activator.CreateInstance(CallType, ctx, new Doc("userId", "viewer").Add("hostTier", "admin"), "room");
         var receive = CallType.GetMethod("Receive").CreateDelegate<Func<Doc, Task<bool>>>(call);
         Assert.IsFalse(await receive(new Doc("action", "signal")));
-        Assert.AreEqual(1, sent.Count);
+        Assert.AreEqual(1, store.Reads);
         await CallType.GetMethod("Close").CreateDelegate<Func<Task>>(call)();
-        Assert.AreEqual(1, sent.Count);
+        Assert.AreEqual(1, store.Reads);
+        Assert.AreEqual(0, store.Events.Count);
+    }
+
+    [TestMethod]
+    public async Task NativeCallMembershipRetriesAndModeration()
+    {
+        var store = new RoomStore();
+        using var services = ChatStreamTest.RecordingRedis([], calls: store);
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        object Client(string user) => Activator.CreateInstance(CallType, ctx,
+            new Doc("userId", user).Add("hostTier", user == "a" ? "admin" : ""), "room");
+        string Session(object client) => (string)CallType.GetField("session", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(client);
+        Task<bool> Send(object client, Doc request) =>
+            CallType.GetMethod("Dispatch", BindingFlags.Instance | BindingFlags.NonPublic).CreateDelegate<Func<Doc, Task<bool>>>(client)(request);
+        Doc Frame(string action) => new Doc("action", action).Add("callId", Id);
+        var a = Client("a");
+        var b = Client("b");
+        var c = Client("c");
+        var first = Join();
+        var second = Join();
+        foreach (var bad in new[] { "callId", "clientId", "bundle" })
+        {
+            var invalid = Join();
+            invalid[bad] = "!";
+            Assert.IsFalse(await Send(a, invalid));
+        }
+        var tooLong = Join();
+        tooLong["bundle"] = new string('a', 8193);
+        Assert.IsFalse(await Send(a, tooLong));
+        Assert.IsTrue(await Send(a, first));
+        Assert.AreEqual("roster", store.Frames[0].Text("kind"));
+        Assert.AreEqual(Session(a), store.Events[1].Text("except"));
+        Assert.IsTrue(await Send(a, first));
+        Assert.IsFalse(await Send(a, second));
+        Assert.IsFalse(await Send(b, first));
+        var wrong = Join();
+        wrong["nodeId"] = "owned-1";
+        Assert.IsFalse(await Send(b, wrong));
+        wrong = Join();
+        wrong["callId"] = Guid.NewGuid().ToString();
+        Assert.IsFalse(await Send(b, wrong));
+        Assert.IsTrue(await Send(b, Frame("configuration").Add("nodes", new BsonArray()).Add("available", true)));
+        Assert.IsTrue(store.Events[^1].Object("targets").Flag(Session(b)));
+        Assert.IsTrue(await Send(b, Frame("decline")));
+        Assert.IsTrue(store.Events[^1].Object("targets").Flag(Session(a)));
+        var count = store.Events.Count;
+        store.Conflict = () => {
+            var changed = Doc.Parse(store.State);
+            var member = changed.List("participants")[0].DeepClone().AsBsonDocument;
+            member["sessionId"] = Session(c);
+            member["clientId"] = Guid.NewGuid().ToString();
+            member["userId"] = "c";
+            member["moderator"] = false;
+            changed.List("participants").Add(member);
+            store.State = changed.ToJson();
+            store.Conflict = null;
+        };
+        Assert.IsTrue(await Send(b, second));
+        Assert.AreEqual(count + 1, store.Events.Count);
+        CollectionAssert.AreEqual(new[] { "a", "c", "b" }, store.Frames[^1].List("participants").Select(p => p["userId"].AsString).ToArray());
+        var mute = Frame("mute").Add("targetSessionId", Session(b));
+        Assert.IsFalse(await Send(a, mute));
+        Assert.IsFalse(await Send(c, mute.Add("muted", true)));
+        Assert.IsFalse(await Send(a, Frame("mute").Add("targetSessionId", Session(a)).Add("muted", true)));
+        Assert.IsFalse(await Send(a, Frame("mute").Add("targetSessionId", "gone").Add("muted", true)));
+        foreach (var muted in new[] { true, false })
+        {
+            mute["muted"] = muted;
+            Assert.IsTrue(await Send(a, mute));
+            Assert.AreEqual(muted, store.Frames[^1]["participants"][2]["mutedByAdmin"].AsBoolean);
+        }
+        var commit = Frame("commit").Add("epoch", 0).Add("data", "opaque");
+        Assert.IsFalse(await Send(b, commit));
+        Assert.IsTrue(await Send(a, commit));
+        Assert.IsFalse(await Send(a, commit));
+        Assert.AreEqual("mls", store.Frames[^2].Text("kind"));
+        Assert.AreEqual("committed", store.Frames[^1].Text("kind"));
+        Assert.AreEqual(1, store.Frames[^1].CountOf("epoch"));
+        var signal = Frame("signal").Add("targetSessionId", Session(a));
+        Assert.IsFalse(await Send(b, signal));
+        Assert.IsTrue(await Send(b, signal.Add("data", new string('x', 49152))));
+        Assert.AreEqual(Session(b), store.Events[^1].Text("except"));
+        Assert.AreEqual(3, store.Events[^1].Object("targets").ElementCount);
+        foreach (var target in new[] { Session(b), "gone" })
+            Assert.IsFalse(await Send(b, Frame("signal").Add("targetSessionId", target).Add("data", "x")));
+        Assert.IsFalse(await Send(b, Frame("unknown").Add("data", "x")));
+        signal["data"] = new string('x', 49153);
+        Assert.IsFalse(await Send(b, signal));
+        Assert.IsTrue(await Send(b, Frame("disconnect")));
+        Assert.IsFalse(await Send(b, signal));
+        Assert.IsTrue(await Send(c, Frame("leave")));
+        Assert.IsTrue(await Send(a, Frame("disconnect")));
+        Assert.IsNull(store.State);
+        Assert.AreEqual("ended", store.Frames[^1].Text("kind"));
+        store.Conflict = () => {};
+        Assert.IsFalse(await Send(a, first));
+        Assert.IsNull(store.State);
+        store.Conflict = null;
+        for (int i = 0; i < 16; ++i) Assert.IsTrue(await Send(Client("peer"), Join()));
+        Assert.IsFalse(await Send(a, first));
+        Assert.AreEqual(16, store.Frames[^1].List("participants").Count);
     }
 
     [TestMethod]

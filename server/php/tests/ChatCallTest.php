@@ -65,26 +65,67 @@ function time(): int { return 120; }
 $rows->failed = false;
 $rows->rows = [["id" => "room", "ownerUserId" => "viewer"]];
 $redis = $ctx->server->redis = new class extends \Redis {
-    public string $error = "NOSCRIPT";
-    public array $sent = [];
-    public int $result = 1;
+    public string $error = "";
+    public string|false $room = false, $updated = false;
+    public array $sent = [], $events = [], $pending = [];
+    public bool $watching = false;
+    public ?\Closure $conflict = null;
     public function __construct() {}
-    public function evalSha(string $sha1, array $args = [], int $num_keys = 0): mixed
+    public function watch(string|array $key, string ...$other_keys): bool
     {
-        if ($this->error !== "") {
-            throw new \RedisException($this->error);
-        }
-        if ($num_keys !== 2 || array_slice($args, 0, 4) !== ["call:false:room", CALL_STREAM, "false", "room"]
-            || array_slice($args, 5, 2) !== ["viewer", "false"]) {
-            throw new \RuntimeException("Wrong call stream or sender");
-        }
-        $this->sent = json_decode($args[7], true, flags: JSON_THROW_ON_ERROR);
-        return $this->result;
+        if ($key !== "call:false:room" || $this->watching) throw new \RuntimeException("Watch mismatch");
+        $this->watching = true;
+        return true;
     }
-    public function eval(string $script, array $args = [], int $num_keys = 0): mixed
+    public function unwatch(): bool { $this->watching = false; return true; }
+    public function get(string $key): mixed
     {
-        $this->error = "";
-        return $this->evalSha(sha1($script), $args, $num_keys);
+        if ($this->error === "offline") throw new \RedisException("offline");
+        return $this->room;
+    }
+    public function time(): array { return ["1000", "0"]; }
+    public function multi(int $value = \Redis::MULTI): \Redis
+    {
+        $this->updated = $this->room;
+        $this->pending = [];
+        return $this;
+    }
+    public function set(string $key, mixed $value, mixed $options = null): \Redis
+    {
+        if ($options !== ["ex" => 7200]) throw new \RuntimeException("Wrong room TTL");
+        $this->updated = $value;
+        return $this;
+    }
+    public function del(string|array $key, string ...$other_keys): \Redis
+    {
+        $this->updated = false;
+        return $this;
+    }
+    public function rawCommand(string $command, mixed ...$args): mixed
+    {
+        if ($this->error === "queue") throw new \RedisException("queue");
+        if ($command !== "XADD" || array_slice($args, 0, 6) !== [CALL_STREAM, "MINID", "~", "970000-0", "*", "payload"]
+            || array_slice($args, 7) !== ["demo", "false"]) throw new \RuntimeException("Wrong delivery arguments");
+        $this->pending[] = json_decode($args[6], true, flags: JSON_THROW_ON_ERROR);
+        return $this;
+    }
+    public function expire(string $key, int $timeout, ?string $mode = null): \Redis
+    {
+        if ($timeout !== ($key === CALL_STREAM ? 45 : 7200)) throw new \RuntimeException("Unexpected expiry");
+        return $this;
+    }
+    public function discard(): bool { return $this->unwatch(); }
+    public function exec(): array|false
+    {
+        $this->watching = false;
+        if ($this->conflict) {
+            ($this->conflict)();
+            return false;
+        }
+        $this->room = $this->updated;
+        array_push($this->events, ...$this->pending);
+        $this->sent = end($this->events)["frame"];
+        return [true];
     }
 };
 $urls = getenv("CHAT_CALL_STUN_URLS");
@@ -93,7 +134,8 @@ try {
     putenv("CHAT_CALL_STUN_URLS=");
     putenv("CHAT_CALL_STUN_PORT=3479");
     $config = ["action" => "configuration"];
-    $join = ["action" => "join", "nodeId" => "owned-0"];
+    $id = uuid();
+    $join = ["action" => "join", "nodeId" => "owned-0", "callId" => $id, "clientId" => uuid(), "bundle" => "AQ=="];
     foreach (["", "[]:8080", "bad/path", "[::1]:8080"] as $host) {
         $request = new \Workerman\Protocols\Http\Request("GET /ws HTTP/1.1\r\nHost: $host\r\n\r\n");
         $call = new ChatCall(new Context($ctx->server, $request, $ctx->connection), $user, "room");
@@ -117,7 +159,7 @@ try {
         throw new \RuntimeException("Wrong node selection or probe cache");
     }
     $call->close();
-    if ($redis->sent["action"] !== "disconnect") {
+    if ($redis->sent["kind"] !== "ended") {
         throw new \RuntimeException("Missing call disconnect");
     }
     $redis->sent = [];
@@ -126,13 +168,13 @@ try {
         throw new \RuntimeException("Closed session remained active");
     }
     $call = new ChatCall($ctx, $user, "room");
-    if (!$call->receive($join) || !$call->receive(["action" => "leave"])) {
+    if (!$call->receive($join) || !$call->receive(["action" => "leave", "callId" => $id])) {
         throw new \RuntimeException("Unable to leave the call");
     }
     $call->close();
     $call = new ChatCall($ctx, $user, "room");
     putenv("CHAT_CALL_STUN_URLS=stun:first,https://invalid");
-    if ($redis->sent["action"] !== "leave" || $call->receive($config)
+    if ($redis->sent["kind"] !== "ended" || $call->receive($config)
         || $call->receive(null) || $call->receive(["action" => "disconnect"])) {
         throw new \RuntimeException("Invalid call action or configuration accepted");
     }
@@ -142,7 +184,6 @@ try {
         throw new \RuntimeException("Rate limit exceeded");
     }
     (new \ReflectionProperty($call, "minute"))->setValue($call, 1);
-    $redis->result = 0;
     if ($call->receive(["action" => "signal"]) || $count->getValue($call) !== 1) {
         throw new \RuntimeException("Wrong transition or stale rate limit");
     }
@@ -156,3 +197,76 @@ try {
     putenv("CHAT_CALL_STUN_PORT" . ($port === false ? "" : "=$port"));
 }
 echo "PASS mock STUN discovery, join, rate limit and disconnect\n";
+
+function verifyTransition(bool $valid): void
+{
+    if (!$valid) throw new \RuntimeException("Unexpected call transition on line " . debug_backtrace()[0]["line"]);
+}
+$dispatch = new \ReflectionMethod(ChatCall::class, "dispatch");
+$sessionId = new \ReflectionProperty(ChatCall::class, "session");
+$host = new ChatCall($ctx, ["userId" => "a", "hostTier" => "admin"], "room");
+$peer = new ChatCall($ctx, ["userId" => "b"], "room");
+$other = new ChatCall($ctx, ["userId" => "c"], "room");
+$a = $sessionId->getValue($host);
+$b = $sessionId->getValue($peer);
+$c = $sessionId->getValue($other);
+$send = fn(ChatCall $call, array $data) => $dispatch->invoke($call, $data + ["callId" => $id]);
+$second = ["clientId" => uuid()] + $join;
+$redis->error = "queue";
+try {
+    $send($host, $join);
+    throw new \RuntimeException("Suppressed queue failure");
+} catch (\RedisException) {}
+verifyTransition(!$redis->watching && !$redis->room);
+$redis->error = "";
+$redis->events = [];
+foreach ([["callId" => 1], ["clientId" => "bad"], ["bundle" => 1], ["bundle" => "!"], ["bundle" => str_repeat("a", 8193)]] as $bad) {
+    verifyTransition(!$send($host, $bad + $join));
+}
+verifyTransition($send($host, $join));
+verifyTransition(array_column(array_column($redis->events, "frame"), "kind") === ["roster", "invite"]);
+verifyTransition($redis->events[1]["except"] === $a);
+verifyTransition($send($host, $join) && !$send($host, $second) && !$send($peer, $join));
+verifyTransition(!$send($peer, ["nodeId" => "owned-1"] + $second) && !$send($peer, ["callId" => uuid()] + $second));
+verifyTransition($send($peer, ["action" => "configuration", "nodes" => [], "available" => true]));
+verifyTransition(end($redis->events)["targets"] === [$b => true]);
+verifyTransition($send($peer, ["action" => "decline"]) && end($redis->events)["targets"] === [$a => true]);
+$redis->events = [];
+$redis->conflict = function () use ($redis, $other, $join) {
+    $transition = new \ReflectionMethod(ChatCall::class, "transition");
+    [, $room] = $transition->invoke($other, json_decode($redis->room, true), ["clientId" => uuid()] + $join);
+    $redis->room = json_encode($room, JSON_THROW_ON_ERROR);
+    $redis->conflict = null;
+};
+verifyTransition($send($peer, $second) && count($redis->events) === 1);
+verifyTransition(array_column($redis->sent["participants"], "userId") === ["a", "c", "b"]);
+$mute = ["action" => "mute", "targetSessionId" => $b, "muted" => true];
+foreach ([["muted" => null], ["targetSessionId" => $a], ["targetSessionId" => "gone"]] as $bad) {
+    verifyTransition(!$send($host, $bad + $mute));
+}
+verifyTransition(!$send($other, $mute));
+foreach ([true, false] as $muted) {
+    verifyTransition($send($host, ["muted" => $muted] + $mute));
+    verifyTransition($redis->sent["participants"][2]["mutedByAdmin"] === $muted);
+}
+$commit = ["action" => "commit", "epoch" => 0, "data" => "opaque"];
+verifyTransition(!$send($peer, $commit) && $send($host, $commit) && !$send($host, $commit));
+verifyTransition($redis->sent["kind"] === "committed" && $redis->sent["epoch"] === 1);
+$signal = ["action" => "signal", "targetSessionId" => $a, "data" => str_repeat("a", 49152)];
+verifyTransition($send($peer, $signal) && end($redis->events)["except"] === $b);
+verifyTransition(array_keys(end($redis->events)["targets"]) === [$a, $c, $b]);
+foreach ([["targetSessionId" => $b], ["targetSessionId" => "gone"], ["data" => null],
+    ["data" => $signal["data"] . "x"], ["action" => "invalid"]] as $bad) {
+    verifyTransition(!$send($peer, $bad + $signal));
+}
+verifyTransition($send($peer, ["action" => "disconnect"]) && !$send($peer, $signal));
+verifyTransition($send($other, ["action" => "leave"]) && $send($host, ["action" => "disconnect"]));
+verifyTransition(!$redis->room && $redis->sent["kind"] === "ended" && !$redis->watching);
+$redis->conflict = static function () {};
+verifyTransition(!$send($host, $join) && !$redis->room);
+$redis->conflict = null;
+for ($i = 0; $i < 16; ++$i) {
+    verifyTransition($send(new ChatCall($ctx, $user, "room"), ["clientId" => uuid()] + $join));
+}
+verifyTransition(!$send($host, $join) && count($redis->sent["participants"]) === 16);
+echo "PASS native membership, concurrent join, moderation, capacity and stale calls\n";

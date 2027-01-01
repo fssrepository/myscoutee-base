@@ -81,6 +81,11 @@ export async function receive(req, user, chatId, data) {
   }
 }
 export function socket(app) {
+  // WATCH is connection-scoped. Never share a watched connection with another request.
+  const callPool = app.redis.createPool({ minimum: 0 });
+  callPool.on('error', err => console.error('Chat call', err.code));
+  app.addHook('onReady', async () => { await callPool.connect(); });
+  app.addHook('onClose', async () => { callPool.destroy(); });
   const rooms = new Map();
   let reader;
   async function consume() {
@@ -146,7 +151,7 @@ export function socket(app) {
         chatId = req.query.chatId;
       const key = room(req.demo, chatId);
       if (!rooms.has(key)) rooms.set(key, new Map());
-      const call = new Call(req);
+      const call = new Call(req, callPool);
       rooms.get(key).set(ws, { uid: user.userId, call });
       if (!reader) void consume();
       const socketId = randomUUID();

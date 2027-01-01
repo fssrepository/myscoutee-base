@@ -1,11 +1,9 @@
 import dgram from 'node:dgram';
-import { randomBytes, randomUUID, createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { WatchError } from 'redis';
 import { isChatAdmin, requireChat } from './chats.mjs';
 
 export const calls = 'activities:chat:calls';
-const lua = readFileSync(new URL('../../../resources/chat/call.lua', import.meta.url), 'utf8');
-const sha = createHash('sha1').update(lua).digest('hex');
 let deadline = 0,
   probe;
 function available() {
@@ -57,26 +55,109 @@ export class Call {
   minute = 0;
   joined = false;
   closed = false;
-  constructor(req) {
+  constructor(req, pool) {
     this.req = req;
+    this.pool = pool;
   }
-  async dispatch(data) {
-    const req = this.req,
-      redis = req.server.redis,
-      chat = req.query.chatId,
-      demo = String(req.demo),
-      user = req.chatUser;
-    const admin = isChatAdmin(user);
-    const opts = {
-      keys: ['call:' + demo + ':' + chat, calls],
-      arguments: [demo, chat, this.id, user.userId, String(admin), JSON.stringify(data)],
+
+  transition(room, data) {
+    const { action, callId, clientId, nodeId, targetSessionId, muted, bundle } = data;
+    const chatId = this.req.query.chatId;
+    const userId = this.req.chatUser.userId;
+    const moderator = isChatAdmin(this.req.chatUser);
+    const packets = [];
+    const publish = (kind, targets, except, senderSessionId = null, payload = null) => {
+      const frame = {
+        type: 'call', chatId, kind, callId: room.id, video: room.video, nodeId: room.node,
+        epoch: room.epoch, senderSessionId, data: payload,
+      };
+      if (kind === 'roster') frame.participants = room.participants;
+      packets.push({ chatId, targets, except, frame });
     };
-    try {
-      return await redis.evalSha(sha, opts);
-    } catch (err) {
-      if (!err.message.startsWith('NOSCRIPT')) throw err;
-      return redis.eval(lua, opts);
+    const members = () => Object.fromEntries(room.participants.map(p => [p.sessionId, true]));
+    if (action === 'configuration') {
+      packets.push({ chatId, targets: { [this.id]: true }, frame: { type: 'call', chatId, kind: action, nodes: data.nodes, available: data.available } });
+      if (room) publish('invite', { [this.id]: true });
+      return { packets };
     }
+    const valid = id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
+    if (action !== 'disconnect' && (!valid(callId) || (room && room.id !== callId))) return;
+    const created = !room;
+    const current = room?.participants.find(p => p.sessionId === this.id);
+    if (action === 'join') {
+      if (!valid(clientId) || typeof bundle !== 'string' || bundle.length > 8192 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(bundle)) return;
+      const video = data.video === true;
+      room ??= { id: callId, node: nodeId, video, epoch: 0, participants: [], muted: {} };
+      if (room.node !== nodeId || (!current && room.participants.length >= 16)) return;
+      if (room.participants.some(p => p.clientId === clientId && p.sessionId !== this.id)) return;
+      if (current) {
+        if (current.clientId !== clientId || current.userId !== userId || current.bundle !== bundle ||
+            current.video !== video || current.moderator !== moderator) return;
+      } else {
+        room.participants.push({ sessionId: this.id, userId, bundle, clientId, video, moderator });
+      }
+    } else if (room && action === 'decline') {
+      publish('declined', members(), undefined, this.id);
+      return { packets };
+    } else if (!current) return;
+    else if (action === 'leave' || action === 'disconnect') {
+      room.participants = room.participants.filter(p => p !== current);
+      if (!room.participants.length) {
+        publish('ended');
+        return { room: null, packets };
+      }
+    } else {
+      const target = room.participants.find(p => p.sessionId === targetSessionId);
+      if (action === 'mute') {
+        if (!moderator || !target || target.userId === userId || typeof muted !== 'boolean') return;
+        room.muted = { ...room.muted, [target.userId]: muted };
+      } else {
+        if (typeof data.data !== 'string' || data.data.length > 49152) return;
+        if (action === 'commit') {
+          if (current !== room.participants[0] || data.epoch !== room.epoch) return;
+          room.epoch++;
+          publish('mls', members(), this.id, this.id, data.data);
+          publish('committed', { [this.id]: true });
+          return { room, packets };
+        }
+        if (action !== 'signal' || !target || target === current) return;
+        publish('signal', members(), this.id, this.id, data.data);
+        return { refresh: true, packets };
+      }
+    }
+    for (const p of room.participants) p.mutedByAdmin = room.muted[p.userId] === true;
+    publish('roster', members());
+    if (created) publish('invite', undefined, this.id, this.id);
+    return { room, packets };
+  }
+
+  async dispatch(data) {
+    const demo = String(this.req.demo);
+    const key = 'call:' + demo + ':' + this.req.query.chatId;
+    return this.pool.execute(async redis => {
+      for (let attempt = 0; attempt < 16; attempt++) {
+        await redis.watch(key);
+        try {
+          const result = this.transition(JSON.parse(await redis.get(key)), data);
+          if (!result) return false;
+          const [seconds] = await redis.sendCommand(['TIME']);
+          const tx = redis.multi();
+          if (result.room === null) tx.del(key);
+          else if (result.room) tx.set(key, JSON.stringify(result.room), { EX: 7200 });
+          else if (result.refresh) tx.expire(key, 7200);
+          for (const packet of result.packets) {
+            tx.addCommand(['XADD', calls, 'MINID', '~', (seconds - 30) * 1000 + '-0', '*', 'payload', JSON.stringify(packet), 'demo', demo]);
+          }
+          await tx.expire(calls, 45).exec();
+          return true;
+        } catch (error) {
+          if (!(error instanceof WatchError)) throw error;
+        } finally {
+          if (redis.isWatching) await redis.unwatch();
+        }
+      }
+      return false;
+    });
   }
   async receive(data) {
     const minute = Math.floor(Date.now() / 60000);
