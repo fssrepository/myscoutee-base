@@ -331,15 +331,16 @@ public sealed class ChatStreamTest
             new Doc("type", "event").Add("entityId", "e").Add("url", " event "), new Doc("type", "link").Add("url", "local")
         }));
         Assert.AreEqual(new BsonArray { "event:e" }, stored.List("messageAttachmentKeys"));
-        static Doc Poll(string userId) => new Doc("type", "poll").Add("id", "vote").Add("title", "Choose")
-            .Add("description", JsonSerializer.Serialize(new { options = new[] { new { id = "yes", votes = new[] { new { userId } } } } }));
-        stored["attachments"] = new BsonArray { Poll("p"), BsonNull.Value, new Doc("entityId", "no-kind") };
+        static Doc Poll(params object[] ids) => new Doc("type", "poll").Add("id", "vote").Add("title", "Choose")
+            .Add("description", JsonSerializer.Serialize(new { options = new[] { new { id = "yes", votes = ids.Select(userId => new { userId }) } } }));
+        stored["attachments"] = new BsonArray { Poll("p", 1), BsonNull.Value, new Doc("entityId", "no-kind") };
         var voted = await Apply("attachments", new Doc("attachments", new BsonArray { Poll("v") }));
-        Assert.AreEqual(new BsonArray { "p", "v" }, stored.List("pollVoterUserIds"));
+        Assert.AreEqual(new BsonArray { "p", "1", "v" }, stored.List("pollVoterUserIds"));
         Assert.AreEqual(2, voted.GetProperty("attachments").GetArrayLength());
         Assert.AreEqual(new BsonArray(), stored.List("messageAttachmentKeys"));
         var poll = Doc.Parse(voted.GetProperty("attachments")[0].GetProperty("description").GetString());
-        Assert.AreEqual("Viewer Alex", poll["options"][0]["votes"][1]["name"].AsString);
+        Assert.AreEqual(new Doc("userId", 1), poll["options"][0]["votes"][1].AsBsonDocument);
+        Assert.AreEqual("Viewer Alex", poll["options"][0]["votes"][2]["name"].AsString);
         latest = false;
         await Apply("delete", new Doc());
         Assert.AreEqual(9, summaries.Count);

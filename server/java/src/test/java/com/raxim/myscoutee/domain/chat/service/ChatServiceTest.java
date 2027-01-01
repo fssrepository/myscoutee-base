@@ -1067,6 +1067,59 @@ class ChatServiceTest {
     }
 
     @Test
+    void pollVotesUseOneProfileLookupAndPreserveUnusableLegacyVotes() {
+        var alex = user("a", " 🌍 Alex Smith ", null);
+        alex.setGender(" Female ");
+        alex.setImages(java.util.Arrays.asList(null, " photo "));
+        var system = user("b", null, " SYS ");
+        system.setGender("system");
+        var deleted = user("d", "Old", "OLD");
+        deleted.setStatus("d");
+        var removed = user("e", "Gone", "OLD");
+        removed.setProfileStatus("DELETED");
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(
+                java.util.Arrays.asList(alex, null, system, user("c", "Carol", ""), deleted, removed));
+        var raw = new ChatMessageAttachmentDto("vote", "poll", "Choose", null, null, null, null, null, null, """
+                {"options":[null,{},{"votes":[null,{},{"userId":1},{"userId":"a","name":"fake","imageUrl":"fake"},
+                {"userId":"b"},{"userId":"c"}]},{"votes":[{"userId":"d"},{"userId":"e"},{"userId":"f"}]}]}
+                """, null, null, null, null);
+        var saved = service.normalizeAttachments(List.of(raw, raw));
+        verify(usersRepository).findByUserIdIn(argThat(ids -> ids.size() == 6 &&
+                ids.containsAll(List.of("a", "b", "c", "d", "e", "f"))));
+        assertThat(saved.getFirst().getDescription()).isEqualTo(saved.getLast().getDescription());
+        var options = Document.parse(saved.getFirst().getDescription()).getList("options", Document.class);
+        var yes = options.get(2).getList("votes", Document.class);
+        assertThat(yes.get(2)).isEqualTo(new Document("userId", 1));
+        assertThat(yes.get(3)).isEqualTo(new Document("userId", "a").append("name", "🌍 Alex Smith")
+                .append("initials", "🌍S").append("gender", "woman").append("imageUrl", "photo"));
+        assertThat(yes.get(4)).containsEntry("name", "b").containsEntry("initials", "SYS").containsEntry("gender", "system");
+        assertThat(yes.get(5)).containsEntry("name", "Carol").containsEntry("initials", "CA").containsEntry("gender", "man");
+        assertThat(options.get(3).getList("votes", Document.class)).allSatisfy(vote ->
+                assertThat(vote).containsEntry("name", "Deleted user").containsEntry("initials", "DU")
+                        .containsEntry("gender", "deleted").containsEntry("imageUrl", ""));
+        var copy = service.copyAttachmentRecords(saved);
+        assertThat(copy).usingRecursiveComparison().isEqualTo(saved);
+        copy.getFirst().setTitle("changed");
+        assertThat(saved.getFirst().getTitle()).isEqualTo("Choose");
+    }
+
+    @Test
+    void pollVotesIgnoreMalformedAndNonStringVotersWithoutProfileReads() {
+        var item = new ChatMessage.ChatMessageAttachmentRecord();
+        item.setType(" POLL ");
+        for (String raw : List.of(" ", "broken", "{}", "{options:[1,{}, {votes:[null,{}, {userId:1}]}]}")) {
+            item.setDescription(raw);
+            service.canonicalizePollVotePresentations(java.util.Arrays.asList(null, item));
+            assertThat(item.getDescription()).isEqualTo(raw);
+        }
+        var message = new ChatMessage();
+        message.setAttachments(List.of(item));
+        message.refreshMessageSearchFields();
+        assertThat(message.getPollVoterUserIds()).containsExactly("1");
+        verify(usersRepository, never()).findByUserIdIn(anyCollection());
+    }
+
+    @Test
     void pollVoteOnlyChangesActorAndNeverDropsInvisibleVotersOrUnrelatedAttachments() {
         var poll = new ChatMessage.ChatMessageAttachmentRecord();
         poll.setId("vote");

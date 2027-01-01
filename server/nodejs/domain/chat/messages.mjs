@@ -404,7 +404,7 @@ function attachmentFields(attachments) {
     const kind = text(item, 'type').toLowerCase(), id = text(item, 'entityId');
     if (kind && id) keys.add(kind + ':' + id);
   }
-  return { attachments, messageAttachmentKeys: [...keys], pollVoterUserIds: voters(attachments) };
+  return { attachments, messageAttachmentKeys: [...keys], pollVoterUserIds: voters(attachments, { forIndex: true }) };
 }
 
 export async function write(req, profile, chatId, data, action = 'send', id = '', clientId = '') {

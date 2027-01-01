@@ -62,9 +62,7 @@ public class ChatMessageMapper {
             addProfileId(userCache, message.getSubjectUserId());
             for (var attachment : safeAttachments(message.getAttachments())) {
                 if (attachment == null || !"poll".equalsIgnoreCase(safeText(attachment.getType()))) continue;
-                var voters = new java.util.LinkedHashSet<String>();
-                ChatMessage.collectPollVoterUserIds(attachment.getDescription(), voters);
-                voters.forEach(id -> addProfileId(userCache, id));
+                ChatMessage.visitPollVotes(attachment.getDescription(), (id, vote) -> addProfileId(userCache, id));
             }
             if (message.getReplyTo() != null) addProfileId(userCache, message.getReplyTo().getSubjectUserId());
             for (var reader : safeReadBy(message.getReadBy())) addProfileId(userCache, reader == null ? null : reader.getId());
@@ -347,12 +345,12 @@ public class ChatMessageMapper {
                     continue;
                 }
                 changed |= voteNodes.removeIf(v -> v instanceof Document voter
-                        && hidden.contains(Objects.toString(voter.get("userId"), "").trim()));
+                        && hidden.contains(ChatMessage.pollVoterId(voter)));
                 for (Object vote : voteNodes) {
                     if (!(vote instanceof Document voteObject)) {
                         continue;
                     }
-                    String userId = safeText(Objects.toString(voteObject.get("userId"), ""));
+                    String userId = ChatMessage.pollVoterId(voteObject);
                     if (!StringUtils.hasText(userId) || !isDeletedOrPurgedUser(findUser(userId, users), userId)) {
                         continue;
                     }
@@ -410,7 +408,7 @@ public class ChatMessageMapper {
         return name + " " + safeText(action);
     }
 
-    private static boolean isDeletedOrPurgedUser(ProfileSummary user, String userId) {
+    public static boolean isDeletedOrPurgedUser(ProfileSummary user, String userId) {
         if (!StringUtils.hasText(safeText(userId))) {
             return false;
         }
@@ -452,7 +450,7 @@ public class ChatMessageMapper {
                 .appendCodePoint(parts[parts.length - 1].codePointAt(0)).toString().toUpperCase(Locale.US);
     }
 
-    private String normalizeGender(String value) {
+    public static String normalizeGender(String value) {
         String normalized = safeText(value).toLowerCase(Locale.US);
         if ("deleted".equals(normalized)) {
             return "deleted";

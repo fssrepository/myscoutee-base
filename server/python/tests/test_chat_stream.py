@@ -181,16 +181,17 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         stored.pop("attachments")
         await apply("attachments", attachments=[dict(type="event", entityId="e", url=" event "), dict(type="link", url="local")])
         self.assertEqual(stored["messageAttachmentKeys"], ["event:e"])
-        def poll(uid):
-            options = [dict(id="yes", votes=[dict(userId=uid)])]
+        def poll(*ids):
+            options = [dict(id="yes", votes=[dict(userId=uid) for uid in ids])]
             return dict(type="poll", id="vote", title="Choose", description=json.dumps(dict(options=options)))
 
-        stored["attachments"] = [poll("p"), None]
+        stored["attachments"] = [poll("p", 1), None]
         voted = await apply("attachments", attachments=[poll("v")])
-        self.assertEqual(stored["pollVoterUserIds"], ["p", "v"])
+        self.assertEqual(stored["pollVoterUserIds"], ["p", "1", "v"])
         self.assertEqual(len(voted["attachments"]), 1)
         votes = json.loads(voted["attachments"][0]["description"])["options"][0]["votes"]
-        self.assertEqual(votes[1]["name"], "Viewer Alex")
+        self.assertEqual(votes[1], {"userId": 1})
+        self.assertEqual(votes[2]["name"], "Viewer Alex")
         self.assertEqual(summaries.await_count, 9)
         for call in summaries.await_args_list[1:]:
             change = call.args[0][0]

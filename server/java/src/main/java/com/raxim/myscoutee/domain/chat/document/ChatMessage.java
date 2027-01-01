@@ -5,6 +5,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.Set;
 import java.util.UUID;
 
@@ -149,32 +151,44 @@ public class ChatMessage {
     }
 
     public static void collectPollVoterUserIds(String description, Set<String> pollVoterIds) {
-        String normalizedDescription = normalizeText(description);
-        if (normalizedDescription.isBlank()) {
-            return;
-        }
+        // Older messages may store numeric identifiers. Keep them searchable without resolving a profile.
+        visitPollVotes(description, vote -> Objects.toString(vote.get("userId"), "").trim(),
+                (id, vote) -> pollVoterIds.add(id));
+    }
+
+    public static String pollVoterId(Document voter) {
+        return voter.get("userId") instanceof String id ? id.trim() : "";
+    }
+
+    /** Return the parsed poll only when it contains a usable voter. */
+    public static Document visitPollVotes(String description, BiConsumer<String, Document> visit) {
+        return visitPollVotes(description, ChatMessage::pollVoterId, visit);
+    }
+
+    private static Document visitPollVotes(String description, Function<Document, String> identify,
+            BiConsumer<String, Document> visit) {
+        String normalized = normalizeText(description);
+        if (normalized.isBlank()) return null;
+        Document root;
         try {
-            Object optionsValue = Document.parse(normalizedDescription).get("options");
-            if (!(optionsValue instanceof List<?> optionNodes)) {
-                return;
-            }
-            for (Object option : optionNodes) {
-                if (!(option instanceof Document optionDocument)) {
-                    continue;
-                }
-                Object votesValue = optionDocument.get("votes");
-                if (!(votesValue instanceof List<?> voteNodes)) {
-                    continue;
-                }
-                for (Object vote : voteNodes) {
-                    if (vote instanceof Document voteDocument) {
-                        addNormalized(pollVoterIds, Objects.toString(voteDocument.get("userId"), ""));
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-            // Poll descriptions are user-created JSON blobs; malformed values are ignored for search fields.
+            root = Document.parse(normalized);
+        } catch (RuntimeException invalid) {
+            // Legacy descriptions are free text. Keep them intact when they are not valid polls.
+            return null;
         }
+        if (!(root.get("options") instanceof List<?> options)) return null;
+        boolean found = false;
+        for (Object option : options) {
+            if (!(option instanceof Document row) || !(row.get("votes") instanceof List<?> votes)) continue;
+            for (Object vote : votes) {
+                if (!(vote instanceof Document voter)) continue;
+                String id = identify.apply(voter);
+                if (id.isBlank()) continue;
+                visit.accept(id, voter);
+                found = true;
+            }
+        }
+        return found ? root : null;
     }
 
     private static void addNormalized(Set<String> values, String value) {

@@ -23,11 +23,11 @@ function options(item, visit) {
   return changed ? { ...item, description: JSON.stringify(poll) } : item;
 }
 
-export function voters(items) {
+export function voters(items, { forIndex = false } = {}) {
   const ids = new Set();
   for (const item of items) options(item, votes => {
     for (const vote of votes) {
-      const id = text(vote, 'userId');
+      const id = forIndex && Number.isSafeInteger(vote?.userId) ? String(vote.userId) : text(vote, 'userId');
       if (id) ids.add(id);
     }
   });

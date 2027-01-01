@@ -528,7 +528,7 @@ function messageAttachmentFields(array $attachments): array
         if ($type !== "" && $id !== "") $keys[] = $type . ":" . $id;
     }
     return ["attachments" => $attachments, "messageAttachmentKeys" => array_values(array_unique($keys)),
-        "pollVoterUserIds" => pollVoters($attachments)];
+        "pollVoterUserIds" => pollVoters($attachments, forIndex: true)];
 }
 
 function writeMessage(

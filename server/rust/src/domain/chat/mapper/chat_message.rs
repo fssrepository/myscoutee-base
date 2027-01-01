@@ -420,6 +420,18 @@ mod tests {
     }
 
     #[test]
+    fn legacy_numeric_voters_are_searchable_without_resolving_profiles() {
+        let users = HashMap::from([("1".into(), doc! {"userId":"1","name":"wrong profile"})]);
+        let mut item = poll(json!([{"userId":1}]), json!([]));
+        let original = item.description.clone();
+        canonicalize_poll(&mut item, &users);
+        assert_eq!(item.description, original);
+        let mut message = ChatMessage { attachments: vec![item], ..Default::default() };
+        message.refresh_message_search_fields();
+        assert_eq!(message.poll_voter_user_ids, ["1"]);
+    }
+
+    #[test]
     fn current_profiles_replace_submitted_names_and_deleted_votes_are_anonymous() {
         let users = HashMap::from([
             ("a".into(), doc! {"userId":"a","name":"Ada Del Mar","gender":"female","images":["photo"]}),

@@ -30,14 +30,15 @@ function pollOptions(array $item, callable $visit): array
     return $item;
 }
 
-function pollVoters(array $items): array
+function pollVoters(array $items, bool $forIndex = false): array
 {
     $ids = [];
     foreach ($items as $item) {
         if (is_array($item)) {
-            pollOptions($item, static function (array $votes) use (&$ids): void {
+            pollOptions($item, static function (array $votes) use (&$ids, $forIndex): void {
                 foreach ($votes as $vote) {
-                    $id = text((array) $vote, "userId");
+                    $row = (array) $vote;
+                    $id = $forIndex && is_int($row["userId"] ?? null) ? (string) $row["userId"] : text($row, "userId");
                     if ($id !== "") {
                         $ids[$id] = $id;
                     }

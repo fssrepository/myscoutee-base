@@ -424,7 +424,7 @@ public static class Messages
             .Where(item => item.Kind != "" && item.Id != "")
             .Select(item => item.Kind + ":" + item.Id).Distinct();
         return new Doc("attachments", attachments).Add("messageAttachmentKeys", new BsonArray(keys))
-            .Add("pollVoterUserIds", Polls.Voters(attachments));
+            .Add("pollVoterUserIds", Polls.Voters(attachments, forIndex: true));
     }
 
     public static async Task<View> Write(HttpContext ctx, Doc user, string id, Doc data, string action = "send", string key = "", string client = "")

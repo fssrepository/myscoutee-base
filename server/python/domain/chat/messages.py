@@ -433,7 +433,7 @@ def attachment_fields(attachments):
             kind, entity = text(item, "type").lower(), text(item, "entityId")
             if kind and entity:
                 keys[kind + ":" + entity] = None
-    return dict(attachments=attachments, messageAttachmentKeys=list(keys), pollVoterUserIds=voters(attachments))
+    return dict(attachments=attachments, messageAttachmentKeys=list(keys), pollVoterUserIds=voters(attachments, for_index=True))
 
 
 async def write(req, user, cid, data, action="send", key="", client=""):

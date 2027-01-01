@@ -28,14 +28,18 @@ public static class Polls
         return copy;
     }
 
-    public static BsonArray Voters(BsonArray items)
+    public static BsonArray Voters(BsonArray items) => Voters(items, forIndex: false);
+
+    internal static BsonArray Voters(BsonArray items, bool forIndex)
     {
         var ids = new HashSet<string>();
         foreach (var item in items.OfType<Doc>())
             Options(item, (votes, _) => {
                 foreach (var vote in votes.OfType<JsonObject>())
                 {
-                    var id = Text(vote["userId"]);
+                    var value = vote["userId"];
+                    var id = forIndex && value is JsonValue scalar && scalar.TryGetValue<long>(out var number)
+                        ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : Text(value);
                     if (id.Length > 0) ids.Add(id);
                 }
                 return null;

@@ -354,7 +354,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             for (var option : choices) {
                 if (!(option instanceof Document row) || !(row.get("votes") instanceof List<?> votes)) continue;
                 for (var vote : votes) {
-                    if (vote instanceof Document voter && actor.equals(Objects.toString(voter.get("userId"), "").trim())) {
+                    if (vote instanceof Document voter && actor.equals(ChatMessage.pollVoterId(voter))) {
                         choice = Objects.toString(row.get("id"), "").trim();
                         selected = voter;
                     }
@@ -367,7 +367,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             List<?> votes = row.get("votes") instanceof List<?> list ? list : List.of();
             var others = new ArrayList<Object>(votes);
             boolean removed = others.removeIf(v -> v instanceof Document voter
-                    && actor.equals(Objects.toString(voter.get("userId"), "").trim()));
+                    && actor.equals(ChatMessage.pollVoterId(voter)));
             if (!choice.isEmpty() && choice.equals(Objects.toString(row.get("id"), "").trim())) {
                 others.add(selected);
             } else if (!removed) continue;
@@ -1027,83 +1027,34 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     void canonicalizePollVotePresentations(List<ChatMessageAttachmentRecord> attachments) {
-        Map<ChatMessageAttachmentRecord, Document> pollDocuments = new LinkedHashMap<>();
-        Set<String> voterUserIds = new LinkedHashSet<>();
-        for (ChatMessageAttachmentRecord attachment : safeAttachments(attachments)) {
-            if (attachment == null || !"poll".equalsIgnoreCase(safeText(attachment.getType()))) {
-                continue;
-            }
-            try {
-                Document root = Document.parse(safeText(attachment.getDescription()));
-                Object optionsValue = root.get("options");
-                if (!(optionsValue instanceof List<?> optionNodes)) {
-                    continue;
-                }
-                pollDocuments.put(attachment, root);
-                for (Object optionNode : optionNodes) {
-                    if (!(optionNode instanceof Document optionDocument)) {
-                        continue;
-                    }
-                    Object votesValue = optionDocument.get("votes");
-                    if (!(votesValue instanceof List<?> voteNodes)) {
-                        continue;
-                    }
-                    for (Object voteNode : voteNodes) {
-                        if (voteNode instanceof Document voteDocument) {
-                            String voterUserId = normalizeId(Objects.toString(voteDocument.get("userId"), ""));
-                            if (StringUtils.hasText(voterUserId)) {
-                                voterUserIds.add(voterUserId);
-                            }
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-                // Preserve malformed legacy poll payloads; normal attachment validation remains authoritative.
-            }
+        Map<ChatMessageAttachmentRecord, Document> polls = new LinkedHashMap<>();
+        Map<String, List<Document>> votes = new LinkedHashMap<>();
+        for (var attachment : safeAttachments(attachments)) {
+            if (attachment == null || !"poll".equalsIgnoreCase(safeText(attachment.getType()))) continue;
+            Document root = ChatMessage.visitPollVotes(attachment.getDescription(),
+                    (id, vote) -> votes.computeIfAbsent(id, key -> new ArrayList<>()).add(vote));
+            if (root != null) polls.put(attachment, root);
         }
-        if (pollDocuments.isEmpty() || voterUserIds.isEmpty()) {
-            return;
+        if (votes.isEmpty()) return;
+        Map<String, ProfileSummary> profiles = new LinkedHashMap<>();
+        for (ProfileSummary profile : profileDirectory.findByUserIdIn(votes.keySet())) {
+            if (profile != null) profiles.put(normalizeId(profile.getUserId()), profile);
         }
-        Map<String, ProfileSummary> usersById = new LinkedHashMap<>();
-        for (ProfileSummary user : profileDirectory.findByUserIdIn(voterUserIds)) {
-            String userId = user == null ? "" : normalizeId(user.getUserId());
-            if (StringUtils.hasText(userId)) {
-                usersById.put(userId, user);
+        votes.forEach((id, entries) -> {
+            ProfileSummary profile = profiles.get(id);
+            boolean deleted = ChatMessageMapper.isDeletedOrPurgedUser(profile, id);
+            String name = deleted ? "Deleted user" : resolveUserName(profile, id);
+            String initials = deleted ? "DU" : resolveUserInitials(profile, id);
+            String gender = deleted ? "deleted" : resolveUserGender(profile);
+            String image = "deleted".equals(gender) ? "" : ChatMessageMapper.resolveUserImageUrl(profile);
+            for (var vote : entries) {
+                vote.put("name", name);
+                vote.put("initials", initials);
+                vote.put("gender", gender);
+                vote.put("imageUrl", image);
             }
-        }
-        for (Map.Entry<ChatMessageAttachmentRecord, Document> entry : pollDocuments.entrySet()) {
-            Object optionsValue = entry.getValue().get("options");
-            if (!(optionsValue instanceof List<?> optionNodes)) {
-                continue;
-            }
-            for (Object optionNode : optionNodes) {
-                if (!(optionNode instanceof Document optionDocument)) {
-                    continue;
-                }
-                Object votesValue = optionDocument.get("votes");
-                if (!(votesValue instanceof List<?> voteNodes)) {
-                    continue;
-                }
-                for (Object voteNode : voteNodes) {
-                    if (!(voteNode instanceof Document voteDocument)) {
-                        continue;
-                    }
-                    String voterUserId = normalizeId(Objects.toString(voteDocument.get("userId"), ""));
-                    if (!StringUtils.hasText(voterUserId)) {
-                        continue;
-                    }
-                    ProfileSummary voter = usersById.get(voterUserId);
-                    boolean deleted = voter == null
-                            || "D".equalsIgnoreCase(safeText(voter.getStatus()))
-                            || "deleted".equalsIgnoreCase(safeText(voter.getProfileStatus()));
-                    voteDocument.put("name", deleted ? "Deleted user" : resolveUserName(voter, voterUserId));
-                    voteDocument.put("initials", deleted ? "DU" : resolveUserInitials(voter, voterUserId));
-                    voteDocument.put("gender", deleted ? "deleted" : resolveUserGender(voter));
-                    voteDocument.put("imageUrl", deleted ? "" : ChatMessageMapper.resolveUserImageUrl(voter));
-                }
-            }
-            entry.getKey().setDescription(entry.getValue().toJson());
-        }
+        });
+        polls.forEach((attachment, root) -> attachment.setDescription(root.toJson()));
     }
 
     List<ChatMessageAttachmentRecord> copyAttachmentRecords(List<ChatMessageAttachmentRecord> attachments) {
@@ -1247,14 +1198,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     String normalizeGender(String value) {
-        String normalized = safeText(value).toLowerCase(Locale.US);
-        if ("deleted".equals(normalized)) {
-            return "deleted";
-        }
-        if (normalized.startsWith("w") || normalized.startsWith("f")) {
-            return "woman";
-        }
-        return "man";
+        return ChatMessageMapper.normalizeGender(value);
     }
 
     String normalizeAttachmentStatus(String value) {
@@ -1904,7 +1848,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 if (attachment == null) continue;
                 ids.add(normalizeId(attachment.getOwnerUserId()));
                 if ("poll".equalsIgnoreCase(safeText(attachment.getType()))) {
-                    ChatMessage.collectPollVoterUserIds(attachment.getDescription(), ids);
+                    ChatMessage.visitPollVotes(attachment.getDescription(), (id, vote) -> ids.add(id));
                 }
             }
             ids.add(normalizeId(message.getSubjectUserId()));

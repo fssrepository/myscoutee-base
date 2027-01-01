@@ -268,12 +268,13 @@ $apply("attachments", ["attachments" => [["type" => "event", "entityId" => "e", 
 if ($stored->msg["messageReactionUserIds"] !== ["p"] || $stored->msg["messageAttachmentKeys"] !== ["event:e"]) {
     throw new \RuntimeException("Stale search fields");
 }
-$poll = fn($uid) => ["type" => "poll", "id" => "vote", "title" => "Choose",
-    "description" => json_encode(["options" => [["id" => "yes", "votes" => [["userId" => $uid]]]]])];
-$stored->msg["attachments"] = [$poll("p"), null];
+$poll = fn(...$ids) => ["type" => "poll", "id" => "vote", "title" => "Choose",
+    "description" => json_encode(["options" => [["id" => "yes", "votes" => array_map(fn($uid) => ["userId" => $uid], $ids)]]])];
+$stored->msg["attachments"] = [$poll("p", 1), null];
 $voted = $apply("attachments", ["attachments" => [$poll("v")]]);
 $votes = json_decode($voted["attachments"][0]["description"], true)["options"][0]["votes"];
-if ($stored->msg["pollVoterUserIds"] !== ["p", "v"] || count($voted["attachments"]) !== 1 || $votes[1]["name"] !== "Viewer Alex") {
+if ($stored->msg["pollVoterUserIds"] !== ["p", "1", "v"] || count($voted["attachments"]) !== 1
+    || $votes[1] !== ["userId" => 1] || $votes[2]["name"] !== "Viewer Alex") {
     throw new \RuntimeException("Poll vote lost an existing voter or exposed malformed attachments");
 }
 $stored->latest = false;

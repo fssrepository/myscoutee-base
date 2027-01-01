@@ -29,12 +29,14 @@ def _voter(vote):
     return text(vote, "userId") if isinstance(vote, dict) else ""
 
 
-def voters(items):
+def voters(items, *, for_index=False):
     ids = {}
 
     def collect(votes, _):
         for vote in votes:
-            if uid := _voter(vote):
+            raw = vote.get("userId") if isinstance(vote, dict) else None
+            uid = str(raw) if for_index and type(raw) is int else _voter(vote)
+            if uid:
                 ids[uid] = None
 
     for item in items:

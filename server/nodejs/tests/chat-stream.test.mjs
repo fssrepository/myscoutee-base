@@ -264,12 +264,13 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
     type: 'poll', id: 'vote', title: 'Choose',
     description: JSON.stringify({ options: [{ id: 'yes', votes: ids.map(userId => ({ userId })) }] }),
   });
-  stored.attachments = [poll(['p']), null];
+  stored.attachments = [poll(['p', 1]), null];
   const voted = await apply('attachments', { attachments: [poll(['v'])] });
-  assert.deepEqual(stored.pollVoterUserIds, ['p', 'v']);
+  assert.deepEqual(stored.pollVoterUserIds, ['p', '1', 'v']);
   assert.equal(voted.attachments.length, 1);
   const votes = JSON.parse(voted.attachments[0].description).options[0].votes;
-  assert.equal(votes[1].name, 'Viewer Alex');
+  assert.deepEqual(votes[1], { userId: 1 });
+  assert.equal(votes[2].name, 'Viewer Alex');
   assert.equal(summaries.length, 10);
   for (const change of summaries.slice(1)) {
     assert.deepEqual(change.update.$inc, { revision: 1 });
