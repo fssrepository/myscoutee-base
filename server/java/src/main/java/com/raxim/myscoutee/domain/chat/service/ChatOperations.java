@@ -182,7 +182,6 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             String clientId,
             ChatMessageReplyDto replyTo,
             List<ChatMessageAttachmentDto> attachments) {
-        String userId = resolveChatActor(chatId, requireResolvedUserId(requestedUserId));
         String normalizedText = normalizeText(text);
         List<ChatMessageAttachmentRecord> normalizedAttachments = normalizeAttachments(attachments);
         if (!StringUtils.hasText(normalizedText) && normalizedAttachments.isEmpty()) {
@@ -192,6 +191,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (!StringUtils.hasText(normalizedChatId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found.");
         }
+        String userId = resolveChatActor(normalizedChatId, requireResolvedUserId(requestedUserId));
         if (!accessControlService.canCurrentActorCreateChatMessage(userId, normalizedChatId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Authenticated user is not allowed to post in this chat.");
         }
@@ -456,8 +456,15 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     ChatDocumentsSnapshot requireChatAccessForSend(String chatId, String userId) {
+        return requireChatForWrite(chatId, userId, true);
+    }
+
+    private ChatDocumentsSnapshot requireChatForWrite(String chatId, String userId, boolean prepareCopies) {
         try {
-            return requireChat(chatId, userId, true);
+            return requireChat(chatId, userId, prepareCopies);
+        } catch (ResponseStatusException denied) {
+            if (denied.getStatusCode() != HttpStatus.NOT_FOUND) throw denied;
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chat access denied.");
         } catch (org.springframework.dao.DataAccessException error) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Message storage unavailable.", error);
         }
@@ -573,7 +580,6 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             String messageId,
             BiPredicate<String, String> policyGuard,
             ChatMessageMutator mutator) {
-        String userId = resolveChatActor(chatId, requireResolvedUserId(requestedUserId));
         String normalizedMessageId = normalizeId(messageId);
         if (!StringUtils.hasText(normalizedMessageId)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Message id is required.");
@@ -582,14 +588,20 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (!StringUtils.hasText(normalizedChatId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found.");
         }
-        if (policyGuard != null && !policyGuard.test(userId, normalizedChatId)) {
+        String userId = resolveChatActor(normalizedChatId, requireResolvedUserId(requestedUserId));
+        if (!policyGuard.test(userId, normalizedChatId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Authenticated user is not allowed to change messages in this chat.");
         }
-        ChatDocumentsSnapshot snapshot = requireChat(normalizedChatId, userId);
-        ProfileSummary user = findUser(userId);
-        ChatMessage message = chatMessagesRepository
-                .findByChatIdAndMessageId(snapshot.chatId(), normalizedMessageId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found."));
+        ChatDocumentsSnapshot snapshot = requireChatForWrite(normalizedChatId, userId, false);
+        ProfileSummary user;
+        ChatMessage message;
+        try {
+            user = findUser(userId);
+            message = chatMessagesRepository.findByChatIdAndMessageId(snapshot.chatId(), normalizedMessageId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found."));
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Message storage unavailable.", unavailable);
+        }
         String previousDeletion = message.getDeletedAtIso();
         Query version = messageVersion(message);
         if (!mutator.apply(message, userId, user)) {

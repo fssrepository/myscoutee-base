@@ -1818,6 +1818,62 @@ class ChatServiceTest {
     }
 
     @Test
+    void messageWriteRejectsInvalidInputBeforeLookingUpTheActor() {
+        assertThatThrownBy(() -> service.sendMessage("chat-1", "viewer", " ")).hasMessageContaining("400");
+        assertThatThrownBy(() -> service.editMessage("chat-1", "viewer", "m", " ")).hasMessageContaining("400");
+        assertThatThrownBy(() -> service.pinMessage("chat-1", "viewer", " ", true)).hasMessageContaining("400");
+        assertThatThrownBy(() -> service.sendMessage(" ", "viewer", "text")).hasMessageContaining("404");
+        assertThatThrownBy(() -> service.deleteMessage(" ", "viewer", "m")).hasMessageContaining("404");
+        verify(accessControlService, never()).resolveChatActorUserId(any(), any());
+        verify(chatsRepository, never()).findByChatId(anyString());
+    }
+
+    @Test
+    void messageWriteSeparatesRoomDenialFromMissingMessagesAndStorageOutages() {
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(accessControlService.canCurrentActorEditChatMessage("viewer", "chat-1")).thenReturn(true);
+        when(accessControlService.canCurrentActorCreateChatMessage("viewer", "chat-1")).thenReturn(true);
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of()).thenReturn(List.of())
+                .thenThrow(new DataAccessResourceFailureException("chat")).thenReturn(List.of(chat("chat-1", "viewer", 0)));
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(user("viewer", "Viewer", "V")));
+        when(chatMessagesRepository.findByChatIdAndMessageId("chat-1", "m")).thenReturn(Optional.empty())
+                .thenThrow(new DataAccessResourceFailureException("message"));
+        assertThatThrownBy(() -> service.sendMessage(" chat-1 ", "viewer", "test")).hasMessageContaining("403");
+        for (String code : List.of("403", "503", "404", "503")) {
+            assertThatThrownBy(() -> service.editMessage(" chat-1 ", "viewer", " m ", "updated")).hasMessageContaining(code);
+        }
+        verify(accessControlService, times(5)).resolveChatActorUserId("chat-1", "viewer");
+        verify(chatStreamPublisher, never()).publish(any());
+    }
+
+    @Test
+    void messageWriteKeepsTheAcknowledgementWhenPublicationFails() {
+        var viewer = user("viewer", "Viewer Alex", "VA");
+        var room = chat("chat-1", "viewer", 0);
+        room.setMemberIds(List.of("viewer"));
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(accessControlService.canCurrentActorCreateChatMessage("viewer", "chat-1")).thenReturn(true);
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(room));
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(viewer));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(viewer));
+        when(mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Chat.class)).thenReturn(bulkOperations);
+        when(chatStreamPublisher.publishAsync(any(), any()))
+                .thenReturn(java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("offline")))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(false))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(true));
+        for (String text : List.of("first", "second", "third")) {
+            var sent = service.sendMessage(" chat-1 ", "viewer", " " + text + " ");
+            assertThat(sent.text()).isEqualTo(text);
+            assertThat(sent.id()).isNotBlank();
+        }
+        verify(chatMessagesRepository, times(3)).save(any(ChatMessage.class));
+        verify(chatStreamPublisher, times(3)).publishAsync(any(), any());
+        verify(chatPushNotificationService, times(3)).notifyRecipients(anyList(), any());
+        verify(bulkOperations, times(3)).execute();
+        verify(mongoTemplate, never()).bulkOps(BulkOperations.BulkMode.UNORDERED, Users.class);
+    }
+
+    @Test
     void sendMessageRejectsDeniedChatBeforeWrite() {
         when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
         when(accessControlService.canCurrentActorCreateChatMessage("viewer", "chat-1")).thenReturn(false);
@@ -2029,7 +2085,7 @@ class ChatServiceTest {
             assertThat(service.hasChatAccess(other, "viewer")).isFalse();
             assertThatThrownBy(() -> service.queryChatById("room", "viewer")).hasMessageContaining("404");
             assertThatThrownBy(() -> service.syncChatHeader("room", "viewer", null)).hasMessageContaining("404");
-            assertThatThrownBy(() -> service.requireChatAccessForSend("room", "viewer")).hasMessageContaining("404");
+            assertThatThrownBy(() -> service.requireChatAccessForSend("room", "viewer")).hasMessageContaining("403");
             blocker.remove("blockedUserIds");
         }
         verify(chatsRepository, never()).save(any(Chat.class));
