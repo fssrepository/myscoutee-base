@@ -200,3 +200,14 @@ $notices->page = [];
 $main = $sync(["workspace" => "main", "bucket" => "all", "knownItems" => [["id" => "read"], ["id" => "moved"]]]);
 if ($main["removedIds"] !== ["moved"] || $main["upserts"][0]["id"] !== "read") throw new \RuntimeException("Main workspace");
 echo "PASS sync tracks revisions, removals, ties and counted ids\n";
+
+$key = "507f1f77bcf86cd799439011";
+$notices->finds = $notices->cached = [];
+$notices->page = [["_id" => "legacy"]];
+$reply = $sync(["knownItems" => [["id" => $key]], "loadedTail" => ["createdAtIso" => $date]]);
+$id = $notices->finds[0][0]["_id"]['$in'][0];
+if (!$id instanceof \MongoDB\BSON\ObjectId || (string) $id !== $key || isset($notices->finds[1][0]['$or']) ||
+    $reply["removedIds"] !== [$key] || $reply["upserts"][0]["revision"] !== 1) {
+    throw new \RuntimeException("Invalid notification id or partial tail");
+}
+echo "PASS legacy object ids and incomplete boundaries\n";

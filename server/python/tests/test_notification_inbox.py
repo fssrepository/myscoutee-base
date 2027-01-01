@@ -192,3 +192,14 @@ class NotificationInboxTests(unittest.IsolatedAsyncioTestCase):
         data = json.loads(result.body)
         self.assertEqual(data["removedIds"], ["moved"])
         self.assertEqual(data["upserts"][0]["id"], "read")
+
+    async def test_sync_converts_object_id_and_ignores_incomplete_tail(self):
+        uid = "507f1f77bcf86cd799439011"
+        rows = self.database.userNotifications
+        rows.count_documents = AsyncMock(return_value=1)
+        rows.find.return_value.sort.return_value.limit.return_value.to_list = AsyncMock(return_value=[{"_id": "legacy"}])
+        result = await self.sync({"knownItems": [{"id": uid}], "loadedTail": {"createdAtIso": "date"}})
+        self.assertEqual(rows.find.call_args_list[0].args[0]["_id"]["$in"][0].binary.hex(), uid)
+        self.assertNotIn("$or", rows.find.call_args.args[0])
+        self.assertEqual(json.loads(result.body)["removedIds"], [uid])
+        self.assertEqual(json.loads(result.body)["upserts"][0]["revision"], 1)

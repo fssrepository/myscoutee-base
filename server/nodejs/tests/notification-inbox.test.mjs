@@ -166,11 +166,12 @@ function syncing(t) {
   db.collection = key => key === 'userNotifications' ? notifications : collection(key);
   const sync = payload => app.inject({ method: 'POST', url: '/notifications/sync',
     headers: { 'content-type': 'application/json' }, payload });
-  return { rows, sync };
+  return { app, rows, sync };
 }
 
 test('sync validates known items before reading and counts only nonblank ids', async t => {
-  const { rows, sync } = syncing(t);
+  const { app, rows, sync } = syncing(t);
+  assert.equal((await app.inject({ method: 'POST', url: '/notifications/sync' })).statusCode, 400);
   for (const body of [undefined, '{', '{} {}', [], 4, { bucket: 1 }, { workspace: false }, { limit: '1' },
     { loadedTail: [] }, { loadedTail: { id: true } }, { knownItems: {} }, { knownItems: [1] },
     { knownItems: [{ id: 1 }] }, { knownItems: [{ revision: '2' }] }, { knownItems: [{ revision: 1e20 }] },
@@ -206,4 +207,16 @@ test('sync preserves known order and removes read, moved and missing notificatio
   const main = (await sync({ bucket: 'all', workspace: 'main', knownItems: [{ id: 'read' }, { id: 'moved' }] })).json();
   assert.deepEqual(main.removedIds, ['moved']);
   assert.equal(main.upserts[0].id, 'read');
+});
+
+test('legacy ObjectId notifications compare by string id and ignore incomplete tails', async t => {
+  const { rows, sync } = syncing(t);
+  const id = '507f1f77bcf86cd799439011';
+  rows.cached = [];
+  rows.userNotifications = [{ _id: 'legacy' }];
+  const reply = await sync({ knownItems: [{ id }], loadedTail: { createdAtIso: date } });
+  assert.equal(rows.visible._id.$in[0].toHexString(), id);
+  assert.equal(rows.match.$or, undefined);
+  assert.deepEqual(reply.json().removedIds, [id]);
+  assert.equal(reply.json().upserts[0].revision, 1);
 });

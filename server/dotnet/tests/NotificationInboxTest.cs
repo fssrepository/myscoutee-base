@@ -258,4 +258,23 @@ public sealed class NotificationInboxTest
         Assert.AreEqual("moved", main.GetProperty("removedIds")[0].GetString());
         Assert.AreEqual("read", main.GetProperty("upserts")[0].GetProperty("id").GetString());
     }
+
+    [TestMethod]
+    public async Task LegacyObjectIdsAreConvertedAndIncompleteTailsAreIgnored()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapInbox();
+        const string id = "507f1f77bcf86cd799439011";
+        var rows = users.Related = new MongoRead.Script("userNotifications") { Total = 1 };
+        rows.SelectRows = filter =>
+        {
+            if (!filter.Contains("_id")) return [new Doc("_id", "legacy")];
+            Assert.AreEqual(ObjectId.Parse(id), filter["_id"]["$in"][0].AsObjectId);
+            return [];
+        };
+        var result = await Sync(app, new { knownItems = new[] { new { id } }, loadedTail = new { createdAtIso = Date } });
+        Assert.IsFalse(rows.Filter.Contains("$or"));
+        Assert.AreEqual(id, result.GetProperty("removedIds")[0].GetString());
+        Assert.AreEqual(1, result.GetProperty("upserts")[0].GetProperty("revision").GetInt32());
+    }
 }
