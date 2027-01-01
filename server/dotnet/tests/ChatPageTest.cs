@@ -17,6 +17,73 @@ public sealed class ChatPageTest
     static Doc Owner() => new Doc("userId", "me").Add("activities", new Doc("chats", 7));
 
     [TestMethod]
+    public async Task PersonalBlocksHideGroupLabelsMembersAndHeaderSenders()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var me = Owner();
+        var bob = new Doc("userId", "bob");
+        var room = new Doc {
+            { "id", "r" }, { "ownerUserId", "me" }, { "memberIds", new BsonArray { "me", "bob", "c" } },
+            { "contactGroup", true }, { "channelType", "contact" }, { "avatar", "B" }, { "title", "Bob" },
+            { "lastSenderId", "bob" }, { "invitedByUserId", "bob" }, { "lastMessage", "hello" }
+        };
+        var users = new MongoRead.Script("users") {
+            SelectRows = filter => filter.Contains("blockedUserIds") ? [] : [me, bob, new Doc("userId", "c")]
+        };
+        var rooms = new MongoRead.Script("chats") { Rows = [room], Related = users };
+        const string header = "/{id}/header-sync";
+        async Task<JsonElement> Read(string suffix)
+        {
+            var ctx = await rooms.Get(app, Chats.Root + suffix, "?userId=me", me, req => req.Request.RouteValues["id"] = "r");
+            return await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+        }
+        foreach (var incoming in new[] { false, true })
+        {
+            me["blockedUserIds"] = incoming ? new BsonArray() : new BsonArray { " bob " };
+            bob["blockedUserIds"] = incoming ? new BsonArray { "me" } : new BsonArray();
+            var item = (await Read("/page")).GetProperty("items")[0];
+            Assert.AreEqual("""["me","c"]""", item.GetProperty("memberIds").GetRawText());
+            Assert.AreEqual(2, item.GetProperty("members").GetArrayLength());
+            foreach (var key in new[] { "title", "avatar", "lastSenderId" })
+                Assert.AreEqual("", item.GetProperty(key).GetString());
+            Assert.IsFalse(item.TryGetProperty("invitedByUserId", out _));
+            Assert.AreEqual("hello", item.GetProperty("lastMessage").GetString());
+            Assert.AreEqual(item.GetRawText(), (await Read("/by-id/{id}")).GetRawText());
+            var before = users.Finds;
+            var result = await Read(header);
+            Assert.IsNull(result.GetProperty("lastSenderId").GetString());
+            Assert.AreEqual("hello", result.GetProperty("lastMessage").GetString());
+            Assert.AreEqual(before + (incoming ? 1 : 0), users.Finds);
+            if (incoming) Assert.AreEqual(new Doc("userId", "bob").Add("blockedUserIds", new Doc("$ne", "me")), users.Filter);
+        }
+        room["channelType"] = "event";
+        room["invitedByUserId"] = "c";
+        var group = await Read("/by-id/{id}");
+        Assert.AreEqual("Bob", group.GetProperty("title").GetString());
+        Assert.AreEqual("c", group.GetProperty("invitedByUserId").GetString());
+        room["invitedByUserId"] = "me";
+        Assert.IsFalse((await Read("/by-id/{id}")).TryGetProperty("invitedByUserId", out _));
+        room["ownerUserId"] = "c";
+        room["invitedByUserId"] = "bob";
+        bob.Remove("blockedUserIds");
+        Assert.IsFalse((await Read("/by-id/{id}")).TryGetProperty("invitedByUserId", out _));
+        try { await Read(header); Assert.Fail("Unexpected header access"); }
+        catch (BadHttpRequestException error) { Assert.AreEqual(404, error.StatusCode); }
+        room["ownerUserId"] = "me";
+        users.SelectRows = null;
+        users.Rows = [bob];
+        foreach (var sender in new[] { "me", "bob" })
+        {
+            room["lastSenderId"] = sender;
+            Assert.AreEqual(sender, (await Read(header)).GetProperty("lastSenderId").GetString());
+        }
+        users.Failure = "find";
+        try { await Read(header); Assert.Fail("Unexpected header access"); }
+        catch (BadHttpRequestException error) { Assert.AreEqual(503, error.StatusCode); }
+    }
+
+    [TestMethod]
     public async Task MemberCursorKeepsFullRosterFiltersAndSkipsMissingOrPendingMembers()
     {
         await using var app = WebApplication.CreateSlimBuilder().Build();

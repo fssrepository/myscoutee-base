@@ -196,21 +196,42 @@ function member(array $u): array
         "status" => "accepted",
     ];
 }
-function chatView(array $r, array $people, bool $extended = false): array
+function roomProfiles(array $row): array
 {
-    $ids = $r["memberIds"] ?? [];
-    $members = [];
-    foreach ($ids as $id) {
+    $ids = profileStrings($row["memberIds"] ?? null);
+    $sender = text($row, "lastSenderId");
+    if ($sender !== "") {
+        $ids[] = $sender;
+    }
+    return $ids;
+}
+function chatView(array $r, array $people, array $viewer, bool $extended = false): array
+{
+    $excluded = array_fill_keys(blockedIds($viewer), true);
+    $hidden = fn(string $id) => isset($excluded[$id]) || in_array($viewer["userId"], blockedIds($people[$id] ?? []), true);
+    $all = profileStrings($r["memberIds"] ?? null);
+    $ids = $members = [];
+    foreach ($all as $id) {
+        if ($hidden($id)) {
+            continue;
+        }
+        $ids[] = $id;
         if (isset($people[$id])) {
             $members[] = member($people[$id]);
         }
     }
     $view = strings($r, "id avatar title lastMessage lastSenderId");
+    if ($hidden($view["lastSenderId"])) {
+        $view["lastSenderId"] = "";
+    }
+    if (($r["channelType"] ?? "") === "contact" && count($ids) !== count($all)) {
+        $view["title"] = $view["avatar"] = "";
+    }
     if ($r["contactGroup"] ?? false) {
         $view["contactGroup"] = true;
     }
     $inviter = text($r, "invitedByUserId");
-    if ($inviter !== "" && $inviter !== $r["ownerUserId"] && in_array($inviter, $ids, true)) {
+    if ($inviter !== "" && $viewer["userId"] === $r["ownerUserId"] && $inviter !== $viewer["userId"] && in_array($inviter, $ids, true)) {
         $view["invitedByUserId"] = $inviter;
     }
     if ($extended) {
@@ -351,9 +372,9 @@ function chatList(Database $db, array $u, array $q, bool $simple = false): array
         $anchor = chatCursor(text($q, "cursor"));
         [$items, $total, $cursor] = fetchPage($db->chats, $match, $sort, $offset, $size, $anchor);
     }
-    $people = profiles($db, array_merge(...array_column($items, "memberIds")));
+    $people = profiles($db, array_merge(...array_map(roomProfiles(...), $items)), ACCESS_FIELDS);
     return [
-        "items" => array_map(fn($r) => chatView($r, $people), $items),
+        "items" => array_map(fn($r) => chatView($r, $people, $u), $items),
         "total" => min($total, 2147483647),
         "nextCursor" => $cursor,
         "chats" => $counts["chats"],
@@ -483,7 +504,7 @@ function openContactChat(Database $db, string $actor, string $target): array
 function chatById(Database $db, array $user, string $id): array
 {
     [$row, , $peers] = requireChat($db, $user, $id);
-    return chatView($row, $peers ?? profiles($db, $row["memberIds"]));
+    return chatView($row, $peers ?? profiles($db, roomProfiles($row), ACCESS_FIELDS), $user);
 }
 
 function chats(Server $app): void
@@ -529,13 +550,26 @@ function chats(Server $app): void
     });
     $read($path . "/{id}/header-sync", function (Context $ctx, string $id) {
         $user = chatActor($ctx);
-        [$r] = requireChat($ctx->db, $user, $id);
+        [$r, , $peers] = requireChat($ctx->db, $user, $id);
+        if ($r["ownerUserId"] !== $user["userId"]) {
+            reject(404);
+        }
         $counts = menu($user);
         $keys = explode(
             " ",
             "revision ownerStatus unread lastMessage lastSenderId dateIso contextStartAtIso contextEndAtIso",
         );
-        $out = array_intersect_key(chatView($r, []), array_flip($keys));
+        $out = array_intersect_key(chatView($r, [], $user), array_flip($keys));
+        $sender = text($r, "lastSenderId");
+        if ($sender === "") {
+            $out["lastSenderId"] = null;
+        } elseif ($peers === null && $sender !== $user["userId"]) {
+            $match = ["userId" => $sender, "blockedUserIds" => ['$ne' => $user["userId"]]];
+            if (in_array($sender, blockedIds($user), true) ||
+                !$ctx->db->users->findOne($match, ["projection" => ["_id" => 1]])) {
+                $out["lastSenderId"] = null;
+            }
+        }
         return $out + [
             "changed" => $out["revision"] !== integer($ctx->query["knownRevision"] ?? null, null),
             "chats" => $counts["chats"],

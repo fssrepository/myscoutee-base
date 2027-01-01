@@ -100,7 +100,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         Chat chat = snapshot.viewerChat() == null
                 ? snapshot.chatDocuments().get(0)
                 : snapshot.viewerChat();
-        return toChatDto(chat, chatMemberUsers(List.of(chat)));
+        return chatDtos(List.of(chat), userId).getFirst();
     }
 
     public ChatPageResponseDto queryChatPage(
@@ -158,7 +158,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             if (StringUtils.hasLength(last.at())) nextCursor = last.encode();
             else if (!seek) nextCursor = Long.toString((long) offset + records.size());
         }
-        List<ChatDto> items = chatDtos(records);
+        List<ChatDto> items = chatDtos(records, userId);
         return chatPageResponse(userId, items, safePageTotal(total), nextCursor);
     }
 
@@ -293,7 +293,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
                 .map(document -> mongoTemplate.getConverter().read(Chat.class, document))
                 .filter(Objects::nonNull)
                 .toList();
-        List<ChatDto> items = chatDtos(pageRecords);
+        List<ChatDto> items = chatDtos(pageRecords, userId);
         long endOffset = (long) offset + items.size();
         String nextCursor = endOffset < total && !items.isEmpty() ? Long.toString(endOffset) : null;
         return chatPageResponse(userId, items, safePageTotal(total), nextCursor);
@@ -335,14 +335,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             return new ChatMembersPageResponseDto(List.of(), 0, null);
         }
 
-        var hidden = new java.util.HashSet<String>();
-        var blocks = Query.query(new Criteria().orOperator(Criteria.where("userId").is(userId),
-                Criteria.where("userId").in(memberIds).and("blockedUserIds").is(userId)));
-        blocks.fields().include("userId", "blockedUserIds");
-        for (var profile : mongoTemplate.find(blocks, Document.class, "users")) {
-            if (userId.equals(profile.getString("userId"))) hidden.addAll(ChatAccessService.blockedIds(profile));
-            else hidden.add(profile.getString("userId"));
-        }
+        var hidden = hiddenPeers(userId, memberIds);
         var allowed = memberIds.stream().filter(id -> !hidden.contains(id)).toList();
         var anchor = ChatCursor.read(cursor);
         var window = anchor == null ? allowed : allowed.stream().filter(id -> id.compareTo(anchor.id()) > 0).toList();
@@ -485,19 +478,30 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         };
     }
 
-    private ChatDto toChatDto(Chat chat) {
-        return chatMapper.toDto(chat);
+    private Set<String> hiddenPeers(String userId, java.util.Collection<String> memberIds) {
+        if (memberIds.isEmpty()) return Set.of();
+        var hidden = new java.util.HashSet<String>();
+        var blocks = Query.query(new Criteria().orOperator(Criteria.where("userId").is(userId),
+                Criteria.where("userId").in(memberIds).and("blockedUserIds").is(userId)));
+        blocks.fields().include("userId", "blockedUserIds");
+        for (var profile : mongoTemplate.find(blocks, Document.class, "users")) {
+            if (userId.equals(profile.getString("userId"))) hidden.addAll(blockedIds(profile));
+            else hidden.add(profile.getString("userId"));
+        }
+        return hidden;
     }
 
-    ChatDto toChatDto(Chat chat, Map<String, ProfileSummary> usersById) {
-        return chatMapper.toDto(chat, usersById);
+    ChatDto toChatDto(Chat chat, Map<String, ProfileSummary> usersById, String viewer, Set<String> hidden) {
+        return chatMapper.toDto(chat, usersById, viewer, hidden);
     }
 
-    private List<ChatDto> chatDtos(List<Chat> records) {
-        List<Chat> safeRecords = records == null ? List.of() : records;
-        Map<String, ProfileSummary> usersById = chatMemberUsers(safeRecords);
-        return safeRecords.stream().map(record -> toChatDto(record, usersById))
-                .filter(Objects::nonNull).toList();
+    private List<ChatDto> chatDtos(List<Chat> records, String viewer) {
+        Map<String, ProfileSummary> usersById = chatMemberUsers(records);
+        var ids = new LinkedHashSet<>(usersById.keySet());
+        records.stream().map(Chat::getLastSenderId).filter(StringUtils::hasText)
+                .map(ChatRecordValues::normalizeId).forEach(ids::add);
+        var hidden = hiddenPeers(viewer, ids);
+        return records.stream().map(record -> toChatDto(record, usersById, viewer, hidden)).toList();
     }
 
     @Override
@@ -527,7 +531,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         try {
             for (var user : mongoTemplate.find(query, Document.class, "users")) {
                 String peer = ids.getFirst().equals(user.getString("userId")) ? ids.getLast() : ids.getFirst();
-                if (ChatAccessService.blockedIds(user).contains(peer)) return true;
+                if (blockedIds(user).contains(peer)) return true;
             }
             return false;
         } catch (org.springframework.dao.DataAccessException e) {

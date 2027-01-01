@@ -287,17 +287,17 @@ impl Chats<'_> {
             _ => Default::default(),
         };
         let users = self
-            .profiles(
+            .access_profiles(
                 records
                     .iter()
-                    .flat_map(|c| c.member_ids.iter().map(String::as_str))
+                    .flat_map(|c| c.member_ids.iter().map(String::as_str).chain([c.last_sender_id.as_str()]))
                     .collect(),
             )
             .await?;
         let items = records
             .iter()
             .map(|c| {
-                let mut item = mapper::chat(c, &users, self.presentation.counters.is_some());
+                let mut item = Self::visible_chat(c, &users, self.profile, self.presentation.counters.is_some());
                 if let Some(detail) = details.remove(&c.chat_id) {
                     item["metrics"] = detail.metrics;
                     item["navigationContext"] = detail.navigation_context;

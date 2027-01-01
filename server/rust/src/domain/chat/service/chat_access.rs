@@ -162,8 +162,10 @@ impl Chats<'_> {
             "blockedCount": hidden.len()
         });
         if let Some(chat) = room {
-            users.insert(id.to_owned(), self.profile.clone());
-            result["chat"] = crate::domain::chat::mapper::chat::chat(&chat, &users, true);
+            let mut viewer = self.profile.clone();
+            viewer.insert("blockedUserIds", hidden);
+            users.insert(id.to_owned(), viewer.clone());
+            result["chat"] = Self::visible_chat(&chat, &users, &viewer, true);
         }
         Ok(result)
     }

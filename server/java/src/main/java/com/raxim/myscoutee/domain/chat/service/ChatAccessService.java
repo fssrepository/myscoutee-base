@@ -1,5 +1,7 @@
 package com.raxim.myscoutee.domain.chat.service;
 
+import static com.raxim.myscoutee.domain.chat.service.ChatRecordValues.blockedIds;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -53,12 +55,6 @@ public class ChatAccessService {
 
     static String text(Document user, String field) {
         return user.get(field) instanceof String value ? value.trim() : "";
-    }
-
-    static List<String> blockedIds(Document user) {
-        if (!(user.get("blockedUserIds") instanceof List<?> ids)) return List.of();
-        return ids.stream().filter(String.class::isInstance).map(String.class::cast)
-                .map(String::trim).filter(id -> !id.isEmpty()).toList();
     }
 
     private static Map<String, Object> card(Document user) {
@@ -196,9 +192,11 @@ public class ChatAccessService {
             Map<String, ProfileSummary> members = new HashMap<>();
             for (String uid : room.getMemberIds()) {
                 var user = users.get(uid);
-                if (user != null) members.put(uid, chats.mongoTemplate.getConverter().read(ProfileSummaryDto.class, user));
+                if (user == null) continue;
+                if (blockedIds(user).contains(id)) excluded.add(uid);
+                members.put(uid, chats.mongoTemplate.getConverter().read(ProfileSummaryDto.class, user));
             }
-            result.put("chat", new InvitationChat(chats.toChatDto(room, members), Objects.toString(room.getEventId(), ""),
+            result.put("chat", new InvitationChat(chats.toChatDto(room, members, id, excluded), Objects.toString(room.getEventId(), ""),
                     Objects.toString(room.getSubEventId(), ""), Objects.toString(room.getGroupId(), ""),
                     room.getCaseOfferId(), null, null));
         }

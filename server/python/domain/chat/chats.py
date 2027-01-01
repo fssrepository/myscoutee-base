@@ -176,15 +176,33 @@ def member(u):
     }
 
 
-def chat(row, people, extended=False):
-    ids = row.get("memberIds") or []
+def room_profiles(row):
+    ids = profile_strings(row.get("memberIds"))
+    if sender := text(row, "lastSenderId"):
+        ids.append(sender)
+    return ids
+
+
+def chat(row, people, viewer, extended=False):
+    excluded = set(blocked_ids(viewer))
+
+    def hidden(uid):
+        return uid in excluded or viewer["userId"] in blocked_ids(people.get(uid, {}))
+
+    members = profile_strings(row.get("memberIds"))
+    ids = [uid for uid in members if not hidden(uid)]
+    summary = strings(row, "id avatar title lastMessage lastSenderId")
+    if hidden(summary["lastSenderId"]):
+        summary["lastSenderId"] = ""
+    if row.get("channelType") == "contact" and len(ids) != len(members):
+        summary["title"] = summary["avatar"] = ""
     inviter = row.get("invitedByUserId")
     return {
         **({"contactGroup": True} if row.get("contactGroup") else {}),
-        **({"invitedByUserId": inviter} if inviter and inviter != row.get("ownerUserId") and inviter in ids else {}),
+        **({"invitedByUserId": inviter} if inviter and row.get("ownerUserId") == viewer["userId"] and inviter != viewer["userId"] and inviter in ids else {}),
         **({**strings(row, "eventId subEventId groupId"), "caseOfferId": row.get("caseOfferId") or None,
             "metrics": None, "navigationContext": None} if extended else {}),
-        **strings(row, "id avatar title lastMessage lastSenderId"),
+        **summary,
         "memberIds": ids,
         "members": [member(people[k]) for k in ids if k in people],
         **{
@@ -292,8 +310,8 @@ async def listing(database, user, q, simple=False):
         rows, total = await support_cases(database.chats, user, q, instants, order, start, size)
     else:
         rows, total, cursor = await fetch(database.chats, query, order, start, size, read_cursor(q.get("cursor")))
-    people = await profiles(database, {k for r in rows for k in r.get("memberIds") or []})
-    result = page([chat(r, people) for r in rows], start, total)
+    people = await profiles(database, {k for r in rows for k in room_profiles(r)}, access_fields)
+    result = page([chat(r, people, user) for r in rows], start, total)
     if not admin_page:
         result["nextCursor"] = cursor
     return {**result, "chats": counters["chats"], "chatCounters": counters["chat"]}
@@ -317,7 +335,7 @@ async def read_chat(req):
         return JSONResponse(result["items"] if simple else result)
     if not req.url.path.endswith(("/members/page", "/header-sync")):
         return await chat_by_id(database, user, chat_id)
-    row, _ = await require(database, user, chat_id)
+    row, _, peers = await resolve_room(database, user, chat_id)
     if req.url.path.endswith("/members/page"):
         start, size = bounds(q)
         ids = list(dict.fromkeys(profile_strings(row.get("memberIds"))))
@@ -333,7 +351,15 @@ async def read_chat(req):
             profile_fields,
         )
         return JSONResponse({"items": [member(u) for u in rows], "total": min(total, 2147483647), "nextCursor": cursor})
-    c, counters = chat(row, {}), menu(user)
+    if row.get("ownerUserId") != user["userId"]:
+        raise HTTPException(404)
+    c, counters = chat(row, {}, user), menu(user)
+    sender = text(row, "lastSenderId")
+    c["lastSenderId"] = sender or None
+    if peers is None and sender and sender != user["userId"]:
+        match = {"userId": sender, "blockedUserIds": {"$ne": user["userId"]}}
+        if sender in blocked_ids(user) or await database.users.find_one(match, {"_id": 1}) is None:
+            c["lastSenderId"] = None
     known = integer(q.get("knownRevision"), None)
     keys = "revision ownerStatus unread lastMessage lastSenderId dateIso contextStartAtIso contextEndAtIso".split()
     return JSONResponse(
@@ -349,8 +375,8 @@ async def read_chat(req):
 async def chat_by_id(database, user, chat_id):
     row, _, peers = await resolve_room(database, user, chat_id)
     if peers is None:
-        peers = await profiles(database, row.get("memberIds"))
-    return JSONResponse(chat(row, peers))
+        peers = await profiles(database, room_profiles(row), access_fields)
+    return JSONResponse(chat(row, peers, user))
 
 
 def contact_card(user):
@@ -442,7 +468,7 @@ async def access_snapshot(req):
     records.sort(key=lambda r: r["requestedAtIso"], reverse=True)
     return JSONResponse({
         "records": records, "contacts": [], "blockedCount": len(hidden),
-        **({"chat": chat(room, users, extended=True)} if room else {}),
+        **({"chat": chat(room, users, owner, extended=True)} if room else {}),
         "pendingCount": max(0, owner.get("contactRequestsPending") or 0),
     })
 

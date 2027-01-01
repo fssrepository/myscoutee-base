@@ -1,5 +1,5 @@
 from base.common.bootstrap import db, integer, text
-from base.domain.chat.chats import chat, listing, profiles, require
+from base.domain.chat.chats import chat_by_id, listing
 from base.domain.chat.messages import messages
 from base.domain.notifications.inbox import page
 from starlette.exceptions import HTTPException
@@ -123,8 +123,7 @@ async def api(req):
         )
     if path.endswith("/messages"):
         return JSONResponse(await messages(req, u, cid, q, False, database))
-    row, _ = await require(database, u, cid)
-    return JSONResponse(chat(row, await profiles(database, row.get("memberIds"))))
+    return await chat_by_id(database, u, cid)
 
 
 routes = [

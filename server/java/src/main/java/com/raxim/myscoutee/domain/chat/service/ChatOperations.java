@@ -1727,6 +1727,22 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 ownerUserId, chatCounterContextField(chat.getChannelType()), unreadDelta));
     }
 
+    private String headerSender(Chat chat, String viewer) {
+        String sender = normalizeId(chat.getLastSenderId());
+        if (sender.isEmpty()) return null;
+        if (sender.equals(viewer) || "contact".equals(chat.getChannelType()) && !Boolean.TRUE.equals(chat.getContactGroup())
+                && safeMemberIds(chat.getMemberIds()).size() == 2) return sender;
+        var query = Query.query(Criteria.where("userId").in(viewer, sender));
+        query.fields().include("userId", "blockedUserIds");
+        boolean found = false;
+        for (var profile : mongoTemplate.find(query, Document.class, "users")) {
+            boolean isSender = sender.equals(profile.getString("userId"));
+            if (blockedIds(profile).contains(isSender ? viewer : sender)) return null;
+            found |= isSender;
+        }
+        return found ? sender : null;
+    }
+
     public ChatHeaderSyncResponseDto<T> syncChatHeader(
             String chatId,
             String requestedUserId,
@@ -1750,7 +1766,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 StringUtils.hasText(safeText(chat.getOwnerStatus())) ? safeText(chat.getOwnerStatus()) : null,
                 normalizeCount(chat.getUnread()),
                 safeText(chat.getLastMessage()),
-                StringUtils.hasText(normalizeId(chat.getLastSenderId())) ? normalizeId(chat.getLastSenderId()) : null,
+                headerSender(chat, userId),
                 StringUtils.hasText(safeText(chat.getDateIso())) ? safeText(chat.getDateIso()) : null,
                 StringUtils.hasText(safeText(chat.getContextStartAtIso())) ? safeText(chat.getContextStartAtIso()) : null,
                 StringUtils.hasText(safeText(chat.getContextEndAtIso())) ? safeText(chat.getContextEndAtIso()) : null,

@@ -136,13 +136,23 @@ public static class Chats
         return v;
     }
     internal static IEnumerable<string> Ids(Doc row) => row.List("memberIds").OfType<BsonString>().Select(v => v.Value);
-    internal static View Chat(Doc row, Dictionary<string, Doc> people, bool extended = false)
+    static IEnumerable<string> RoomProfiles(Doc row) =>
+        ChatAccess.ProfileStrings(row, "memberIds").Append(row.Text("lastSenderId"));
+
+    internal static View Chat(Doc row, Dictionary<string, Doc> people, Doc viewer, bool extended = false)
     {
         var view = row.Strings("id avatar title lastMessage lastSenderId");
-        var ids = Ids(row).ToArray();
+        var excluded = ChatAccess.BlockedIds(viewer).ToHashSet();
+        var uid = viewer.Text("userId");
+        bool Hidden(string id) => excluded.Contains(id) ||
+            people.TryGetValue(id, out var peer) && ChatAccess.BlockedIds(peer).Contains(uid);
+        var members = ChatAccess.ProfileStrings(row, "memberIds").ToArray();
+        var ids = members.Where(id => !Hidden(id)).ToArray();
+        if (Hidden(row.Text("lastSenderId"))) view["lastSenderId"] = "";
+        if (row.Text("channelType") == "contact" && members.Length != ids.Length) view["title"] = view["avatar"] = "";
         if (row.Flag("contactGroup")) view["contactGroup"] = true;
         var inviter = row.Text("invitedByUserId");
-        if (inviter != "" && inviter != row.Text("ownerUserId") && ids.Contains(inviter)) view["invitedByUserId"] = inviter;
+        if (inviter != "" && uid == row.Text("ownerUserId") && inviter != uid && ids.Contains(inviter)) view["invitedByUserId"] = inviter;
         if (extended)
         {
             foreach (var key in new[] { "eventId", "subEventId", "groupId" }) view[key] = row.Text(key);
@@ -243,8 +253,8 @@ public static class Chats
         var (items, total, next) = !simple && context == null && filter == "service" && ctx.Param("adminServiceOnly").Equals("true", StringComparison.OrdinalIgnoreCase)
             ? await SupportCases(rows, user, ctx.Param("supportCaseFilter").ToLowerInvariant(), bounds, sort, start, size)
             : await Fetch(rows, query, sort, start, size, simple ? null : ReadCursor(ctx.Param("cursor")));
-        var people = await Profiles(ctx.Db(), items.SelectMany(Ids));
-        var result = new View { { "items", items.Select(r => Chat(r, people)).ToList() }, { "total", Math.Min(total, int.MaxValue) }, { "nextCursor", next } };
+        var people = await Profiles(ctx.Db(), items.SelectMany(RoomProfiles), access: true);
+        var result = new View { { "items", items.Select(r => Chat(r, people, user)).ToList() }, { "total", Math.Min(total, int.MaxValue) }, { "nextCursor", next } };
         result["chats"] = counters["chats"];
         result["chatCounters"] = counters["chat"];
         return result;
@@ -252,7 +262,7 @@ public static class Chats
     public static async Task<View> ById(IMongoDatabase db, Doc user, string id)
     {
         var (row, _, peers) = await ResolveRoom(db, user, id, false);
-        return Chat(row, peers ?? await Profiles(db, Ids(row)));
+        return Chat(row, peers ?? await Profiles(db, RoomProfiles(row), access: true), user);
     }
     public static async Task<Doc> Actor(HttpContext ctx)
     {
@@ -364,8 +374,19 @@ public static class Chats
         app.MapGet(Root + "/{id}/header-sync", async (HttpContext ctx, string id) =>
         {
             var user = await Actor(ctx);
-            var (row, _) = await Require(ctx.Db(), user, id);
-            var chat = Chat(row, []);
+            var (row, _, peers) = await ResolveRoom(ctx.Db(), user, id, false);
+            var uid = user.Text("userId");
+            if (row.Text("ownerUserId") != uid) throw Reject(404);
+            var chat = Chat(row, [], user);
+            var sender = row.Text("lastSenderId");
+            if (sender == "") chat["lastSenderId"] = null;
+            else if (peers == null && sender != uid)
+            {
+                var filter = new Doc("userId", sender).Add("blockedUserIds", new Doc("$ne", uid));
+                if (ChatAccess.BlockedIds(user).Contains(sender) ||
+                    await ctx.Db().Table("users").Find(filter).Project<Doc>(new Doc("_id", 1)).FirstOrDefaultAsync() == null)
+                    chat["lastSenderId"] = null;
+            }
             var result = new View();
             foreach (var key in "revision ownerStatus unread lastMessage lastSenderId dateIso contextStartAtIso contextEndAtIso".Split(' ')) result[key] = chat[key];
             var counters = Profile.Menu(user);

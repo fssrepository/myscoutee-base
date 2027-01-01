@@ -169,3 +169,61 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
             **q, "rangeStartIso": "1970-01-01T00:00:00Z", "rangeEndIso": "1970-01-01"})
         self.assertEqual(result["total"], 0)
         self.assertEqual(self.rows.aggregate.call_args.args[0][5]["$match"], {"dateIso": {"$gte": "1970-01-01T00:00:00Z"}})
+
+    async def test_blocks_hide_group_labels_members_and_header_senders(self):
+        room = dict(id="r", ownerUserId="me", memberIds=["me", "bob", "c"], channelType="contact", contactGroup=True,
+                    title="Bob", avatar="B", lastSenderId="bob", invitedByUserId="bob", lastMessage="hello")
+        bob = {"userId": "bob"}
+        self.window.to_list.return_value = [room]
+        users = self.database.users
+        users.find.return_value.__aiter__.return_value = [self.owner, bob, {"userId": "c"}]
+        users.find_one = AsyncMock(return_value=None)
+        for incoming in (False, True):
+            self.owner["blockedUserIds"] = [] if incoming else [" bob "]
+            bob["blockedUserIds"] = ["me"] if incoming else []
+            item = (await self.read("/page"))["items"][0]
+            self.assertEqual(item["memberIds"], ["me", "c"])
+            self.assertEqual([u["id"] for u in item["members"]], item["memberIds"])
+            self.assertEqual([item[k] for k in ("title", "avatar", "lastSenderId", "lastMessage")], ["", "", "", "hello"])
+            self.assertNotIn("invitedByUserId", item)
+            self.assertEqual(await self.read("/by-id/r"), item)
+            header = await self.read("/r/header-sync")
+            self.assertIsNone(header["lastSenderId"])
+            self.assertEqual(header["lastMessage"], "hello")
+            if incoming:
+                users.find_one.assert_awaited_once_with({"userId": "bob", "blockedUserIds": {"$ne": "me"}}, {"_id": 1})
+            else:
+                users.find_one.assert_not_called()
+        room.update(channelType="event", invitedByUserId="c")
+        event = (await self.read(""))[0]
+        self.assertEqual((event["title"], event["invitedByUserId"]), ("Bob", "c"))
+        room.update(ownerUserId="c", invitedByUserId="bob")
+        bob["blockedUserIds"] = []
+        self.assertNotIn("invitedByUserId", await self.read("/by-id/r"))
+        with self.assertRaises(HTTPException) as error:
+            await self.read("/r/header-sync")
+        self.assertEqual(error.exception.status_code, 404)
+        room.update(ownerUserId="me")
+        users.find_one.return_value = {"_id": 1}
+        for sender in ("me", "bob"):
+            room["lastSenderId"] = sender
+            self.assertEqual((await self.read("/r/header-sync"))["lastSenderId"], sender)
+        users.find_one.side_effect = OperationFailure("offline")
+        with self.assertRaises(HTTPException) as error:
+            await self.read("/r/header-sync")
+        self.assertEqual(error.exception.status_code, 503)
+
+    async def test_integration_room_uses_the_same_visible_profiles(self):
+        from unittest.mock import patch
+        from base.domain.integrations.clients import api
+
+        self.owner.update(admin=False, blockedUserIds=["bob"])
+        room = dict(ownerUserId="me", memberIds=["bob", "me", "c"], channelType="event", lastSenderId="bob")
+        self.window.to_list.return_value = [room]
+        self.database.users.find.return_value.__aiter__.return_value = [self.owner, {"userId": "bob"}]
+        req = Request({"type": "http", "method": "GET", "path": "/integrations/v1/chats/r", "query_string": b"",
+                       "path_params": {"id": "r"}, "headers": []})
+        with patch("base.domain.integrations.clients.access", return_value=(self.database, self.owner, "read", None)):
+            item = json.loads((await api(req)).body)
+        self.assertEqual(item["memberIds"], ["me", "c"])
+        self.assertEqual(item["lastSenderId"], "")

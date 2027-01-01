@@ -1,6 +1,6 @@
 package com.raxim.myscoutee.domain.chat.mapper;
 
-import java.util.ArrayList;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Component;
@@ -17,16 +17,19 @@ public class ChatMapper extends ChatParticipantMapper<ChatDto> {
 
     @Override
     public ChatDto toDto(Chat record, Map<String, ProfileSummary> usersById) {
-        if (record == null) {
-            return null;
-        }
-        List<String> memberIds = new ArrayList<>(record.getMemberIds() == null ? List.of() : record.getMemberIds());
+        return record == null ? null : toDto(record, usersById, record.getOwnerUserId(), Set.of());
+    }
+
+    public ChatDto toDto(Chat record, Map<String, ProfileSummary> usersById, String viewer, Set<String> hidden) {
+        List<String> all = record.getMemberIds() == null ? List.of() : record.getMemberIds();
+        List<String> memberIds = all.stream().map(this::normalizeId).filter(id -> !hidden.contains(id)).toList();
+        boolean hideLabel = "contact".equals(record.getChannelType()) && memberIds.size() != all.size();
         return new ChatDto(
                 normalizeId(record.getChatId()),
-                safeText(record.getAvatar()),
-                safeText(record.getTitle()),
+                hideLabel ? "" : safeText(record.getAvatar()),
+                hideLabel ? "" : safeText(record.getTitle()),
                 safeText(record.getLastMessage()),
-                safeText(record.getLastSenderId()),
+                hidden.contains(safeText(record.getLastSenderId())) ? "" : safeText(record.getLastSenderId()),
                 memberIds,
                 toMemberDtos(memberIds, usersById),
                 normalizeCount(record.getUnread()),
@@ -41,7 +44,8 @@ public class ChatMapper extends ChatParticipantMapper<ChatDto> {
                 StringUtils.hasText(safeText(record.getOwnerStatus())) ? safeText(record.getOwnerStatus()) : null,
                 normalizeRevision(record.getRevision()),
                 Boolean.TRUE.equals(record.getContactGroup()) ? true : null,
-                StringUtils.hasText(record.getInvitedByUserId()) && !record.getInvitedByUserId().equals(record.getOwnerUserId())
+                java.util.Objects.equals(viewer, record.getOwnerUserId())
+                        && StringUtils.hasText(record.getInvitedByUserId()) && !record.getInvitedByUserId().equals(record.getOwnerUserId())
                         && memberIds.contains(record.getInvitedByUserId()) ? record.getInvitedByUserId() : null);
     }
 

@@ -29,6 +29,20 @@ final class PageRows extends \MongoDB\Collection
         }
         return new PageCursor($this->items);
     }
+    public int $lookups = 0;
+    public function findOne(array|object $filter = [], array $options = []): ?array
+    {
+        $this->lookups++;
+        foreach ($this->find($filter, $options) as $row) {
+            if ($row["userId"] !== $filter["userId"]) {
+                continue;
+            }
+            if (!isset($filter["blockedUserIds"]) || !in_array($filter["blockedUserIds"]['$ne'], blockedIds($row), true)) {
+                return $row;
+            }
+        }
+        return null;
+    }
     public ?int $total = null;
     public bool $failed = false;
     public array $countFilter = ["ownerUserId" => "me", "archivedAtIso" => null];
@@ -221,3 +235,74 @@ if ($result["total"] !== 0 || $rows->pipeline[5]['$match'] !== ["dateIso" => ['$
     throw new \RuntimeException("Explicit epoch timestamp is valid");
 }
 echo "PASS support pages pick viewer copy before filtering status and dates\n";
+
+$rows->items = [[
+    "id" => "r", "ownerUserId" => "me", "memberIds" => ["me", "bob", "c"], "channelType" => "contact", "contactGroup" => true,
+    "title" => "Bob", "avatar" => "B", "lastSenderId" => "bob", "invitedByUserId" => "bob", "lastMessage" => "hello",
+]];
+$users->failed = false;
+$view = "/activities/chats/by-id/r";
+$header = "/activities/chats/r/header-sync";
+foreach ([false, true] as $incoming) {
+    $owner["blockedUserIds"] = $incoming ? [] : [" bob "];
+    $users->items = [$owner, ["userId" => "bob", "blockedUserIds" => $incoming ? ["me"] : []], ["userId" => "c"]];
+    $ctx = snapshotContext($owner, $view . "?userId=me", database: $db);
+    chats($ctx->server);
+    $item = readRoom($ctx, "/activities/chats/page")["items"][0];
+    if ($item["memberIds"] !== ["me", "c"] || array_column($item["members"], "id") !== ["me", "c"]
+        || $item["avatar"] !== "" || $item["title"] !== "" || $item["lastSenderId"] !== "" || $item["lastMessage"] !== "hello"
+        || isset($item["invitedByUserId"]) || readRoom($ctx, $view) !== $item) {
+        throw new \RuntimeException("Unexpected blocked group member");
+    }
+    $before = $users->lookups;
+    $result = readRoom($ctx, $header);
+    if ($result["lastSenderId"] !== null || $result["lastMessage"] !== "hello" || $users->lookups !== $before + (int) $incoming
+        || ($incoming && $users->filter !== ["userId" => "bob", "blockedUserIds" => ['$ne' => "me"]])) {
+        throw new \RuntimeException("Unexpected blocked header sender");
+    }
+}
+$rows->items[0]["channelType"] = "event";
+$rows->items[0]["invitedByUserId"] = "c";
+$item = readRoom($ctx, $view);
+if ($item["title"] !== "Bob" || $item["invitedByUserId"] !== "c") {
+    throw new \RuntimeException("Expected event title and visible inviter");
+}
+$rows->items[0]["ownerUserId"] = "c";
+$rows->items[0]["invitedByUserId"] = "bob";
+$users->items[1]["blockedUserIds"] = [];
+if (isset(readRoom($ctx, $view)["invitedByUserId"])) {
+    throw new \RuntimeException("Unexpected invitation on another copy");
+}
+expectRoomStatus(404, fn() => readRoom($ctx, $header));
+$rows->items[0]["ownerUserId"] = "me";
+foreach (["me", "bob", "absent"] as $sender) {
+    $rows->items[0]["lastSenderId"] = $sender;
+    if (readRoom($ctx, $header)["lastSenderId"] !== ($sender === "absent" ? null : $sender)) {
+        throw new \RuntimeException("Unexpected visible header sender");
+    }
+}
+$users->failed = true;
+expectRoomStatus(503, fn() => readRoom($ctx, $header));
+echo "PASS group privacy across pages, room details and headers\n";
+
+$users->failed = false;
+$users->items[0]["integrationAccess"]["clients"]["mock"] = "read";
+$users->items[0]["blockedUserIds"] = ["bob"];
+$rows->items[0]["lastSenderId"] = "bob";
+$db->integrationTokens = new class {
+    public function findOneAndUpdate(array $filter, array $update, array $options): array
+    {
+        return ["_id" => "mock", "ownerUserId" => "me"];
+    }
+};
+$request = new \Workerman\Protocols\Http\Request(
+    "GET /integrations/v1/chats/r HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer msc_mock\r\n" .
+    "X-MyScoutee-Client-Id: 00000000-0000-0000-0000-000000000000\r\n\r\n"
+);
+$ctx = new Context($ctx->server, $request, $ctx->connection);
+catalog($ctx)->setSettings([]);
+$item = clientRequest($ctx, "r");
+if ($item["memberIds"] !== ["me", "c"] || $item["lastSenderId"] !== "") {
+    throw new \RuntimeException("Integration room must use the same visible profile set");
+}
+echo "PASS integration room shares the same profile restrictions\n";

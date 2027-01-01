@@ -108,7 +108,7 @@ public static partial class ChatAccess
             { "records", records }, { "contacts", Array.Empty<object>() },
             { "pendingCount", owner.CountOf("contactRequestsPending") }, { "blockedCount", hidden.Length }
         };
-        if (room != null) result["chat"] = Chats.Chat(room, users, extended: true);
+        if (room != null) result["chat"] = Chats.Chat(room, users, owner, extended: true);
         return Results.Json(result);
     }
 }

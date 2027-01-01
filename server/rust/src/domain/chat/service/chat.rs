@@ -225,18 +225,36 @@ impl Chats<'_> {
         Ok((Snapshot { actor, records, viewer }, peers))
     }
 
+    pub(super) fn visible_chat(
+        row: &Chat, profiles: &HashMap<String, Document>, viewer: &Document, extended: bool,
+    ) -> Value {
+        use super::chat_access::blocked;
+        let hidden = |id: &str| profiles.get(id.trim())
+            .is_some_and(|peer| blocked(viewer, peer) || blocked(peer, viewer));
+        let mut visible = row.clone();
+        visible.member_ids.retain(|id| !hidden(id));
+        if visible.member_ids.len() != row.member_ids.len() && row.channel_type == "contact" {
+            visible.title.clear();
+            visible.avatar.clear();
+        }
+        if hidden(&row.last_sender_id) {
+            visible.last_sender_id.clear();
+        }
+        if row.owner_user_id != text(viewer, "userId") {
+            visible.invited_by_user_id.clear();
+        }
+        mapper::chat(&visible, profiles, extended)
+    }
+
     pub async fn by_id(&self, id: &str) -> Result<Value, StatusCode> {
         let (snapshot, peers) = self.room_with_peers(id, false).await?;
         let chat = snapshot.chat();
         let users = match peers {
             Some(users) => users,
-            None => self.profiles(chat.member_ids.iter().map(String::as_str).collect()).await?,
+            None => self.access_profiles(chat.member_ids.iter().map(String::as_str)
+                .chain([chat.last_sender_id.as_str()]).collect()).await?,
         };
-        Ok(mapper::chat(
-            chat,
-            &users,
-            self.presentation.counters.is_some(),
-        ))
+        Ok(Self::visible_chat(chat, &users, &snapshot.actor, self.presentation.counters.is_some()))
     }
 
     pub async fn header(&self, id: &str, known: Option<i64>) -> Result<Value, StatusCode> {
@@ -246,12 +264,22 @@ impl Chats<'_> {
         }
         let u = self.actor(id).await?;
         let owner = nullable(text(&u, "userId")).ok_or(StatusCode::UNAUTHORIZED)?;
-        let chat = Directory(self.db)
+        let mut chat = Directory(self.db)
             .find_by_owner_user_id_and_chat_id(owner, id)
             .await
             .map_err(|_| STORAGE)?
             .ok_or(StatusCode::NOT_FOUND)?;
-        self.direct_peers(&chat).await?;
+        let peers = self.direct_peers(&chat).await?;
+        let sender = chat.last_sender_id.trim();
+        if peers.is_none() && !sender.is_empty() && sender != owner {
+            let hidden = crate::domain::accounts::profile_strings(&u, "blockedUserIds");
+            if hidden.iter().any(|id| id == sender) || self.db.collection::<Document>("users")
+                .find_one(doc! {"userId":sender,"blockedUserIds":{"$ne":owner}})
+                .projection(doc! {"_id":1}).await.map_err(|_| STORAGE)?.is_none()
+            {
+                chat.last_sender_id.clear();
+            }
+        }
         Ok(mapper::header(&chat, known, &self.menu(&u)))
     }
 
@@ -422,6 +450,64 @@ mod tests {
             assert_eq!(chats(&mongo, &owner, &redis).require("room").await.is_ok(), allowed);
             assert_eq!(mongo.commands().len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn personal_blocks_hide_group_labels_members_and_header_senders_in_both_directions() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let room = doc! {"id":"r","ownerUserId":"me","channelType":"contact","contactGroup":true,
+            "memberIds":["me","bob","c"],"avatar":"B","title":"Bob","lastSenderId":"bob",
+            "invitedByUserId":"bob","lastMessage":"hello"};
+        for incoming in [true, false] {
+            let mut me = doc! {"userId":"me"};
+            let mut bob = doc! {"userId":"bob"};
+            if incoming { bob.insert("blockedUserIds", vec!["me"]); }
+            else { me.insert("blockedUserIds", vec!["bob"]); }
+            let rows = cursor("chats",vec![room.clone()]);
+            let profiles = cursor("users",vec![me.clone(), bob, doc! {"userId":"c"}]);
+            let mut replies = vec![rows.clone(),profiles.clone(),rows.clone(),profiles,rows];
+            if incoming { replies.push(cursor("users",vec![])); }
+            let mongo = Mongo::new(replies).await;
+            let service = chats(&mongo,&me,&redis);
+            let page = service.page(Default::default()).await.unwrap();
+            let item = &page["items"][0];
+            assert_eq!(item["memberIds"], serde_json::json!(["me","c"]));
+            assert_eq!(item["members"].as_array().unwrap().len(), 2);
+            for key in ["lastSenderId","title","avatar"] { assert_eq!(item[key], ""); }
+            assert!(item.get("invitedByUserId").is_none());
+            assert_eq!(item["lastMessage"], "hello");
+            assert_eq!(&service.by_id("r").await.unwrap(), item);
+            let header = service.header("r",None).await.unwrap();
+            assert!(header["lastSenderId"].is_null());
+            assert_eq!(header["lastMessage"], "hello");
+            let cmds = mongo.commands();
+            assert_eq!(cmds[1].get_document("projection").unwrap().get_i32("blockedUserIds"), Ok(1));
+            if incoming {
+                assert_eq!(cmds[5].get_document("filter").unwrap(), &doc! {"userId":"bob","blockedUserIds":{"$ne":"me"}});
+            } else { assert_eq!(cmds.len(),5); }
+        }
+    }
+
+    #[tokio::test]
+    async fn header_checks_external_senders_but_skips_self_and_keeps_event_titles() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let me = doc! {"userId":"me"};
+        let row = |sender| cursor("chats",vec![doc! {"ownerUserId":"me","lastSenderId":sender}]);
+        let mongo = Mongo::new(vec![
+            row("me"), row("bob"),cursor("users",vec![doc! {"_id":1}]),row("bob"),failure(),
+            cursor("chats",vec![doc! {"ownerUserId":"bob","memberIds":["bob","me","c"],"channelType":"event",
+                "title":"Team","invitedByUserId":"c","lastSenderId":"old"}]),
+            cursor("users",vec![doc! {"userId":"bob","blockedUserIds":["me"]},doc! {"userId":"old","blockedUserIds":["me"]}]),
+        ]).await;
+        let service = chats(&mongo,&me,&redis);
+        for id in ["me","bob"] { assert_eq!(service.header("r",None).await.unwrap()["lastSenderId"], id); }
+        assert_eq!(service.header("r",None).await, Err(STORAGE));
+        let item = service.by_id("r").await.unwrap();
+        assert_eq!(item["title"], "Team");
+        assert_eq!(item["lastSenderId"], "");
+        assert!(item.get("invitedByUserId").is_none());
+        let cmds = mongo.commands();
+        assert_eq!(cmds[6].get_document("filter").unwrap(), &doc! {"userId":{"$in":["bob","me","c","old"]}});
     }
 
     #[tokio::test]

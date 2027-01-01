@@ -65,7 +65,7 @@ export async function fetch(rows, match, sort, skip, limit, anchor, projection) 
         ? { id: last.userId }
         : sort.sentAtIso
           ? { id: last.id, at: last.sentAtIso || undefined }
-          : { id: last.id, at: last.dateIso || undefined, unread: last.unread ?? undefined },
+          : { id: last.id, at: last.dateIso, unread: last.unread ?? undefined },
     );
   }
   return { items, total, nextCursor };
@@ -123,12 +123,22 @@ function member(user) {
   const gender = text(user, 'gender').toLowerCase() === 'woman' ? 'woman' : 'man';
   return { id, name, initials, gender, imageUrl: profileStrings(user.images)[0] ?? null, status: 'accepted' };
 }
-function chat(row, people, extended = false) {
-  const memberIds = row.memberIds || [];
+function roomProfiles(row) {
+  return [...profileStrings(row.memberIds), text(row, 'lastSenderId')].filter(Boolean);
+}
+
+function chat(row, people, viewer, extended = false) {
+  const excluded = new Set(blockedIds(viewer));
+  const hidden = id => excluded.has(id) || blockedIds(people.get(id) ?? {}).includes(viewer.userId);
+  const ids = profileStrings(row.memberIds);
+  const memberIds = ids.filter(id => !hidden(id));
+  const summary = strings(row, 'id avatar title lastMessage lastSenderId');
+  if (hidden(summary.lastSenderId)) summary.lastSenderId = '';
+  if (row.channelType === 'contact' && memberIds.length !== ids.length) summary.title = summary.avatar = '';
   return {
-    ...strings(row, 'id avatar title lastMessage lastSenderId'),
+    ...summary,
     ...(row.contactGroup && { contactGroup: true }),
-    ...(row.invitedByUserId &&
+    ...(row.invitedByUserId && row.ownerUserId === viewer.userId &&
       row.invitedByUserId !== row.ownerUserId &&
       memberIds.includes(row.invitedByUserId) && { invitedByUserId: row.invitedByUserId }),
     ...(extended && {
@@ -240,10 +250,10 @@ export async function listing(db, user, q, simple = false) {
     filter === 'service' && text(q, 'adminServiceOnly').toLowerCase() === 'true'
       ? await supportCases(rows, user, q, instants, order, skip, limit)
       : await fetch(rows, match, order, skip, limit, readCursor(q.cursor));
-  const people = await profiles(db, items.flatMap((r) => r.memberIds || []));
+  const people = await profiles(db, items.flatMap(roomProfiles), accessFields);
   return {
     ...page(
-      items.map((r) => chat(r, people)),
+      items.map((r) => chat(r, people, user)),
       skip,
       total,
     ),
@@ -254,7 +264,7 @@ export async function listing(db, user, q, simple = false) {
 }
 export async function byId(db, user, id) {
   const { viewer, peers } = await requireChat(db, user, id);
-  return chat(viewer, peers || await profiles(db, viewer.memberIds || []));
+  return chat(viewer, peers || await profiles(db, roomProfiles(viewer), accessFields), user);
 }
 
 export async function approvedPair(db, members) {
@@ -383,7 +393,7 @@ async function snapshot(db, owner, target, group) {
     contacts: [],
     pendingCount: Math.max(0, owner.contactRequestsPending || 0),
     blockedCount: hidden.length,
-    ...(room && { chat: chat(room, users, true) }),
+    ...(room && { chat: chat(room, users, owner, true) }),
   };
 }
 
@@ -449,10 +459,17 @@ export function chats(app) {
   }));
   app.get(root + '/:id/header-sync', accessRead(async (req) => {
     const user = await actor(req),
-      { viewer } = await requireChat(req.db, user, req.params.id),
+      { viewer, peers } = await requireChat(req.db, user, req.params.id),
       counts = menu(user);
-    const { revision, ownerStatus, unread, lastMessage, lastSenderId, dateIso, contextStartAtIso, contextEndAtIso } =
-      chat(viewer, new Map());
+    if (viewer.ownerUserId !== user.userId) fail(404);
+    const { revision, ownerStatus, unread, lastMessage, dateIso, contextStartAtIso, contextEndAtIso } =
+      chat(viewer, new Map(), user);
+    let lastSenderId = text(viewer, 'lastSenderId') || null;
+    if (!peers && lastSenderId && lastSenderId !== user.userId) {
+      const match = { userId: lastSenderId, blockedUserIds: { $ne: user.userId } };
+      if (blockedIds(user).includes(lastSenderId) || !await req.db.collection('users').findOne(match, { projection: { _id: 1 } }))
+        lastSenderId = null;
+    }
     return {
       revision,
       ownerStatus,

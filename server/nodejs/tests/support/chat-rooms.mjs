@@ -36,6 +36,8 @@ export function fixture(t) {
         reads.push([name, query]);
         if (rows[name] instanceof Error) throw rows[name];
         if (name === 'chatAccess') return rows.current;
+        if (name === 'users') return rows.users.find(u =>
+          u.userId === query.userId && !u.blockedUserIds?.includes(query.blockedUserIds.$ne));
         if (rows.chats instanceof Error) throw rows.chats;
         return rows.chats.find(r => r.id === query.id);
       },

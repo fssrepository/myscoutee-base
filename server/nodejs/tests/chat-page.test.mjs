@@ -163,3 +163,48 @@ test('support pages select the workspace and viewer copy before status and date'
     { ...q, rangeStartIso: '1970-01-01T00:00:00Z', rangeEndIso: '2026-03-02T00:00:00+99:99' })).total, 0);
   assert.deepEqual(traces[2][5].$match, { dateIso: { $gte: '1970-01-01T00:00:00Z' } });
 });
+
+test('personal blocks hide group labels and senders across page, room and header without hiding messages', async t => {
+  const { app, owner, rows, reads } = roomFixture(t);
+  const room = { id: 'r', ownerUserId: 'b', memberIds: ['b', 'bob', 'c'], contactGroup: true, channelType: 'contact',
+    title: 'Bob', avatar: 'B', lastSenderId: 'bob', invitedByUserId: 'bob', lastMessage: 'hello' };
+  const bob = { userId: 'bob' };
+  rows.users = [owner, bob, { userId: 'c' }];
+  rows.chats = [room];
+  const get = path => app.inject('/activities/chats/' + path + '?userId=b');
+  for (const incoming of [false, true]) {
+    owner.blockedUserIds = incoming ? [] : [' bob '];
+    bob.blockedUserIds = incoming ? ['b'] : [];
+    const item = (await get('page')).json().items[0];
+    assert.deepEqual(item.memberIds, ['b', 'c']);
+    assert.deepEqual(item.members.map(m => m.id), item.memberIds);
+    assert.deepEqual([item.title, item.avatar, item.lastSenderId, item.lastMessage], ['', '', '', 'hello']);
+    assert.ok(!('invitedByUserId' in item));
+    assert.deepEqual((await get('by-id/r')).json(), item);
+    const before = reads.length;
+    const header = (await get('r/header-sync')).json();
+    assert.equal(header.lastSenderId, null);
+    assert.equal(header.lastMessage, 'hello');
+    assert.equal(reads.length - before, incoming ? 2 : 1);
+    if (incoming) assert.deepEqual(reads.at(-1), ['users', { userId: 'bob', blockedUserIds: { $ne: 'b' } }]);
+  }
+  room.channelType = 'event';
+  room.invitedByUserId = 'c';
+  const event = (await get('by-id/r')).json();
+  assert.equal(event.title, 'Bob');
+  assert.equal(event.invitedByUserId, 'c');
+  room.invitedByUserId = 'b';
+  assert.ok(!('invitedByUserId' in (await get('by-id/r')).json()));
+  room.ownerUserId = 'c';
+  room.invitedByUserId = 'bob';
+  bob.blockedUserIds = [];
+  assert.ok(!('invitedByUserId' in (await get('by-id/r')).json()));
+  assert.equal((await get('r/header-sync')).statusCode, 404);
+  room.ownerUserId = 'b';
+  for (const sender of ['b', 'bob', 'absent']) {
+    room.lastSenderId = sender;
+    assert.equal((await get('r/header-sync')).json().lastSenderId, sender === 'absent' ? null : sender);
+  }
+  rows.users = new MongoServerError({ message: 'sender' });
+  assert.equal((await get('r/header-sync')).statusCode, 503);
+});

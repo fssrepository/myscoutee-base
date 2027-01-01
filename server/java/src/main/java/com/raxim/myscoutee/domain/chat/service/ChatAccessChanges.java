@@ -1,5 +1,7 @@
 package com.raxim.myscoutee.domain.chat.service;
 
+import static com.raxim.myscoutee.domain.chat.service.ChatRecordValues.blockedIds;
+
 import static com.raxim.myscoutee.domain.chat.service.ChatAccessService.*;
 import static org.springframework.http.HttpStatus.*;
 

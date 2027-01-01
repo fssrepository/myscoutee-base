@@ -53,6 +53,7 @@ function snapshotContext(array $owner, string $path = "/navigator/chat-access", 
     $connection = new class extends \Workerman\Connection\TcpConnection {
         public function __construct() {}
         public function __destruct() {}
+        public function getRemoteIp(): string { return "127.0.0.1"; }
     };
     $method = $payload === null ? "GET" : "POST";
     $body = $payload === null ? "" : json_encode($payload, JSON_THROW_ON_ERROR);

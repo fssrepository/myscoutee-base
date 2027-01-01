@@ -1,5 +1,7 @@
 package com.raxim.myscoutee.domain.chat.service;
 
+import java.util.List;
+import org.bson.Document;
 import org.springframework.util.StringUtils;
 
 final class ChatRecordValues {
@@ -15,6 +17,12 @@ final class ChatRecordValues {
 
     static int normalizeCount(Integer value) {
         return Math.max(0, value == null ? 0 : value);
+    }
+
+    static List<String> blockedIds(Document user) {
+        if (!(user.get("blockedUserIds") instanceof List<?> ids)) return List.of();
+        return ids.stream().filter(String.class::isInstance).map(String.class::cast)
+                .map(String::trim).filter(id -> !id.isEmpty()).toList();
     }
 
     static String normalizeId(String value) {

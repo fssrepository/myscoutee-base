@@ -128,8 +128,7 @@ function clientRequest(Context $ctx, ?string $cid = null): array
     if (str_ends_with($path, "/messages")) {
         return history($ctx, $u, $cid, $q);
     }
-    [$row] = requireChat($ctx->db, $u, $cid);
-    return chatView($row, profiles($ctx->db, $row["memberIds"]));
+    return chatById($ctx->db, $u, $cid);
 }
 function clients(Server $app): void
 {

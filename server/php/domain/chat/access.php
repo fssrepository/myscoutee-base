@@ -154,7 +154,7 @@ function readAccessSnapshot(Database $db, array $owner, string $id, ?string $tar
         "contacts" => [],
         "pendingCount" => max(0, (int) ($owner["contactRequestsPending"] ?? 0)),
         "blockedCount" => count($hidden),
-        ...($room ? ["chat" => chatView($room, $people, true)] : []),
+        ...($room ? ["chat" => chatView($room, $people, $owner, true)] : []),
     ];
 }
 

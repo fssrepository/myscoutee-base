@@ -443,6 +443,70 @@ class ChatServiceTest {
     }
 
     @Test
+    void queryChatPageHidesBlockedGroupMembersLabelsAndSendersInBothDirections() {
+        var room = chat("r", "viewer", 0, "when", "contact");
+        room.setContactGroup(true);
+        room.setMemberIds(List.of("viewer", "bob", "c"));
+        room.setTitle("Bob");
+        room.setAvatar("B");
+        room.setLastSenderId("bob");
+        room.setInvitedByUserId("bob");
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        stubEmptyMenuCounters("viewer");
+        when(chatsRepository.findByChatId("r")).thenReturn(List.of(room));
+        when(chatsRepository.findByOwnerUserIdAndChatId("viewer", "r")).thenReturn(Optional.of(room));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(
+                user("viewer", "Me", "M"), user("bob", "Bob", "B"), user("c", "C", "C")));
+        when(mongoTemplate.find(any(Query.class), eq(Chat.class))).thenReturn(List.of(room));
+        var viewer = new Document("userId", "viewer");
+        var bob = new Document("userId", "bob");
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenAnswer(call -> {
+            Query query = call.getArgument(0);
+            if (!query.getQueryObject().containsKey("$or")) return List.of(viewer, bob);
+            return bob.containsKey("blockedUserIds") ? List.of(viewer, bob) : List.of(viewer);
+        });
+        var controller = new ChatsController(service);
+        for (var blocker : List.of(viewer, bob)) {
+            blocker.put("blockedUserIds", List.of(blocker == bob ? " viewer " : " bob "));
+            var item = controller.queryChats("viewer").getFirst();
+            assertThat(item.memberIds()).containsExactly("viewer", "c");
+            assertThat(item.members()).hasSize(2);
+            assertThat(item.title()).isEmpty();
+            assertThat(item.avatar()).isEmpty();
+            assertThat(item.lastSenderId()).isEmpty();
+            assertThat(item.lastMessage()).isEqualTo("hello");
+            assertThat(item.invitedByUserId()).isNull();
+            assertThat(controller.queryChatById("r", "viewer")).isEqualTo(item);
+            var header = controller.syncChatHeader("r", "viewer", null);
+            assertThat(header.lastSenderId()).isNull();
+            assertThat(header.lastMessage()).isEqualTo("hello");
+            blocker.remove("blockedUserIds");
+        }
+        room.setChannelType("event");
+        var visible = controller.queryChatById("r", "viewer");
+        assertThat(visible.title()).isEqualTo("Bob");
+        assertThat(visible.invitedByUserId()).isEqualTo("bob");
+        assertThat(controller.syncChatHeader("r", "viewer", null).lastSenderId()).isEqualTo("bob");
+        room.setOwnerUserId("c");
+        assertThat(controller.queryChatById("r", "viewer").invitedByUserId()).isNull();
+    }
+
+    @Test
+    void syncChatHeaderHidesMissingGroupSendersAndAvoidsSelfLookups() {
+        var room = chat("r", "viewer", 0);
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        stubEmptyMenuCounters("viewer");
+        when(chatsRepository.findByOwnerUserIdAndChatId("viewer", "r")).thenReturn(Optional.of(room));
+        assertThat(service.syncChatHeader("r", "viewer", null).lastSenderId()).isNull();
+        room.setLastSenderId("viewer");
+        assertThat(service.syncChatHeader("r", "viewer", null).lastSenderId()).isEqualTo("viewer");
+        org.mockito.Mockito.verifyNoInteractions(mongoTemplate);
+        room.setLastSenderId("missing");
+        assertThat(service.syncChatHeader("r", "viewer", null).lastSenderId()).isNull();
+        verify(mongoTemplate).find(any(Query.class), eq(Document.class), eq("users"));
+    }
+
+    @Test
     void syncChatHeaderReturnsTheCurrentPersistedListRowState() {
         Chat viewerChat = chat("chat-1", "viewer", 3, "2026-08-30T05:15:00Z", "contact");
         viewerChat.setRevision(42L);
