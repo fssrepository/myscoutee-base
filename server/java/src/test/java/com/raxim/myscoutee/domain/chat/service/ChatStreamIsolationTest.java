@@ -12,7 +12,12 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageDto;
+import org.springframework.web.socket.CloseStatus;
 import java.util.concurrent.Executors;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionMode;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionModeContext;
 import com.raxim.myscoutee.common.redis.RedisStreamRetentionService;
@@ -454,6 +459,236 @@ class ChatStreamIsolationTest {
             r.calls.disconnected(r.other);
             assertThat(r.events.getLast().kind()).isEqualTo("ended");
             verify(r.registry, never()).sendEvent(eq(demo), any(Event.class));
+        }
+    }
+
+    @Test
+    void delayedDisconnectKeepsTheReplacementAndOtherRooms() throws Exception {
+        var registry = new ChatWebSocketSessionRegistry(new ObjectMapper());
+        var old = socket("id");
+        var replacement = socket("id");
+        var peer = socket("peer");
+        try {
+            registry.register("", "viewer", old);
+            registry.register("room", " ", old);
+            registry.register("room", "viewer", null);
+            registry.unregister(null);
+            assertThat(registry.chatIds()).isEmpty();
+            assertThat(registry.chatSessions("room")).isEmpty();
+            assertThat(registry.isUserConnected("room", "viewer")).isFalse();
+            assertThat(registry.isUserConnected("", "viewer")).isFalse();
+            assertThat(registry.isUserConnected("room", " ")).isFalse();
+
+            registry.register("room", "viewer", old);
+            registry.register(" room ", " viewer ", replacement);
+            registry.register("other", "peer", peer);
+            registry.unregister(old);
+            assertThat(registry.chatIds()).containsExactlyInAnyOrder("room", "other");
+            assertThat(registry.isRegistered("room", "viewer", replacement)).isTrue();
+            assertThat(registry.isRegistered("room", "viewer", old)).isFalse();
+            assertThat(registry.isRegistered("room", "other", replacement)).isFalse();
+            assertThat(registry.isUserConnected(" room ", " viewer ")).isTrue();
+            assertThat(registry.isUserConnected("room", "peer")).isFalse();
+            MongoSessionModeContext.set(MongoSessionMode.DEMO);
+            assertThat(registry.isRegistered("room", "viewer", replacement)).isFalse();
+            MongoSessionModeContext.clear();
+            when(replacement.isOpen()).thenReturn(false);
+            assertThat(registry.isRegistered("room", "viewer", replacement)).isFalse();
+            assertThat(registry.isUserConnected("room", "viewer")).isFalse();
+            registry.sendEvent(replacement, Map.of("type", "typing"));
+            verify(replacement, never()).sendMessage(any());
+            registry.broadcast(ChatStreamEvent.typing("room", "x", "X", "X", "man", true), MongoSessionMode.REAL);
+            assertThat(registry.chatIds()).containsExactly("other");
+            registry.unregister(peer);
+            assertThat(registry.chatIds()).isEmpty();
+        } finally {
+            MongoSessionModeContext.clear();
+            registry.shutdownBroadcastExecutor();
+        }
+    }
+
+    @Test
+    void acknowledgementsContainStoredIdsAndOnlyRemoveTheFailedSocket() throws Exception {
+        var json = new ObjectMapper();
+        var registry = new ChatWebSocketSessionRegistry(json);
+        var client = socket("client");
+        var broken = socket("broken");
+        var message = json.readValue("""
+                {"id":"stored","clientId":"request","text":"hello"}
+                """, ChatMessageDto.class);
+        try {
+            registry.register("room", "viewer", client);
+            registry.register("room", "viewer", broken);
+            registry.sendAck(null, "room", message);
+            registry.sendAck(client, "", message);
+            registry.sendAck(client, "room", null);
+            when(client.isOpen()).thenReturn(false);
+            registry.sendAck(client, "room", message);
+            verify(client, never()).sendMessage(any());
+            when(client.isOpen()).thenReturn(true);
+            registry.sendAck(client, "room", message);
+            var sent = org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+            verify(client).sendMessage(sent.capture());
+            var ack = json.readTree(sent.getValue().getPayload());
+            assertThat(ack.path("type").asString()).isEqualTo("ack");
+            assertThat(ack.path("messageId").asString()).isEqualTo("stored");
+            assertThat(ack.path("clientId").asString()).isEqualTo("request");
+            doThrow(new IOException()).when(broken).sendMessage(any());
+            registry.sendAck(broken, "room", message);
+            assertThat(registry.chatSessions("room")).extracting(ChatWebSocketSessionRegistry.SessionRef::session)
+                    .containsExactly(client);
+        } finally {
+            registry.shutdownBroadcastExecutor();
+        }
+    }
+
+    @Test
+    void broadcastChecksAudienceOnceAndKeepsWorkingSockets() throws Exception {
+        var json = new ObjectMapper();
+        var registry = new ChatWebSocketSessionRegistry(json);
+        var audience = mock(ChatBroadcastAudience.class);
+        var mode = MongoSessionMode.REAL;
+        var sender = socket("s");
+        var a = socket("a");
+        var b = socket("b");
+        var revoked = socket("c");
+        var gone = socket("d");
+        var broken = socket("e");
+        try {
+            registry.setAudience(audience);
+            registry.broadcast(null, mode);
+            registry.broadcast(ChatStreamEvent.typing(" ", "s", "S", "S", "man", true), mode);
+            registry.broadcast(ChatStreamEvent.typing("unknown", "s", "S", "S", "man", true), mode);
+            for (var session : List.of(sender, a, b, revoked, gone, broken)) {
+                registry.register("room", session.getId(), session);
+            }
+            doThrow(new IOException()).when(revoked).close(CloseStatus.NOT_ACCEPTABLE);
+            when(gone.isOpen()).thenThrow(new IllegalStateException("transport gone"));
+            doThrow(new IOException()).when(broken).sendMessage(any());
+            when(audience.supports("room")).thenReturn(true);
+            when(audience.members("room", mode)).thenReturn(Set.of("s", "a", "b", "d", "e"));
+            var alsoRevoked = socket("also-revoked");
+            registry.register("room", "not-allowed", alsoRevoked);
+            var event = json.readValue("""
+                    {"type":"message","chatId":"room","senderId":"s","text":"hello"}
+                    """, ChatStreamEvent.class);
+            registry.broadcast(event, mode);
+            verify(audience).members("room", mode);
+            verify(revoked).close(CloseStatus.NOT_ACCEPTABLE);
+            verify(alsoRevoked).close(CloseStatus.NOT_ACCEPTABLE);
+            verify(revoked, never()).sendMessage(any());
+            assertThat(registry.chatSessions("room")).extracting(ChatWebSocketSessionRegistry.SessionRef::userId)
+                    .containsExactlyInAnyOrder("s", "a", "b");
+            verify(sender).sendMessage(argThat(m -> m.getPayload().toString().contains("\"mine\":true")));
+            for (var other : List.of(a, b)) {
+                verify(other).sendMessage(argThat(m -> m.getPayload().toString().contains("\"mine\":false")));
+            }
+            when(audience.supports("room")).thenReturn(false);
+            registry.broadcast(json.readValue("""
+                    {"type":"message","chatId":"room","text":"anonymous"}
+                    """, ChatStreamEvent.class), mode);
+            registry.broadcast(ChatStreamEvent.typing("room", "s", "S", "S", "man", true), mode);
+            verify(audience).members("room", mode);
+        } finally {
+            registry.shutdownBroadcastExecutor();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void streamRecoversAfterRepeatedFailuresAndEmptyReads() throws Exception {
+        var redis = mock(StringRedisTemplate.class);
+        StreamOperations<String, Object, Object> stream = mock(StreamOperations.class);
+        when(redis.opsForStream()).thenReturn(stream);
+        var registry = mock(ChatWebSocketSessionRegistry.class);
+        var consumer = new ChatStreamConsumer(redis, new ObjectMapper(), registry, 20);
+        var record = StreamRecords.<String, Object, Object>mapBacked(Map.of("demo", "true", "payload", 3))
+                .withStreamKey(ChatStreamPublisher.STREAM_KEY).withId(RecordId.of("1-0"));
+        when(stream.read(any(StreamReadOptions.class), any(StreamOffset[].class)))
+                .thenThrow(new IllegalStateException("offline"))
+                .thenThrow(new IllegalStateException("offline"))
+                .thenReturn(null).thenReturn(List.of()).thenReturn(List.of(record));
+        try {
+            assertThat(consumer.poll()).isFalse();
+            assertThat(consumer.poll()).isFalse();
+            assertThat(consumer.poll()).isFalse();
+            assertThat(consumer.poll()).isFalse();
+            assertThat(consumer.poll()).isTrue();
+            verifyNoInteractions(registry);
+        } finally {
+            consumer.stopConsumer();
+        }
+    }
+
+    @Test
+    void streamLoopPausesWhenIdleAndPreservesAnInterrupt() throws Exception {
+        var called = new CountDownLatch(1);
+        var consumer = new ChatStreamConsumer(mock(StringRedisTemplate.class), new ObjectMapper(),
+                mock(ChatWebSocketSessionRegistry.class), 0) {
+            int reads;
+            @Override
+            public boolean poll() {
+                if (++reads == 1) return true;
+                if (reads == 2) return false;
+                Thread.currentThread().interrupt();
+                called.countDown();
+                return false;
+            }
+        };
+        try {
+            consumer.startConsumer();
+            assertThat(called.await(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            consumer.stopConsumer();
+        }
+    }
+
+    @Test
+    void stoppingDuringAReadDoesNotPollAgain() throws Exception {
+        var entered = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        var consumer = new ChatStreamConsumer(mock(StringRedisTemplate.class), new ObjectMapper(),
+                mock(ChatWebSocketSessionRegistry.class), 0) {
+            @Override
+            public boolean poll() {
+                entered.countDown();
+                try {
+                    new CountDownLatch(1).await(3, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    stopped.countDown();
+                    Thread.currentThread().interrupt();
+                }
+                return true;
+            }
+        };
+        try {
+            consumer.startConsumer();
+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            consumer.stopConsumer();
+        }
+        assertThat(stopped.await(3, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void interruptedBroadcastReturnsWithoutLosingTheInterrupt() throws Exception {
+        var registry = new ChatWebSocketSessionRegistry(new ObjectMapper());
+        var client = socket("client");
+        var release = new CountDownLatch(1);
+        doAnswer(call -> {
+            release.await(3, TimeUnit.SECONDS);
+            return null;
+        }).when(client).sendMessage(any());
+        registry.register("room", "viewer", client);
+        try {
+            var event = ChatStreamEvent.typing("room", "s", "S", "S", "man", true);
+            Thread.currentThread().interrupt();
+            registry.broadcast(event, MongoSessionMode.REAL);
+            assertThat(Thread.interrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+            release.countDown();
+            registry.shutdownBroadcastExecutor();
         }
     }
 

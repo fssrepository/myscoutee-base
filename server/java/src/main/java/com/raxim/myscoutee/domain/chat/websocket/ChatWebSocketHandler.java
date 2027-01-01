@@ -241,7 +241,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         try {
-            session.sendMessage(new TextMessage(objectMapper.writeValueAsString(new ChatSocketEventDto(
+            sessionRegistry.sendEvent(session, new ChatSocketEventDto(
                     "error",
                     chatId,
                     null,
@@ -249,7 +249,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     null,
                     messageId,
                     clientId,
-                    error))));
+                    error));
         } catch (Exception ignored) {
             // The client still has its optimistic timeout if the error frame cannot be sent.
         }

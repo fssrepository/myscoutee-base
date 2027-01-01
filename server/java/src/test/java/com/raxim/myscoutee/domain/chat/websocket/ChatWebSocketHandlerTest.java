@@ -176,13 +176,14 @@ class ChatWebSocketHandlerTest {
         receive("""
                 {"type":"delete","messageId":"other","clientId":"client"}
                 """);
-        var capture = ArgumentCaptor.forClass(TextMessage.class);
-        verify(session, times(7)).sendMessage(capture.capture());
+        var capture = ArgumentCaptor.forClass(Object.class);
+        verify(registry, times(7)).sendEvent(eq(session), capture.capture());
+        verify(session, never()).sendMessage(any());
         var expected = List.of("Invalid chat request.", "Invalid chat request.", "Invalid chat request.",
                 "Authenticated user is not allowed to change messages in this chat.", "Message not found.",
                 "Unable to store chat update.", "Unable to store chat update.");
         for (int i = 0; i < expected.size(); i++) {
-            var frame = json.readTree(capture.getAllValues().get(i).getPayload());
+            var frame = json.readTree(json.writeValueAsString(capture.getAllValues().get(i)));
             assertThat(frame.path("type").asText()).isEqualTo("error");
             assertThat(frame.path("error").asText()).isEqualTo(expected.get(i));
             if (i >= 2) {
@@ -190,7 +191,7 @@ class ChatWebSocketHandlerTest {
                 assertThat(frame.path("messageId").asText()).isEqualTo(i == 6 ? "other" : statuses.get(i - 2).name());
             }
         }
-        doThrow(new IOException("closed")).when(session).sendMessage(any());
+        doThrow(new IOException("closed")).when(registry).sendEvent(eq(session), any());
         receive("{");
         when(session.isOpen()).thenReturn(false);
         receive("{");

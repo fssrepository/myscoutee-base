@@ -2,7 +2,6 @@ package com.raxim.myscoutee.domain.chat.service;
 
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +10,7 @@ import java.util.Set;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionMode;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionModeContext;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -40,7 +40,6 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
         this.audience = audience;
     }
     private final Map<String, Map<String, SessionRef>> sessionsByChatId = new ConcurrentHashMap<>();
-    private final Map<String, Object> sendLocksBySessionId = new ConcurrentHashMap<>();
     private final ExecutorService broadcastExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     public ChatWebSocketSessionRegistry(ObjectMapper objectMapper) {
@@ -56,21 +55,27 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
         if (!StringUtils.hasText(chatId) || !StringUtils.hasText(userId) || session == null) {
             return;
         }
-        sessionsByChatId.computeIfAbsent(chatId.trim(), key -> new ConcurrentHashMap<>())
-                .put(session.getId(), new SessionRef(session, userId.trim(), MongoSessionModeContext.currentMode()));
+        var ref = new SessionRef(session, userId.trim(), MongoSessionModeContext.currentMode());
+        sessionsByChatId.compute(chatId.trim(), (key, sessions) -> {
+            if (sessions == null) sessions = new ConcurrentHashMap<>();
+            sessions.put(session.getId(), ref);
+            return sessions;
+        });
     }
 
     public void unregister(WebSocketSession session) {
         if (session == null) {
             return;
         }
-        for (Map.Entry<String, Map<String, SessionRef>> entry : sessionsByChatId.entrySet()) {
-            entry.getValue().remove(session.getId());
-            if (entry.getValue().isEmpty()) {
-                sessionsByChatId.remove(entry.getKey());
-            }
+        String id = session.getId();
+        for (var entry : sessionsByChatId.entrySet()) {
+            var ref = entry.getValue().get(id);
+            if (ref == null || ref.session() != session) continue;
+            sessionsByChatId.computeIfPresent(entry.getKey(), (key, sessions) -> {
+                sessions.remove(id, ref);
+                return sessions.isEmpty() ? null : sessions;
+            });
         }
-        sendLocksBySessionId.remove(session.getId());
     }
 
     public Set<String> chatIds() { return Set.copyOf(sessionsByChatId.keySet()); }
@@ -80,7 +85,7 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
             return false;
         }
         Map<String, SessionRef> sessions = sessionsByChatId.get(chatId.trim());
-        if (sessions == null || sessions.isEmpty()) {
+        if (sessions == null) {
             return false;
         }
         String normalizedUserId = userId.trim();
@@ -113,12 +118,12 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
             return;
         }
         Map<String, SessionRef> sessions = sessionsByChatId.get(event.chatId().trim());
-        if (sessions == null || sessions.isEmpty()) {
+        if (sessions == null) {
             return;
         }
         List<SessionRef> sessionRefs = List.copyOf(sessions.values());
         PayloadCache payloadCache = new PayloadCache();
-        List<Future<?>> futures = new ArrayList<>(sessionRefs.size());
+        Map<Future<?>, WebSocketSession> futures = new LinkedHashMap<>();
         Set<String> allowed = null;
         for (SessionRef sessionRef : sessionRefs) {
             if (sessionRef.mode() != sourceMode) continue;
@@ -132,37 +137,34 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
                     continue;
                 }
             }
-            futures.add(broadcastExecutor.submit(() -> broadcastToSession(event, sessionRef, payloadCache)));
+            var session = sessionRef.session();
+            futures.put(broadcastExecutor.submit(() -> {
+                try {
+                    if (session.isOpen()) {
+                        sendPayload(session, payloadFor(event, sessionRef.userId(), payloadCache));
+                    } else {
+                        unregister(session);
+                    }
+                } catch (Exception failure) {
+                    // Cleanup must still happen if the thread waiting for the sends is interrupted.
+                    unregister(session);
+                    throw failure;
+                }
+                return null;
+            }), session);
         }
-        for (Future<?> future : futures) {
+        for (var entry : futures.entrySet()) {
             try {
-                future.get();
+                entry.getKey().get();
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
                 return;
-            } catch (Exception ignored) {
-                // Individual sends unregister failed sessions inside broadcastToSession.
+            } catch (ExecutionException exception) {
+                var session = entry.getValue();
+                if (!(exception.getCause() instanceof IOException)) {
+                    LOGGER.warn("Unable to send websocket chat event to session {}.", session.getId(), exception.getCause());
+                }
             }
-        }
-    }
-
-    private void broadcastToSession(ChatStreamEvent event, SessionRef sessionRef, PayloadCache payloadCache) {
-        if (event == null || sessionRef == null) {
-            return;
-        }
-        WebSocketSession session = sessionRef.session();
-        if (!session.isOpen()) {
-            unregister(session);
-            return;
-        }
-        try {
-            String payload = payloadFor(event, sessionRef.userId(), payloadCache);
-            sendPayload(session, payload);
-        } catch (IOException exception) {
-            unregister(session);
-        } catch (Exception exception) {
-            LOGGER.warn("Unable to send websocket chat event to session {}.", session.getId(), exception);
-            unregister(session);
         }
     }
 
@@ -188,8 +190,7 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
     }
 
     private void sendPayload(WebSocketSession session, String payload) throws IOException {
-        Object lock = sendLocksBySessionId.computeIfAbsent(session.getId(), key -> new Object());
-        synchronized (lock) {
+        synchronized (session) {
             if (session.isOpen()) {
                 session.sendMessage(new TextMessage(payload));
             }
@@ -215,14 +216,10 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
     }
 
     private String payloadCacheKey(ChatStreamEvent event, String userId) {
-        if (event == null) {
-            return "";
-        }
-        ChatStreamEvent current = Objects.requireNonNull(event);
-        String type = normalize(current.type());
+        String type = normalize(event.type());
         if ("message".equals(type)) {
-            if (current.viewerMessages() != null && current.viewerMessages().containsKey(userId)) return "viewer:" + userId;
-            return Objects.equals(normalize(current.senderId()), normalize(userId)) ? "message:mine" : "message:other";
+            if (event.viewerMessages() != null && event.viewerMessages().containsKey(userId)) return "viewer:" + userId;
+            return Objects.equals(normalize(event.senderId()), normalize(userId)) ? "message:mine" : "message:other";
         }
         return type;
     }
