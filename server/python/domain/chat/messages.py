@@ -189,7 +189,8 @@ def _render_messages(rows, user, room, people):
                 reaction_view(a, people) for a in content.get("reactions") or [] if not hidden(text(a, "userId"))
             ],
             "attachments": [] if restricted else [
-                poll_view(a, people, hidden) for a in content.get("attachments") or [] if not hidden(text(a, "ownerUserId"))
+                poll_view(dict(attachment_text(a), sizeBytes=a.get("sizeBytes")), people, hidden)
+                for a in content.get("attachments") or [] if not hidden(text(a, "ownerUserId"))
             ],
         }
         if hidden(view["pinnedByUserId"]):
@@ -400,6 +401,13 @@ async def save_change(database, message, change):
     message.update(change)
 
 
+def attachment_text(value):
+    item = strings(value, "id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType")
+    if item["status"] != "unavailable":
+        item["status"] = "available"
+    return item
+
+
 def normalize_attachments(values):
     if not isinstance(values, list):
         raise HTTPException(400)
@@ -407,12 +415,10 @@ def normalize_attachments(values):
     for value in values:
         if not isinstance(value, dict):
             continue
-        item = strings(value, "id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType")
+        item = attachment_text(value)
         if not item["type"] or not (item["title"] or item["url"] or item["previewUrl"]):
             continue
         item["id"] = item["id"] or str(uuid.uuid4())
-        if item["status"] != "unavailable":
-            item["status"] = "available"
         size = value.get("sizeBytes")
         if type(size) is int:
             item["sizeBytes"] = max(0, size)

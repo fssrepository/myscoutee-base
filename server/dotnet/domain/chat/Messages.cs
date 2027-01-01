@@ -176,6 +176,7 @@ public static class Messages
             view["replyTo"] = reply;
             view["reactions"] = Visible(content, "reactions", "userId").Select(a => ReactionView(a, people)).ToArray();
             view["attachments"] = restricted ? Array.Empty<object>() : Visible(content, "attachments", "ownerUserId")
+                .Select(a => AttachmentText(a).Add("sizeBytes", a.GetValue("sizeBytes", BsonNull.Value)))
                 .Select(a => BsonTypeMapper.MapToDotNetValue(PollView(a, people, Hidden))).ToArray();
             if (Hidden(content.Text("pinnedByUserId"))) view["pinnedByUserId"] = "";
             if (Hidden(row.Text("deletedByUserId"))) view["deletedByUserId"] = view["deletedByName"] = "";
@@ -396,16 +397,22 @@ public static class Messages
         message.Merge(change, true);
     }
 
+    static Doc AttachmentText(Doc value)
+    {
+        var item = new Doc(value.Strings("id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType"));
+        if (item.Text("status") != "unavailable") item["status"] = "available";
+        return item;
+    }
+
     static BsonArray NormalizeAttachments(Doc data)
     {
         if (data.GetValue("attachments", BsonNull.Value) is not (BsonNull or BsonArray)) throw Reject(400);
         var items = new BsonArray();
         foreach (var value in data.List("attachments").OfType<Doc>())
         {
-            var item = new Doc(value.Strings("id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType"));
+            var item = AttachmentText(value);
             if (item.Text("type") == "" || (item.Text("title") == "" && item.Text("url") == "" && item.Text("previewUrl") == "")) continue;
             if (item.Text("id") == "") item["id"] = Guid.NewGuid().ToString();
-            if (item.Text("status") != "unavailable") item["status"] = "available";
             if (value.GetValue("sizeBytes", BsonNull.Value) is BsonInt32 or BsonInt64)
                 item["sizeBytes"] = Math.Max(0L, value["sizeBytes"].ToInt64());
             items.Add(item);

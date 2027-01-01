@@ -384,7 +384,11 @@ test('notice bodies and quoted replies share preview visibility without exposing
       { userId: ' a ' }, { userId: 'c', userName: ' Chris ', userGender: ' Female ', emoji: ' ok ', private: true },
       { userId: 'gone', userName: 'Old', userInitials: 'O', emoji: 'hi', reactedAtIso: ' then ' },
     ],
-    attachments: [{ ownerUserId: 'a' }, { ownerUserId: 'c' }], pinnedByUserId: 'a',
+    attachments: [
+      { ownerUserId: ' a ', url: 'private' },
+      { ownerUserId: 'c', title: ' Photo ', lifecycleRevision: 7, internal: true, status: ' unavailable ', sizeBytes: 123 },
+      { ownerUserId: 'c', type: 'link' },
+    ], pinnedByUserId: 'a',
   };
   rows.chatMessages.push(message, { ...message, id: 'v', senderAvatar: { id: 'c' } },
     { id: 'd', sender: 'Old', senderAvatar: { id: 'gone', initials: 'O' }, deletedAtIso: 'now', deletedByUserId: 'a', deletedByName: 'Alex' });
@@ -413,7 +417,15 @@ test('notice bodies and quoted replies share preview visibility without exposing
       { userId: 'gone', userName: 'Deleted user', userGender: 'deleted', userInitials: 'DU', emoji: 'hi', reactedAtIso: 'then' },
     ]);
     assert.deepEqual(blocked.attachments, []);
-    assert.deepEqual(items[6].attachments, [{ ownerUserId: 'c' }]);
+    const [photo, link] = items[6].attachments;
+    assert.equal(items[6].attachments.length, 2);
+    assert.equal(photo.ownerUserId, 'c');
+    assert.equal(photo.title, 'Photo');
+    assert.equal(photo.status, 'unavailable');
+    assert.equal(photo.sizeBytes, 123);
+    assert.equal('lifecycleRevision' in photo || 'internal' in photo, false);
+    assert.equal(link.status, 'available');
+    assert.equal(link.sizeBytes, null);
     assert.equal(items[6].senderId, 'c');
     assert.equal(items[7].senderName, 'Deleted user');
     assert.equal(items[7].senderInitials, 'DU');

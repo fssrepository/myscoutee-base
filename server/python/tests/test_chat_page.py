@@ -60,7 +60,11 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
                            dict(userId=" a "), dict(userId="c", userName=" Chris ", userGender=" Female ", emoji=" ok ", private=True),
                            dict(userId="gone", userName="Old", userInitials="O", emoji="hi", reactedAtIso=" then "),
                        ],
-                       attachments=[dict(ownerUserId="a"), dict(ownerUserId="c")], pinnedByUserId="a")
+                       attachments=[
+                           dict(ownerUserId=" a ", url="private"),
+                           dict(ownerUserId="c", title=" Photo ", lifecycleRevision=7, internal=True, status=" unavailable ", sizeBytes=123),
+                           dict(ownerUserId="c", type="link"),
+                       ], pinnedByUserId="a")
         window.to_list = AsyncMock(return_value=[
             notice, dict(id="n", replyTo=notice), dict(id="p", replyTo=quote),
             dict(notice, id="q", deletedAtIso="now", replyTo=notice), dict(id="r", replyTo=dict(quote, senderId="c")),
@@ -93,7 +97,13 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
                 dict(userId="gone", userName="Deleted user", userGender="deleted", userInitials="DU", emoji="hi", reactedAtIso="then"),
             ])
             self.assertEqual(blocked["attachments"], [])
-            self.assertEqual(items[6]["attachments"], [dict(ownerUserId="c")])
+            photo, link = items[6]["attachments"]
+            self.assertEqual((photo["ownerUserId"], photo["title"], photo["sizeBytes"]), ("c", "Photo", 123))
+            self.assertEqual(photo["status"], "unavailable")
+            self.assertNotIn("lifecycleRevision", photo)
+            self.assertNotIn("internal", photo)
+            self.assertEqual(link["status"], "available")
+            self.assertIsNone(link["sizeBytes"])
             self.assertEqual(items[6]["senderId"], "c")
             self.assertEqual(items[7]["senderName"], "Deleted user")
             self.assertEqual(items[7]["senderInitials"], "DU")

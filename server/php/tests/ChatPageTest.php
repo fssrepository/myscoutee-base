@@ -476,7 +476,11 @@ $message = [
         ["userId" => " a "], ["userId" => "c", "userName" => " Chris ", "userGender" => " Female ", "emoji" => " ok ", "private" => true],
         ["userId" => "gone", "userName" => "Old", "userInitials" => "O", "emoji" => "hi", "reactedAtIso" => " then "],
     ],
-    "attachments" => [["ownerUserId" => "a"], ["ownerUserId" => "c"]], "pinnedByUserId" => "a",
+    "attachments" => [
+        ["ownerUserId" => " a ", "url" => "private"],
+        ["ownerUserId" => "c", "title" => " Photo ", "lifecycleRevision" => 7, "internal" => true, "status" => " unavailable ", "sizeBytes" => 123],
+        ["ownerUserId" => "c", "type" => "link"],
+    ], "pinnedByUserId" => "a",
 ];
 $history[] = $message;
 $history[] = ["id" => "v", "senderAvatar" => ["id" => "c"]] + $message;
@@ -493,7 +497,11 @@ foreach ([[["a", "me"], true], [["me"], false], [["a"], false]] as [$members, $v
             ["emoji" => "ok", "userId" => "c", "userName" => "Chris", "userInitials" => "", "userGender" => "woman", "reactedAtIso" => ""],
             ["emoji" => "hi", "userId" => "gone", "userName" => "Deleted user", "userInitials" => "DU", "userGender" => "deleted", "reactedAtIso" => "then"],
         ] || $blocked["attachments"] !== []
-        || $items[6]["attachments"] !== [["ownerUserId" => "c"]] || $items[6]["senderId"] !== "c"
+        || count($items[6]["attachments"]) !== 2 || $items[6]["senderId"] !== "c"
+        || $items[6]["attachments"][0]["title"] !== "Photo" || $items[6]["attachments"][0]["status"] !== "unavailable"
+        || $items[6]["attachments"][0]["sizeBytes"] !== 123 || $items[6]["attachments"][0]["ownerUserId"] !== "c"
+        || array_intersect(["lifecycleRevision", "internal"], array_keys($items[6]["attachments"][0]))
+        || $items[6]["attachments"][1]["status"] !== "available" || $items[6]["attachments"][1]["sizeBytes"] !== null
         || $items[7]["senderName"] !== "Deleted user" || $items[7]["senderInitials"] !== "DU" || $items[7]["senderImageUrl"] !== ""
         || $items[7]["deletedByName"] !== "" || $items[7]["deletedByUserId"] !== "") {
         throw new \RuntimeException("Block must hide private fields without dropping the message");

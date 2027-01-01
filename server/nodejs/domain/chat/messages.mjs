@@ -159,7 +159,9 @@ function renderMessages(rows, user, room, people) {
       readBy: (content.readBy || []).filter(a => !hidden(text(a, 'id'))).map(a => icon(a, people)),
       replyTo: reply,
       reactions: (content.reactions || []).filter(a => !hidden(text(a, 'userId'))).map(a => reactionView(a, people)),
-      attachments: restricted ? [] : (content.attachments || []).filter(a => !hidden(text(a, 'ownerUserId'))).map(a => pollView(a, people, hidden)),
+      attachments: restricted ? [] : (content.attachments || [])
+        .filter(a => a && !hidden(text(a, 'ownerUserId')))
+        .map(a => pollView({ ...attachmentText(a), sizeBytes: a.sizeBytes ?? null }, people, hidden)),
     };
     if (hidden(view.pinnedByUserId)) view.pinnedByUserId = '';
     if (hidden(view.deletedByUserId)) view.deletedByUserId = view.deletedByName = '';
@@ -377,14 +379,19 @@ export async function saveChange(db, message, change) {
   Object.assign(message, change);
 }
 
+function attachmentText(value) {
+  const item = strings(value, 'id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType');
+  if (item.status !== 'unavailable') item.status = 'available';
+  return item;
+}
+
 function normalizeAttachments(values) {
   if (!Array.isArray(values)) fail(400);
   const items = [];
   for (const value of values) {
-    const item = strings(value, 'id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType');
+    const item = attachmentText(value);
     if (!item.type || !(item.title || item.url || item.previewUrl)) continue;
     item.id ||= randomUUID();
-    if (item.status !== 'unavailable') item.status = 'available';
     if (Number.isSafeInteger(value.sizeBytes)) item.sizeBytes = Math.max(0, value.sizeBytes);
     items.push(item);
   }

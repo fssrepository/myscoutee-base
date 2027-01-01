@@ -86,7 +86,12 @@ public sealed class ChatPageTest
                 new Doc("userId", "c").Add("userName", " Chris ").Add("userGender", " Female ").Add("emoji", " ok ").Add("private", true),
                 new Doc("userId", "gone").Add("userName", "Old").Add("userInitials", "O").Add("emoji", "hi").Add("reactedAtIso", " then ")
             } },
-            { "attachments", new BsonArray { new Doc("ownerUserId", "a"), new Doc("ownerUserId", "c") } }
+            { "attachments", new BsonArray {
+                new Doc("ownerUserId", " a ").Add("url", "private"),
+                new Doc("ownerUserId", "c").Add("title", " Photo ").Add("lifecycleRevision", 7).Add("internal", true)
+                    .Add("status", " unavailable ").Add("sizeBytes", 123),
+                new Doc("ownerUserId", "c").Add("type", "link")
+            } }
         };
         var messages = new MongoRead.Script("chatMessages") {
             Total = 8, Related = users,
@@ -134,8 +139,16 @@ public sealed class ChatPageTest
             Assert.AreEqual("deleted", reactions[1].GetProperty("userGender").GetString());
             Assert.AreEqual("then", reactions[1].GetProperty("reactedAtIso").GetString());
             Assert.AreEqual(0, blocked.GetProperty("attachments").GetArrayLength());
-            Assert.AreEqual(1, items[6].GetProperty("attachments").GetArrayLength());
-            Assert.AreEqual("c", items[6].GetProperty("attachments")[0].GetProperty("ownerUserId").GetString());
+            var files = items[6].GetProperty("attachments");
+            Assert.AreEqual(2, files.GetArrayLength());
+            Assert.AreEqual("c", files[0].GetProperty("ownerUserId").GetString());
+            Assert.AreEqual("Photo", files[0].GetProperty("title").GetString());
+            Assert.AreEqual("unavailable", files[0].GetProperty("status").GetString());
+            Assert.AreEqual(123, files[0].GetProperty("sizeBytes").GetInt32());
+            Assert.IsFalse(files[0].TryGetProperty("lifecycleRevision", out _));
+            Assert.IsFalse(files[0].TryGetProperty("internal", out _));
+            Assert.AreEqual("available", files[1].GetProperty("status").GetString());
+            Assert.AreEqual(JsonValueKind.Null, files[1].GetProperty("sizeBytes").ValueKind);
             Assert.AreEqual("c", items[6].GetProperty("senderId").GetString());
             Assert.AreEqual("Deleted user", items[7].GetProperty("senderName").GetString());
             Assert.AreEqual("DU", items[7].GetProperty("senderInitials").GetString());

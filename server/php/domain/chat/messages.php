@@ -211,7 +211,7 @@ function renderMessages(array $rows, array $user, array $room, array $people): a
                 "replyTo" => $reply,
                 "reactions" => array_map(fn($a) => reactionView($a, $people), $visible($content["reactions"] ?? [], "userId")),
                 "attachments" => $restricted ? [] : array_map(
-                    fn($item) => pollView($item, $people, $hidden),
+                    fn($item) => pollView(messageAttachmentText($item) + ["sizeBytes" => $item["sizeBytes"] ?? null], $people, $hidden),
                     $visible($content["attachments"] ?? [], "ownerUserId"),
                 ),
             ];
@@ -496,16 +496,22 @@ function messagePreview(array $latest): array
     ];
 }
 
+function messageAttachmentText(array $value): array
+{
+    $item = strings($value, "id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType");
+    if ($item["status"] !== "unavailable") $item["status"] = "available";
+    return $item;
+}
+
 function normalizeMessageAttachments(mixed $values): array
 {
     if (!is_array($values) || !array_is_list($values)) reject(400);
     $items = [];
     foreach ($values as $value) {
         if (!is_array($value)) continue;
-        $item = strings($value, "id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType");
+        $item = messageAttachmentText($value);
         if ($item["type"] === "" || ($item["title"] === "" && $item["url"] === "" && $item["previewUrl"] === "")) continue;
         if ($item["id"] === "") $item["id"] = uuid();
-        if ($item["status"] !== "unavailable") $item["status"] = "available";
         if (is_int($value["sizeBytes"] ?? null)) $item["sizeBytes"] = max(0, $value["sizeBytes"]);
         $items[] = $item;
     }

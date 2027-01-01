@@ -448,10 +448,14 @@ mod tests {
         let rendered = attachment(&masked, &users, |_| false);
         let raw = rendered["description"].as_str().unwrap();
         assert!(!raw.contains("Old") && !raw.contains("old"));
-        item.status = "unavailable".into();
+        item.status = " unavailable ".into();
         item.unavailable_reason = "removed".into();
+        item.lifecycle_revision = Some(7);
+        item.size_bytes = Some(123);
         let unavailable = attachment(&item, &users, |_| false);
         assert_eq!(unavailable["status"], "unavailable");
+        assert_eq!(unavailable["sizeBytes"], 123);
+        assert!(unavailable.get("lifecycleRevision").is_none());
         assert_eq!(unavailable["unavailableReason"], "removed");
         assert_eq!(unavailable["description"], item.description);
         assert_eq!(message_initials(" "), "CH");

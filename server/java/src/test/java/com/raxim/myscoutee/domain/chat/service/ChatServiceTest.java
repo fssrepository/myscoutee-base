@@ -963,6 +963,10 @@ class ChatServiceTest {
         privateFile.setOwnerUserId("a");
         var visibleFile = new ChatMessage.ChatMessageAttachmentRecord();
         visibleFile.setOwnerUserId("c");
+        visibleFile.setTitle(" Photo ");
+        visibleFile.setLifecycleRevision(7L);
+        visibleFile.setStatus(" unavailable ");
+        visibleFile.setSizeBytes(123L);
         blocked.setAttachments(List.of(privateFile, visibleFile));
         var other = message("v", "c", "c", sent);
         other.setAttachments(blocked.getAttachments());
@@ -1001,6 +1005,11 @@ class ChatServiceTest {
             assertThat(view.reactions().getLast().reactedAtIso()).isEqualTo("then");
             assertThat(view.attachments()).isEmpty();
             assertThat(items.get(1).attachments()).extracting("ownerUserId").containsExactly("c");
+            var file = items.get(1).attachments().getFirst();
+            assertThat(file.title()).isEqualTo("Photo");
+            assertThat(file.status()).isEqualTo("unavailable");
+            assertThat(file.sizeBytes()).isEqualTo(123L);
+            assertThat(file.getClass().getRecordComponents()).extracting("name").doesNotContain("lifecycleRevision");
             assertThat(items.get(1).senderId()).isEqualTo("c");
             assertThat(items.get(2).deletedByUserId()).isEmpty();
             assertThat(items.get(2).deletedByName()).isEmpty();
