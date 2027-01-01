@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, OnceLock, RwLock, Weak},
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
 pub(super) type RoomKey = (bool, String);
@@ -21,10 +21,18 @@ pub struct Session {
     pub(super) call_count: u32,
     pub(super) room: RoomKey,
     pub(super) send: Queue,
+    pub(crate) overloaded: Arc<Notify>,
 }
 impl Session {
     pub fn send(&self, event: Value) {
-        let _ = self.send.try_send(event.to_string().into());
+        self.queue(event.to_string().into());
+    }
+
+    fn queue(&self, frame: Arc<str>) {
+        // A dropped event leaves this client out of sync. Reconnect only this socket.
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.send.try_send(frame) {
+            self.overloaded.notify_one();
+        }
     }
 }
 
@@ -94,6 +102,7 @@ impl SessionRegistry {
             call_count: 0,
             room: (demo, chat.to_owned()),
             send,
+            overloaded: Arc::default(),
         };
         self.rooms
             .write()
@@ -153,7 +162,7 @@ impl SessionRegistry {
             let mine = event["senderId"] == s.user;
             let data = cache[mine as usize]
                 .get_or_insert_with(|| socket_event(&event, mine).to_string().into());
-            let _ = s.send.try_send(data.clone());
+            s.queue(data.clone());
         }
     }
 }
@@ -198,6 +207,30 @@ fn socket_event(e: &Value, mine: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn full_queues_disconnect_only_the_slow_session() {
+        let registry = SessionRegistry::default();
+        let (slow, mut backlog) = registry.register(false, "room", "v");
+        let (fast, mut live) = registry.register(false, "room", "v");
+        for _ in 0..backlog.max_capacity() {
+            slow.send(json!({"type":"ack"}));
+        }
+        let pending = |session: &Session| futures_util::FutureExt::now_or_never(session.overloaded.notified());
+        assert_eq!(pending(&slow), None);
+        registry.broadcast(r#"{"type":"typing","chatId":"room","senderId":"peer"}"#, false);
+        assert_eq!(pending(&slow), Some(()));
+        assert_eq!(backlog.len(), backlog.max_capacity());
+        assert_eq!(pending(&fast), None);
+        assert_eq!(serde_json::from_str::<Value>(&live.try_recv().unwrap()).unwrap()["type"], "typing");
+        slow.send(json!({"type":"error"}));
+        assert_eq!(pending(&slow), Some(()));
+        backlog.close();
+        slow.send(json!({}));
+        assert_eq!(pending(&slow), None);
+        registry.unregister(&slow);
+        assert!(registry.connected(false, "room", "v"));
+    }
+
     #[tokio::test]
     async fn shutdown_before_the_first_poll_does_not_open_a_connection() {
         let mock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

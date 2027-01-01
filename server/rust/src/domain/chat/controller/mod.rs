@@ -2,7 +2,7 @@ pub mod chat_devices;
 pub mod chats;
 
 #[cfg(test)]
-mod test_support {
+pub(super) mod test_support {
     use crate::{
         common::redis::Client,
         domain::accounts::{AuthenticatedActor, Principal, auth::Authenticated},
@@ -10,7 +10,7 @@ mod test_support {
     };
     use mongodb::bson::doc;
 
-    pub(super) fn actor(mongo: &Mongo, user: &str) -> Authenticated {
+    pub(in crate::domain::chat) fn actor(mongo: &Mongo, user: &str) -> Authenticated {
         Authenticated {
             db: mongo.db.clone(),
             principal: Principal {
