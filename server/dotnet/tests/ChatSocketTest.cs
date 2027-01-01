@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
@@ -245,6 +246,33 @@ public sealed class ChatSocketTest
         await Reject(400);
         Assert.IsFalse(ws.Accepted);
         Assert.AreEqual(0, presence.Count);
+    }
+
+    [TestMethod]
+    public async Task MappedSocketReleasesPresenceOnClosedAndBrokenTransports()
+    {
+        var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
+        var presence = new List<string[]>();
+        using var services = ChatStreamTest.RecordingRedis([], presence: presence);
+        using var handler = new ChatRooms(services.GetRequiredService<Bootstrap.Store>());
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Services.AddSingleton(handler);
+        builder.Services.AddSingleton(services.GetRequiredService<Bootstrap.Store>());
+        await using var app = builder.Build();
+        app.MapSocket();
+        foreach (var closed in new[] { true, false })
+        {
+            var ws = new Socket();
+            if (closed) ws.Abort();
+            else ws.Pending = Task.FromException<WebSocketReceiveResult>(new WebSocketException());
+            await rooms.Get(app, "/activities/chats/ws", "?chatId=room", new Doc("userId", "viewer"),
+                ctx => ctx.Features.Set<IHttpWebSocketFeature>(ws));
+            Assert.IsTrue(ws.Accepted);
+            Assert.AreEqual(0, ws.Sent.Count);
+            Assert.AreEqual(2, presence.Count);
+            CollectionAssert.AreEqual(new[] { "join", "viewer", presence[1][2] }, presence[0]);
+            presence.Clear();
+        }
     }
 
     [TestMethod]

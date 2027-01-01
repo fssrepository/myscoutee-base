@@ -100,6 +100,54 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.rooms.rooms)
             self.ws.send_json.assert_not_awaited()
 
+    async def test_reader_stays_active_until_the_last_socket_leaves(self):
+        first = self.ws
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def hold():
+            started.set()
+            await finish.wait()
+            return dict(type="websocket.disconnect")
+
+        channel = asyncio.Queue()
+        async def read(*args, **kwargs):
+            return await channel.get()
+
+        self.redis.xread.side_effect = read
+        delivered = asyncio.Event()
+        first.send_json.side_effect = lambda frame: delivered.set()
+        first.receive.side_effect = hold
+        listener = asyncio.create_task(self.rooms.listen(first))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            reader = self.rooms.reader
+            other = MagicMock(headers={}, scope=first.scope, app=first.app, state=first.state)
+            other.accept = AsyncMock()
+            other.send_json = AsyncMock()
+            other.receive = AsyncMock(side_effect=[
+                dict(type="websocket.receive", text='{"type":"call","call":{"action":"configuration"}}'),
+                dict(type="websocket.disconnect"),
+            ])
+            with patch("base.domain.chat.socket.Call.receive", new_callable=AsyncMock, return_value=True) as accept:
+                await self.rooms.listen(other)
+                accept.assert_awaited_once_with(dict(action="configuration"))
+            other.send_json.assert_not_awaited()
+            self.assertIs(self.rooms.reader, reader)
+            self.assertFalse(reader.done())
+            self.assertEqual(list(self.rooms.rooms[False, "room"]), [first])
+            payload = dict(type="message", chatId="room", text="retained")
+            first.send_json.assert_not_awaited()
+            await channel.put([(stream.encode(), [(b"1", {b"demo": b"false", b"payload": json.dumps(payload).encode()})])])
+            await asyncio.wait_for(delivered.wait(), 2)
+            self.assertEqual(first.send_json.await_args.args[0]["message"]["text"], "retained")
+        finally:
+            finish.set()
+            await asyncio.wait_for(listener, 2)
+        self.assertTrue(reader.cancelled())
+        self.assertIsNone(self.rooms.reader)
+        self.assertEqual(self.redis.zrem.await_count, 2)
+
     async def test_stream_retries_and_isolates_sessions_and_failed_clients(self):
         rooms, redis = self.rooms, self.redis
         other = MagicMock(send_json=AsyncMock(side_effect=OSError("closed")))

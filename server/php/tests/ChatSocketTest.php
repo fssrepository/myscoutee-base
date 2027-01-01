@@ -18,7 +18,8 @@ final class SocketConnection extends TcpConnection
     public bool $closed = false;
     public function __construct()
     {
-        $this->id = 1;
+        static $nextId = 0;
+        $this->id = ++$nextId;
         $this->context = new \stdClass();
     }
     public function __destruct() {}
@@ -53,8 +54,18 @@ $db->i18n_messages->rows = [
 $db->accessPolicyDefinitions->rows = [["permission" => "chat.message.edit", "resourceType" => "chat", "grants" => []]];
 $db->chatMessages->rows = [["id" => "m", "text" => "hello", "chatId" => "room", "senderAvatar" => ["id" => "viewer"], "clientId" => "stored"]];
 $redis = $app->redis = new class extends \Redis {
-    use ChatPresence;
+    use ChatPresence { zRem as removeSocket; }
+    public bool $failLeave = false;
     public array $batch = [];
+    public function zRem(mixed $key, mixed $member, mixed ...$other_members): int
+    {
+        if ($this->failLeave) throw new \RedisException("offline");
+        return $this->removeSocket($key, $member, ...$other_members);
+    }
+    public function watch(string|array $key, string ...$other_keys): bool
+    {
+        throw new \RedisException("disconnected");
+    }
     public function xRevRange(string $key, string $end, string $start, int $count = -1): array
     {
         return $key === STREAM ? ["1-0" => []] : [];
@@ -64,15 +75,17 @@ $redis = $app->redis = new class extends \Redis {
         return $this->batch;
     }
 };
-$rooms = new Rooms();
+socket($app);
+$handler = (new \ReflectionProperty(Server::class, "routes"))->getValue($app)["GET /activities/chats/ws"];
+$rooms = (new \ReflectionFunction($handler))->getClosureThis();
 $poll = (new \ReflectionMethod($rooms, "poll"))->getClosure($rooms);
-$open = function ($query, $headers = "Upgrade: websocket\r\n") use ($app, $rooms) {
+$open = function ($query, $headers = "Upgrade: websocket\r\n") use ($app, $handler) {
     $request = new Request("GET /activities/chats/ws?$query HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\n$headers"
         . "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
     $connection = new SocketConnection();
     $ctx = new Context($app, $request, $connection);
     $ctx->delegated = ["userId" => "viewer"];
-    $rooms->connect($ctx);
+    $handler($ctx);
     return $connection;
 };
 expectRoomStatus(403, fn() => $open("chatId=room", "Origin: https://other.invalid\r\n"));
@@ -147,5 +160,31 @@ foreach (["failQueue", "failExec"] as $failure) {
     } catch (\RedisException) {}
     if ($redis->inTransaction) throw new \RuntimeException("Transaction leaked");
     $redis->$failure = false;
+}
+$db->chats->rows = [["id" => "room", "ownerUserId" => "viewer"]];
+$profile = getenv("SPRING_PROFILES_ACTIVE");
+$origins = getenv("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS");
+try {
+    putenv("SPRING_PROFILES_ACTIVE=prod");
+    putenv("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS");
+    $first = $open("chatId=room", "Upgrade: websocket\r\nOrigin: https://localhost\r\n");
+    $second = $open("chatId=room");
+    $first->close();
+    $redis->batch = [STREAM => ["6-0" => ["demo" => "false", "payload" => '{"type":"message","chatId":"room","text":"retained"}']]];
+    $poll($redis);
+    if (count($first->sent) !== 1 || end($second->sent)["message"]["text"] !== "retained" || $timers->getTimerCount() !== 2) {
+        throw new \RuntimeException("Closing a peer interrupted delivery");
+    }
+    $second->close();
+    $redis->failQueue = $redis->failLeave = true;
+    $ws = $open("chatId=room");
+    $clients = (new \ReflectionProperty($rooms, "clients"))->getValue($rooms);
+    $active = $clients["false:room"][$ws->id][2];
+    (new \ReflectionProperty($active, "joined"))->setValue($active, true);
+    $ws->close();
+    if ($timers->getTimerCount() !== 0 || $redis->inTransaction) throw new \RuntimeException("Cleanup during Redis outage failed");
+} finally {
+    putenv("SPRING_PROFILES_ACTIVE" . ($profile === false ? "" : "=$profile"));
+    putenv("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS" . ($origins === false ? "" : "=$origins"));
 }
 echo "PASS websocket handshake, acknowledgements, stream isolation and cleanup\n";

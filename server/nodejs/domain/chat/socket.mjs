@@ -133,10 +133,9 @@ export function socket(app) {
       if (connection.isOpen) connection.destroy();
       if (reader === connection) {
         reader = undefined;
-        if (rooms.size)
-          setTimeout(() => {
-            if (rooms.size && !reader) void consume();
-          }, 1000);
+        setTimeout(() => {
+          if (rooms.size && !reader) void consume();
+        }, 1000);
       }
     }
   }
@@ -206,7 +205,11 @@ export function socket(app) {
         const clients = rooms.get(key);
         clients.delete(ws);
         if (!clients.size) rooms.delete(key);
-        if (!rooms.size && reader?.isOpen) reader.destroy();
+        if (!rooms.size) {
+          const current = reader;
+          reader = undefined;
+          if (current?.isOpen) current.destroy();
+        }
       });
     },
   );

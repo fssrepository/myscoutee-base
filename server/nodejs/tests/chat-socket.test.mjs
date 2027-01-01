@@ -6,7 +6,7 @@ import { fixture } from './support/chat-rooms.mjs';
 import { presence as roomPresence } from '../domain/notifications/chat.mjs';
 import { socket } from '../domain/chat/socket.mjs';
 import { localization } from '../domain/localization/bundle.mjs';
-import { calls } from '../domain/chat/calls.mjs';
+import { Call, calls } from '../domain/chat/calls.mjs';
 import { stream } from '../domain/chat/messages.mjs';
 
 function setup(t) {
@@ -83,7 +83,7 @@ function setup(t) {
     open(ws, req);
     await setImmediate();
   }
-  return { req, authorize, connect, reader, entries, batch, sent, closed, ws, rows, presence };
+  return { req, authorize, connect, open, reader, pool, entries, batch, sent, closed, ws, rows, presence };
 }
 
 test('presence keeps a user online while another socket is open and isolates demo rooms', async t => {
@@ -141,6 +141,116 @@ test('stream frames stay in their own session and a revoked call closes only its
   assert.equal(sent.length, 2);
   assert.equal(reader.isOpen, false);
   assert.deepEqual(presence, [['join', 'b', presence[0][2]], ['leave', 'b', presence[0][2]]]);
+});
+
+test('only the last socket closes the shared room reader', async t => {
+  const { connect, open, req, reader, ws, batch, sent, presence } = setup(t);
+  await connect();
+  const second = new EventEmitter();
+  second.readyState = 1;
+  second.send = () => assert.fail('sent to disconnected socket');
+  open(second, req);
+  await setImmediate();
+  second.emit('close');
+  assert.equal(reader.isOpen, true);
+  await batch(stream, { type: 'message', text: 'retained' });
+  assert.equal(sent[0].message.text, 'retained');
+  ws.close(1000);
+  await setImmediate();
+  assert.equal(reader.isOpen, false);
+  assert.deepEqual(presence.map(p => p[0]), ['join', 'join', 'leave', 'leave']);
+  assert.notEqual(presence[0][2], presence[1][2]);
+});
+
+test('immediate reconnect does not attach to the closing reader', async t => {
+  const { connect, open, req, reader, ws } = setup(t);
+  await connect();
+  const next = new EventEmitter();
+  let deliver;
+  next.connect = async () => { next.isOpen = true; };
+  next.xRead = () => new Promise(resolve => { deliver = resolve; });
+  next.destroy = () => { next.isOpen = false; deliver?.(null); };
+  req.server.redis.duplicate = () => next;
+  ws.close(1000);
+  const peer = new EventEmitter();
+  peer.readyState = 1;
+  const sent = [];
+  peer.send = data => sent.push(JSON.parse(data));
+  open(peer, req);
+  try {
+    await setImmediate();
+    assert.equal(reader.isOpen, false);
+    assert.equal(next.isOpen, true);
+    deliver([{ name: stream, messages: [{
+      id: '2-0', message: { demo: 'false', payload: '{"chatId":"room","text":"new"}' },
+    }] }]);
+    await setImmediate();
+    assert.equal(sent[0].message.text, 'new');
+  } finally {
+    peer.emit('close');
+  }
+});
+
+test('closing during a reader failure cancels retries and tolerates failed cleanup', async t => {
+  const { connect, req, reader, ws, sent } = setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const errors = t.mock.method(console, 'error', () => {});
+  let fail;
+  reader.xRead = () => new Promise((_, reject) => { fail = reject; });
+  reader.destroy = () => { reader.isOpen = false; fail(new Error('closed')); };
+  req.server.redis.zRem = async () => { throw new Error('offline'); };
+  const disconnect = t.mock.method(Call.prototype, 'close', async () => { throw new Error('offline'); });
+  await connect();
+  ws.emit('message', Buffer.from('{"type":"call"}'));
+  ws.emit('message', Buffer.from('{'));
+  ws.close(1000);
+  await setImmediate();
+  t.mock.timers.tick(1000);
+  assert.equal(disconnect.mock.callCount(), 1);
+  assert.equal(errors.mock.callCount(), 0);
+  assert.equal(reader.isOpen, false);
+  assert.deepEqual(sent, []);
+});
+
+test('leaving during the retry delay does not create an orphan reader', async t => {
+  const { connect, reader, ws } = setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'error', () => {});
+  const attempt = t.mock.method(reader, 'connect', async () => { throw new Error('offline'); });
+  await connect();
+  ws.close(1000);
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(attempt.mock.callCount(), 1);
+});
+
+test('retry a lost reader only while clients remain and release the pool', async t => {
+  const { connect, reader, pool, batch, sent, ws } = setup(t);
+  const logs = [];
+  t.mock.method(console, 'error', (...args) => logs.push(args));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const read = reader.xRead;
+  reader.xRead = async () => { throw new Error('mock loss'); };
+  await connect();
+  assert.equal(reader.isOpen, false);
+  reader.emit('error', { code: 'offline' });
+  pool.emit('error', { code: 'timeout' });
+  assert.deepEqual(logs, [['Chat reader', 'Error'], ['Chat stream', 'offline'], ['Chat call', 'timeout']]);
+  reader.xRead = read;
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  await batch(stream, { type: 'message', text: 'resumed' });
+  assert.equal(sent[0].message.text, 'resumed');
+  ws.close(1000);
+  assert.equal(reader.isOpen, false);
+});
+
+test('failed presence closes only the affected socket', async t => {
+  const { connect, req, closed, reader } = setup(t);
+  req.server.redis.exec = async () => { throw new Error('unavailable'); };
+  await connect();
+  assert.deepEqual(closed, [1011]);
+  assert.equal(reader.isOpen, false);
 });
 
 test('socket errors retain only request identifiers and never reuse stale data', async t => {
