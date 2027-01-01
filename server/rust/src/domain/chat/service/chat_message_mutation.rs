@@ -523,6 +523,146 @@ mod tests {
     use super::super::test_support::{chats, update, updated};
     use crate::{common::redis::Client, mongo_test::Mongo};
 
+    fn owner_access() -> Vec<Document> {
+        use crate::mongo_test::cursor;
+        vec![
+            cursor("chats", vec![doc! {
+                "_id":"mine", "id":"room", "ownerUserId":"v", "channelType":"contact", "unread":2,
+            }]),
+            cursor("accessPolicyDefinitions", vec![doc! {
+                "resourceType":"chat", "permission":"message", "required":["actorMatchesSubject"],
+            }]),
+            cursor("accessGrants", vec![]),
+        ]
+    }
+
+    #[tokio::test]
+    async fn message_writes_validate_access_before_loading_content() {
+        use crate::mongo_test::cursor;
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let actor = doc! {"userId":"v"};
+        let denied = doc! {"ok":0,"code":13,"errmsg":"read"};
+        let mut no_policy = owner_access();
+        no_policy.truncate(1);
+        no_policy.push(denied.clone());
+        for (replies, subject, expected) in [
+            (vec![cursor("chats", vec![])], "", DENIED),
+            (vec![denied], "", STORAGE),
+            (no_policy, "", STORAGE),
+            (owner_access(), " other ", DENIED),
+        ] {
+            let count = replies.len();
+            let mongo = Mongo::new(replies).await;
+            let result = chats(&mongo, &actor, &redis)
+                .write_message("room", "m", "delete", subject, "", MessageRequest::default()).await;
+            assert_eq!(result.unwrap_err(), expected);
+            assert_eq!(mongo.commands().len(), count);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_new_messages_change_unread_and_edits_rebuild_search_fields() {
+        use crate::{domain::administration::Stats, mongo_test::cursor, redis_test::recording};
+        use serde_json::json;
+        let actor = doc! {"userId":"v","name":"Viewer Alex","gender":"Female"};
+        let mut stored = Document::new();
+        for (action, data) in [
+            ("send", json!({"attachments":[{"type":" IMAGE ","entityId":" file ","title":" Photo "}]})),
+            ("edit", json!({"text":" first "})),
+            ("edit", json!({"text":"second"})),
+            ("pin", json!({"pinned":true})),
+            ("pin", json!({"pinned":false})),
+            ("reaction", json!({"emoji":" yes "})),
+            ("reaction", json!({"emoji":""})),
+            ("attachments", json!({"attachments":[{"type":"event","entityId":"e","ownerUserId":"v","url":" event "}]})),
+            ("delete", json!({})),
+        ] {
+            let mut replies = owner_access();
+            let mut stream = Vec::new();
+            if action == "send" {
+                replies.extend([doc! {"ok":1,"n":1}, updated(), updated()]);
+                if Stats::telemetry_settings().enabled {
+                    stream.extend(["+1-0\r\n", ":0\r\n"]);
+                }
+                stream.push("-ERR offline\r\n");
+            } else {
+                if action == "attachments" {
+                    replies.push(cursor("users", vec![actor.clone()]));
+                }
+                replies.extend([cursor("chatMessages", vec![stored.clone()]), updated()]);
+                if action == "delete" {
+                    replies.extend([updated(), updated(), cursor("chatMessages", vec![])]);
+                } else {
+                    let latest = doc! {"id":"latest","chatId":"room","text":"Newest"};
+                    replies.extend([cursor("chatMessages", vec![latest]), updated()]);
+                }
+                stream.extend(["+1-0\r\n", ":0\r\n"]);
+            }
+            replies.push(cursor("users", vec![actor.clone()]));
+            let expected = replies.len();
+            let mongo = Mongo::new(replies).await;
+            let (redis, recorder) = recording(stream).await;
+            let request = serde_json::from_value(data.clone()).unwrap();
+            let item = chats(&mongo, &actor, &redis)
+                .write_message(" room ", text(&stored,"id"), action, "v", "", request).await.unwrap_or_else(|e| panic!("{action}: {e}"));
+            let calls = mongo.commands();
+            assert_eq!(calls.len(), expected, "{action}");
+            let writes = tokio::time::timeout(std::time::Duration::from_secs(3), recorder).await.unwrap().unwrap();
+            let event = writes.iter().find(|args| args[0] == "XADD" && args[1] == "activities:chat:messages").unwrap();
+            let event: Value = serde_json::from_str(&event[4]).unwrap();
+            assert_eq!(event["id"], item["id"]);
+            assert!(event.get("messageAttachmentKeys").is_none());
+            if action == "send" {
+                stored = calls[3].get_array("documents").unwrap()[0].as_document().unwrap().clone();
+                assert_eq!(item["senderInitials"], "VA");
+                assert_eq!(item["senderGender"], "woman");
+                let summary = update(&calls[4]).get_document("u").unwrap().get_document("$set").unwrap();
+                assert_eq!(summary.get_i32("unread"), Ok(0));
+                let inc = update(&calls[5]).get_document("u").unwrap().get_document("$inc").unwrap();
+                assert_eq!(inc.get_i32("activities.chat.contacts"), Ok(-2));
+            } else {
+                assert!(!calls.iter().any(|c| text(c,"update") == "users"));
+                let change = calls.iter().find(|c| text(c,"update") == "chatMessages").unwrap();
+                stored = update(change).get_document("u").unwrap().clone();
+                if action != "delete" {
+                    let preview = update(&calls[expected - 2]).get_document("u").unwrap();
+                    assert_eq!(preview.get_document("$inc").unwrap(), &doc! {"revision":1i64});
+                    let set = preview.get_document("$set").unwrap();
+                    assert_eq!(text(set,"lastMessageId"), "latest");
+                    assert!(!set.contains_key("unread"));
+                }
+            }
+            let message: ChatMessage = bson::from_document(stored.clone()).unwrap();
+            match action {
+                "send" => assert_eq!(message.message_attachment_keys, ["image:file"]),
+                "edit" => {
+                    assert_eq!(message.text, data["text"].as_str().unwrap().trim());
+                    let previous = if message.text == "first" { "" } else { "first" };
+                    assert_eq!(message.previous_text.last().unwrap().text, previous);
+                }
+                "pin" => {
+                    let pinned = data["pinned"] == true;
+                    assert_eq!(!message.pinned_at_iso.is_empty(), pinned);
+                    assert_eq!(message.pinned_by_user_id, if pinned { "v" } else { "" });
+                }
+                "reaction" if data["emoji"] == "" => assert!(message.message_reaction_user_ids.is_empty()),
+                "reaction" => {
+                    assert_eq!(message.message_reaction_user_ids, ["v"]);
+                    assert_eq!(message.reactions[0].emoji, "yes");
+                    assert_eq!(message.reactions[0].user_initials, "VA");
+                }
+                "attachments" => assert_eq!(message.message_attachment_keys, ["event:e"]),
+                "delete" => {
+                    assert!(message.previous_text.is_empty());
+                    assert!(message.message_attachment_keys.is_empty());
+                    assert!(message.text.is_empty());
+                    assert_eq!(message.deleted_by_user_id, "v");
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn only_stable_sends_can_return_the_previous_message() {
         use crate::mongo_test::cursor;
