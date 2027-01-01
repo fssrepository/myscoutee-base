@@ -597,7 +597,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         }
         message.refreshMessageSearchFields();
         saveChange(version, message, !Objects.equals(previousDeletion, message.getDeletedAtIso()));
-        refreshChatSummaries(snapshot.chatId(), snapshot.chatDocuments());
+        refreshChatSummaries(snapshot.chatId());
         publishChatEvent(messageEvent(snapshot.chatId(), message, snapshot.chatDocuments()));
         return messageForViewer(message, userId, snapshot.viewerChat());
     }
@@ -641,36 +641,33 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         }
     }
 
-    void refreshChatSummaries(String chatId, List<Chat> chatDocuments) {
-        String normalizedChatId = normalizeId(chatId);
-        if (!StringUtils.hasText(normalizedChatId)) {
-            return;
-        }
-        ChatMessage latest = chatMessagesRepository
-                .findByChatIdOrderBySentAtIsoDesc(normalizedChatId, PageRequest.of(0, 1))
-                .stream()
-                .findFirst()
-                .orElse(null);
-        List<Chat> sourceDocuments = chatDocuments == null || chatDocuments.isEmpty()
-                ? chatsRepository.findByChatId(normalizedChatId)
-                : chatDocuments;
-        if (sourceDocuments.isEmpty()) {
-            return;
-        }
-        List<Chat> updatedDocuments = new ArrayList<>();
-        for (Chat existing : sourceDocuments) {
-            if (existing == null) {
-                continue;
+    void refreshChatSummaries(String chatId) {
+        try {
+            var latest = chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(chatId, PageRequest.of(0, 1));
+            if (latest.isEmpty()) return;
+            var preview = new Chat();
+            ChatMessageMapper.applyPreview(preview, latest.getFirst());
+            preview.setDateIso(latest.getFirst().getSentAtIso());
+            var active = Query.query(Criteria.where("chatId").is(chatId).and("archivedAtIso").is(null));
+            Update update = previewUpdate(preview);
+            if (StringUtils.hasText(preview.getLastSubjectUserId())) {
+                update.set("lastSubjectUserId", preview.getLastSubjectUserId());
+            } else {
+                update.unset("lastSubjectUserId");
             }
-            Chat next = copyChat(existing);
-            ChatMessageMapper.applyPreview(next, latest);
-            if (latest != null) next.setDateIso(latest.getSentAtIso());
-            next.setRevision(nextChatRevision(existing));
-            updatedDocuments.add(next);
+            mongoTemplate.updateMulti(active, update, Chat.class);
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Chat preview unavailable.", unavailable);
         }
-        if (!updatedDocuments.isEmpty()) {
-            chatsRepository.saveAll(updatedDocuments);
-        }
+    }
+
+    static Update previewUpdate(Chat preview) {
+        return new Update()
+                .set("lastMessageId", preview.getLastMessageId())
+                .set("lastMessage", preview.getLastMessage())
+                .set("lastSenderId", preview.getLastSenderId())
+                .set("dateIso", preview.getDateIso())
+                .inc("revision", 1L);
     }
 
     @FunctionalInterface

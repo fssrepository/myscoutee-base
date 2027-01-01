@@ -693,6 +693,88 @@ class ChatServiceTest {
     }
 
     @Test
+    void messageChangeRefreshesOnlyActivePreviewsAndNeverReplacesConcurrentUnreadCounts() {
+        var notice = message("other", "sender", "viewer", "2026-02-01T10:00:00Z");
+        notice.setSubjectUserId("guest");
+        when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(eq("chat-1"), any(Pageable.class)))
+                .thenReturn(List.of(notice)).thenReturn(List.of())
+                .thenThrow(new DataAccessResourceFailureException("read"));
+        service.refreshChatSummaries("chat-1");
+        service.refreshChatSummaries("chat-1");
+        assertThatThrownBy(() -> service.refreshChatSummaries("chat-1")).hasMessageContaining("503");
+        var query = ArgumentCaptor.forClass(Query.class);
+        var update = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).updateMulti(query.capture(), update.capture(), eq(Chat.class));
+        assertThat(query.getValue().getQueryObject()).isEqualTo(new Document("chatId", "chat-1").append("archivedAtIso", null));
+        var change = update.getValue().getUpdateObject();
+        assertThat(change.get("$set", Document.class)).isEqualTo(new Document("lastMessageId", "other")
+                .append("lastMessage", "hello").append("lastSenderId", "sender")
+                .append("dateIso", notice.getSentAtIso()).append("lastSubjectUserId", "guest"));
+        assertThat(change.get("$inc")).isEqualTo(new Document("revision", 1L));
+        verify(chatsRepository, never()).saveAll(anyList());
+    }
+
+    @Test
+    void messageChangePreservesOtherReactionsAndUpdatesSearchFieldsUntilDeletion() {
+        var viewer = user("viewer", "Viewer Alex", "VA");
+        var stored = message("m", "viewer", "viewer", "2026-02-01T10:00:00Z");
+        var peer = new ChatMessage.ChatMessageReactionRecord();
+        peer.setUserId("peer");
+        peer.setEmoji("yes");
+        stored.setReactions(List.of(peer));
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(accessControlService.canCurrentActorEditChatMessage("viewer", "chat-1")).thenReturn(true);
+        when(accessControlService.canCurrentActorDeleteChatMessage("viewer", "chat-1")).thenReturn(true);
+        when(accessControlService.canCurrentActorPinChatMessage("viewer", "chat-1")).thenReturn(true);
+        when(accessControlService.canCurrentActorManageChatReaction("viewer", "chat-1")).thenReturn(true);
+        when(accessControlService.canCurrentActorAddChatAttachment("viewer", "chat-1")).thenReturn(true);
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", "viewer", 4)));
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(viewer));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(viewer, user("peer", "Peer", "P")));
+        when(chatMessagesRepository.findByChatIdAndMessageId("chat-1", "m")).thenReturn(Optional.of(stored));
+        when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(eq("chat-1"), any(Pageable.class)))
+                .thenReturn(List.of(stored));
+        when(mongoTemplate.replace(any(Query.class), eq(stored))).thenReturn(UpdateResult.acknowledged(1L, 1L, null));
+
+        var edited = service.editMessage("chat-1", "viewer", " m ", " updated ");
+        assertThat(edited.text()).isEqualTo("updated");
+        assertThat(stored.getPreviousText()).hasSize(1);
+        assertThat(stored.getEditedAtIso()).isNotBlank();
+        service.pinMessage("chat-1", "viewer", "m", true);
+        assertThat(stored.getPinnedByUserId()).isEqualTo("viewer");
+        assertThat(stored.getPinnedAtIso()).isNotBlank();
+        service.pinMessage("chat-1", "viewer", "m", false);
+        assertThat(stored.getPinnedByUserId()).isNull();
+        assertThat(stored.getPinnedAtIso()).isNull();
+        service.reactToMessage("chat-1", "viewer", "m", " yes ");
+        assertThat(stored.getMessageReactionUserIds()).containsExactly("peer", "viewer");
+        assertThat(stored.getReactions().getLast().getEmoji()).isEqualTo("yes");
+        assertThat(stored.getReactions().getLast().getUserName()).isEqualTo("Viewer Alex");
+        service.reactToMessage("chat-1", "viewer", "m", " ");
+        assertThat(stored.getMessageReactionUserIds()).containsExactly("peer");
+        var file = new ChatMessageAttachmentDto("id", "image", "Photo", "file", null, null, null, null,
+                null, null, null, null, null, null);
+        service.updateMessageAttachments("chat-1", "viewer", "m", List.of(file));
+        assertThat(stored.getMessageAttachmentKeys()).containsExactly("image:file");
+        service.deleteMessage("chat-1", "viewer", "m");
+        assertThat(stored.getDeletedAtIso()).isNotBlank();
+        assertThat(stored.getDeletedByUserId()).isEqualTo("viewer");
+        assertThat(stored.getPreviousText()).isEmpty();
+        assertThat(stored.getMessageReadByUserIds()).isEmpty();
+        assertThat(stored.getMessageReactionUserIds()).isEmpty();
+        assertThat(stored.getMessageAttachmentKeys()).isEmpty();
+        assertThatThrownBy(() -> service.updateMessageAttachments("chat-1", "viewer", "m", List.of(file)))
+                .hasMessageContaining("400");
+        verify(chatStreamPublisher, times(7)).publish(any());
+        verify(chatsRepository, never()).saveAll(anyList());
+        var changes = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate, times(8)).updateMulti(any(Query.class), changes.capture(), eq(Chat.class));
+        assertThat(changes.getValue().getUpdateObject().get("$set", Document.class))
+                .containsEntry("lastMessage", "Deleted a message").doesNotContainKey("unread");
+        assertThat(changes.getValue().getUpdateObject().get("$unset", Document.class)).containsKey("lastSubjectUserId");
+    }
+
+    @Test
     void messageChangeSkipsAnUnchangedEditOnlyForTheCurrentOwner() {
         var viewer = user("viewer", "Viewer", "V");
         var stored = message("m", "viewer", "viewer", "2026-02-01T10:00:00Z");

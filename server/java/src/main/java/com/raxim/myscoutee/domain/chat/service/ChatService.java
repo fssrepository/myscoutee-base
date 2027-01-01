@@ -457,14 +457,9 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
                 counterChanges.add(new ChatCounterChange(next, unreadDelta));
             }
 
-            Update update = new Update()
-                    .set("lastMessageId", next.getLastMessageId())
-                    .set("lastMessage", next.getLastMessage())
+            Update update = previewUpdate(next)
                     .set("lastSubjectUserId", next.getLastSubjectUserId())
-                    .set("lastSenderId", next.getLastSenderId())
-                    .set("dateIso", next.getDateIso())
-                    .set("unread", next.getUnread())
-                    .inc("revision", 1L);
+                    .set("unread", next.getUnread());
             bulk.updateOne(Query.query(Criteria.where("_id").is(existing.getMongoId()).and("archivedAtIso").is(null)), update);
             hasBulkUpdates = true;
         }
