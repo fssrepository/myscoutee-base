@@ -245,13 +245,13 @@ class ChatCallTests(unittest.IsolatedAsyncioTestCase):
         ws = MagicMock(headers={}, query_params={})
         store = ws.app.state.redis = RoomStore()
         caller = Call(ws, dict(userId="v"), "room")
-        for bad in [dict(callId="bad"), dict(clientId=1), dict(bundle=1), dict(bundle="a" * 8193), dict(bundle="!!!")]:
+        for bad in [dict(video="true"), dict(callId="bad"), dict(clientId=1), dict(bundle=1), dict(bundle="a" * 8193), dict(bundle="!!!")]:
             self.assertFalse(await caller.dispatch(join(**bad)))
         store.conflict = lambda: None
         self.assertFalse(await caller.dispatch(join()))
         self.assertEqual(store.events, [])
         store.conflict = None
         for _ in range(16):
-            self.assertTrue(await Call(ws, dict(userId="v"), "room").dispatch(join()))
+            self.assertTrue(await Call(ws, dict(userId="v"), "room").dispatch(join(video=True)))
         self.assertFalse(await caller.dispatch(join()))
         self.assertEqual(len(json.loads(store.room)["participants"]), 16)

@@ -213,6 +213,9 @@ public sealed class ChatCallTest
             var expired = available();
             await mock.ReceiveAsync(cancel.Token);
             Assert.IsFalse(await expired);
+            mock.Dispose();
+            deadline.SetValue(null, 0L);
+            Assert.IsFalse(await available());
         }
         finally
         {
@@ -255,12 +258,13 @@ public sealed class ChatCallTest
         var a = Client("a");
         var b = Client("b");
         var c = Client("c");
-        var first = Join();
-        var second = Join();
-        foreach (var bad in new[] { "callId", "clientId", "bundle" })
+        var first = Join().Add("video", true);
+        var second = Join().Add("video", BsonNull.Value);
+        Assert.IsFalse(await Send(a, Frame("decline")));
+        foreach (var bad in new[] { "callId", "clientId", "bundle", "video" })
         {
             var invalid = Join();
-            invalid[bad] = "!";
+            invalid[bad] = bad == "video" ? "true" : "!";
             Assert.IsFalse(await Send(a, invalid));
         }
         var tooLong = Join();

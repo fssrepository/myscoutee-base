@@ -220,9 +220,10 @@ try {
 verifyTransition(!$redis->watching && !$redis->room);
 $redis->error = "";
 $redis->events = [];
-foreach ([["callId" => 1], ["clientId" => "bad"], ["bundle" => 1], ["bundle" => "!"], ["bundle" => str_repeat("a", 8193)]] as $bad) {
+foreach ([["video" => "true"], ["callId" => 1], ["clientId" => "bad"], ["bundle" => 1], ["bundle" => "!"], ["bundle" => str_repeat("a", 8193)]] as $bad) {
     verifyTransition(!$send($host, $bad + $join));
 }
+$join["video"] = true;
 verifyTransition($send($host, $join));
 verifyTransition(array_column(array_column($redis->events, "frame"), "kind") === ["roster", "invite"]);
 verifyTransition($redis->events[1]["except"] === $a);

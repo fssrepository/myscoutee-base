@@ -96,6 +96,7 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
             var bundle = Field("bundle");
             var node = Field("nodeId");
             if (!ValidId(client) || bundle.Length > 8192 || !Regex.IsMatch(bundle, @"\A[A-Za-z0-9+/]+={0,2}\z")) return null;
+            if (request.GetValue("video", BsonNull.Value) is not (BsonBoolean or BsonNull)) return null;
             room ??= new Doc {
                 { "id", id }, { "node", node }, { "video", request.Flag("video") },
                 { "epoch", 0 }, { "participants", members }, { "muted", new Doc() }
@@ -109,12 +110,13 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
             if (me == null) members.Add(member);
             else if (member.Elements.Any(e => me[e.Name] != e.Value)) return null;
         }
-        else if (room != null && action == "decline")
+        else if (room == null) return null;
+        else if (action == "decline")
         {
             Send("declined", Targets(), session);
             return new(Mutation.Read, room, packets);
         }
-        else if (me == null || room == null) return null;
+        else if (me == null) return null;
         else if (action is "leave" or "disconnect")
         {
             members.Remove(me);

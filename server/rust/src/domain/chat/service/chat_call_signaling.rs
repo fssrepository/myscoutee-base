@@ -99,12 +99,16 @@ fn configured_nodes(host: &str, endpoints: &str, port: &str) -> Option<Vec<Value
     Some(result)
 }
 
-async fn probe(host: &str, port: u16) -> std::io::Result<bool> {
+async fn probe(
+    host: &str,
+    port: u16,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), ring::error::Unspecified>,
+) -> std::io::Result<bool> {
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
     socket.connect((host, port)).await?;
     let mut request = [0u8; 20];
     request[..8].copy_from_slice(&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]);
-    if SystemRandom::new().fill(&mut request[8..]).is_err() {
+    if fill(&mut request[8..]).is_err() {
         return Ok(false);
     }
     socket.send(&request).await?;
@@ -120,20 +124,20 @@ fn binding_response(request: &[u8; 20], reply: &[u8]) -> bool {
         && reply[4..20] == request[4..20]
 }
 impl SessionRegistry {
-    pub(super) fn check_calls(self: &Arc<Self>, host: String, port: u16) {
+    pub(super) fn check_calls(self: &Arc<Self>, host: String, port: u16) -> tokio::task::JoinHandle<()> {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             while weak.strong_count() > 0 {
                 let available = matches!(
-                    timeout(Duration::from_millis(800), probe(&host, port)).await,
+                    timeout(Duration::from_millis(800), probe(&host, port, |id| SystemRandom::new().fill(id))).await,
                     Ok(Ok(true))
                 );
-                if let Some(registry) = weak.upgrade() {
-                    registry.publish_availability(available);
-                }
+                let Some(registry) = weak.upgrade() else { break };
+                registry.publish_availability(available);
+                drop(registry);
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
-        });
+        })
     }
     fn publish_availability(&self, available: bool) {
         if self.calls.available.swap(available, Ordering::Relaxed) == available {
@@ -461,6 +465,7 @@ mod tests {
         for (key, value) in [
             ("bundle", json!("a".repeat(8193))),
             ("bundle", json!("%%")),
+            ("video", json!("true")),
             ("clientId", json!("invalid")),
             ("nodeId", json!("unknown")),
         ] {
@@ -515,6 +520,35 @@ mod tests {
         registry.unregister(&s);
         registry.publish_availability(false);
         assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_entropy_never_sends_a_binding_request() {
+        let mock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = mock.local_addr().unwrap().port();
+        assert!(!probe("127.0.0.1", port, |_| Err(ring::error::Unspecified)).await.unwrap());
+        assert_eq!(mock.try_recv(&mut [0; 20]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_registry_stops_pending_probes() {
+        let mock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = mock.local_addr().unwrap().port();
+        for in_flight in [false, true] {
+            let registry = Arc::new(SessionRegistry::default());
+            let task = registry.check_calls("127.0.0.1".into(), port);
+            let mut reply = [0; 20];
+            if in_flight {
+                let (_, from) = timeout(Duration::from_secs(2), mock.recv_from(&mut reply))
+                    .await.unwrap().unwrap();
+                drop(registry);
+                reply[0] = 1;
+                mock.send_to(&reply, from).await.unwrap();
+            } else {
+                drop(registry);
+            }
+            timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]

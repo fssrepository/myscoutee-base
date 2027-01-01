@@ -114,7 +114,8 @@ final class ChatCall
             $bundle = $data["bundle"] ?? null;
             if (!self::validId($client) || !is_string($bundle) || strlen($bundle) > 8192
                 || !preg_match('/^[a-zA-Z0-9+\/]+={0,2}$/D', $bundle)) return null;
-            $video = ($data["video"] ?? false) === true;
+            $video = $data["video"] ?? false;
+            if (!is_bool($video)) return null;
             $room ??= ["id" => $id, "node" => $data["nodeId"], "video" => $video, "epoch" => 0,
                 "participants" => [], "muted" => []];
             if ($room["node"] !== $data["nodeId"] || ($me === null && count($indices) >= 16)) return null;

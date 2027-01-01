@@ -86,7 +86,8 @@ export class Call {
     const current = room?.participants.find(p => p.sessionId === this.id);
     if (action === 'join') {
       if (!valid(clientId) || typeof bundle !== 'string' || bundle.length > 8192 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(bundle)) return;
-      const video = data.video === true;
+      const video = data.video ?? false;
+      if (typeof video !== 'boolean') return;
       room ??= { id: callId, node: nodeId, video, epoch: 0, participants: [], muted: {} };
       if (room.node !== nodeId || (!current && room.participants.length >= 16)) return;
       if (room.participants.some(p => p.clientId === clientId && p.sessionId !== this.id)) return;

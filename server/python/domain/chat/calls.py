@@ -97,7 +97,10 @@ class Call:
                 return
             if not isinstance(bundle, str) or len(bundle) > 8192 or not re.fullmatch(r"[a-zA-Z0-9+/]+={0,2}", bundle):
                 return
-            video = data.get("video") is True
+            video = data.get("video")
+            if video is not None and not isinstance(video, bool):
+                return
+            video = video is True
             if created:
                 room = dict(id=cid, node=node, video=video, epoch=0, participants=[], muted={})
             if room["node"] != node or not current and len(room["participants"]) >= 16:

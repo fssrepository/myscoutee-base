@@ -107,14 +107,14 @@ test('native calls reject malformed identities, a seventeenth member and stale w
   const store = callsStore();
   const client = () => new Call({ demo: false, query: {chatId: 'room'}, chatUser: {userId: 'b'} }, store);
   const caller = client();
-  for (const bad of [{callId: 1}, {clientId: 'bad'}, {bundle: 1}, {bundle: 'x'.repeat(8193)}, {bundle: '!!!'}]) {
+  for (const bad of [{video: 'true'}, {callId: 1}, {clientId: 'bad'}, {bundle: 1}, {bundle: 'x'.repeat(8193)}, {bundle: '!!!'}]) {
     assert.equal(await caller.dispatch({ ...join(), ...bad }), false);
   }
   store.conflict = () => {};
   assert.equal(await caller.dispatch(join()), false);
   assert.deepEqual(store.events, []);
   delete store.conflict;
-  for (let i = 0; i < 16; i++) assert.equal(await client().dispatch(join()), true);
+  for (let i = 0; i < 16; i++) assert.equal(await client().dispatch({ ...join(), video: true }), true);
   assert.equal(await caller.dispatch(join()), false);
   assert.equal(store.room.participants.length, 16);
 });

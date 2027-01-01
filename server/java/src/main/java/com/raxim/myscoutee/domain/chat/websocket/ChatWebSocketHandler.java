@@ -80,7 +80,12 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         if ("call".equalsIgnoreCase(payload.path("type").asText("").trim())) {
             try {
                 if (message.getPayloadLength() > 65536) throw new IllegalArgumentException("Call signal too large.");
-                var request = objectMapper.treeToValue(payload.path("call"), ChatCallSignalingService.Request.class);
+                var call = payload.path("call");
+                var video = call.get("video");
+                if (video != null && !video.isNull() && !video.isBoolean()) {
+                    throw new IllegalArgumentException("Invalid call video flag.");
+                }
+                var request = objectMapper.treeToValue(call, ChatCallSignalingService.Request.class);
                 runWithSessionMode(session, () -> calls.handle(session, chatId, userId, request));
                 return;
             } catch (Exception exception) {

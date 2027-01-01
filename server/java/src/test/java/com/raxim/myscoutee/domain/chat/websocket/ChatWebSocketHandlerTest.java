@@ -197,6 +197,23 @@ class ChatWebSocketHandlerTest {
     }
 
     @Test
+    void callVideoAcceptsOnlyBooleanOrNull() throws Exception {
+        receive("""
+                {"type":"call","call":{"action":"join","video":"true"}}
+                """);
+        verifyNoInteractions(calls);
+        verify(registry).sendEvent(session, Map.of("type", "call", "chatId", "room", "kind", "error", "error", "Chat call request failed."));
+        receive("""
+                {"type":"call","call":{"action":"join","video":true}}
+                """);
+        receive("""
+                {"type":"call","call":{"action":"join","video":null}}
+                """);
+        verify(calls).handle(eq(session), eq("room"), eq("viewer"), argThat(r -> Boolean.TRUE.equals(r.video())));
+        verify(calls).handle(eq(session), eq("room"), eq("viewer"), argThat(r -> r.video() == null));
+    }
+
+    @Test
     void callsHaveSeparateErrorsAndCleanupOnTransportLoss() throws Exception {
         when(config.isFirebaseEnabled()).thenReturn(true);
         attrs.put(ChatHandshakeInterceptor.SESSION_KIND_ATTRIBUTE, "demo");
