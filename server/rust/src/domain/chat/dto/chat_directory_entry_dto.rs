@@ -39,3 +39,35 @@ impl From<&Chat> for ChatDirectoryEntryDto {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::chat::SupportCaseRecord;
+    use serde_json::json;
+
+    #[test]
+    fn directory_snapshots_members_and_only_the_public_support_status() {
+        let mut chat = Chat {
+            chat_id: "room".into(), member_ids: vec!["one".into()],
+            owner_id: "event".into(), owner_user_id: "owner".into(), title: "Help".into(),
+            channel_type: "support".into(), support_base_group_id: "base".into(),
+            ..Default::default()
+        };
+        let initial = json!(ChatDirectoryEntryDto::from(&chat));
+        assert!(initial.get("supportCase").is_none());
+        assert!(initial.get("unread").is_none());
+        chat.unread = Some(2);
+        chat.support_case = Some(SupportCaseRecord {
+            status: "open".into(), updated_at_iso: "internal".into(), ..Default::default()
+        });
+        let result = ChatDirectoryEntryDto::from(&chat);
+        chat.member_ids.clear();
+        chat.support_case.as_mut().unwrap().status = "closed".into();
+        assert_eq!(json!(result), json!({
+            "chatId":"room", "title":"Help", "ownerId":"event", "ownerUserId":"owner",
+            "memberIds":["one"], "supportCase":{"status":"open"}, "supportBaseGroupId":"base",
+            "channelType":"support", "unread":2,
+        }));
+    }
+}

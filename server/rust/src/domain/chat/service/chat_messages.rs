@@ -436,6 +436,7 @@ mod tests {
         let calls = mongo.commands();
         assert_eq!(calls[1].get_document("filter").unwrap(), &doc! {"chatId":"room","id":"m"});
         assert_eq!(calls[3].get_i64("skip").unwrap(), 1);
+        assert_eq!(calls[3].get_document("projection").unwrap(), &doc! {"_id":0,"sentAtIso":1,"id":1});
         assert_eq!(calls[3].get_document("sort").unwrap(), &doc! {"sentAtIso":1,"id":1});
         let before = |command: &Document| command.get_document("filter").unwrap().get_array("$or").unwrap()[1].clone();
         assert_eq!(before(&calls[5]), Bson::Document(doc! {"sentAtIso":at,"id":{"$lt":"z"}}));

@@ -76,7 +76,7 @@ pub async fn target_boundary(
     }
     c.find_one(filter)
         .sort(doc! {"sentAtIso":1,"id":1})
-        .projection(doc! {"sentAtIso":1,"id":1})
+        .projection(doc! {"_id":0,"sentAtIso":1,"id":1})
         .skip(newer % limit)
         .await
 }
@@ -118,4 +118,72 @@ pub async fn messages_by_poll_voter(db: &Database, user: &str) -> Result<Vec<Cha
     let c = db.collection::<ChatMessage>(ChatMessage::COLLECTION);
     let filter = doc! {"pollVoterUserIds":user.trim()};
     c.find(filter).await?.try_collect().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mongo_test::{Mongo, cursor};
+
+    #[tokio::test]
+    async fn lookup_filters_keep_attachments_and_user_activity_separate() {
+        let expected = [
+            doc! {"chatId":"room","senderAvatar.id":"v","deletedAtIso":{"$in":[null,""]},"attachments.type":"image"},
+            doc! {"chatId":"room","id":{"$in":["a","b"]}},
+            doc! {"messageAttachmentKeys":"image:Ab"},
+            doc! {"messageSenderUserIds":"v"},
+            doc! {"messageReadByUserIds":"v"},
+            doc! {"messageReactionUserIds":"v"},
+            doc! {"pollVoterUserIds":"v"},
+        ];
+        let mongo = Mongo::new(expected.iter().enumerate().map(|(i, _)|
+            cursor("chatMessages", vec![doc! {"id":i.to_string()}])
+        ).collect()).await;
+        let db = &mongo.db;
+        let results = [
+            active_shares(db, "room", "v", "image").await,
+            messages(db, "room", &["a".into(), "b".into()]).await,
+            sharing_attachment(db, " IMAGE ", " Ab ").await,
+            messages_by_sender(db, " v ").await,
+            messages_read_by(db, " v ").await,
+            messages_reacted_by(db, " v ").await,
+            messages_by_poll_voter(db, " v ").await,
+        ];
+        let commands = mongo.commands();
+        for (i, result) in results.into_iter().enumerate() {
+            assert_eq!(result.unwrap()[0].id, i.to_string());
+            assert_eq!(commands[i].get_str("find").unwrap(), "chatMessages");
+            assert_eq!(commands[i].get_document("filter").unwrap(), &expected[i]);
+        }
+    }
+
+    #[tokio::test]
+    async fn archived_target_on_first_page_needs_no_boundary_lookup() {
+        let mongo = Mongo::new(vec![cursor("chatMessages", vec![doc! {"n":2}])]).await;
+        let cutoff = "2026-01-03T08:00:00Z";
+        let at = "2026-01-03T07:00:00Z";
+        assert!(target_boundary(&mongo.db, "room", cutoff, at, "m", 3).await.unwrap().is_none());
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].get_array("pipeline").unwrap()[0].as_document().unwrap(),
+            &doc! {"$match":{"chatId":"room","sentAtIso":{"$lte":cutoff},
+                "$or":[{"sentAtIso":{"$gt":at}},{"sentAtIso":at,"id":{"$gt":"m"}}]}});
+    }
+
+    #[tokio::test]
+    async fn privacy_batch_uses_exclusive_id_and_propagates_read_errors() {
+        let mongo = Mongo::new(vec![
+            cursor("chatMessages", vec![doc! {"id":"b"}]),
+            doc! {"ok":0,"code":13,"errmsg":"offline"},
+        ]).await;
+        let page = privacy_batch(&mongo.db, "room", "a").await.unwrap();
+        assert_eq!(page[0].id, "b");
+        assert!(privacy_batch(&mongo.db, "room", &page[0].id).await.is_err());
+        let calls = mongo.commands();
+        for (call, id) in calls.iter().zip(["a", "b"]) {
+            assert_eq!(call.get_document("filter").unwrap(), &doc! {"chatId":"room","id":{"$gt":id}});
+            assert_eq!(call.get_document("sort").unwrap(), &doc! {"id":1});
+            assert_eq!(call.get_i64("limit").unwrap(), 100);
+        }
+    }
 }
