@@ -56,7 +56,7 @@ public static partial class ChatAccess
         string? target = null, group = null;
         if (HttpMethods.IsPut(ctx.Request.Method))
         {
-            target = ctx.Request.RouteValues["userId"]?.ToString()?.Trim() ?? "";
+            target = (ctx.Request.RouteValues["userId"] as string ?? "").Trim();
             var (selectedGroup, count, blocked) = await Change(ctx, id, target, await ctx.Body());
             if (blocked != null) owner["blockedUserIds"] = blocked;
             if (count.HasValue) owner["contactRequestsPending"] = count.Value;

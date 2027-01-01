@@ -18,7 +18,8 @@ public static partial class ChatAccess
         if ((await db.Table("chatAccess").UpdateOneAsync(tx, key, update)).MatchedCount == 0) throw Reject(409);
         if (row.Text("status") != "pending") return null;
         var peer = row.Text("requestedBy") == row.Text("leftUserId") ? row.Text("rightUserId") : row.Text("leftUserId");
-        if (row.Text("groupChatId") is { Length: > 0 } id)
+        var id = row.Text("groupChatId");
+        if (id != "")
             await db.Table("chats").UpdateManyAsync(tx, new Doc { { "id", id }, { "pendingMemberIds", peer }, { "archivedAtIso", BsonNull.Value } },
                 new Doc("$pull", new Doc("pendingMemberIds", peer)));
         var count = await Pending(db.Table("users"), tx, peer, -1, token);

@@ -34,6 +34,7 @@ public sealed class ChatSnapshotTest
         app.MapChats();
         var rows = new MongoRead.Script("chatAccess") {
             Rows = [
+                Event("invalid", "a").Add("expiresAtIso", "not a date"),
                 Event("expired", "a").Add("expiresAtIso", "2000-01-01T00:00:00Z"),
                 Event("closed", "a", "approved"), Event("outgoing", "b").Set("rightUserId", "a"),
                 Event("archived", "a", "archived"),
@@ -203,6 +204,37 @@ public sealed class ChatSnapshotTest
     }
 
     [TestMethod]
+    public async Task BlockPendingDirectInvitationDebitsOnlyTheRecipient()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var matched = new UpdateResult.Acknowledged(1, 0, null);
+        var inbox = new MongoRead.Script("userNotifications") { Update = (_, _) => new UpdateResult.Acknowledged(0, 0, null) };
+        var rooms = new MongoRead.Script("chats") {
+            Related = inbox, Update = (_, update) => {
+                Assert.AreEqual("b", update["$pull"]["memberIds"].AsString);
+                return matched;
+            }
+        };
+        var access = new MongoRead.Script("chatAccess") {
+            Related = rooms, TransactionRows = [new Doc {
+                { "_id", "direct" }, { "status", "pending" }, { "version", 1 },
+                { "requestedBy", "a" }, { "leftUserId", "b" }, { "rightUserId", "a" }
+            }], Update = (_, _) => matched
+        };
+        var users = new MongoRead.Script("users") {
+            Related = access, TransactionRows = [Owner().Set("blockedUserIds", new BsonArray { "a" })],
+            FindAndUpdate = (filter, update, _) => {
+                Assert.AreEqual("b", filter["userId"].AsString);
+                Assert.IsTrue(update.IsBsonArray);
+                return new Doc("contactRequestsPending", 0);
+            }
+        };
+        var result = await Put(users, app, "a", new { action = "block" });
+        Assert.AreEqual(0, result.GetProperty("pendingCount").GetInt32());
+    }
+
+    [TestMethod]
     public async Task BlockRetriesAndUnblockRespectReverseBlocksAndMissingProfiles()
     {
         await using var app = WebApplication.CreateSlimBuilder().Build();
@@ -263,7 +295,7 @@ public sealed class ChatSnapshotTest
         app.MapChats();
         var rows = new MongoRead.Script("chatAccess");
         foreach (var (target, command, status) in new (string, object, int)[] {
-            (" ", new {}, 404), ("b", new {}, 404), ("a", new { action = 1 }, 400),
+            (null, new {}, 404), (" ", new {}, 404), ("b", new {}, 404), ("a", new { action = 1 }, 400),
             ("a", new { message = true }, 400), ("a", new { groupChatId = 0 }, 400), ("a", new { version = false }, 400) })
         {
             try { await Put(rows, app, target, command); Assert.Fail("Unexpected accepted command"); }
