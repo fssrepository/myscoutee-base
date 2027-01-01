@@ -42,7 +42,9 @@ impl Bootstrap {
         let now = Instant::now();
         let identity = format!("{}:{}", subject, c.password_sha256);
         if lock.as_ref().is_none_or(|w| {
-            w.identity != identity || now.duration_since(w.started) >= Duration::from_secs(60)
+            w.identity != identity
+                || now < w.started
+                || now.duration_since(w.started) >= Duration::from_secs(60)
         }) {
             *lock = Some(Window {
                 identity,
@@ -81,5 +83,88 @@ impl Bootstrap {
             .filter(|v| v.enabled && v.non_locked)
             .map(|v| v.account)
             .ok_or(StatusCode::UNAUTHORIZED)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EMAIL: &str = "operator-0123456789abcdef01234567@deployment.invalid";
+
+    fn config() -> Runtime {
+        let mut c = Runtime::load();
+        c.operator_user = EMAIL.into();
+        c.bootstrap_email = EMAIL.into();
+        c.password_sha256 = hex::encode(digest(&SHA256, b"fixture"));
+        c
+    }
+
+    #[test]
+    fn only_a_provisioned_identity_starts_a_window() {
+        let auth = Bootstrap::default();
+        for (user, email, password, login) in [
+            ("other", EMAIL, "x", EMAIL),
+            ("other", "other", "x", "other"),
+            (EMAIL, EMAIL, "x", EMAIL),
+            (EMAIL, EMAIL, &"A".repeat(64), EMAIL),
+            (EMAIL, EMAIL, &"0".repeat(64), "other"),
+        ] {
+            let mut c = config();
+            c.operator_user = user.into();
+            c.bootstrap_email = email.into();
+            c.password_sha256 = password.into();
+            assert_eq!(auth.check(&c, login, "fixture"), Err(StatusCode::NOT_FOUND));
+        }
+        let c = config();
+        for invalid in ["   ", &"😀".repeat(257)] {
+            assert_eq!(auth.check(&c, EMAIL, invalid), Err(StatusCode::UNAUTHORIZED));
+        }
+        assert!(auth.0.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn five_failures_expire_and_reset_after_success_or_credential_change() {
+        let mut c = config();
+        let auth = Bootstrap::default();
+        for _ in 0..5 {
+            assert_eq!(auth.check(&c, EMAIL, "wrong"), Err(StatusCode::UNAUTHORIZED));
+        }
+        assert_eq!(auth.check(&c, EMAIL, "fixture"), Err(StatusCode::TOO_MANY_REQUESTS));
+        auth.0.lock().unwrap().as_mut().unwrap().started = Instant::now() - Duration::from_secs(60);
+        assert_eq!(auth.check(&c, EMAIL, "wrong"), Err(StatusCode::UNAUTHORIZED));
+        assert_eq!(auth.0.lock().unwrap().as_ref().unwrap().failed, 1);
+        assert_eq!(auth.check(&c, &EMAIL.to_uppercase(), "fixture").unwrap(), EMAIL);
+        assert_eq!(auth.0.lock().unwrap().as_ref().unwrap().failed, 0);
+        auth.0.lock().unwrap().as_mut().unwrap().started = Instant::now() + Duration::from_secs(60);
+        assert_eq!(auth.check(&c, EMAIL, "wrong"), Err(StatusCode::UNAUTHORIZED));
+        assert!(auth.0.lock().unwrap().as_ref().unwrap().started <= Instant::now());
+        let replacement = "😀".repeat(256);
+        c.password_sha256 = hex::encode(digest(&SHA256, replacement.as_bytes()));
+        assert_eq!(auth.check(&c, EMAIL, &replacement).unwrap(), EMAIL);
+    }
+
+    #[tokio::test]
+    async fn only_enabled_unlocked_accounts_are_returned() {
+        let c = config();
+        let auth = Bootstrap::default();
+        for (enabled, non_locked) in [(true, true), (true, false), (false, true)] {
+            let result = auth.authenticate(&c, EMAIL, "fixture", |account| async move {
+                Ok(Some(BootstrapAccount { account, enabled, non_locked }))
+            }).await;
+            if enabled && non_locked {
+                assert_eq!(result.unwrap(), EMAIL);
+            } else {
+                assert_eq!(result, Err(StatusCode::UNAUTHORIZED));
+            }
+        }
+        let missing = auth.authenticate(&c, EMAIL, "fixture", |_| async {
+            Ok(None::<BootstrapAccount<()>>)
+        }).await;
+        assert_eq!(missing, Err(StatusCode::UNAUTHORIZED));
+        let failure = auth.authenticate::<(), _>(&c, EMAIL, "fixture", |_| async {
+            Err("lookup unavailable".into())
+        }).await;
+        assert_eq!(failure, Err(StatusCode::INTERNAL_SERVER_ERROR));
     }
 }
