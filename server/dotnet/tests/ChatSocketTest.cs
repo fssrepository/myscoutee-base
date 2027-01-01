@@ -70,6 +70,26 @@ public sealed class ChatSocketTest
     }
 
     [TestMethod]
+    public async Task PresenceKeepsAnotherLiveSocketAndPreservesColonsInUserIds()
+    {
+        var presence = new List<string[]>();
+        using var services = ChatStreamTest.RecordingRedis([], presence: presence);
+        var ctx = Context(new Socket(), new MongoRead.Script("chats"), services);
+        ctx.Request.Headers["X-App-Session-Kind"] = "demo";
+        var method = typeof(ChatAlerts).GetMethod("Presence", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Task<string[]> Run(string action, params string[] args) =>
+            (Task<string[]>)method.Invoke(null, new object[] { ctx, "room", action, args });
+        var first = Guid.NewGuid().ToString();
+        var second = Guid.NewGuid().ToString();
+        await Run("join", "u:b", first);
+        await Run("join", "u:b", second);
+        await Run("leave", "u:b", first);
+        CollectionAssert.AreEqual(new[] { "a", "c" }, await Run("offline", "a", "u:b", "c"));
+        await Run("leave", "u:b", second);
+        CollectionAssert.AreEqual(new[] { "u:b" }, await Run("offline", "u:b"));
+    }
+
+    [TestMethod]
     public async Task DeniedHandshakesDoNotOpenTheSocketOrPublishPresence()
     {
         var presence = new List<string[]>();

@@ -4,10 +4,37 @@ namespace MyScoutee;
 use MongoDB\BSON\ObjectId;
 function presence(Context $ctx, string $cid, string $command, string ...$args): array|int
 {
-    static $lua;
-    $lua ??= file_get_contents(dirname(__DIR__, 3) . "/resources/chat/presence.lua");
+    $redis = $ctx->server->redis;
     $key = "activities:chat:presence:" . ($ctx->demo ? "demo:" : "real:") . $cid;
-    return $ctx->server->redis->eval($lua, [$key, $command, ...$args], 1);
+    if ($command === "leave") {
+        return $redis->zRem($key, implode(":", $args));
+    }
+    $now = (int) $redis->time()[0];
+    $redis->multi();
+    try {
+        $redis->zRemRangeByScore($key, "-inf", (string) $now);
+        if ($command === "join") {
+            $redis->zAdd($key, $now + 90, implode(":", $args));
+            $redis->expire($key, 100);
+        } else {
+            $redis->zRange($key, 0, -1);
+        }
+    } catch (\Throwable $error) {
+        $redis->discard();
+        throw $error;
+    }
+    $result = $redis->exec();
+    if ($result === false || in_array(false, $result, true)) {
+        throw new \RedisException("Chat presence transaction failed");
+    }
+    if ($command === "join") {
+        return (int) $result[2];
+    }
+    $online = [];
+    foreach ($result[1] as $entry) {
+        $online[substr($entry, 0, -37)] = true;
+    }
+    return array_values(array_filter($args, static fn($id) => !isset($online[$id])));
 }
 function pushDevices(array $user): \Generator
 {

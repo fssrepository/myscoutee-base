@@ -7,11 +7,32 @@ namespace MyScoutee;
 
 public static class ChatAlerts
 {
-    static readonly Lazy<string> Lua = new(() => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "../../resources/chat/presence.lua")));
-    static Task<RedisResult> Presence(HttpContext ctx, string id, string op, params string[] args)
+    static async Task<string[]> Presence(HttpContext ctx, string id, string op, params string[] args)
     {
         RedisKey key = "activities:chat:presence:" + (ctx.IsDemo() ? "demo:" : "real:") + id;
-        return ctx.Databases().Redis.GetDatabase().ScriptEvaluateAsync(Lua.Value, [key], [op, .. args.Select(v => (RedisValue)v)]);
+        var redis = ctx.Databases().Redis.GetDatabase();
+        if (op == "leave")
+        {
+            await redis.SortedSetRemoveAsync(key, args[0] + ":" + args[1]);
+            return [];
+        }
+        var now = (long)(await redis.ExecuteAsync("TIME"))[0];
+        var tx = redis.CreateTransaction();
+        var cleanup = tx.SortedSetRemoveRangeByScoreAsync(key, double.NegativeInfinity, now);
+        if (op == "join")
+        {
+            var add = tx.SortedSetAddAsync(key, args[0] + ":" + args[1], now + 90);
+            var expire = tx.KeyExpireAsync(key, TimeSpan.FromSeconds(100));
+            await tx.ExecuteAsync();
+            await Task.WhenAll(cleanup, add, expire);
+            return [];
+        }
+        var sockets = tx.SortedSetRangeByRankAsync(key);
+        await tx.ExecuteAsync();
+        await cleanup;
+        var online = (await sockets).Select(entry => entry.ToString()).Where(entry => entry.Length >= 37)
+            .Select(entry => entry[..^37]).ToHashSet();
+        return args.Where(uid => !online.Contains(uid)).ToArray();
     }
     public static async Task Track(HttpContext ctx, string id, string uid, CancellationToken cancel)
     {
@@ -47,9 +68,8 @@ public static class ChatAlerts
         var sender = Field("senderId");
         var members = copies.SelectMany(c => c.List("memberIds").Where(id => id.IsString).Select(id => id.AsString).Append(c.Text("ownerUserId"))).Where(id => id != "" && id != sender).Distinct().ToArray();
         if (members.Length == 0 || Field("senderGender") == "system") return;
-        var offline = (RedisResult[]?)await Presence(ctx, cid, "offline", members) ?? [];
-        if (offline.Length == 0) return;
-        var ids = offline.Select(r => r.ToString()).ToArray();
+        var ids = await Presence(ctx, cid, "offline", members);
+        if (ids.Length == 0) return;
         var db = ctx.Db();
         var settings = await Settings(ctx, ids, sender);
         ids = settings.snapshot.Names.ToArray();

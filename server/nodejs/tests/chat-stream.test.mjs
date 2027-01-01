@@ -356,11 +356,14 @@ test('direct sends repair a missing peer copy only after approval and count unre
       bulkWrite(operations) { updates[name] = operations.map(op => op.updateOne); },
     });
     const redis = {
-      async sendCommand(args) { events.push(JSON.parse(args[7])); },
-      async eval(lua, options) {
-        assert.deepEqual(options.arguments, ['offline', 'p']);
-        return [];
+      async sendCommand(args) {
+        if (args[0] === 'TIME') return ['1000', '0'];
+        events.push(JSON.parse(args[7]));
       },
+      multi() { return this; },
+      zRemRangeByScore() { return this; },
+      zRange() { return this; },
+      async exec() { return [0, ['p:' + 'x'.repeat(36)]]; },
     };
     const send = write({ db, query: {}, server: { redis } }, viewer, 'room', { text: 'hello' });
     if (statusCode !== 200) {

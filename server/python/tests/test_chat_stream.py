@@ -338,7 +338,8 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         room = dict(_id="mine", id="room", ownerUserId="v", channelType="contact", memberIds=["v", "p"])
         for failure, status in [("permission", 503), ("denied", 403), ("count", 503), ("copy", 503), ("", 200)]:
             req = MagicMock(headers={}, query_params={})
-            req.app.state.redis.eval = AsyncMock(return_value=[])
+            req.app.state.redis.time = AsyncMock(return_value=(1000, 0))
+            req.app.state.redis.pipeline.return_value.execute = AsyncMock(return_value=(0, [b"p:" + b"a" * 36]))
             req.app.state.redis.xadd = AsyncMock()
             database = req.app.state.real
             database.chats.find.return_value.to_list = AsyncMock(return_value=[room])

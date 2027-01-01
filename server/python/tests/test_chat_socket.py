@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from pymongo.errors import PyMongoError
 from base.domain.chat.socket import Rooms, connect, stream
+from base.domain.notifications.chat import offline
 
 
 class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
@@ -16,7 +17,10 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
         self.db = ws.app.state.real
         self.db.chats.find.return_value.to_list = AsyncMock(return_value=[dict(id="room", ownerUserId="viewer")])
         self.redis = ws.app.state.redis
-        self.redis.eval = AsyncMock()
+        self.redis.time = AsyncMock(return_value=(1000, 0))
+        self.redis.zrem = AsyncMock()
+        self.tx = self.redis.pipeline.return_value
+        self.tx.execute = AsyncMock()
         async def idle(*args, **kwargs):
             await asyncio.Event().wait()
 
@@ -43,7 +47,16 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws.close.await_count, 8)
         ws.close.assert_awaited_with(code=1008)
         ws.accept.assert_not_awaited()
-        self.redis.eval.assert_not_awaited()
+        self.redis.time.assert_not_awaited()
+        self.redis.zrem.assert_not_awaited()
+
+    async def test_offline_uses_live_demo_sockets_and_preserves_colons_in_ids(self):
+        self.ws.headers["x-app-session-kind"] = "demo"
+        self.tx.execute.return_value = (1, [b"user:b:" + b"a" * 36, b"user:b:" + b"b" * 36])
+        self.assertEqual(await offline(self.ws, "room", ["a", "user:b", "c"]), ["a", "c"])
+        key = "activities:chat:presence:demo:room"
+        self.tx.zremrangebyscore.assert_called_once_with(key, "-inf", 1000)
+        self.tx.zrange.assert_called_once_with(key, 0, -1)
 
     async def test_frames_retain_their_own_ids_and_cleanup_presence_on_disconnect(self):
         ws = self.ws
@@ -67,9 +80,15 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(sent[1]["messageId"])
         self.assertIsNone(sent[2]["clientId"])
         self.assertEqual((sent[-1]["messageId"], sent[-1]["clientId"]), ("m", "stored"))
-        join, leave = (call.args[2:] for call in self.redis.eval.await_args_list)
-        self.assertEqual(join[:3], ("activities:chat:presence:real:room", "join", "viewer"))
-        self.assertEqual(leave, (join[0], "leave", "viewer", join[-1]))
+        key = "activities:chat:presence:real:room"
+        self.redis.pipeline.assert_called_once_with(transaction=True)
+        self.tx.zremrangebyscore.assert_called_once_with(key, "-inf", 1000)
+        member, = self.tx.zadd.call_args.args[1]
+        self.assertTrue(member.startswith("viewer:"))
+        self.tx.zadd.assert_called_once_with(key, {member: 1090})
+        self.tx.expire.assert_called_once_with(key, 100)
+        self.tx.execute.assert_awaited_once()
+        self.redis.zrem.assert_awaited_once_with(key, member)
         self.assertEqual(self.rooms.rooms, {})
         self.assertIsNone(self.rooms.reader)
 

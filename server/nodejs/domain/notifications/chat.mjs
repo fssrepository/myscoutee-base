@@ -1,15 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { ObjectId } from 'mongodb';
 import { load } from '../localization/bundle.mjs';
 import { text } from '../../common/bootstrap.mjs';
-const lua = readFileSync(new URL('../../../resources/chat/presence.lua', import.meta.url), 'utf8');
 const digest = (s) => createHash('sha256').update(s).digest('hex');
-export function presence(req, cid, command, ...args) {
-  return req.server.redis.eval(lua, {
-    keys: ['activities:chat:presence:' + (req.demo ? 'demo:' : 'real:') + cid],
-    arguments: [command, ...args],
-  });
+export async function presence(req, cid, command, ...args) {
+  const redis = req.server.redis;
+  const key = 'activities:chat:presence:' + (req.demo ? 'demo:' : 'real:') + cid;
+  if (command === 'leave') return redis.zRem(key, args.join(':'));
+  const [seconds] = await redis.sendCommand(['TIME']);
+  const tx = redis.multi().zRemRangeByScore(key, '-inf', Number(seconds));
+  if (command === 'join') {
+    const [, , ttl] = await tx.zAdd(key, { score: Number(seconds) + 90, value: args.join(':') }).expire(key, 100).exec();
+    return ttl;
+  }
+  const [, sockets] = await tx.zRange(key, 0, -1).exec();
+  const online = new Set(sockets.map(socket => socket.slice(0, -37)));
+  return args.filter(id => !online.has(id));
 }
 export function* devices(user) {
   const loc = user.locationCoordinates;

@@ -110,8 +110,42 @@ public sealed class ChatStreamTest
 
     internal static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false, List<string[]> presence = null, List<Doc> calls = null, System.Func<string, string, bool> acceptCall = null)
     {
+        var sockets = new HashSet<string>();
+        if (presence == null) sockets.Add("p:" + System.Guid.NewGuid());
         var redis = MongoRead.Mock<IDatabase>((method, args) =>
         {
+            if (method.Name == "ExecuteAsync" && args[0].ToString() == "TIME")
+                return Task.FromResult(RedisResult.Create(new RedisValue[] { "1000", "0" }));
+            if (method.Name == "SortedSetRemoveAsync")
+            {
+                var value = args[1].ToString();
+                presence.Add(["leave", value[..^37], value[^36..]]);
+                return Task.FromResult(sockets.Remove(value));
+            }
+            if (method.Name == "CreateTransaction") return MongoRead.Mock<ITransaction>((operation, parameters) =>
+            {
+                if (operation.Name == "ExecuteAsync") return Task.FromResult(true);
+                Assert.IsTrue(parameters[0].ToString().StartsWith("activities:chat:presence:"));
+                switch (operation.Name)
+                {
+                    case "SortedSetRemoveRangeByScoreAsync":
+                        Assert.AreEqual(double.NegativeInfinity, parameters[1]);
+                        Assert.AreEqual(1000d, parameters[2]);
+                        return Task.FromResult(0L);
+                    case "SortedSetAddAsync":
+                        var value = parameters[1].ToString();
+                        Assert.AreEqual(1090d, parameters[2]);
+                        presence.Add(["join", value[..^37], value[^36..]]);
+                        return Task.FromResult(sockets.Add(value));
+                    case "KeyExpireAsync":
+                        Assert.AreEqual(System.TimeSpan.FromSeconds(100), parameters[1]);
+                        return Task.FromResult(true);
+                    case "SortedSetRangeByRankAsync":
+                        return Task.FromResult(sockets.Select(v => (RedisValue)v).ToArray());
+                    default:
+                        throw new System.NotSupportedException(operation.Name);
+                }
+            });
             if (method.Name == "ScriptEvaluateAsync")
             {
                 var values = (RedisValue[])args[2];
@@ -129,14 +163,7 @@ public sealed class ChatStreamTest
                     calls.Add(Doc.Parse(values[5].ToString()));
                     return Task.FromResult(RedisResult.Create((RedisValue)(accepted ? 1 : 0)));
                 }
-                if (presence != null)
-                {
-                    presence.Add(values.Select(value => value.ToString()).ToArray());
-                    return Task.FromResult<RedisResult>(null);
-                }
-                Assert.AreEqual("offline", values[0].ToString());
-                Assert.AreEqual("p", values[1].ToString());
-                return Task.FromResult<RedisResult>(null);
+                throw new System.NotSupportedException("Unexpected script evaluation");
             }
             Assert.AreEqual("ExecuteAsync", method.Name);
             Assert.AreEqual("XADD", args[0]);

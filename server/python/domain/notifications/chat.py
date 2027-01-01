@@ -3,7 +3,6 @@ import hashlib
 import math
 import os
 from datetime import datetime
-from pathlib import Path
 from urllib.parse import quote_plus
 from uuid import uuid4
 
@@ -11,15 +10,33 @@ from base.common.bootstrap import db, is_demo, text
 from bson import ObjectId
 from pymongo import UpdateOne
 
-lua = (Path(__file__).resolve().parents[3] / "resources/chat/presence.lua").read_text()
-
-
 def key(req, cid):
     return "activities:chat:presence:" + ("demo:" if is_demo(req) else "real:") + cid
 
 
 async def presence(ws, cid, uid, connection, op):
-    await ws.app.state.redis.eval(lua, 1, key(ws, cid), op, uid, connection)
+    redis, room = ws.app.state.redis, key(ws, cid)
+    member = f"{uid}:{connection}"
+    if op == "leave":
+        await redis.zrem(room, member)
+        return
+    now, _ = await redis.time()
+    tx = redis.pipeline(transaction=True)
+    tx.zremrangebyscore(room, "-inf", now)
+    tx.zadd(room, {member: now + 90})
+    tx.expire(room, 100)
+    await tx.execute()
+
+
+async def offline(req, cid, members):
+    redis, room = req.app.state.redis, key(req, cid)
+    now, _ = await redis.time()
+    tx = redis.pipeline(transaction=True)
+    tx.zremrangebyscore(room, "-inf", now)
+    tx.zrange(room, 0, -1)
+    _, sockets = await tx.execute()
+    online = {entry[:-37].decode() for entry in sockets}
+    return [uid for uid in members if uid not in online]
 
 
 async def refresh(ws, cid, uid, connection):
@@ -53,7 +70,7 @@ async def notify(req, cid, copies, v):
     members = {u for c in copies for u in (c["ownerUserId"], *(c.get("memberIds") or [])) if u and u != sender}
     if not members or v.get("senderGender") == "system":
         return
-    ids = [u.decode() for u in await req.app.state.redis.eval(lua, 1, key(req, cid), "offline", *members)]
+    ids = await offline(req, cid, members)
     if not ids:
         return
     database = db(req)

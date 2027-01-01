@@ -4,6 +4,7 @@ namespace MyScoutee;
 
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
+require __DIR__ . "/support/ChatPresence.php";
 
 $rooms = new Rooms();
 $encode = (new \ReflectionMethod($rooms, "encodeFrame"))->getClosure($rooms);
@@ -85,11 +86,7 @@ final class ChatStreamRedis extends \Redis
 {
     public array $commands = [];
     public bool $offline = false;
-    public function eval(string $script, array $args = [], int $num_keys = 0): mixed
-    {
-        if (array_slice($args, 1) !== ["offline", "p"]) throw new \RuntimeException("Unexpected presence check");
-        return [];
-    }
+    use ChatPresence;
     public function rawCommand(string $command, mixed ...$args): mixed
     {
         $this->commands[] = [$command, ...$args];
@@ -98,6 +95,7 @@ final class ChatStreamRedis extends \Redis
     }
 }
 $ctx->server->redis = new ChatStreamRedis();
+$ctx->server->redis->sockets["p:" . uuid()] = true;
 $activity = ["type" => "typing", "chatId" => "room", "senderId" => "s"];
 publish($ctx, $activity, $rooms);
 $users->failed = false;

@@ -9,6 +9,7 @@ use Workerman\Timer;
 
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
+require __DIR__ . "/support/ChatPresence.php";
 require __DIR__ . "/support/ChatRooms.php";
 
 final class SocketConnection extends TcpConnection
@@ -52,12 +53,8 @@ $db->i18n_messages->rows = [
 $db->accessPolicyDefinitions->rows = [["permission" => "chat.message.edit", "resourceType" => "chat", "grants" => []]];
 $db->chatMessages->rows = [["id" => "m", "text" => "hello", "chatId" => "room", "senderAvatar" => ["id" => "viewer"], "clientId" => "stored"]];
 $redis = $app->redis = new class extends \Redis {
-    public array $presence = [], $batch = [];
-    public function eval(string $script, array $args = [], int $num_keys = 0): mixed
-    {
-        $this->presence[] = $args;
-        return 1;
-    }
+    use ChatPresence;
+    public array $batch = [];
     public function xRevRange(string $key, string $end, string $start, int $count = -1): array
     {
         return $key === STREAM ? ["1-0" => []] : [];
@@ -126,4 +123,25 @@ $protocol::input("\x81", $ws);
 if ($ws->closed) throw new \RuntimeException("Partial text frame rejected");
 $protocol::input("\x82\x80\x00\x00\x00\x00", $ws);
 if (!$ws->closed || $timers->getTimerCount() !== 0) throw new \RuntimeException("Binary frame accepted");
+$ctx = new Context($app, new Request("GET /ws?sessionKind=demo HTTP/1.1\r\nHost: local\r\n\r\n"), $ws);
+$one = uuid();
+$two = uuid();
+presence($ctx, "room", "join", "u:b", $one);
+presence($ctx, "room", "join", "u:b", $two);
+presence($ctx, "room", "leave", "u:b", $one);
+if (end($redis->presence)[0] !== "activities:chat:presence:demo:room"
+    || presence($ctx, "room", "offline", "a", "u:b", "c") !== ["a", "c"]) {
+    throw new \RuntimeException("Lost the other live socket");
+}
+presence($ctx, "room", "leave", "u:b", $two);
+if (presence($ctx, "room", "offline", "u:b") !== ["u:b"]) throw new \RuntimeException("Kept stale viewer");
+foreach (["failQueue", "failExec"] as $failure) {
+    $redis->$failure = true;
+    try {
+        presence($ctx, "room", "offline", "u:b");
+        throw new \RuntimeException("Ignored transaction failure");
+    } catch (\RedisException) {}
+    if ($redis->inTransaction) throw new \RuntimeException("Transaction leaked");
+    $redis->$failure = false;
+}
 echo "PASS websocket handshake, acknowledgements, stream isolation and cleanup\n";
