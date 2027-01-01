@@ -74,15 +74,17 @@ public class ChatCallSignalingService {
         nodes = List.copyOf(configured);
     }
 
-    public synchronized void handle(WebSocketSession session, String chatId, String userId, Request request) throws IOException {
-        var attributes = session.getAttributes();
-        long minute = System.currentTimeMillis() / 60000;
+    static void checkRate(Map<String, Object> attributes, long minute) {
         if (!Long.valueOf(minute).equals(attributes.get("callRateMinute"))) {
             attributes.put("callRateMinute", minute); attributes.put("callRateCount", 0);
         }
         int count = (int) attributes.getOrDefault("callRateCount", 0) + 1;
         attributes.put("callRateCount", count);
         if (count > 512) throw new IllegalArgumentException("Call signaling rate exceeded.");
+    }
+
+    public synchronized void handle(WebSocketSession session, String chatId, String userId, Request request) throws IOException {
+        checkRate(session.getAttributes(), System.currentTimeMillis() / 60000);
         if (request == null || !chats.hasChatAccess(chatId, userId)
                 || !sessions.isRegistered(chatId, userId, session)) {
             throw new IllegalArgumentException("Chat call access denied.");
@@ -123,7 +125,7 @@ public class ChatCallSignalingService {
             room.participants.put(session.getId(), participant);
             if (created) rooms.put(key, room);
             publishRoster(key, room);
-            if (created) {
+            if (created && !room.participants.isEmpty()) {
                 for (var ref : sessions.chatSessions(chatId)) {
                     if (ref.mode() == key.mode() && !ref.session().getId().equals(session.getId())
                             && ref.session().isOpen() && chats.hasChatAccess(chatId, ref.userId())) {
@@ -193,7 +195,6 @@ public class ChatCallSignalingService {
         var uri = session.getUri();
         String host = uri == null ? null : uri.getHost();
         if (host == null || !host.matches("[A-Za-z0-9.\\[\\]:-]+")) throw new IllegalArgumentException("Invalid STUN host.");
-        if (host.contains(":") && !host.startsWith("[")) host = "[" + host + "]";
         return List.of(new StunNode("owned-0", "MyScoutee", List.of("stun:" + host + ":" + publicPort)));
     }
 
@@ -247,14 +248,12 @@ public class ChatCallSignalingService {
                 try {
                     MongoSessionModeContext.set(entry.getKey().mode());
                     removeParticipant(entry.getKey(), entry.getValue(), session.getId());
-                } catch (IOException ignored) {
-                    // A remaining participant's own socket cleanup removes it on disconnect.
                 } finally { MongoSessionModeContext.set(previous); }
             }
         }
     }
 
-    private void removeParticipant(RoomKey key, Room room, String sessionId) throws IOException {
+    private void removeParticipant(RoomKey key, Room room, String sessionId) {
         room.participants.remove(sessionId);
         if (room.participants.isEmpty()) {
             rooms.remove(key, room);
@@ -267,7 +266,7 @@ public class ChatCallSignalingService {
         } else publishRoster(key, room);
     }
 
-    private void publishRoster(RoomKey key, Room room) throws IOException {
+    private void publishRoster(RoomKey key, Room room) {
         var refs = sessions.chatSessions(key.chatId()).stream().filter(ref -> ref.mode() == key.mode()
                 && ref.session().isOpen() && room.participants.containsKey(ref.session().getId())).toList();
         for (var ref : refs) {

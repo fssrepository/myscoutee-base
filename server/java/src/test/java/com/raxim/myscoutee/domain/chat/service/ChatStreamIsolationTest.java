@@ -170,7 +170,7 @@ class ChatStreamIsolationTest {
         when(viewer.getAttributes()).thenReturn(new java.util.HashMap<>());
         when(registry.isRegistered("room", "viewer", viewer)).thenReturn(true);
         var config = new ChatCallSignalingService.Request("configuration", null, null, null, null, null, null, null, null, null);
-        for (var uri : java.util.Arrays.asList(null, java.net.URI.create("/ws"))) {
+        for (var uri : java.util.Arrays.asList(null, java.net.URI.create("/ws"), java.net.URI.create("ws://[fe80::1%25eth0]/ws"))) {
             when(viewer.getUri()).thenReturn(uri);
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> calls.handle(viewer, "room", "viewer", config))
                     .isInstanceOf(IllegalArgumentException.class);
@@ -366,6 +366,89 @@ class ChatStreamIsolationTest {
             r.send(r.host, r.frame("leave", null, null, null, null));
             assertThat(r.events.getLast().kind()).isEqualTo("ended");
             r.reject(r.host, signal);
+        }
+    }
+
+    @Test
+    void callRateLimitResetsAtTheNextMinute() {
+        var attrs = new java.util.HashMap<String, Object>();
+        for (int i = 0; i < 512; i++) ChatCallSignalingService.checkRate(attrs, 12);
+        assertThatThrownBy(() -> ChatCallSignalingService.checkRate(attrs, 12))
+                .isInstanceOf(IllegalArgumentException.class);
+        ChatCallSignalingService.checkRate(attrs, 13);
+        assertThat(attrs).containsEntry("callRateCount", 1);
+    }
+
+    @Test
+    void callValidatesIdentityAndCapacityBeforeChangingMembership() throws Exception {
+        try (var r = new CallRoom()) {
+            var join = r.join();
+            r.calls.publishAvailability(false);
+            r.reject(r.host, join);
+            r.calls.publishAvailability(true);
+            for (var bad : java.util.Arrays.asList(null, "AAAAAAAA-1111-2222-3333-444444444444")) {
+                r.reject(r.host, new Request("join", bad, null, "AQ==", null, false, "owned-0", join.clientId(), null, null));
+                r.reject(r.host, new Request("join", r.id, null, "AQ==", null, false, "owned-0", bad, null, null));
+            }
+            for (var bad : java.util.Arrays.asList(null, "a".repeat(8193), "not valid")) {
+                r.reject(r.host, new Request("join", r.id, null, bad, null, false, "owned-0", join.clientId(), null, null));
+            }
+            r.reject(r.host, new Request("join", r.id, null, "AQ==", null, false, "missing", join.clientId(), null, null));
+            assertThat(r.events).isEmpty();
+            r.send(r.host, join);
+            var otherId = UUID.randomUUID().toString();
+            r.reject(r.peer, new Request("join", otherId, null, "AQ==", null, false, "owned-0", join.clientId(), null, null));
+            r.reject(r.peer, new Request("decline", otherId, null, null, null, null, null, null, null, null));
+            r.reject(r.peer, new Request("join", r.id, null, "AQ==", null, false, "owned-1", join.clientId(), null, null));
+            for (int i = 1; i < 16; i++) r.send(r.add("guest" + i), r.join());
+            r.reject(r.peer, r.join());
+            r.send(r.host, join);
+            assertThat(r.events.getLast().participants()).hasSize(16);
+        }
+    }
+
+    @Test
+    void callRevokedWhileJoiningDoesNotInviteOtherViewers() throws Exception {
+        try (var r = new CallRoom()) {
+            when(r.access.hasChatAccess("room", "host")).thenReturn(true, false);
+            r.send(r.host, r.join());
+            assertThat(r.events).isEmpty();
+            r.send(r.peer, r.frame("configuration", null, null, null, null));
+            assertThat(r.events).isEmpty();
+        }
+    }
+
+    @Test
+    void callDisconnectedAndRevokedViewersDoNotInterruptOtherRecipients() throws Exception {
+        try (var r = new CallRoom()) {
+            MongoSessionModeContext.set(MongoSessionMode.DEMO);
+            var demo = r.add("demo");
+            MongoSessionModeContext.set(MongoSessionMode.REAL);
+            when(r.access.hasChatAccess("room", "other")).thenReturn(false, true);
+            r.send(r.host, r.join());
+            assertThat(r.events).extracting(Event::kind).containsExactly("roster", "invite");
+            r.send(r.peer, r.join());
+            r.send(r.other, r.join());
+            r.calls.disconnected(demo);
+            when(r.peer.isOpen()).thenReturn(false);
+            var signal = r.frame("signal", "other", "opaque", null, null);
+            r.events.clear();
+            r.send(r.host, signal);
+            r.send(r.other, r.frame("decline", null, null, null, null));
+            assertThat(r.events).extracting(Event::kind).containsExactly("signal", "declined", "declined");
+            when(r.peer.isOpen()).thenReturn(true);
+            doThrow(new IOException("closed")).when(r.registry).sendEvent(eq(r.peer), any(Event.class));
+            r.events.clear();
+            r.send(r.host, signal);
+            assertThat(r.events).extracting(Event::kind).containsExactly("signal");
+            r.send(r.host, r.frame("mute", "peer", null, null, true));
+            when(r.access.hasChatAccess("room", "peer")).thenReturn(false, true);
+            r.send(r.host, r.frame("mute", "peer", null, null, false));
+            assertThat(r.events.getLast().participants()).hasSize(2);
+            r.calls.disconnected(r.host);
+            r.calls.disconnected(r.other);
+            assertThat(r.events.getLast().kind()).isEqualTo("ended");
+            verify(r.registry, never()).sendEvent(eq(demo), any(Event.class));
         }
     }
 
