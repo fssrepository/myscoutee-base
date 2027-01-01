@@ -2,4 +2,5 @@ dependencies {
     api project(':transport-read')
     api project(':access-transport')
     api 'org.springframework:spring-websocket'
+    testImplementation 'jakarta.servlet:jakarta.servlet-api'
 }
