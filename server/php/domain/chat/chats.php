@@ -17,13 +17,14 @@ const PROFILE_FIELDS = [
 function bounds(array $q, int $default = 10): array
 {
     $size = integer((string) ($q["limit"] ?? ""), $default);
-    $offset = filter_var($q["cursor"] ?? 0, FILTER_VALIDATE_INT);
-    return [max(0, (int) $offset), min(100, $size > 0 ? $size : $default)];
+    $raw = text($q, "cursor");
+    $offset = preg_match('/^\+?\d+$/D', $raw) && (int) $raw <= 2147483647 ? (int) $raw : 0;
+    return [$offset, min(100, $size > 0 ? $size : $default)];
 }
 function page(array $items, int $start, int $total): array
 {
     $end = $start + count($items);
-    return ["items" => $items, "total" => $total, "nextCursor" => $items && $end < $total ? (string) $end : null];
+    return ["items" => $items, "total" => min($total, 2147483647), "nextCursor" => $items && $end < $total ? (string) $end : null];
 }
 function chatCursor(string $raw): array
 {
@@ -97,6 +98,9 @@ function fetchPage(
         $next = ["id" => isset($sort["userId"]) ? $last["userId"] : $last["id"]];
         if (!isset($sort["userId"])) {
             $date = isset($sort["sentAtIso"]) ? "sentAtIso" : "dateIso";
+            if ($date === "dateIso" && empty($last[$date])) {
+                return [$items, $total, $after ? null : (string) ($offset + count($items))];
+            }
             if (!empty($last[$date])) {
                 $next["at"] = $last[$date];
             }
@@ -289,11 +293,16 @@ function chatList(Database $db, array $u, array $q, bool $simple = false): array
     [$offset, $size] = $simple ? [0, 100] : bounds($q);
     $match = ["ownerUserId" => $u["userId"], "archivedAtIso" => null];
     $context = text($q, "contextFilter");
-    if ($context === "contacts") {
-        $match["channelType"] = "contact";
+    $channels = [];
+    foreach (explode(",", $context) as $key) {
+        if ($key === "contacts") {
+            $channels[] = "contact";
+        } elseif ($key === "appSupport" || $key === "service") {
+            array_push($channels, "appSupport", "supportCase");
+        }
     }
-    if (in_array($context, ["appSupport", "service"], true)) {
-        $match["channelType"] = ['$in' => ["appSupport", "supportCase"]];
+    if ($channels) {
+        $match["channelType"] = count($channels) === 1 ? $channels[0] : ['$in' => $channels];
     }
     if ($start = text($q, "rangeStartIso")) {
         $match["dateIso"]['$gte'] = $start;
@@ -317,7 +326,7 @@ function chatList(Database $db, array $u, array $q, bool $simple = false): array
     $counts = menu($u);
     return [
         "items" => array_map(fn($r) => chatView($r, $people), $items),
-        "total" => $total,
+        "total" => min($total, 2147483647),
         "nextCursor" => $cursor,
         "chats" => $counts["chats"],
         "chatCounters" => $counts["chat"],

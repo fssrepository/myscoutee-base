@@ -225,6 +225,7 @@ impl Chats<'_> {
         let filter = q.context_filter.trim();
         let admin_page = q.admin_service_only && filter == "service";
         let mut next = None;
+        let mut seek = false;
         let (mut records, total) = if admin_page {
             if !admin(self.profile) {
                 return Err(StatusCode::FORBIDDEN);
@@ -234,19 +235,25 @@ impl Chats<'_> {
                 .map_err(|_| STORAGE)?
         } else {
             let mut criteria = doc! {"ownerUserId":owner, "archivedAtIso":null};
-            if filter == "contacts" {
-                criteria.insert("channelType", "contact");
-            } else if filter == "appSupport"
-                || filter == "service" && self.presentation.channels.is_empty()
-            {
-                criteria.insert("channelType", doc! {"$in":["appSupport","supportCase"]});
-            } else if let Some((_, channel)) = self
-                .presentation
-                .channels
-                .iter()
-                .find(|(k, _)| *k == filter)
-            {
-                criteria.insert("channelType", *channel);
+            let mut channels = Vec::new();
+            for key in filter.split(',') {
+                match key {
+                    "contacts" => channels.push("contact"),
+                    "appSupport" => channels.extend(["appSupport", "supportCase"]),
+                    "service" if self.presentation.channels.is_empty() => {
+                        channels.extend(["appSupport", "supportCase"]);
+                    }
+                    _ => {
+                        if let Some((_, channel)) = self.presentation.channels.iter().find(|(k, _)| *k == key) {
+                            channels.push(*channel);
+                        }
+                    }
+                }
+            }
+            if channels.len() == 1 {
+                criteria.insert("channelType", channels[0]);
+            } else if !channels.is_empty() {
+                criteria.insert("channelType", doc! {"$in":channels});
             }
             let dates = q.dates(false);
             if !dates.is_empty() {
@@ -257,11 +264,12 @@ impl Chats<'_> {
             let after = Cursor::read(&q.cursor)
                 .filter(|c| !c.at.is_empty())
                 .map(|c| c.rooms(&order));
+            seek = after.is_some();
             let (records, total, more) =
                 find_page(&chats, criteria, after, order, offset, limit, None)
                     .await
                     .map_err(|_| STORAGE)?;
-            if more && let Some(last) = records.last() {
+            if more && let Some(last) = records.last().filter(|row| !row.date_iso.is_empty()) {
                 next = Some(
                     Cursor {
                         id: last.chat_id.clone(),
@@ -300,7 +308,7 @@ impl Chats<'_> {
             })
             .collect();
         let mut out = result(items, total);
-        if !admin_page {
+        if next.is_some() || seek {
             out["nextCursor"] = json!(next);
         }
         Ok(out)
@@ -412,5 +420,175 @@ impl Chats<'_> {
             .encode()
         }));
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{chat::PageDetails, test_support::chats};
+    use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
+    use std::collections::HashMap;
+
+    fn query(filter: &str, cursor: &str, limit: i32) -> PageQuery {
+        PageQuery::integration(filter.into(), cursor.into(), limit)
+    }
+
+    fn failure() -> Document {
+        doc! {"ok":0, "code":2, "errmsg":"offline"}
+    }
+
+    #[tokio::test]
+    async fn combined_filters_keep_owner_sort_and_projection() {
+        let owner = doc! {"userId":"me"};
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let mongo = Mongo::new(vec![
+            cursor("chats", vec![doc! {"id":"a","memberIds":["friend"]}]),
+            cursor("users", vec![doc! {"userId":"friend", "name":"Ada"}]),
+            cursor("chats", vec![]), cursor("chats", vec![]), cursor("chats", vec![]),
+        ]).await;
+        let mut service = chats(&mongo, &owner, &redis);
+        service.presentation.channels = &[("events", "mainEvent")];
+        service.presentation.present_page = Some(|_, rooms| Box::pin(async move {
+            assert_eq!(rooms.len(), 1);
+            Ok(HashMap::from([(rooms[0].chat_id.clone(), PageDetails {
+                metrics: json!({"members":7}), navigation_context: json!("group"),
+            })]))
+        }));
+        let q = PageQuery {
+            sort: " Relevance ".into(), sort_direction: "ASC".into(),
+            range_start_iso: " 2026-03-01 ".into(), range_end_iso: "2026-04-01".into(),
+            ..query(" contacts,appSupport,unknown,events,service ", " 2 ", 110)
+        };
+        let result = service.page(q).await.unwrap();
+        assert_eq!(result["total"], 3);
+        assert!(result["nextCursor"].is_null());
+        let item = &result["items"][0];
+        assert_eq!(item["members"][0]["name"], "Ada");
+        assert_eq!(item["metrics"]["members"], 7);
+        assert_eq!(item["navigationContext"], "group");
+        service.page(query("contacts", "2147483648", -1)).await.unwrap();
+        service.page(query("all", "-2", 0)).await.unwrap();
+        service.presentation.channels = &[];
+        service.page(query("service", "garbage", 10)).await.unwrap();
+        let cmds = mongo.commands();
+        assert_eq!(cmds[0].get_document("filter").unwrap(), &doc! {
+            "ownerUserId":"me","archivedAtIso":null,
+            "channelType":{"$in":["contact","appSupport","supportCase","mainEvent"]},
+            "dateIso":{"$gte":"2026-03-01","$lte":"2026-04-01"}
+        });
+        assert_eq!(cmds[0].get_document("sort").unwrap(), &doc! {"unread":1,"dateIso":-1,"id":1});
+        assert_eq!(cmds[0].get_i64("skip"), Ok(2));
+        assert_eq!(cmds[0].get_i64("limit"), Ok(100));
+        assert_eq!(cmds[2].get_document("filter").unwrap().get_str("channelType"), Ok("contact"));
+        assert_eq!(cmds[2].get_i64("limit"), Ok(10));
+        assert!(!cmds[3].get_document("filter").unwrap().contains_key("channelType"));
+        assert_eq!(cmds[4].get_document("filter").unwrap().get_document("channelType").unwrap(),
+            &doc! {"$in":["appSupport","supportCase"]});
+    }
+
+    #[tokio::test]
+    async fn cursor_only_advances_by_date_or_first_page_offset() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me"};
+        let anchor = r#"{"id":"a","at":"when","unread":2}"#;
+        for (start, date, expected) in [
+            ("", "when", json!(anchor)), (anchor, "when", json!(anchor)),
+            ("", "", json!("1")), (anchor, "", Value::Null),
+        ] {
+            let mut rows = vec![doc! {"id":"a","dateIso":date,"unread":2}];
+            if !start.is_empty() { rows.push(doc! {"id":"b"}); }
+            let mongo = Mongo::new(vec![
+                cursor("chats", rows), cursor("chats", vec![doc! {"n":i64::MAX}]),
+            ]).await;
+            let result = chats(&mongo, &owner, &redis).page(query("contacts", start, 1)).await.unwrap();
+            assert_eq!(result["nextCursor"], expected);
+            assert_eq!(result["total"], i32::MAX);
+            assert_eq!(result["items"].as_array().unwrap().len(), 1);
+            let cmds = mongo.commands();
+            assert_eq!(cmds[0].get_i64("limit").unwrap(), if start.is_empty() {1} else {2});
+            assert_eq!(cmds[1].get_str("aggregate"), Ok("chats"));
+        }
+    }
+
+    #[test]
+    fn cursor_validates_values_and_handles_missing_unread_in_both_directions() {
+        for raw in ["{", "malformed", r#"{"id":""}"#, r#"{"id":"a","unread":2147483648}"#] {
+            assert!(Cursor::read(raw).is_none());
+        }
+        let mut c = Cursor::read(r#"{"id":"id","at":"date"}"#).unwrap();
+        for dir in [1, -1] {
+            let op = if dir == 1 { "$gt" } else { "$lt" };
+            assert_eq!(c.rooms(&doc! {"dateIso":dir}),
+                doc! {"$or":[{"dateIso":{op:"date"}},{"dateIso":"date","id":{"$gt":"id"}}]});
+            for unread in [None, Some(2)] {
+                c.unread = unread;
+                let q = PageQuery {
+                    secondary_filter: "RELEVANT".into(),
+                    sort_direction: if dir == 1 { "asc".into() } else { "".into() },
+                    ..Default::default()
+                };
+                let filter = c.rooms(&q.order());
+                let rows = filter.get_array("$or").unwrap();
+                assert_eq!(rows[1].as_document().unwrap(), &doc! {"unread":unread,"dateIso":"date","id":{"$gt":"id"}});
+                match unread {
+                    Some(n) => {
+                        assert_eq!(rows[2].as_document().unwrap(), &doc! {"unread":{op:n}});
+                        if dir < 0 { assert_eq!(rows[3].as_document().unwrap(), &doc! {"unread":null}); }
+                    }
+                    None if dir > 0 => assert_eq!(rows[2].as_document().unwrap(), &doc! {"unread":{"$ne":null}}),
+                    None => assert_eq!(rows.len(), 2),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn support_filter_follows_workspace_and_viewer_copy_selection() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me","workspaceGroupId":"team","hostTier":"admin"};
+        let mongo = Mongo::new(vec![
+            cursor("chats", vec![doc! {"metadata":[{"total":5}],"items":[{"id":"a"}]}]),
+            cursor("chats", vec![doc! {"metadata":[],"items":[]}]),
+            cursor("chats", vec![]), failure(),
+        ]).await;
+        let service = chats(&mongo, &owner, &redis);
+        let admin = || PageQuery { admin_service_only:true, ..query("service", "", 1) };
+        let q = PageQuery {
+            range_start_iso: "2026-03-01T01:00:00+01:00".into(), range_end_iso:"invalid".into(),
+            support_case_filter:" Solved ".into(), ..admin()
+        };
+        let result = service.page(q).await.unwrap();
+        assert_eq!(result["nextCursor"], "1");
+        assert_eq!(result["total"], 5);
+        for _ in 0..2 {
+            assert_eq!(service.page(admin()).await.unwrap()["total"], 0);
+        }
+        assert_eq!(service.page(admin()).await, Err(STORAGE));
+        let cmds = mongo.commands();
+        let stages = cmds[0].get_array("pipeline").unwrap();
+        assert_eq!(stages[0].as_document().unwrap().get_document("$match").unwrap().get_str("supportBaseGroupId"), Ok("team"));
+        assert!(stages[3].as_document().unwrap().contains_key("$group"));
+        assert_eq!(stages[5].as_document().unwrap(), &doc! {"$match":{
+            "supportCase.status":"solved","dateIso":{"$gte":"2026-03-01T00:00:00Z"}
+        }});
+        assert_eq!(cmds[1].get_array("pipeline").unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn reversed_dates_and_forbidden_support_skip_storage_and_failures_return_unavailable() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me"};
+        let mongo = Mongo::new(vec![failure(), cursor("chats", vec![doc! {"id":"a","memberIds":["a"]}]), failure(),
+            cursor("chats", vec![doc! {"id":"a"}])]).await;
+        let mut service = chats(&mongo, &owner, &redis);
+        let q = PageQuery { range_start_iso:"2026-04-02".into(), range_end_iso:"2026-04-01".into(), ..Default::default() };
+        assert_eq!(service.page(q).await.unwrap()["total"], 0);
+        assert_eq!(chats(&mongo, &doc!{}, &redis).page(Default::default()).await.unwrap()["total"], 0);
+        assert_eq!(service.page(PageQuery { admin_service_only:true, ..query("service","",1) }).await, Err(StatusCode::FORBIDDEN));
+        for _ in 0..2 { assert_eq!(service.page(Default::default()).await, Err(STORAGE)); }
+        service.presentation.present_page = Some(|_, _| Box::pin(async { Err(error::Error::custom("read")) }));
+        assert_eq!(service.page(Default::default()).await, Err(STORAGE));
+        assert_eq!(mongo.commands().len(), 4);
     }
 }

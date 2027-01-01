@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime, timezone
 
 from base.common.bootstrap import db, integer, name_uuid, strings, text
@@ -23,9 +24,9 @@ profile_fields = {
 
 
 def bounds(q, default=10):
-    try:
-        start = max(0, int(q.get("cursor") or 0))
-    except ValueError:
+    raw = str(q.get("cursor", "")).strip()
+    start = int(raw) if re.fullmatch(r"\+?[0-9]{1,10}", raw) else 0
+    if start > 2147483647:
         start = 0
     size = integer(q.get("limit"), default)
     return start, min(100, size if size > 0 else default)
@@ -33,7 +34,7 @@ def bounds(q, default=10):
 
 def page(items, start, total):
     end = start + len(items)
-    return {"items": items, "total": total, "nextCursor": str(end) if items and end < total else None}
+    return {"items": items, "total": min(total, 2147483647), "nextCursor": str(end) if items and end < total else None}
 
 
 def read_cursor(raw):
@@ -91,6 +92,8 @@ async def fetch(rows, query, sort, offset, limit, anchor, projection=None):
         result = {"id": last["userId"] if key == "userId" else last["id"]}
         if key != "userId":
             at = last.get("sentAtIso" if key == "sentAtIso" else "dateIso")
+            if key != "sentAtIso" and not at:
+                return items, total, None if boundary else str(offset + len(items))
             if at:
                 result["at"] = at
             if key != "sentAtIso" and last.get("unread") is not None:
@@ -250,10 +253,14 @@ async def listing(database, user, q, simple=False):
     start, size = (0, 100) if simple else bounds(q)
     context = text(q, "contextFilter")
     query = {"ownerUserId": user["userId"], "archivedAtIso": None}
-    if context == "contacts":
-        query["channelType"] = "contact"
-    if context in ("appSupport", "service"):
-        query["channelType"] = {"$in": ["appSupport", "supportCase"]}
+    channels = []
+    for key in context.split(","):
+        if key == "contacts":
+            channels.append("contact")
+        elif key in ("appSupport", "service"):
+            channels.extend(("appSupport", "supportCase"))
+    if channels:
+        query["channelType"] = channels[0] if len(channels) == 1 else {"$in": channels}
     date = {op: text(q, k) for op, k in [("$gte", "rangeStartIso"), ("$lte", "rangeEndIso")] if text(q, k)}
     if date:
         query["dateIso"] = date

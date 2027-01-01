@@ -704,6 +704,44 @@ class ChatServiceTest {
     }
 
     @Test
+    void queryChatPageCombinesContextsAndKeepsOwnerAndDateFilters() {
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        stubEmptyMenuCounters("viewer");
+        when(mongoTemplate.find(any(Query.class), eq(Chat.class))).thenReturn(List.of(chat("a", "viewer", 0)));
+        var result = service.queryChatPage("viewer", " contacts,appSupport,unknown ", "relevance", "ASC",
+                null, " 2 ", 110, " 2026-03-01 ", "2026-04-01", false, null);
+        assertThat(result.total()).isEqualTo(3);
+        assertThat(result.nextCursor()).isNull();
+        var query = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).find(query.capture(), eq(Chat.class));
+        var page = query.getValue();
+        assertThat(page.getLimit()).isEqualTo(100);
+        assertThat(page.getSkip()).isEqualTo(2);
+        assertThat(page.getSortObject()).isEqualTo(new Document("unread", 1).append("dateIso", -1).append("chatId", 1));
+        assertThat(page.getQueryObject().getList("$and", Document.class)).containsExactly(
+                new Document("ownerUserId", "viewer").append("archivedAtIso", null),
+                new Document("channelType", new Document("$in", List.of("contact", "appSupport", "supportCase"))),
+                new Document("dateIso", new Document("$gte", "2026-03-01").append("$lte", "2026-04-01")));
+        verify(mongoTemplate, never()).count(any(Query.class), eq(Chat.class));
+    }
+
+    @Test
+    void queryChatPageFallsBackToOffsetOnlyForUndatedFirstPage() {
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        stubEmptyMenuCounters("viewer");
+        var room = chat("a", "viewer", 3, "");
+        when(mongoTemplate.find(any(Query.class), eq(Chat.class))).thenReturn(List.of(room), List.of(room, room));
+        when(mongoTemplate.count(any(Query.class), eq(Chat.class))).thenReturn(Long.MAX_VALUE);
+        var first = service.queryChatPage("viewer", "contacts", null, null, null, "2147483648", 1, null, null, false, null);
+        assertThat(first.total()).isEqualTo(Integer.MAX_VALUE);
+        assertThat(first.nextCursor()).isEqualTo("1");
+        var last = service.queryChatPage("viewer", "service", null, null, null, new ChatCursor("z", "date", 3).encode(),
+                1, null, null, false, null);
+        assertThat(last.items()).hasSize(1);
+        assertThat(last.nextCursor()).isNull();
+    }
+
+    @Test
     void queryChatPageSortsLocalIsoSeedDatesByRequestedDateOrder() {
         Chat oldChat = chat("zz-old", "viewer", 0, "2026-03-01T07:48:00");
         Chat newChat = chat("aa-new", "viewer", 0, "2026-03-01T14:03:00");

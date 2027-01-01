@@ -6,13 +6,13 @@ import { menu } from '../accounts/profile.mjs';
 
 const projection = { _id: 0, userId: 1, name: 1, initials: 1, gender: 1, images: 1, status: 1, profileStatus: 1 };
 export function bounds(q, defaultSize = 10) {
-  const offset = Number(q.cursor);
+  const offset = /^\+?\d+$/.test(String(q.cursor).trim()) ? Number(q.cursor) : 0;
   const size = integer(String(q.limit ?? ''), defaultSize);
-  return [Number.isSafeInteger(offset) && offset > 0 ? offset : 0, Math.min(100, size > 0 ? size : defaultSize)];
+  return [offset <= 2147483647 ? offset : 0, Math.min(100, size > 0 ? size : defaultSize)];
 }
 export function page(items, offset, total) {
   const end = offset + items.length;
-  return { items, total, nextCursor: items.length && end < total ? String(end) : null };
+  return { items, total: Math.min(total, 2147483647), nextCursor: items.length && end < total ? String(end) : null };
 }
 export function readCursor(raw) {
   if (typeof raw !== 'string' || !raw.startsWith('{')) return null;
@@ -59,6 +59,7 @@ export async function fetch(rows, match, sort, skip, limit, anchor, projection) 
   let nextCursor = null;
   if (more) {
     const last = items.at(-1);
+    if (sort.dateIso && !last.dateIso) return { items, total, nextCursor: next ? null : String(skip + items.length) };
     nextCursor = JSON.stringify(
       sort.userId
         ? { id: last.userId }
@@ -203,11 +204,15 @@ export async function listing(db, user, q, simple = false) {
   const [skip, limit] = simple ? [0, 100] : bounds(q);
   const filter = text(q, 'contextFilter');
   const match = { ownerUserId: user.userId, archivedAtIso: null };
-  if (filter === 'contacts') match.channelType = 'contact';
-  if (['appSupport', 'service'].includes(filter)) match.channelType = { $in: ['appSupport', 'supportCase'] };
+  const channels = [];
+  for (const key of filter.split(',')) {
+    if (key === 'contacts') channels.push('contact');
+    if (key === 'appSupport' || key === 'service') channels.push('appSupport', 'supportCase');
+  }
+  if (channels.length) match.channelType = channels.length === 1 ? channels[0] : { $in: channels };
   const date = {};
-  if (text(q, 'rangeStartIso')) date.$gte = q.rangeStartIso;
-  if (text(q, 'rangeEndIso')) date.$lte = q.rangeEndIso;
+  if (text(q, 'rangeStartIso')) date.$gte = text(q, 'rangeStartIso');
+  if (text(q, 'rangeEndIso')) date.$lte = text(q, 'rangeEndIso');
   if (Object.keys(date).length) match.dateIso = date;
   const dir = text(q, 'sortDirection').toLowerCase() === 'asc' ? 1 : -1;
   const order =

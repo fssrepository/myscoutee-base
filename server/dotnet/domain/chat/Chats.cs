@@ -16,7 +16,7 @@ public static class Chats
     public static View Page(List<View> items, int start, long total)
     {
         long end = (long)start + items.Count;
-        return new View { { "items", items }, { "total", total }, { "nextCursor", items.Count > 0 && end < total ? end.ToString() : null } };
+        return new View { { "items", items }, { "total", Math.Min(total, int.MaxValue) }, { "nextCursor", items.Count > 0 && end < total ? end.ToString() : null } };
     }
     public record Anchor(string id, string? at = null, int? unread = null);
 
@@ -70,6 +70,8 @@ public static class Chats
         if (!more) return (items, total, null);
         var last = items[^1];
         var next = new View { { "id", last.Text(sort.Contains("userId") ? "userId" : "id") } };
+        if (sort.Contains("dateIso") && last.Text("dateIso").Length == 0)
+            return (items, total, after == null ? ((long)start + items.Count).ToString() : null);
         if (!sort.Contains("userId"))
         {
             if (last.Text(sort.Contains("sentAtIso") ? "sentAtIso" : "dateIso") is { Length: > 0 } date) next["at"] = date;
@@ -199,14 +201,20 @@ public static class Chats
         var (start, size) = simple ? (0, 100) : Bounds(ctx);
         var query = new Doc { { "ownerUserId", user["userId"] }, { "archivedAtIso", BsonNull.Value } };
         var filter = context ?? ctx.Param("contextFilter");
-        if (filter == "contacts") query["channelType"] = "contact";
-        if (filter is "appSupport" or "service") query["channelType"] = new Doc("$in", new BsonArray { "appSupport", "supportCase" });
+        var channels = new BsonArray();
+        foreach (var key in filter.Split(','))
+        {
+            if (key == "contacts") channels.Add("contact");
+            else if (key is "appSupport" or "service") channels.Add("appSupport").Add("supportCase");
+        }
+        if (channels.Count > 0) query["channelType"] = channels.Count == 1 ? channels[0] : new Doc("$in", channels);
         var date = new Doc();
         if (ctx.Param("rangeStartIso") is { Length: > 0 } from) date["$gte"] = from;
         if (ctx.Param("rangeEndIso") is { Length: > 0 } to) date["$lte"] = to;
         if (date.ElementCount > 0) query["dateIso"] = date;
-        var dir = ctx.Param("sortDirection") == "asc" ? 1 : -1;
-        var sort = ctx.Param("sort") == "relevance" || ctx.Param("secondaryFilter") == "relevant" ?
+        var dir = ctx.Param("sortDirection").Equals("asc", StringComparison.OrdinalIgnoreCase) ? 1 : -1;
+        var sort = ctx.Param("sort").Equals("relevance", StringComparison.OrdinalIgnoreCase)
+            || ctx.Param("secondaryFilter").Equals("relevant", StringComparison.OrdinalIgnoreCase) ?
             new Doc { { "unread", dir }, { "dateIso", -1 }, { "id", 1 } } : new Doc { { "dateIso", dir }, { "id", 1 } };
         var rows = ctx.Db().Table("chats");
         var (items, total, next) = !simple && context == null && filter == "service" && ctx.Param("adminServiceOnly").Equals("true", StringComparison.OrdinalIgnoreCase)
@@ -214,7 +222,7 @@ public static class Chats
             : await Fetch(rows, query, sort, start, size, simple ? null : ReadCursor(ctx.Param("cursor")));
         var people = await Profiles(ctx.Db(), items.SelectMany(Ids));
         var counters = Profile.Menu(user);
-        var result = new View { { "items", items.Select(r => Chat(r, people)).ToList() }, { "total", total }, { "nextCursor", next } };
+        var result = new View { { "items", items.Select(r => Chat(r, people)).ToList() }, { "total", Math.Min(total, int.MaxValue) }, { "nextCursor", next } };
         result["chats"] = counters["chats"];
         result["chatCounters"] = counters["chat"];
         return result;

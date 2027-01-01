@@ -120,7 +120,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             return chatPageResponse(userId, List.of(), 0, null);
         }
 
-        String contextFilter = normalizeChatContextFilter(contextFilterValue);
+        String contextFilter = safeText(contextFilterValue);
         String sort = normalizeChatQuerySort(sortValue, secondaryFilterValue);
         boolean sortAscending = resolveChatSortAscending(sort, sortDirectionValue);
         long rangeStartMs = parseIsoMillis(rangeStartIso, Long.MIN_VALUE);
@@ -142,13 +142,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
 
         int limit = normalizeChatPageLimit(limitValue);
         int offset = parseChatCursorOffset(cursor);
-        Criteria criteria = chatPageCriteria(
-                userId,
-                contextFilter,
-                rangeStartIso,
-                rangeEndIso,
-                false,
-                null);
+        Criteria criteria = chatPageCriteria(userId, contextFilter, rangeStartIso, rangeEndIso);
         var anchor = ChatCursor.read(cursor);
         boolean seek = anchor != null && !anchor.at().isEmpty();
         Criteria window = seek ? new Criteria().andOperator(criteria, anchor.rooms("relevance".equals(sort), sortAscending)) : criteria;
@@ -158,7 +152,12 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
                 ? (long) offset + records.size() : mongoTemplate.count(new Query(criteria), Chat.class);
         boolean more = seek ? records.size() > limit : !records.isEmpty() && (long) offset + records.size() < total;
         if (records.size() > limit) records = records.subList(0, limit);
-        String nextCursor = more ? ChatCursor.of(records.getLast()).encode() : null;
+        String nextCursor = null;
+        if (more) {
+            var last = ChatCursor.of(records.getLast());
+            if (StringUtils.hasLength(last.at())) nextCursor = last.encode();
+            else if (!seek) nextCursor = Long.toString((long) offset + records.size());
+        }
         List<ChatDto> items = chatDtos(records);
         return chatPageResponse(userId, items, safePageTotal(total), nextCursor);
     }
@@ -540,16 +539,6 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         }
     }
 
-    private String normalizeChatContextFilter(String value) {
-        String normalized = safeText(value);
-        if ("service".equalsIgnoreCase(normalized)
-                || "contacts".equalsIgnoreCase(normalized)
-                || "appSupport".equalsIgnoreCase(normalized)) {
-            return normalized;
-        }
-        return "all";
-    }
-
     private boolean isAdminUser(ProfileSummary user) {
         return adminMenuCounterService.isAdminUser(user);
     }
@@ -558,24 +547,21 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             String userId,
             String contextFilter,
             String rangeStartIso,
-            String rangeEndIso,
-            boolean supportCasesOnly,
-            String supportCaseFilter) {
+            String rangeEndIso) {
         List<Criteria> criteria = new ArrayList<>();
         criteria.add(Criteria.where("ownerUserId").is(normalizeId(userId)).and("archivedAtIso").is(null));
-        String normalizedContext = normalizeChatContextFilter(contextFilter);
-        if ("contacts".equals(normalizedContext)) {
-            criteria.add(Criteria.where("channelType").is("contact"));
-        } else if ("appSupport".equals(normalizedContext) || "service".equals(normalizedContext)) {
-            criteria.add(Criteria.where("channelType").in(CHAT_CHANNEL_APP_SUPPORT, CHAT_CHANNEL_SUPPORT_CASE));
-        }
-        if (supportCasesOnly) {
-            criteria.add(Criteria.where("supportCase.status").exists(true));
-            String normalizedSupportFilter = normalizeSupportCaseFilter(supportCaseFilter);
-            if (!SUPPORT_CASE_FILTER_ALL.equals(normalizedSupportFilter)) {
-                criteria.add(Criteria.where("supportCase.status").is(normalizedSupportFilter));
+        List<String> channels = new ArrayList<>();
+        for (String key : contextFilter.split(",")) {
+            switch (key) {
+                case "contacts" -> channels.add("contact");
+                case "appSupport", "service" -> {
+                    channels.add(CHAT_CHANNEL_APP_SUPPORT);
+                    channels.add(CHAT_CHANNEL_SUPPORT_CASE);
+                }
             }
         }
+        if (channels.size() == 1) criteria.add(Criteria.where("channelType").is(channels.getFirst()));
+        else if (!channels.isEmpty()) criteria.add(Criteria.where("channelType").in(channels));
         String normalizedRangeStart = safeText(rangeStartIso);
         String normalizedRangeEnd = safeText(rangeEndIso);
         if (StringUtils.hasText(normalizedRangeStart) || StringUtils.hasText(normalizedRangeEnd)) {
