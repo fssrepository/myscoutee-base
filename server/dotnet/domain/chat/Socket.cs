@@ -112,12 +112,16 @@ public sealed class ChatRooms(Store store) : BackgroundService
             (var chat, var copies, _, user) = await Chats.ResolveRoom(ctx.Db(), user, id, false);
             if (action == "typing")
             {
-                await Messages.Publish(ctx, new View{{"type","typing"},{"chatId",id},{"senderId",user.Text("userId")},{"senderName",user.Text("name")},
-                    {"senderInitials",user.Text("initials")},{"senderGender",user.Text("gender")},{"typing",data.Flag("typing")}}, copies);
+                var name = user.Text("name") is { Length: > 0 } display ? display : user.Text("userId");
+                await Messages.Publish(ctx, new View {
+                    { "type", "typing" }, { "chatId", id }, { "senderId", user.Text("userId") }, { "senderName", name },
+                    { "senderInitials", Chats.ChatInitials(user, name) }, { "senderGender", Messages.Gender(user.Text("gender")) },
+                    { "typing", data.Flag("typing") }
+                }, copies);
             }
             else
             {
-                var ids = new BsonArray(data.List("messageIds").OfType<BsonString>());
+                var ids = new BsonArray(ChatAccess.ProfileStrings(data, "messageIds").Distinct());
                 if (ids.Count == 0) return null;
                 var rows = await ctx.Db().Table("chatMessages").Find(new Doc { { "chatId", id }, { "id", new Doc("$in", ids) } }).ToListAsync();
                 await Messages.Mark(ctx, user, chat, rows, false, copies: copies);

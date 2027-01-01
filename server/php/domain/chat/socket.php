@@ -101,17 +101,19 @@ final class Rooms
         if ($action === "typing" || $action === "read") {
             [$chat, $copies, , $u] = requireChat($ctx->db, $u, $cid);
             if ($action === "typing") {
+                $name = text($u, "name");
+                if ($name === "") $name = $u["userId"];
                 publish($ctx, [
                     "type" => "typing",
                     "chatId" => $cid,
                     "senderId" => $u["userId"],
-                    "senderName" => $u["name"],
-                    "senderInitials" => text($u, "initials"),
-                    "senderGender" => text($u, "gender"),
+                    "senderName" => $name,
+                    "senderInitials" => chatInitials($u, $name),
+                    "senderGender" => messageGender(text($u, "gender")),
                     "typing" => ($data["typing"] ?? false) === true,
                 ], $copies);
             } else {
-                $ids = array_values(array_filter($data["messageIds"] ?? [], "is_string"));
+                $ids = array_values(array_unique(profileStrings($data["messageIds"] ?? [])));
                 if ($ids) {
                     $rows = $ctx->db->chatMessages->find(["chatId" => $cid, "id" => ['$in' => $ids]])->toArray();
                     mark($ctx, $u, $chat, $rows, false, copies: $copies);

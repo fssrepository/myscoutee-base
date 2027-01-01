@@ -4,8 +4,9 @@ import { Call, calls } from './calls.mjs';
 import { message } from '../localization/bundle.mjs';
 import { prod, text, fail } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
-import { requireChat } from './chats.mjs';
-import { mark, publish, stream, write } from './messages.mjs';
+import { profileStrings } from './access.mjs';
+import { chatInitials, requireChat } from './chats.mjs';
+import { gender, mark, publish, stream, write } from './messages.mjs';
 
 const origins = new Set(
   (
@@ -49,18 +50,19 @@ export async function receive(req, user, chatId, data) {
   if (['typing', 'read'].includes(action)) {
     const { viewer, copies, actor } = await requireChat(req.db, user, chatId);
     user = actor;
-    if (action === 'typing')
+    if (action === 'typing') {
+      const name = text(user, 'name') || user.userId;
       await publish(req, {
         type: 'typing',
         chatId,
         senderId: user.userId,
-        senderName: user.name,
-        senderInitials: user.initials,
-        senderGender: user.gender,
+        senderName: name,
+        senderInitials: chatInitials(user, name),
+        senderGender: gender(text(user, 'gender')),
         typing: data.typing === true,
       }, copies);
-    else {
-      const ids = Array.isArray(data.messageIds) ? data.messageIds.filter((v) => typeof v === 'string' && v) : [];
+    } else {
+      const ids = [...new Set(profileStrings(data.messageIds))];
       if (ids.length) {
         const rows = await req.db
           .collection('chatMessages')

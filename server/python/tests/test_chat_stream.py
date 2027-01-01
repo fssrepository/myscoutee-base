@@ -210,6 +210,30 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["text"], "")
         self.assertNotIn("messageAttachmentKeys", event)
 
+    async def test_activity_normalizes_typing_and_receipts_in_an_accessible_room(self):
+        req = MagicMock(headers={}, query_params={})
+        req.app.state.redis.xadd = AsyncMock()
+        database = req.app.state.real
+        rooms = database.chats.find.return_value.to_list = AsyncMock(
+            return_value=[dict(ownerUserId="viewer", id="room", channelType="contact")])
+        user = dict(userId="viewer", gender=" Female ")
+        await receive(req, user, "room", dict(type=" TYPING ", typing=True))
+        event = json.loads(req.app.state.redis.xadd.await_args.args[1]["payload"])
+        self.assertEqual(event, dict(type="typing", chatId="room", senderId="viewer", senderName="viewer",
+                                    senderInitials="VI", senderGender="woman", typing=True, recipientIds=dict(viewer=True)))
+        await receive(req, dict(user, name=" Ada Smith "), "room", dict(type="typing"))
+        event = json.loads(req.app.state.redis.xadd.await_args.args[1]["payload"])
+        self.assertEqual((event["senderInitials"], event["typing"]), ("AS", False))
+        database.chatMessages.find.return_value.to_list = AsyncMock(return_value=[])
+        for ids in ([], [" ", None], "invalid", [" m ", "m", "", "0"]):
+            await receive(req, user, "room", dict(type="read", messageIds=ids))
+        database.chatMessages.find.assert_called_once_with({"chatId": "room", "id": {"$in": ["m", "0"]}})
+        rooms.return_value = []
+        with self.assertRaises(HTTPException) as error:
+            await receive(req, user, "room", dict(type="typing"))
+        self.assertEqual(error.exception.status_code, 404)
+        self.assertEqual(req.app.state.redis.xadd.await_count, 2)
+
     async def test_stable_retries_never_publish_or_increment_again(self):
         viewer = dict(userId="v")
         req = MagicMock(headers={}, query_params={})

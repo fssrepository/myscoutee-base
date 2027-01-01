@@ -525,6 +525,41 @@ public sealed class ChatStreamTest
     }
 
     [TestMethod]
+    public async Task SocketActivityUsesCurrentProfileAndOnlyDistinctMessageIds()
+    {
+        var user = new Doc("userId", "viewer").Add("gender", " Female ");
+        var messages = new MongoRead.Script("chatMessages");
+        var rooms = new MongoRead.Script("chats") {
+            Rows = [new Doc("id", "room").Add("ownerUserId", "viewer").Add("channelType", "contact")],
+            Related = messages
+        };
+        var writes = new List<object[]>();
+        using var services = RecordingRedis(writes);
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        ctx.Items[typeof(Clients)] = rooms.Database();
+        await ChatRooms.Receive(ctx, user, "room", new Doc("type", " TYPING ").Add("typing", true));
+        var signal = Doc.Parse((string)writes[0][6]);
+        Assert.AreEqual("viewer", signal.Text("senderName"));
+        Assert.AreEqual("VI", signal.Text("senderInitials"));
+        Assert.AreEqual("woman", signal.Text("senderGender"));
+        Assert.IsTrue(signal.Flag("typing"));
+        user["name"] = " Ada Smith ";
+        await ChatRooms.Receive(ctx, user, "room", new Doc("type", "typing"));
+        var stopped = Doc.Parse((string)writes[1][6]);
+        Assert.AreEqual("AS", stopped.Text("senderInitials"));
+        Assert.IsFalse(stopped.Flag("typing"));
+        foreach (var ids in new[] { new BsonArray(), new BsonArray { " ", BsonNull.Value }, new BsonArray { " m ", "m", "", "0" } })
+            Assert.IsNull(await ChatRooms.Receive(ctx, user, "room", new Doc("type", "read").Add("messageIds", ids)));
+        Assert.AreEqual(1, messages.Finds);
+        Assert.AreEqual(new BsonArray { "m", "0" }, messages.Filter["id"]["$in"]);
+        rooms.Rows = [];
+        var denied = await Assert.ThrowsAsync<BadHttpRequestException>(() =>
+            ChatRooms.Receive(ctx, user, "room", new Doc("type", "typing")));
+        Assert.AreEqual(404, denied.StatusCode);
+        Assert.AreEqual(2, writes.Count);
+    }
+
+    [TestMethod]
     public async Task PublishChecksTheAudienceBeforeWritingToRedis()
     {
         var users = new MongoRead.Script("users")

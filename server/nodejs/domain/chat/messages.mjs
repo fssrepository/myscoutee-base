@@ -54,7 +54,7 @@ export async function publish(req, event, copies) {
 function missing(user) {
   return !user || text(user, 'status').toLowerCase() === 'd' || text(user, 'profileStatus').toLowerCase() === 'deleted';
 }
-function gender(value) {
+export function gender(value) {
   const normalized = value.toLowerCase();
   if (normalized === 'system' || normalized === 'deleted') return normalized;
   return /^[wf]/.test(normalized) ? 'woman' : 'man';

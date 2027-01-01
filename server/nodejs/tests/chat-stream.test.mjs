@@ -56,6 +56,31 @@ test('delivery projects each direction of a block without leaking the actor view
   assert.equal(ordinary.event.recipientIds, undefined);
 });
 
+test('socket activity resolves names and distinct ids only in an accessible room', async t => {
+  const { db, rows, reads } = fixture(t);
+  rows.chats = [{ ownerUserId: 'viewer', id: 'room', channelType: 'contact' }];
+  const sent = [];
+  const req = { db, server: { redis: { sendCommand: async args => sent.push(JSON.parse(args[7])) } } };
+  const user = { userId: 'viewer', gender: ' Female ' };
+  await receive(req, user, 'room', { type: ' TYPING ', typing: true });
+  assert.deepEqual(sent[0], {
+    type: 'typing', chatId: 'room', senderId: 'viewer', senderName: 'viewer', senderInitials: 'VI',
+    senderGender: 'woman', typing: true, recipientIds: { viewer: true },
+  });
+  await receive(req, { ...user, name: ' Ada Smith ' }, 'room', { type: 'typing' });
+  assert.equal(sent[1].senderInitials, 'AS');
+  assert.equal(sent[1].typing, false);
+  rows.chatMessages = { toArray: async () => [] };
+  for (const messageIds of [[], [' ', null], [' m ', 'm', '', '0']])
+    await receive(req, user, 'room', { type: 'read', messageIds });
+  assert.deepEqual(reads.filter(([table]) => table === 'chatMessages'), [
+    ['chatMessages', { chatId: 'room', id: { $in: ['m', '0'] } }],
+  ]);
+  rows.chats = [];
+  await assert.rejects(receive(req, user, 'room', { type: 'typing' }), { statusCode: 404 });
+  assert.equal(sent.length, 2);
+});
+
 test('activity excludes current blocks and skips a failed audience check', async t => {
   const { db, rows, reads } = fixture(t);
   rows.users = [{ userId: 's', blockedUserIds: ['a'] }, { userId: 'b', blockedUserIds: ['s'] }];

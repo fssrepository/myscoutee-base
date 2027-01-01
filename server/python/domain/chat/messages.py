@@ -60,7 +60,7 @@ def _missing(user):
     return not user or text(user, "status").lower() == "d" or text(user, "profileStatus").lower() == "deleted"
 
 
-def _gender(value):
+def message_gender(value):
     gender = value.lower()
     if gender in ("system", "deleted"):
         return gender
@@ -71,7 +71,7 @@ def icon(record, people):
     uid = text(record, "id")
     user = people.get(uid)
     deleted = uid and _missing(user)
-    gender = "deleted" if deleted else _gender(text(record, "gender"))
+    gender = "deleted" if deleted else message_gender(text(record, "gender"))
     return {
         "id": uid,
         "initials": "DU" if deleted else text(record, "initials"),
@@ -86,7 +86,7 @@ def reaction_view(row, people):
     if uid and _missing(people.get(uid)):
         reaction.update(userName="Deleted user", userInitials="DU", userGender="deleted")
     else:
-        reaction["userGender"] = _gender(reaction["userGender"])
+        reaction["userGender"] = message_gender(reaction["userGender"])
     return reaction
 
 

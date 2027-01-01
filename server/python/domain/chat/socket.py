@@ -17,8 +17,9 @@ from starlette.websockets import WebSocketDisconnect
 
 from .calls import Call
 from .calls import stream as calls
-from .chats import resolve_room
-from .messages import mark, publish, stream, write
+from .access import profile_strings
+from .chats import chat_initials, resolve_room
+from .messages import mark, message_gender, publish, stream, write
 
 origins = set(
     re.split(
@@ -170,21 +171,22 @@ async def receive(ws, user, cid, data):
     if action in ("typing", "read"):
         chat, copies, _, user = await resolve_room(db(ws), user, cid)
         if action == "typing":
+            name = text(user, "name") or user["userId"]
             await publish(
                 ws,
                 {
                     "type": "typing",
                     "chatId": cid,
                     "senderId": user["userId"],
-                    "senderName": user["name"],
-                    "senderInitials": text(user, "initials"),
-                    "senderGender": text(user, "gender"),
+                    "senderName": name,
+                    "senderInitials": chat_initials(user, name),
+                    "senderGender": message_gender(text(user, "gender")),
                     "typing": data.get("typing") is True,
                 },
                 copies,
             )
         else:
-            ids = [v for v in data.get("messageIds") or [] if isinstance(v, str) and v]
+            ids = list(dict.fromkeys(profile_strings(data.get("messageIds"))))
             if ids:
                 rows = await db(ws).chatMessages.find({"chatId": cid, "id": {"$in": ids}}).to_list()
                 await mark(ws, user, chat, rows, False, copies=copies)

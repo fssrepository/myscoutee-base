@@ -49,7 +49,7 @@ public static class Messages
     static bool Missing(Doc? user) => user == null || user.Text("status").Equals("D", StringComparison.OrdinalIgnoreCase)
         || user.Text("profileStatus").Equals("deleted", StringComparison.OrdinalIgnoreCase);
 
-    static string Gender(string value) => value.ToLowerInvariant() switch
+    internal static string Gender(string value) => value.ToLowerInvariant() switch
     {
         "system" => "system",
         "deleted" => "deleted",

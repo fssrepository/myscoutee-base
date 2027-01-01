@@ -81,7 +81,8 @@ $users->failed = true;
 if (activityRecipients($db, $rooms, "s") !== []) throw new \RuntimeException("Activity must fail closed");
 
 $ctx = snapshotContext(["userId" => "s"], "/chat?sessionKind=demo", null, $db);
-$ctx->server->redis = new class extends \Redis {
+final class ChatStreamRedis extends \Redis
+{
     public array $commands = [];
     public bool $offline = false;
     public function eval(string $script, array $args = [], int $num_keys = 0): mixed
@@ -95,7 +96,8 @@ $ctx->server->redis = new class extends \Redis {
         if ($this->offline) throw new \RedisException("stream offline");
         return "1-0";
     }
-};
+}
+$ctx->server->redis = new ChatStreamRedis();
 $activity = ["type" => "typing", "chatId" => "room", "senderId" => "s"];
 publish($ctx, $activity, $rooms);
 $users->failed = false;
@@ -324,6 +326,26 @@ $receive = (new \ReflectionMethod($sessions, "receive"))->getClosure($sessions);
 foreach ([[], ["type" => "message", "text" => " "], ["type" => "unknown"]] as $data) {
     if ($receive($ctx, $viewer, "room", $data) !== null) throw new \RuntimeException("Unexpected acknowledgement");
 }
+$actor = ["userId" => "viewer", "gender" => " Female "];
+$socket = snapshotContext($actor);
+$socket->server->redis = new ChatStreamRedis();
+$socket->db->chats->rows = [["id" => "room", "ownerUserId" => "viewer", "channelType" => "contact"]];
+$receive($socket, $actor, "room", ["type" => " TYPING ", "typing" => true]);
+$receive($socket, $actor + ["name" => " Ada Smith "], "room", ["type" => "typing"]);
+$typing = array_map(fn($command) => json_decode($command[7], true), $socket->server->redis->commands);
+if ($typing[0]["senderName"] !== "viewer" || $typing[0]["senderInitials"] !== "VI" || $typing[0]["senderGender"] !== "woman"
+    || !$typing[0]["typing"] || $typing[1]["senderInitials"] !== "AS" || $typing[1]["typing"]) {
+    throw new \RuntimeException("Typing signal must use the current profile");
+}
+foreach ([[], [" ", null], "bad", [" m ", "m", "", "0"]] as $ids) {
+    $receive($socket, $actor, "room", ["type" => "read", "messageIds" => $ids]);
+}
+if ($socket->db->chatMessages->queries !== [["chatId" => "room", "id" => ['$in' => ["m", "0"]]]]) {
+    throw new \RuntimeException("Read receipts must use distinct valid message ids");
+}
+$socket->db->chats->rows = [];
+expectRoomStatus(404, fn() => $receive($socket, $actor, "room", ["type" => "typing"]));
+echo "PASS socket typing and read activity\n";
 $ack = $receive($ctx, $viewer, "room", ["type" => " MESSAGE ", "text" => "retry", "clientId" => " client "]);
 $original = $ack["message"];
 if ($ack["type"] !== "ack" || $ack["chatId"] !== "room" || $ack["messageId"] !== $original["id"]
