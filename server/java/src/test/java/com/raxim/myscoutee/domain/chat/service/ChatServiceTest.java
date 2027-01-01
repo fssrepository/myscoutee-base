@@ -30,6 +30,7 @@ import org.bson.Document;
 import com.raxim.myscoutee.domain.chat.controller.ChatAccessController;
 import com.raxim.myscoutee.domain.chat.dto.ChatDtos.InvitationChat;
 import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageAttachmentDto;
+import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageDto;
 import com.raxim.myscoutee.domain.accounts.dto.ProfileSummaryDto;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -841,6 +842,20 @@ class ChatServiceTest {
         assertThat(change.get("$set")).isEqualTo(new Document("lastMessage", "Message unavailable").append("lastSenderId", ""));
         assertThat(change.get("$unset", Document.class)).containsKey("lastSubjectUserId");
         verify(chatMessagesRepository, never()).save(any(ChatMessage.class));
+    }
+
+    @Test
+    void previousChatMessageConstructorKeepsTheOriginalWireFields() throws Exception {
+        var message = new ChatMessageDto("m", "client", "p", "Peer", "PE", "man", "picture",
+                "content", "sent", false, List.of(), "deleted", "who", "name", "edited", "pinned",
+                "actor", null, List.of(), List.of());
+        assertThat(message.senderHidden()).isNull();
+        assertThat(message.pinnedByUserId()).isEqualTo("actor");
+        assertThat(message.deletedByUserId()).isEqualTo("who");
+        var mapper = new tools.jackson.databind.ObjectMapper();
+        String json = mapper.writeValueAsString(message);
+        assertThat(json).doesNotContain("senderHidden");
+        assertThat(mapper.readValue(json, ChatMessageDto.class)).isEqualTo(message);
     }
 
     @Test

@@ -37,6 +37,16 @@ public final class ChatMessageDtos {
             List<ChatMessageReactionDto> reactions,
             List<ChatMessageAttachmentDto> attachments,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean senderHidden) {
+        public ChatMessageDto(String id, String clientId, String senderId, String senderName,
+                String senderInitials, String senderGender, String senderImageUrl, String text,
+                String sentAtIso, Boolean mine, List<ChatReadAvatarDto> readBy, String deletedAtIso,
+                String deletedByUserId, String deletedByName, String editedAtIso, String pinnedAtIso,
+                String pinnedByUserId, ChatMessageReplyDto replyTo, List<ChatMessageReactionDto> reactions,
+                List<ChatMessageAttachmentDto> attachments) {
+            this(id, clientId, senderId, senderName, senderInitials, senderGender, senderImageUrl, text,
+                    sentAtIso, mine, readBy, deletedAtIso, deletedByUserId, deletedByName, editedAtIso,
+                    pinnedAtIso, pinnedByUserId, replyTo, reactions, attachments, null);
+        }
     }
 
     public record ChatMessageReplyDto(
