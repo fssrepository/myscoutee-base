@@ -169,7 +169,7 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
     if (($viewer["channelType"] ?? "") === "contact" && empty($viewer["contactGroup"]) && count($ids) === 2) {
         try {
             $peers = profiles($db, $ids, ACCESS_FIELDS);
-        } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+        } catch (\MongoDB\Driver\Exception\Exception) {
             reject(503);
         }
         [$a, $b] = $ids;
@@ -498,7 +498,7 @@ function contactChat(Context $ctx): array
     }
     try {
         return openContactChat($ctx->db, $actor, $target);
-    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+    } catch (\MongoDB\Driver\Exception\Exception) {
         reject(503);
     }
 }
@@ -568,7 +568,7 @@ function chats(Server $app): void
         $app->route("GET", $route, static function (Context $ctx, ...$args) use ($handler) {
             try {
                 return $handler($ctx, ...$args);
-            } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+            } catch (\MongoDB\Driver\Exception\Exception) {
                 reject(503);
             }
         });

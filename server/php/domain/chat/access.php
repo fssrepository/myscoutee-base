@@ -53,7 +53,7 @@ function blockedPage(Context $ctx): array
     $selected = array_slice($ids, $start, $size);
     try {
         $people = profiles($ctx->db, $selected, PROFILE_FIELDS + ["city" => 1]);
-    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+    } catch (\MongoDB\Driver\Exception\Exception) {
         reject(503);
     }
     $items = [];
@@ -83,7 +83,7 @@ function accessSnapshot(Context $ctx, ?string $target = null): array
             }
         }
         return readAccessSnapshot($ctx->db, $owner, $id, $target, $group);
-    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+    } catch (\MongoDB\Driver\Exception\Exception) {
         reject(503);
     }
 }
@@ -503,7 +503,7 @@ function leaveChat(Context $ctx, string $id): array
             $result = leaveRoom($db, ["session" => $session], $actor, $id);
         });
         return $result;
-    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+    } catch (\MongoDB\Driver\Exception\Exception) {
         reject(503);
     } finally {
         if (isset($session)) {

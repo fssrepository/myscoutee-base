@@ -112,6 +112,7 @@ function testFirebaseNeverCachesFailuresOrDemo(): void
         ["inactive", $doc, 204],
         ["missing", null, 503],
         ["error", new \MongoDB\Driver\Exception\RuntimeException("read"), 503],
+        ["library", new \MongoDB\Exception\RuntimeException("cursor"), 503],
         ["unsupported", ["schemaVersion" => "1.6.3+build"] + $doc, 503],
         ["incomplete", ["firebase" => ["active" => true, "projectId" => "test"]] + $doc, 503],
     ] as [$mode, $row, $status]) {

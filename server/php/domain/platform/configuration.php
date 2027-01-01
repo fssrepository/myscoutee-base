@@ -115,7 +115,7 @@ function readDeploymentConfiguration(Context $ctx, bool $client): array|Response
     }
     try {
         $d = $ctx->db->deploymentConfigurations->findOne(["_id" => "deployment-configuration"]);
-    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+    } catch (\MongoDB\Driver\Exception\Exception) {
         reject(503);
     }
     // Stable 1.x deployment schemas starting at 1.6.0.
