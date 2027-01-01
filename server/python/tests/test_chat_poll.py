@@ -57,6 +57,8 @@ class ChatPollTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(voters(updated), ["a", "c", "b"])
         self.assertEqual(merge_votes(updated, [poll([], [])], "b")[2], poll([a, c], []))
         self.assertEqual(stored[2], poll([a, c], [b]))
+        for description in ("{}", "{", "null"):
+            self.assertEqual(merge_votes(updated, [dict(submitted, description=description)], "b")[2], poll([a, c], []))
         self.assertEqual(merge_votes(stored, [image], "b"), [image])
         self.assertEqual(merge_votes([], [submitted], "b"), [submitted])
 

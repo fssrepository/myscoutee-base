@@ -247,7 +247,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Deleted messages cannot be edited.");
             }
             if (normalizedText.equals(message.getText())) return false;
-            var previous = new ArrayList<>(textVersions(message));
+            var previous = new ArrayList<>(listOrEmpty(message.getPreviousText()));
             previous.add(new ChatMessage.TextVersion(message.getText(), message.getEditedAtIso()));
             message.setPreviousText(previous);
             message.setText(normalizedText);
@@ -292,7 +292,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         return mutateMessage(chatId, requestedUserId, messageId, accessControlService::canCurrentActorManageChatReaction, (message, userId, user) -> {
             String normalizedEmoji = normalizeText(emoji);
             List<ChatMessageReactionRecord> reactions = new ArrayList<>();
-            for (ChatMessageReactionRecord reaction : safeReactions(message.getReactions())) {
+            for (ChatMessageReactionRecord reaction : listOrEmpty(message.getReactions())) {
                 if (!userId.equals(normalizeId(reaction.getUserId()))) {
                     reactions.add(copyReactionRecords(List.of(reaction)).get(0));
                 }
@@ -330,7 +330,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         boolean matched = false;
         for (var poll : submitted) {
             if (!"poll".equals(poll.getType())) continue;
-            for (var stored : safeAttachments(message.getAttachments())) {
+            for (var stored : listOrEmpty(message.getAttachments())) {
                 if (stored == null || !"poll".equals(stored.getType()) || !Objects.equals(stored.getId(), poll.getId())) continue;
                 matched = true;
                 applyPollVote(stored, poll, actor);
@@ -340,16 +340,19 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (!matched) message.setAttachments(submitted);
     }
 
-    private void applyPollVote(ChatMessageAttachmentRecord stored, ChatMessageAttachmentRecord incoming, String actor) {
-        Document root;
-        Document submitted;
+    private static Document pollContent(ChatMessageAttachmentRecord poll) {
         try {
-            root = Document.parse(safeText(stored.getDescription()));
-            submitted = Document.parse(safeText(incoming.getDescription()));
+            return Document.parse(safeText(poll.getDescription()));
         } catch (IllegalArgumentException | org.bson.json.JsonParseException | org.bson.BsonInvalidOperationException invalid) {
-            return;
+            return new Document();
         }
+    }
+
+    private void applyPollVote(ChatMessageAttachmentRecord stored, ChatMessageAttachmentRecord incoming, String actor) {
+        Document root = pollContent(stored);
         if (!(root.get("options") instanceof List<?> options)) return;
+        // A submission with no usable choice withdraws only this actor's vote.
+        Document submitted = pollContent(incoming);
         String choice = "";
         Document selected = null;
         if (submitted.get("options") instanceof List<?> choices) {
@@ -528,7 +531,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
 
     Map<String, List<Chat>> groupChatsByChatId(List<Chat> chatDocuments) {
         Map<String, List<Chat>> chatsByChatId = new LinkedHashMap<>();
-        for (Chat chat : chatDocuments == null ? List.<Chat>of() : chatDocuments) {
+        for (Chat chat : listOrEmpty(chatDocuments)) {
             if (chat == null || !StringUtils.hasText(chat.getChatId())) {
                 continue;
             }
@@ -542,13 +545,13 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             List<Chat> chatsWithSameId,
             Set<String> ownerUserIds,
             Set<String> participantUserIds) {
-        for (Chat chat : chatsWithSameId == null ? List.<Chat>of() : chatsWithSameId) {
+        for (Chat chat : listOrEmpty(chatsWithSameId)) {
             if (StringUtils.hasText(chat.getOwnerUserId())) {
                 String ownerUserId = normalizeId(chat.getOwnerUserId());
                 ownerUserIds.add(ownerUserId);
                 participantUserIds.add(ownerUserId);
             }
-            for (String memberId : chat.getMemberIds() == null ? List.<String>of() : chat.getMemberIds()) {
+            for (String memberId : safeMemberIds(chat.getMemberIds())) {
                 if (StringUtils.hasText(memberId)) {
                     participantUserIds.add(normalizeId(memberId));
                 }
@@ -695,7 +698,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (message == null || reader == null || !StringUtils.hasText(reader.getId())) {
             return false;
         }
-        List<ChatReadAvatarRecord> readBy = new ArrayList<>(safeReadBy(message.getReadBy()));
+        List<ChatReadAvatarRecord> readBy = new ArrayList<>(listOrEmpty(message.getReadBy()));
         for (ChatReadAvatarRecord existingReader : readBy) {
             if (existingReader != null && reader.getId().equals(normalizeId(existingReader.getId()))) {
                 return false;
@@ -712,7 +715,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             return false;
         }
         if (message.getMessageReadByUserIds().contains(normalizedViewerUserId)) return true;
-        return safeReadBy(message.getReadBy()).stream()
+        return listOrEmpty(message.getReadBy()).stream()
                 .filter(Objects::nonNull)
                 .map(ChatReadAvatarRecord::getId)
                 .map(ChatRecordValues::normalizeId)
@@ -721,11 +724,13 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
 
     Map<String, ProfileSummary> chatMemberUsers(Collection<Chat> records) {
         Set<String> memberIds = new LinkedHashSet<>();
-        for (Chat record : records == null ? List.<Chat>of() : records) {
-            if (record != null && StringUtils.hasText(record.getLastSubjectUserId())) {
+        if (records == null) return Map.of();
+        for (Chat record : records) {
+            if (record == null) continue;
+            if (StringUtils.hasText(record.getLastSubjectUserId())) {
                 memberIds.add(normalizeId(record.getLastSubjectUserId()));
             }
-            for (String memberId : safeMemberIds(record == null ? null : record.getMemberIds())) {
+            for (String memberId : safeMemberIds(record.getMemberIds())) {
                 String normalizedMemberId = normalizeId(memberId);
                 if (StringUtils.hasText(normalizedMemberId)) {
                     memberIds.add(normalizedMemberId);
@@ -852,13 +857,14 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (redisPublish == null) {
             return;
         }
+        String chatId = streamEvent == null ? null : streamEvent.chatId();
         redisPublish.whenComplete((published, exception) -> {
             if (exception != null) {
-                LOGGER.warn("Unable to publish chat event to Redis for chat {}.", streamEvent == null ? null : streamEvent.chatId(), exception);
+                LOGGER.warn("Unable to publish chat event to Redis for chat {}.", chatId, exception);
                 return;
             }
             if (!Boolean.TRUE.equals(published)) {
-                LOGGER.warn("Chat event was persisted to Mongo but not published to Redis for chat {}.", streamEvent == null ? null : streamEvent.chatId());
+                LOGGER.warn("Chat event was persisted to Mongo but not published to Redis for chat {}.", chatId);
             }
         });
     }
@@ -898,7 +904,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (chat == null) {
             return 0;
         }
-        int transientMessageCount = safeMessages(chat.getMessages()).size();
+        int transientMessageCount = listOrEmpty(chat.getMessages()).size();
         if (transientMessageCount > 0) {
             return transientMessageCount;
         }
@@ -944,7 +950,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         copy.setLastMessage(source.getLastMessage());
         copy.setLastSubjectUserId(source.getLastSubjectUserId());
         copy.setLastSenderId(source.getLastSenderId());
-        copy.setMemberIds(new ArrayList<>(source.getMemberIds() == null ? List.of() : source.getMemberIds()));
+        copy.setMemberIds(new ArrayList<>(safeMemberIds(source.getMemberIds())));
         copy.setUnread(source.getUnread());
         copy.setDateIso(source.getDateIso());
         copy.setContextStartAtIso(source.getContextStartAtIso());
@@ -1036,7 +1042,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     void canonicalizePollVotePresentations(List<ChatMessageAttachmentRecord> attachments) {
         Map<ChatMessageAttachmentRecord, Document> polls = new LinkedHashMap<>();
         Map<String, List<Document>> votes = new LinkedHashMap<>();
-        for (var attachment : safeAttachments(attachments)) {
+        for (var attachment : listOrEmpty(attachments)) {
             if (attachment == null || !"poll".equalsIgnoreCase(safeText(attachment.getType()))) continue;
             Document root = ChatMessage.visitPollVotes(attachment.getDescription(),
                     (id, vote) -> votes.computeIfAbsent(id, key -> new ArrayList<>()).add(vote));
@@ -1066,7 +1072,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
 
     List<ChatMessageAttachmentRecord> copyAttachmentRecords(List<ChatMessageAttachmentRecord> attachments) {
         List<ChatMessageAttachmentRecord> copied = new ArrayList<>();
-        for (ChatMessageAttachmentRecord attachment : safeAttachments(attachments)) {
+        for (ChatMessageAttachmentRecord attachment : listOrEmpty(attachments)) {
             ChatMessageAttachmentRecord copy = new ChatMessageAttachmentRecord();
             copy.setId(attachment.getId());
             copy.setType(attachment.getType());
@@ -1090,7 +1096,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
 
     List<ChatMessageReactionRecord> copyReactionRecords(List<ChatMessageReactionRecord> reactions) {
         List<ChatMessageReactionRecord> copied = new ArrayList<>();
-        for (ChatMessageReactionRecord reaction : safeReactions(reactions)) {
+        for (ChatMessageReactionRecord reaction : listOrEmpty(reactions)) {
             ChatMessageReactionRecord copy = new ChatMessageReactionRecord();
             copy.setEmoji(reaction.getEmoji());
             copy.setUserId(reaction.getUserId());
@@ -1212,24 +1218,12 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         return "unavailable".equals(safeText(value)) ? "unavailable" : "available";
     }
 
-    List<? extends ChatMessage> safeMessages(List<? extends ChatMessage> messages) {
-        return messages == null ? List.of() : messages;
+    private static <E> List<E> listOrEmpty(List<E> values) {
+        return values == null ? List.of() : values;
     }
 
     List<String> safeMemberIds(List<String> memberIds) {
-        return memberIds == null ? List.of() : memberIds;
-    }
-
-    List<ChatReadAvatarRecord> safeReadBy(List<ChatReadAvatarRecord> readBy) {
-        return readBy == null ? List.of() : readBy;
-    }
-
-    List<ChatMessageAttachmentRecord> safeAttachments(List<ChatMessageAttachmentRecord> attachments) {
-        return attachments == null ? List.of() : attachments;
-    }
-
-    List<ChatMessageReactionRecord> safeReactions(List<ChatMessageReactionRecord> reactions) {
-        return reactions == null ? List.of() : reactions;
+        return listOrEmpty(memberIds);
     }
 
     int normalizeLongCount(long value) {
@@ -1533,15 +1527,11 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         }
     }
 
-    private static List<ChatMessage.TextVersion> textVersions(ChatMessage message) {
-        return Objects.requireNonNullElse(message.getPreviousText(), List.of());
-    }
-
     private static void archivedText(ChatMessage message, Instant cutoff) {
         if (StringUtils.hasText(message.getDeletedAtIso()) || !StringUtils.hasText(message.getEditedAtIso())) return;
         Instant edited = instant(message.getEditedAtIso());
         if (edited != null && !edited.isAfter(cutoff)) return;
-        for (var version : textVersions(message).reversed()) {
+        for (var version : listOrEmpty(message.getPreviousText()).reversed()) {
             if (version == null) continue;
             Instant at = instant(StringUtils.hasText(version.editedAtIso()) ? version.editedAtIso() : message.getSentAtIso());
             if (at != null && !at.isAfter(cutoff)) {
@@ -1770,7 +1760,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             String viewerUserId,
             List<ChatMessage> loadedMessages, String recipient) {
         String readAtIso = Instant.now().toString();
-        List<String> loadedUnreadIds = (loadedMessages == null ? List.<ChatMessage>of() : loadedMessages).stream()
+        List<String> loadedUnreadIds = listOrEmpty(loadedMessages).stream()
                 .filter(Objects::nonNull)
                 .filter(message -> !StringUtils.hasText(message.getDeletedAtIso()))
                 .filter(message -> message.getSenderAvatar() == null
@@ -1829,8 +1819,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     void incrementStoredChatCounters(Chat chat, int unreadDelta) {
-        String ownerUserId = normalizeId(chat == null ? null : chat.getOwnerUserId());
-        if (chat == null || !StringUtils.hasText(ownerUserId) || unreadDelta == 0) return;
+        if (chat == null || unreadDelta == 0) return;
+        String ownerUserId = normalizeId(chat.getOwnerUserId());
+        if (!StringUtils.hasText(ownerUserId)) return;
         chatCounters.increment(new com.raxim.myscoutee.domain.accounts.api.ChatCounters.Change(
                 ownerUserId, chatCounterContextField(chat.getChannelType()), unreadDelta));
     }
@@ -1854,9 +1845,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             ids.add(normalizeId(message.getDeletedByUserId()));
             if (StringUtils.hasText(message.getDeletedAtIso())) continue;
             ids.add(normalizeId(message.getPinnedByUserId()));
-            for (var reader : safeReadBy(message.getReadBy())) if (reader != null) ids.add(normalizeId(reader.getId()));
-            for (var reaction : safeReactions(message.getReactions())) if (reaction != null) ids.add(normalizeId(reaction.getUserId()));
-            for (var attachment : safeAttachments(message.getAttachments())) {
+            for (var reader : listOrEmpty(message.getReadBy())) if (reader != null) ids.add(normalizeId(reader.getId()));
+            for (var reaction : listOrEmpty(message.getReactions())) if (reaction != null) ids.add(normalizeId(reaction.getUserId()));
+            for (var attachment : listOrEmpty(message.getAttachments())) {
                 if (attachment == null) continue;
                 ids.add(normalizeId(attachment.getOwnerUserId()));
                 if ("poll".equalsIgnoreCase(safeText(attachment.getType()))) {

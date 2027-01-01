@@ -50,6 +50,8 @@ test('only replace the voting member, including when another vote is hidden', ()
   assert.deepEqual(voters([next[2]]), ['a', 'c', 'b']);
   assert.deepEqual(voters(next), ['a', 'c', 'b']);
   assert.deepEqual(mergeVotes(next, [poll([], [])], 'b')[2], poll([a, c], []));
+  for (const description of ['{}', '{', 'null'])
+    assert.deepEqual(mergeVotes(next, [{ ...submitted, description }], 'b')[2], poll([a, c], []));
   assert.deepEqual(stored[2], poll([a, c], [b]));
   assert.deepEqual(mergeVotes(stored, [image], 'b'), [image]);
   assert.deepEqual(mergeVotes([], [submitted], 'b'), [submitted]);

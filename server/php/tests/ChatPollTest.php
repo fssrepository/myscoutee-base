@@ -56,6 +56,12 @@ $old = $poll([$a, $c], [$b]);
 $stored = [$image, ["id" => "second"] + $old, $old];
 $submitted = ["title" => "Replaced"] + $poll([$b, ["userId" => "forged"]], []);
 $next = mergePollVotes($stored, [$image, $submitted], "b");
+foreach (["{}", "{", "null"] as $description) {
+    $empty = ["description" => $description] + $submitted;
+    if (mergePollVotes($next, [$empty], "b")[2] !== $poll([$a, $c], [])) {
+        throw new \RuntimeException("No submitted choice should remove only the actor's vote");
+    }
+}
 if (removePollVotes($old, fn($uid) => $uid === "a") !== $poll([$c], [$b])
     || $next !== [$image, $stored[1], $poll([$a, $c, $b], [])]
     || pollVoters([$next[2]]) !== ["a", "c", "b"] || pollVoters($next) !== ["a", "c", "b"]

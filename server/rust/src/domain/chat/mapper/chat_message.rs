@@ -404,6 +404,17 @@ mod tests {
     }
 
     #[test]
+    fn submission_without_a_choice_withdraws_only_the_actor_vote() {
+        for raw in ["{}", "{", "null"] {
+            let item = poll(json!([{"userId":"a"},{"userId":"b"}]), json!([]));
+            let incoming = ChatMessageAttachmentRecord { description: raw.into(), ..item.clone() };
+            let mut stored = vec![item];
+            merge_votes(&mut stored, vec![incoming], "b");
+            assert!(stored == [poll(json!([{"userId":"a"}]), json!([]))]);
+        }
+    }
+
+    #[test]
     fn new_option_and_unmatched_poll_do_not_disturb_the_other_votes() {
         let mut stored = vec![];
         let initial = poll(json!([{"userId":"a"}]),json!([]));

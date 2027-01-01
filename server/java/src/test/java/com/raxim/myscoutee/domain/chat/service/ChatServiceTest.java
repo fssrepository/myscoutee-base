@@ -636,6 +636,25 @@ class ChatServiceTest {
     }
 
     @Test
+    void archivedHistoryAlsoHonorsAdditionalRoomRestrictionsAndDoesNotMaskAccessFailures() {
+        var restricted = org.mockito.Mockito.spy(service);
+        var room = chat("chat-1", "viewer", 1);
+        room.setArchivedAtIso("2026-03-04T12:15:00Z");
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of())
+                .thenThrow(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN));
+        when(mongoTemplate.findOne(any(Query.class), eq(Chat.class))).thenReturn(room);
+        org.mockito.Mockito.doReturn(false).when(restricted).hasChatAccess(room, "viewer");
+        assertThatThrownBy(() -> restricted.queryMessagesPage("chat-1", "viewer", 10, null))
+                .hasMessageContaining("404");
+        assertThatThrownBy(() -> restricted.queryMessagesPage("chat-1", "viewer", 10, null))
+                .hasMessageContaining("403");
+        verify(mongoTemplate).findOne(any(Query.class), eq(Chat.class));
+        org.mockito.Mockito.verifyNoInteractions(chatMessagesRepository, userNotificationService);
+    }
+
+    @Test
     void archivedHistoryOnlyShowsTextAtDepartureWithoutMarkingRead() {
         when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
                 new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
@@ -728,6 +747,50 @@ class ChatServiceTest {
         assertThat(visible.attachments().getFirst().description()).doesNotContain("Private", "voter");
         assertThat(page.items().getLast().attachments()).isEmpty();
         assertThat(page.read()).isNull();
+        verify(userNotificationService, never()).markChatRead(anyString(), anyString());
+    }
+
+    @Test
+    void readDeltaClearsStaleAccountCountsWithoutPublishingAnEmptyReceipt() {
+        when(selectedProfile.resolveSelectedIdentity("child")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("child", "parent", null));
+        when(accessControlService.resolveChatActorUserId("chat-1", "child")).thenReturn("parent");
+        var room = chat("chat-1", "parent", 2);
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(room));
+        when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(1L);
+        when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(eq("chat-1"), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(mongoTemplate.updateMulti(any(Query.class), any(Update.class), eq(ChatMessage.class)))
+                .thenReturn(UpdateResult.acknowledged(0, 0L, null));
+        when(mongoTemplate.findAndModify(any(Query.class), any(AggregationUpdate.class), eq(Chat.class)))
+                .thenReturn(service.copyChat(room));
+        var page = service.queryMessagesPage("chat-1", "child", 10, "{\"id\":\"no-date\"}");
+        assertThat(page.nextCursor()).isNull();
+        assertThat(page.read().unread()).isZero();
+        assertThat(page.read().messageIds()).isEmpty();
+        verify(userNotificationService).markChatRead("parent", "chat-1");
+        verify(userNotificationService).currentUnreadCount("parent");
+        org.mockito.Mockito.verifyNoInteractions(chatStreamPublisher);
+    }
+
+    @Test
+    void readDeltaCursorMarksOnlyTheLoadedPage() {
+        String sent = "2026-01-03T08:00:00Z";
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", "viewer", 3)));
+        when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(3L);
+        when(mongoTemplate.find(any(Query.class), eq(ChatMessage.class))).thenReturn(List.of(
+                message("b", "sender", "sender", sent), message("a", "sender", "sender", sent)));
+        when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(ChatMessage.class)))
+                .thenReturn(UpdateResult.acknowledged(1, 1L, null));
+        when(mongoTemplate.findAndModify(any(Query.class), any(AggregationUpdate.class), eq(Chat.class)))
+                .thenReturn(chat("chat-1", "viewer", 3));
+        var page = service.queryMessagesPage("chat-1", "viewer", 1, new ChatCursor("c", sent, null).encode());
+        assertThat(page.nextCursor()).isEqualTo(new ChatCursor("b", sent, null).encode());
+        assertThat(page.read().messageIds()).containsExactly("b");
+        assertThat(page.read().unread()).isEqualTo(2);
+        verify(userNotificationService).markChatMessagesRead("viewer", "chat-1", List.of("b"));
         verify(userNotificationService, never()).markChatRead(anyString(), anyString());
     }
 
@@ -1319,6 +1382,27 @@ class ChatServiceTest {
     }
 
     @Test
+    void pollVoteWithdrawsOnlyTheActorWhenNoOptionsAreSubmitted() {
+        var poll = new ChatMessage.ChatMessageAttachmentRecord();
+        poll.setId("vote");
+        poll.setType("poll");
+        poll.setDescription("{options:[{id:'one',votes:[{userId:'a'},{userId:'b'}]}]}");
+        var message = new ChatMessage();
+        message.setAttachments(java.util.Arrays.asList(null, poll));
+        var incoming = new ChatMessage.ChatMessageAttachmentRecord();
+        incoming.setId("vote");
+        incoming.setType("poll");
+        String original = poll.getDescription();
+        for (String input : List.of("{}", "{", "null")) {
+            poll.setDescription(original);
+            incoming.setDescription(input);
+            service.mergePollVotes(message, List.of(incoming), "a");
+            message.refreshMessageSearchFields();
+            assertThat(message.getPollVoterUserIds()).containsExactly("b");
+        }
+    }
+
+    @Test
     void pollVotePreservesMalformedAndUnchangedDescriptions() {
         for (String raw : List.of("{", "null", "{}", "{options:{}}", "{options:[1,[],{votes:[null,{}]}]}")) {
             var poll = new ChatMessage.ChatMessageAttachmentRecord();
@@ -1330,6 +1414,20 @@ class ChatServiceTest {
             service.mergePollVotes(message, List.of(poll), "x");
             assertThat(poll.getDescription()).isEqualTo(raw);
         }
+    }
+
+    @Test
+    void chatActivityOnlyTargetsActiveNamedOwnersForBothMessagesAndTyping() {
+        var active = chat("room", "sender", 0);
+        active.setChannelType("contact");
+        var archived = chat("room", "viewer", 0);
+        archived.setArchivedAtIso("2026-02-01T10:00:00Z");
+        var rooms = java.util.Arrays.asList(null, active, archived, chat("room", " ", 0));
+        var event = service.messageEvent("room", message("m", "sender", "sender", "2026-01-03T08:00:00Z"), rooms);
+        assertThat(event.recipientIds()).containsOnlyKeys("sender");
+        service.publishActivity(new ChatOperations.ChatDocumentsSnapshot("room", active, rooms),
+                ChatStreamEvent.typing("room", "sender", "Sender", "S", "man", true));
+        verify(chatStreamPublisher).publish(argThat(frame -> frame.recipientIds().keySet().equals(java.util.Set.of("sender"))));
     }
 
     @Test
@@ -1589,6 +1687,21 @@ class ChatServiceTest {
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
         mvc.perform(get("/activities/chats/room/header-sync").param("userId", "child"))
                 .andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void syncChatHeaderDoesNotAssumeTwoParticipantsInIncompleteContactRooms() {
+        var room = chat("r", "viewer", 0);
+        room.setChannelType("contact");
+        room.setMemberIds(List.of("viewer"));
+        room.setLastSenderId("former");
+        room.setDateIso(" ");
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        stubEmptyMenuCounters("viewer");
+        when(chatsRepository.findByOwnerUserIdAndChatId("viewer", "r")).thenReturn(Optional.of(room));
+        var header = service.syncChatHeader("r", "viewer", null);
+        assertThat(header.dateIso()).isNull();
+        assertThat(header.lastSenderId()).isNull();
     }
 
     @Test
@@ -1897,6 +2010,9 @@ class ChatServiceTest {
         when(mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Chat.class)).thenReturn(bulkOperations);
         assertThat(service.updateChatSummaries(java.util.Arrays.asList(null, invalid), notice, "", false)).isEmpty();
         org.mockito.Mockito.verifyNoInteractions(bulkOperations);
+        service.incrementStoredChatCounters(null, 1);
+        service.incrementStoredChatCounters(invalid, 1);
+        service.incrementStoredChatCounters(chat("room", "viewer", 4), 0);
         service.incrementStoredChatCounters(null);
         service.incrementStoredChatCounters(java.util.Arrays.asList(null,
                 new ChatOperations.ChatCounterChange(null, 1),
@@ -1926,6 +2042,29 @@ class ChatServiceTest {
         assertThat(reply.getText()).isEqualTo("text");
         assertThat(service.ensureOwnerCopies(null)).isEmpty();
         assertThat(service.ensureOwnerCopies(java.util.Arrays.asList(null, chat(" ", "viewer", 0)))).isEmpty();
+    }
+
+    @Test
+    void directRoomSkipsIncompleteOwnersAndKeepsTheNoticeSubjectWhenLoadingProfiles() {
+        var room = chat("room", " ", 0);
+        room.setMemberIds(java.util.Arrays.asList(" viewer ", " ", null, "viewer"));
+        room.setLastSubjectUserId(" former ");
+        var viewer = user("viewer", " ", "");
+        var former = user("former", "Former member", "FM");
+        when(chatsRepository.findByChatId("room")).thenReturn(java.util.Arrays.asList(null, room, chat("room", "viewer", 0)));
+        assertThat(service.ensureOwnerCopies(List.of(room))).containsExactly(room);
+        verify(mongoTemplate, never()).upsert(any(Query.class), any(Update.class), anyString());
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(
+                java.util.Arrays.asList(null, user(" ", "", ""), viewer, former));
+        assertThat(service.chatMemberUsers(null)).isEmpty();
+        assertThat(service.chatMemberUsers(java.util.Arrays.asList(null, room)))
+                .containsOnlyKeys("viewer", "former");
+        verify(usersRepository).findByUserIdIn(java.util.Set.of("viewer", "former"));
+        assertThat(service.resolveUserName(null, " viewer ")).isEqualTo("viewer");
+        assertThat(service.resolveUserName(viewer, " viewer ")).isEqualTo("viewer");
+        assertThat(service.resolveUserName(viewer, " ")).isEqualTo("User");
+        assertThat(service.resolveUserInitials(viewer, "Ada Lee")).isEqualTo("AL");
+        assertThatThrownBy(() -> service.requireOwnMessage(null, "viewer")).hasMessageContaining("403");
     }
 
     @Test
@@ -2012,12 +2151,18 @@ class ChatServiceTest {
 
     @Test
     void queryChatPageUsesConsistentBoundsAndSortTiesForLegacyRows() {
+        assertThat(service.aggregationNumber("stale")).isZero();
+        assertThat(service.normalizeChatRevision(0L)).isOne();
+        assertThat(service.nextChatRevision(null)).isEqualTo(2L);
         assertThat(service.normalizeChatPageLimit(null)).isEqualTo(10);
         assertThat(service.normalizeChatPageLimit(0)).isEqualTo(10);
         assertThat(service.normalizeChatPageLimit(101)).isEqualTo(100);
         assertThat(service.normalizeChatMessagesPageSize(null)).isEqualTo(20);
         for (boolean ascending : List.of(true, false)) {
             int order = ascending ? 1 : -1;
+            var dateSort = service.chatPageSort("date", ascending);
+            assertThat(dateSort.getOrderFor("dateIso").isAscending()).isEqualTo(ascending);
+            assertThat(dateSort.getOrderFor("chatId").isAscending()).isTrue();
             assertThat(service.chatPageSortDocument("date", ascending))
                     .isEqualTo(new Document("dateIso", order).append("id", 1));
             assertThat(service.chatPageSortDocument("relevance", ascending))
@@ -2523,6 +2668,24 @@ class ChatServiceTest {
     }
 
     @Test
+    void messageWriteHandlesMissingEventsAndFailedRedisWritesWithoutTrimming() {
+        var redis = mock(org.springframework.data.redis.core.StringRedisTemplate.class);
+        var retention = mock(com.raxim.myscoutee.common.redis.RedisStreamRetentionService.class);
+        var publisher = new ChatStreamPublisher(redis, new tools.jackson.databind.ObjectMapper(), retention);
+        var absent = publisher.publishAsync(null, Runnable::run);
+        service.observeChatEventPublish(absent, null);
+        assertThat(absent.join()).isFalse();
+        org.mockito.Mockito.verifyNoInteractions(redis);
+        when(redis.opsForStream()).thenThrow(new DataAccessResourceFailureException("offline"));
+        var event = ChatStreamEvent.typing("room", "viewer", "Ada", "A", "woman", true);
+        var failed = publisher.publishAsync(event, Runnable::run);
+        service.observeChatEventPublish(failed, event);
+        assertThat(failed.join()).isFalse();
+        verify(redis).opsForStream();
+        org.mockito.Mockito.verifyNoInteractions(retention);
+    }
+
+    @Test
     void messageWriteKeepsTheAcknowledgementWhenPublicationFails() {
         var viewer = user("viewer", "Viewer Alex", "VA");
         var room = chat("chat-1", "viewer", 0);
@@ -2538,8 +2701,9 @@ class ChatServiceTest {
                 .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(false))
                 .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(true));
         for (String text : List.of("first", "second", "third")) {
-            var sent = service.sendMessage(" chat-1 ", "viewer", " " + text + " ",
-                    "first".equals(text) ? " retry-key " : null, null, List.of());
+            var sent = "first".equals(text)
+                    ? service.sendMessage(" chat-1 ", "viewer", " first ", " retry-key ")
+                    : service.sendMessage(" chat-1 ", "viewer", " " + text + " ");
             assertThat(sent.text()).isEqualTo(text);
             assertThat(sent.id()).isNotBlank();
         }
@@ -2557,6 +2721,10 @@ class ChatServiceTest {
         when(accessControlService.canCurrentActorCreateChatMessage("viewer", "chat-1")).thenReturn(false);
 
         assertThatThrownBy(() -> service.sendMessage("chat-1", "viewer", "hello"))
+                .hasMessageContaining("post in this chat");
+        var photo = new ChatMessageAttachmentDto("id", "image", "Photo", "file", null, null, null, null,
+                null, null, null, null, null, null);
+        assertThatThrownBy(() -> service.sendMessage("chat-1", "viewer", "", null, null, List.of(photo)))
                 .hasMessageContaining("post in this chat");
 
         verify(chatMessagesRepository, never()).save(any(ChatMessage.class));

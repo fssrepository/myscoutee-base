@@ -84,6 +84,11 @@ public sealed class ChatPollTest
         Assert.AreEqual(new BsonArray { "a", "c", "b" }, Polls.Voters(next));
         Assert.AreEqual(Poll(["a", "c"], []), Polls.MergeVotes(next, new BsonArray { Poll([], []) }, "b")[2].AsBsonDocument);
         Assert.AreEqual(Poll(["a", "c"], ["b"]), stored[2].AsBsonDocument);
+        foreach (var input in new[] { "{}", "{", "null" })
+        {
+            var empty = new Doc(incoming) { ["description"] = input };
+            Assert.AreEqual(Poll(["a", "c"], []), Polls.MergeVotes(next, new BsonArray { empty }, "b")[2].AsBsonDocument);
+        }
         Assert.AreEqual(new BsonArray { image }, Polls.MergeVotes(stored, new BsonArray { image }, "b"));
         Assert.AreEqual(new BsonArray { incoming }, Polls.MergeVotes(new BsonArray(), new BsonArray { incoming }, "b"));
     }
