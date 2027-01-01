@@ -531,7 +531,7 @@ function openContactChat(Database $db, string $actor, string $target): array
         $person = $users[$peer];
         $name = text($person, "name");
         $avatar = chatInitials($person, $name !== "" ? $name : $peer);
-        $key = ["_id" => "chat-owner-copy:" . uuid($owner . "|" . $id)];
+        $key = chatOwnerKey($owner, $id);
         $update = [
             '$setOnInsert' => [
                 "id" => $id,

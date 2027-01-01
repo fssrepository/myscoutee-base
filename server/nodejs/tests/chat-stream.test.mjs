@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { nameUUID } from '../common/bootstrap.mjs';
 import { fixture } from './support/chat-rooms.mjs';
 import { MongoServerError } from 'mongodb';
 import { activityRecipients, mark, messageDelivery, publish, write } from '../domain/chat/messages.mjs';
@@ -271,4 +272,55 @@ test('only stable sends can replay the stored result without another notificatio
   await assert.rejects(retry('client'), { statusCode: 503 });
   assert.equal(finds, 3);
   assert.deepEqual(rows.writes, []);
+});
+
+test('direct sends repair a missing peer copy only after approval and count unread history', async t => {
+  for (const [failure, statusCode] of [['permission', 503], ['denied', 403], ['count', 503], ['copy', 503], ['', 200]]) {
+    const { db, rows, reads } = fixture(t);
+    const viewer = { userId: 'v' };
+    rows.chats = [{ _id: 'mine', id: 'room', ownerUserId: 'v', channelType: 'contact', memberIds: ['v', 'p'] }];
+    rows.users = [viewer, { userId: 'p' }];
+    rows.accessPolicyDefinitions = [{ permission: 'chat.message.create', resourceType: 'chat', grants: [] }];
+    if (failure === 'permission') rows.chatAccess = new MongoServerError({ message: 'permission' });
+    else if (failure !== 'denied') rows.current = { status: 'approved' };
+    if (failure === 'copy') rows.failWrite = 1;
+    const inserts = [], updates = {}, events = [];
+    const collection = db.collection;
+    db.collection = name => ({
+      ...collection(name),
+      async countDocuments(query) {
+        rows.counted = query;
+        if (failure === 'count') throw new MongoServerError({ message: 'count' });
+        return 3;
+      },
+      insertOne(row) { inserts.push(row); },
+      bulkWrite(operations) { updates[name] = operations.map(op => op.updateOne); },
+    });
+    const redis = {
+      async sendCommand(args) { events.push(JSON.parse(args[7])); },
+      async eval(lua, options) {
+        assert.deepEqual(options.arguments, ['offline', 'p']);
+        return [];
+      },
+    };
+    const send = write({ db, query: {}, server: { redis } }, viewer, 'room', { text: 'hello' });
+    if (statusCode !== 200) {
+      await assert.rejects(send, { statusCode });
+      assert.equal(inserts.length, 0);
+      assert.equal(rows.writes.length, Number(failure === 'copy'));
+      assert.equal(events.length, 0);
+      continue;
+    }
+    assert.equal((await send).text, 'hello');
+    assert.equal(inserts.length, 1);
+    assert.deepEqual(reads.find(([name]) => name === 'chatAccess')[1], { _id: '1:pv', status: 'approved' });
+    assert.deepEqual(rows.counted, { chatId: 'room', 'senderAvatar.id': { $ne: 'p' }, 'readBy.id': { $ne: 'p' } });
+    const [{ key, change, options }] = rows.writes;
+    assert.equal(options.upsert, true);
+    assert.equal(key._id, 'chat-owner-copy:' + nameUUID('p|room'));
+    assert.deepEqual(change.$setOnInsert, { ...rows.chats[0], ...key, ownerUserId: 'p', unread: 3 });
+    assert.equal(updates.chats[1].update.$inc.unread, 1);
+    assert.equal(updates.users[0].update.$inc['activities.chat.contacts'], 1);
+    assert.deepEqual(events[0].recipientIds, { v: true, p: true });
+  }
 });

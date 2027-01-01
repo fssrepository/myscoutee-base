@@ -523,6 +523,25 @@ function writeMessage(
     }
 }
 
+function ensureChatOwners(Database $db, array $copies, string $actor, string $cid): array
+{
+    $members = [$actor => $actor];
+    foreach ($copies as $copy) {
+        foreach (profileStrings($copy["memberIds"] ?? null) as $uid) $members[$uid] = $uid;
+    }
+    foreach ($copies as $copy) unset($members[$copy["ownerUserId"]]);
+    foreach ($members as $uid) {
+        $count = $db->chatMessages->countDocuments([
+            "chatId" => $cid, "senderAvatar.id" => ['$ne' => $uid], "readBy.id" => ['$ne' => $uid],
+        ]);
+        $key = chatOwnerKey($uid, $cid);
+        $copy = $key + ["ownerUserId" => $uid, "unread" => min($count, 2147483647)] + $copies[0];
+        $db->chats->updateOne($key, ['$setOnInsert' => $copy], ["upsert" => true]);
+        $copies[] = $copy;
+    }
+    return $copies;
+}
+
 function persistMessage(
     Context $ctx, array $u, string $cid, array $data, string $action, string $id, string $client,
 ): array {
@@ -551,10 +570,13 @@ function persistMessage(
     $author = icon(["initials" => chatInitials($u, $name)] + avatar($u), [$uid => $u]);
     unset($author["imageUrl"]);
     if ($action === "send") {
-        $members = $viewer["memberIds"] ?? [];
-        if ($viewer["channelType"] === "contact" && !($viewer["contactGroup"] ?? false) && count($members) === 2) {
-            approvedContactPair($db, $members);
+        $members = array_unique(profileStrings($viewer["memberIds"] ?? null));
+        if (($viewer["channelType"] ?? "") === "contact" && empty($viewer["contactGroup"]) && count($members) === 2) {
+            foreach ($members as $peer) {
+                if ($peer !== $uid) approvedContactPair($db, [$uid, $peer]);
+            }
         }
+        $copies = ensureChatOwners($db, $copies, $uid, $cid);
         $id = uuid($client !== "" ? $uid . "\n" . $client : null);
         $msg = [
             "_id" => "chat-message:$cid:$id",

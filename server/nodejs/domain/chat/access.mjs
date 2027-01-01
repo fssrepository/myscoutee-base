@@ -39,7 +39,7 @@ export function requestRoomId(ids, version, pending = false) {
 }
 
 export const pairId = (ids) => ids[0].length + ':' + ids.join('');
-const ownerKey = (owner, id) => 'chat-owner-copy:' + nameUUID(owner + '|' + id);
+export const ownerKey = (owner, id) => 'chat-owner-copy:' + nameUUID(owner + '|' + id);
 
 export function decision(current, actor, command, groupChatId, now) {
   const action = text(command, 'action');

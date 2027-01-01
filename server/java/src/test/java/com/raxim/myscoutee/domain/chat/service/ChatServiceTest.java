@@ -1837,6 +1837,59 @@ class ChatServiceTest {
     }
 
     @Test
+    void directRoomChecksApprovalBeforeRepairingMissingCopies() {
+        var room = chat("room", "viewer", 7, "2026-01-03T08:00:00Z", "contact");
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room));
+        var pair = ContactChatAccess.pairId("viewer", "sender");
+        var approved = new ContactChatAccess(pair, "sender", "viewer", "sender", "approved", "2026-01-01", null, 2L);
+        var pending = new ContactChatAccess(pair, "sender", "viewer", "sender", "pending", "2026-01-01", null, 1L);
+        when(mongoTemplate.findById(pair, ContactChatAccess.class))
+                .thenThrow(new DataAccessResourceFailureException("permission")).thenReturn(null, pending, approved);
+        for (String status : List.of("503", "403", "403")) {
+            assertThatThrownBy(() -> service.requireChatAccessForSend("room", "viewer")).hasMessageContaining(status);
+        }
+        verify(mongoTemplate, never()).count(any(Query.class), eq(ChatMessage.class));
+        verify(chatsRepository, never()).saveAll(anyList());
+        when(mongoTemplate.count(any(Query.class), eq(ChatMessage.class)))
+                .thenThrow(new DataAccessResourceFailureException("count")).thenReturn(3L);
+        assertThatThrownBy(() -> service.requireChatAccessForSend("room", "viewer")).hasMessageContaining("503");
+        verify(chatsRepository, never()).saveAll(anyList());
+        when(chatsRepository.saveAll(anyList())).thenThrow(new DataAccessResourceFailureException("copy")).thenReturn(List.of());
+        assertThatThrownBy(() -> service.requireChatAccessForSend("room", "viewer")).hasMessageContaining("503");
+        var snapshot = service.requireChatAccessForSend("room", "viewer");
+        assertThat(snapshot.chatDocuments()).hasSize(2);
+        assertThat(snapshot.chatDocuments().getLast().getUnread()).isEqualTo(3);
+        room.setMemberIds(List.of("viewer"));
+        assertThat(service.requireChatAccessForSend("room", "viewer").chatDocuments()).containsExactly(room);
+        room.setContactGroup(true);
+        assertThat(service.requireChatAccessForSend("room", "viewer").chatDocuments()).containsExactly(room);
+        verify(mongoTemplate, times(6)).findById(pair, ContactChatAccess.class);
+    }
+
+    @Test
+    void directRoomRepairsOnlyTheMissingPeerCopyWithItsOwnUnreadCount() {
+        var room = chat("room", "viewer", 7);
+        room.setMemberIds(java.util.Arrays.asList("viewer", " sender ", "sender", null, ""));
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room));
+        when(mongoTemplate.count(any(Query.class), eq(ChatMessage.class))).thenReturn(3L);
+        var copies = service.ensureOwnerCopies(List.of(room));
+        assertThat(copies).hasSize(2);
+        var repaired = copies.get(1);
+        assertThat(repaired.getMongoId()).isEqualTo(service.buildMongoId("sender", "room"));
+        assertThat(repaired.getOwnerUserId()).isEqualTo("sender");
+        assertThat(repaired.getUnread()).isEqualTo(3);
+        assertThat(room.getUnread()).isEqualTo(7);
+        verify(chatsRepository).saveAll(List.of(repaired));
+        var query = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).count(query.capture(), eq(ChatMessage.class));
+        assertThat(query.getValue().getQueryObject()).isEqualTo(new Document("chatId", "room")
+                .append("senderAvatar.id", new Document("$ne", "sender"))
+                .append("readBy.id", new Document("$ne", "sender")));
+        assertThat(service.ensureOwnerCopies(copies)).hasSize(2);
+        verify(chatsRepository, times(1)).saveAll(anyList());
+    }
+
+    @Test
     void directRoomRechecksBlocksBeforeReadsHeaderAndCopyRepair() {
         var room = chat("room", "viewer", 7, "2026-01-03T08:00:00Z", "contact");
         var other = chat("room", "sender", 0, "2026-01-03T08:00:00Z", "contact");

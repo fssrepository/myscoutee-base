@@ -561,6 +561,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_send_checks_permission_and_repairs_only_missing_owners() {
+        use crate::{domain::administration::Stats, mongo_test::cursor, redis_test::recording};
+        let actor = doc! {"userId":"v"};
+        let peers = cursor("users", vec![actor.clone(), doc! {"userId":"p"}]);
+        let room = doc! {
+            "_id":"mine", "id":"room", "ownerUserId":"v", "channelType":"contact", "memberIds":["v","p"]
+        };
+        let approved = cursor("chatAccess", vec![doc! {"_id":"1:pv","status":"approved"}]);
+        let count = cursor("chatMessages", vec![doc! {"n":3_i64}]);
+        let fail = doc! {"ok":0,"code":13,"errmsg":"read"};
+        for (tail, expected) in [
+            (vec![fail.clone()], STORAGE),
+            (vec![cursor("chatAccess", vec![])], DENIED),
+            (vec![approved.clone(), fail.clone()], STORAGE),
+            (vec![approved.clone(), count.clone(), fail], STORAGE),
+            (vec![approved, count, updated(), updated(), updated(), updated(), updated(), peers.clone()], StatusCode::OK),
+        ] {
+            let mut replies = owner_access();
+            replies[0] = cursor("chats", vec![room.clone()]);
+            replies.insert(1, peers.clone());
+            replies.extend(tail);
+            let operations = replies.len();
+            let mongo = Mongo::new(replies).await;
+            let mut stream = vec!["+1-0\r\n", ":0\r\n"];
+            if Stats::telemetry_settings().enabled {
+                stream.extend(["+1-0\r\n", ":0\r\n"]);
+            }
+            let (redis, recorder) = recording(stream).await;
+            let service = chats(&mongo, &actor, &redis);
+            let _connected = service.sessions.register(false, "room", "p");
+            let request = MessageRequest { text: "hello".into(), ..Default::default() };
+            let result = service.write_message("room", "", "send", "v", "", request).await;
+            let calls = mongo.commands();
+            assert_eq!(calls.len(), operations);
+            assert_eq!(calls[4].get_document("filter").unwrap(), &doc! {"_id":"1:pv"});
+            if expected != StatusCode::OK {
+                recorder.abort();
+                assert_eq!(result.unwrap_err(), expected);
+                assert!(!calls.iter().any(|call| call.contains_key("insert")));
+                continue;
+            }
+            assert_eq!(result.unwrap()["text"], "hello");
+            let writes = tokio::time::timeout(std::time::Duration::from_secs(3), recorder).await.unwrap().unwrap();
+            let event: Value = serde_json::from_str(&writes[writes.len()-2][4]).unwrap();
+            assert_eq!(event["recipientIds"], serde_json::json!({"v":true, "p":true}));
+            let pipeline = calls[5].get_array("pipeline").unwrap();
+            assert_eq!(pipeline[0].as_document().unwrap().get_document("$match").unwrap(), &doc! {
+                "chatId":"room", "senderAvatar.id":{"$ne":"p"}, "readBy.id":{"$ne":"p"}
+            });
+            let repair = update(&calls[6]);
+            assert_eq!(repair.get_bool("upsert"), Ok(true));
+            let copy = repair.get_document("u").unwrap().get_document("$setOnInsert").unwrap();
+            assert_eq!(text(copy, "_id"), owner_key("p", "room"));
+            assert_eq!(text(copy, "ownerUserId"), "p");
+            assert_eq!(copy.get_i32("unread"), Ok(3));
+            let counter = update(&calls[10]).get_document("u").unwrap().get_document("$inc").unwrap();
+            assert_eq!(counter.get_i32("activities.chat.contacts"), Ok(1));
+        }
+    }
+
+    #[tokio::test]
     async fn only_new_messages_change_unread_and_edits_rebuild_search_fields() {
         use crate::{domain::administration::Stats, mongo_test::cursor, redis_test::recording};
         use serde_json::json;

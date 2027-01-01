@@ -29,7 +29,7 @@ public static partial class ChatAccess
         return result;
     }
 
-    static Doc RoomKey(string owner, string id) => new("_id", "chat-owner-copy:" + NameUuid(owner + "|" + id));
+    internal static Doc RoomKey(string owner, string id) => new("_id", "chat-owner-copy:" + NameUuid(owner + "|" + id));
 
     static async Task ApplyInvitation(IMongoDatabase db, IClientSessionHandle session, Doc row, Dictionary<string, Doc> people)
     {

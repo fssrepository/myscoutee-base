@@ -275,3 +275,48 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored.await_args.args[1][0]["$set"]["unread"], 0)
         await mark(req, dict(userId="v"), dict(chat, ownerUserId="other"), [dict(id="m")], False)
         self.assertEqual(stored.await_count, 3)
+
+
+    async def test_send_checks_direct_access_and_repairs_missing_owner_before_insert(self):
+        import json
+        from base.domain.chat.access import owner_key
+
+        viewer = dict(userId="v")
+        room = dict(_id="mine", id="room", ownerUserId="v", channelType="contact", memberIds=["v", "p"])
+        for failure, status in [("permission", 503), ("denied", 403), ("count", 503), ("copy", 503), ("", 200)]:
+            req = MagicMock(headers={}, query_params={})
+            req.app.state.redis.eval = AsyncMock(return_value=[])
+            req.app.state.redis.xadd = AsyncMock()
+            database = req.app.state.real
+            database.chats.find.return_value.to_list = AsyncMock(return_value=[room])
+            database.users.find.return_value.__aiter__.return_value = [viewer, dict(userId="p")]
+            policies = database.accessPolicyDefinitions.aggregate = AsyncMock()
+            policies.return_value.to_list.return_value = [dict(permission="chat.message.create", resourceType="chat", grants=[])]
+            permission = database.chatAccess.find_one = AsyncMock(return_value=None if failure == "denied" else dict(status="approved"))
+            count = database.chatMessages.count_documents = AsyncMock(return_value=3)
+            repair = database.chats.update_one = AsyncMock()
+            insert = database.chatMessages.insert_one = AsyncMock()
+            database.chats.bulk_write = AsyncMock()
+            database.users.bulk_write = AsyncMock()
+            if failure and failure != "denied":
+                {"permission": permission, "count": count, "copy": repair}[failure].side_effect = OperationFailure(failure)
+            send = write(req, viewer, "room", dict(text="hello"))
+            if failure:
+                with self.assertRaises(HTTPException) as error:
+                    await send
+                self.assertEqual(error.exception.status_code, status)
+                insert.assert_not_called()
+                self.assertEqual(repair.await_count, int(failure == "copy"))
+                req.app.state.redis.xadd.assert_not_called()
+                continue
+            self.assertEqual((await send)["text"], "hello")
+            insert.assert_awaited_once()
+            permission.assert_awaited_once_with({"_id": "1:pv", "status": "approved"}, {"version": 1})
+            count.assert_awaited_once_with({"chatId": "room", "senderAvatar.id": {"$ne": "p"}, "readBy.id": {"$ne": "p"}})
+            key = owner_key("p", "room")
+            repaired = {**room, **key, "ownerUserId": "p", "unread": 3}
+            repair.assert_awaited_once_with(key, {"$setOnInsert": repaired}, upsert=True)
+            self.assertEqual(database.chats.bulk_write.await_args.args[0][1]._doc["$inc"]["unread"], 1)
+            self.assertEqual(database.users.bulk_write.await_args.args[0][0]._doc["$inc"]["activities.chat.contacts"], 1)
+            event = json.loads(req.app.state.redis.xadd.await_args.args[1]["payload"])
+            self.assertEqual(event["recipientIds"], {"p": True, "v": True})

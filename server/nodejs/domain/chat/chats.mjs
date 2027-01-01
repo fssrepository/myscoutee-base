@@ -1,6 +1,6 @@
 import { MongoError } from 'mongodb';
-import { leave, accessFields, available, blockedIds, profileStrings, card, changeAccess, invitationId, requestRoomId, pairId } from './access.mjs';
-import { nameUUID, integer, text, strings, fail } from '../../common/bootstrap.mjs';
+import { ownerKey, leave, accessFields, available, blockedIds, profileStrings, card, changeAccess, invitationId, requestRoomId, pairId } from './access.mjs';
+import { integer, text, strings, fail } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { menu } from '../accounts/profile.mjs';
 
@@ -359,7 +359,7 @@ async function contact(req) {
     const person = users.get(peer),
       title = text(person, 'name');
     const avatar = chatInitials(person, title || peer);
-    const key = { _id: 'chat-owner-copy:' + nameUUID(ownerUserId + '|' + id) };
+    const key = { _id: ownerKey(ownerUserId, id) };
     const update = {
       $setOnInsert: {
         id,

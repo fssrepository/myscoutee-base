@@ -431,6 +431,16 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat not found.");
         }
         if (prepareOwnerCopies) {
+            Chat direct = viewerChat == null ? chatDocuments.getFirst() : viewerChat;
+            if ("contact".equals(direct.getChannelType()) && !Boolean.TRUE.equals(direct.getContactGroup())) {
+                var members = safeMemberIds(direct.getMemberIds()).stream().map(ChatRecordValues::normalizeId)
+                        .filter(StringUtils::hasText).distinct().toList();
+                if (members.size() == 2) {
+                    for (String peer : members) {
+                        if (!peer.equals(userId)) requireContactChatConsent(userId, peer);
+                    }
+                }
+            }
             chatDocuments = ensureOwnerCopies(chatDocuments);
             viewerChat = findOwnerChat(chatDocuments, userId);
         }
@@ -446,13 +456,11 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     }
 
     ChatDocumentsSnapshot requireChatAccessForSend(String chatId, String userId) {
-        var snapshot = requireChat(chatId, userId, true);
-        var chat = snapshot.viewerChat();
-        if (chat != null && "contact".equals(chat.getChannelType()) && !Boolean.TRUE.equals(chat.getContactGroup())
-                && safeMemberIds(chat.getMemberIds()).size() == 2) {
-            for (String peer : safeMemberIds(chat.getMemberIds())) if (!peer.equals(userId)) requireContactChatConsent(userId, peer);
+        try {
+            return requireChat(chatId, userId, true);
+        } catch (org.springframework.dao.DataAccessException error) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Message storage unavailable.", error);
         }
-        return snapshot;
     }
 
     ContactChatAccess requireContactChatConsent(String actor, String target) {

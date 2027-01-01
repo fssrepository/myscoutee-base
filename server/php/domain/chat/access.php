@@ -8,6 +8,11 @@ use function MongoDB\with_transaction;
 
 const ACCESS_FIELDS = PROFILE_FIELDS + ["accountUserId" => 1, "workspaceGroupId" => 1, "deletedAtIso" => 1, "blockedUserIds" => 1, "city" => 1];
 
+function chatOwnerKey(string $owner, string $id): array
+{
+    return ["_id" => "chat-owner-copy:" . uuid($owner . "|" . $id)];
+}
+
 function profileStrings(mixed $values): array
 {
     $ids = [];
@@ -208,7 +213,7 @@ function applyInvitation(Database $db, array $opts, array $row, array $users): v
         "id" => $id, "channelType" => "contact", "unread" => 0, "revision" => 1,
         "dateIso" => $sent, "lastMessage" => "", "lastSenderId" => "",
     ];
-    $key = ["_id" => "chat-owner-copy:" . uuid($creator . "|" . $id)];
+    $key = chatOwnerKey($creator, $id);
     if ($pending) {
         $fields = [
             "memberIds" => [$creator], "ownerUserId" => $creator, "contactGroup" => false,
@@ -281,7 +286,7 @@ function applyInvitation(Database $db, array $opts, array $row, array $users): v
             $fields[$field] = $room[$field];
         }
     }
-    $target = ["_id" => "chat-owner-copy:" . uuid($peer . "|" . $id)];
+    $target = chatOwnerKey($peer, $id);
     $saved = $db->chats->updateOne($target, ['$setOnInsert' => $fields], $opts + ["upsert" => true]);
     if ($group) {
         if ($saved->getMatchedCount()) {

@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .preview import message_preview, order
-from .access import access_fields, blocked_ids, increments, profile_strings
+from .access import access_fields, blocked_ids, increments, owner_key, profile_strings
 from .polls import merge_votes, map_votes, voters
 from .chats import approved_pair, avatar, bounds, chat_initials, fetch, message_instant, read_cursor, profiles, resolve_room, visibility
 
@@ -420,6 +420,20 @@ async def write(req, user, cid, data, action="send", key="", client=""):
         raise HTTPException(503) from error
 
 
+async def ensure_owners(database, copies, actor, cid):
+    members = dict.fromkeys([actor, *(uid for c in copies for uid in profile_strings(c.get("memberIds")))])
+    for copy in copies:
+        members.pop(copy.get("ownerUserId"), None)
+    for uid in members:
+        count = await database.chatMessages.count_documents({
+            "chatId": cid, "senderAvatar.id": {"$ne": uid}, "readBy.id": {"$ne": uid},
+        })
+        key = owner_key(uid, cid)
+        copy = {**copies[0], **key, "ownerUserId": uid, "unread": min(count, 2**31 - 1)}
+        await database.chats.update_one(key, {"$setOnInsert": copy}, upsert=True)
+        copies.append(copy)
+
+
 async def _write(req, user, cid, data, action, key, client):
     if action not in chat_actions:
         raise HTTPException(404)
@@ -443,9 +457,11 @@ async def _write(req, user, cid, data, action, key, client):
     name = text(user, "name") or uid
     author = icon(dict(avatar(user), initials=chat_initials(user, name)), {uid: user})
     if action == "send":
-        members = chat.get("memberIds") or []
+        members = set(profile_strings(chat.get("memberIds")))
         if chat.get("channelType") == "contact" and not chat.get("contactGroup") and len(members) == 2:
-            await approved_pair(database, members)
+            for peer in members - {uid}:
+                await approved_pair(database, [uid, peer])
+        await ensure_owners(database, copies, uid, cid)
         if client:
             key = name_uuid(uid + "\n" + client)
         else:

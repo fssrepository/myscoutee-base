@@ -104,10 +104,18 @@ public sealed class ChatStreamTest
     {
         var redis = MongoRead.Mock<IDatabase>((method, args) =>
         {
+            if (method.Name == "ScriptEvaluateAsync")
+            {
+                var values = (RedisValue[])args[2];
+                Assert.AreEqual("offline", values[0].ToString());
+                Assert.AreEqual("p", values[1].ToString());
+                return Task.FromResult<RedisResult>(null);
+            }
             Assert.AreEqual("ExecuteAsync", method.Name);
             Assert.AreEqual("XADD", args[0]);
             writes.Add((object[])args[1]);
-            if (failFirst && writes.Count == 1) return Task.FromException<RedisResult>(new RedisServerException("stream offline"));
+            if (failFirst && writes.Count == 1) return Task.FromException<RedisResult>(new RedisConnectionException(
+                ConnectionFailureType.SocketFailure, CommandFlags.None, "stream offline", null, CommandStatus.Sent));
             return Task.FromResult<RedisResult>(null);
         });
         var connection = MongoRead.Mock<IConnectionMultiplexer>((method, _) =>
@@ -119,6 +127,65 @@ public sealed class ChatStreamTest
         typeof(Bootstrap.Store).GetField("<Redis>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance)
             .SetValue(store, connection);
         return new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+    }
+
+    [TestMethod]
+    public async Task DirectSendRepairsPeerAfterCheckingApprovalAndCountingUnreadHistory()
+    {
+        foreach (var (failure, status) in new[] { ("permission", 503), ("denied", 403), ("count", 503), ("copy", 503), ("", 200) })
+        {
+            var viewer = new Doc("userId", "v");
+            var room = new Doc("_id", "mine").Add("id", "room").Add("ownerUserId", "v")
+                .Add("channelType", "contact").Add("memberIds", new BsonArray { "v", "p" });
+            var permission = new MongoRead.Script("chatAccess") {
+                Failure = failure == "permission" ? "find" : null,
+                Rows = failure == "denied" ? [] : [new Doc("status", "approved")]
+            };
+            var policies = new MongoRead.Script("accessPolicyDefinitions") {
+                Rows = [new Doc("permission", "chat.message.create").Add("resourceType", "chat").Add("grants", new BsonArray())],
+                Related = permission
+            };
+            var users = new MongoRead.Script("users") { Rows = [viewer, new Doc("userId", "p")], Related = policies };
+            var rooms = new MongoRead.Script("chats") { Rows = [room], Related = users };
+            var messages = new MongoRead.Script("chatMessages") { Total = 3, Failure = failure, Related = rooms };
+            var writes = new List<object[]>();
+            using var services = RecordingRedis(writes);
+            var ctx = new DefaultHttpContext { RequestServices = services };
+            ctx.Items[typeof(Clients)] = messages.Database();
+            int repairs = 0, inserts = 0;
+            messages.Insert = _ => inserts++;
+            rooms.Update = (filter, update) => {
+                repairs++;
+                var key = new Doc("_id", "chat-owner-copy:" + Bootstrap.NameUuid("p|room"));
+                Assert.AreEqual(key, filter);
+                var copy = update["$setOnInsert"].AsBsonDocument;
+                Assert.AreEqual(key["_id"], copy["_id"]);
+                Assert.AreEqual("p", copy.Text("ownerUserId"));
+                Assert.AreEqual(3, copy["unread"].AsInt32);
+                if (failure == "copy") throw new MongoDB.Driver.MongoException("copy");
+                return new MongoDB.Driver.UpdateResult.Acknowledged(1, 1, null);
+            };
+            Doc summary = null, counter = null;
+            rooms.Bulk = batch => summary = ((UpdateModel)batch.Last()).Update.Render(rooms.Render).AsBsonDocument;
+            users.Bulk = batch => counter = ((UpdateModel)batch.Single()).Update.Render(users.Render).AsBsonDocument;
+            try
+            {
+                var result = await Messages.Write(ctx, viewer, "room", new Doc("text", "hello"));
+                Assert.AreEqual(200, status);
+                Assert.AreEqual("hello", result["text"]);
+            }
+            catch (BadHttpRequestException e) { Assert.AreEqual(status, e.StatusCode); }
+            Assert.AreEqual(failure is "copy" or "" ? 1 : 0, repairs);
+            Assert.AreEqual(status == 200 ? 1 : 0, inserts);
+            Assert.AreEqual(inserts, writes.Count);
+            if (status != 200) continue;
+            Assert.AreEqual(new Doc("_id", "1:pv").Add("status", "approved"), permission.Filter);
+            Assert.AreEqual(1, messages.Counts);
+            Assert.AreEqual(1, summary["$inc"]["unread"].AsInt32);
+            Assert.AreEqual(1, counter["$inc"]["activities.chat.contacts"].AsInt32);
+            var payload = Doc.Parse((string)writes.Single()[6]);
+            Assert.AreEqual(new Doc("v", true).Add("p", true), payload["recipientIds"]);
+        }
     }
 
     [TestMethod]

@@ -1,5 +1,5 @@
 import { messagePreview, order } from './preview.mjs';
-import { accessFields, blockedIds, increments, profileStrings } from './access.mjs';
+import { accessFields, blockedIds, increments, ownerKey, profileStrings } from './access.mjs';
 import { mergeVotes, mapVotes, voters } from './polls.mjs';
 import { notify } from '../notifications/chat.mjs';
 import { authorize, chatActions } from '../access/policy.mjs';
@@ -397,6 +397,20 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
   }
 }
 
+async function ensureOwners(db, copies, actor, chatId) {
+  const members = new Set([actor, ...copies.flatMap(c => profileStrings(c.memberIds))]);
+  for (const copy of copies) members.delete(copy.ownerUserId);
+  for (const ownerUserId of members) {
+    const count = await db.collection('chatMessages').countDocuments({
+      chatId, 'senderAvatar.id': { $ne: ownerUserId }, 'readBy.id': { $ne: ownerUserId },
+    });
+    const _id = ownerKey(ownerUserId, chatId);
+    const copy = { ...copies[0], _id, ownerUserId, unread: Math.min(count, 2147483647) };
+    await db.collection('chats').updateOne({ _id }, { $setOnInsert: copy }, { upsert: true });
+    copies.push(copy);
+  }
+}
+
 async function writeMessage(req, profile, chatId, data, action, id, clientId) {
   const db = req.db;
   if (!Object.hasOwn(chatActions, action)) fail(404);
@@ -418,9 +432,11 @@ async function writeMessage(req, profile, chatId, data, action, id, clientId) {
   const initials = chatInitials(user, name), kind = gender(text(user, 'gender'));
   let msg;
   if (action === 'send') {
-    if (viewer.channelType === 'contact' && !viewer.contactGroup && viewer.memberIds?.length === 2) {
-      await approvedPair(db, viewer.memberIds);
+    const members = new Set(profileStrings(viewer.memberIds));
+    if (viewer.channelType === 'contact' && !viewer.contactGroup && members.size === 2) {
+      for (const peer of members) if (peer !== uid) await approvedPair(db, [uid, peer]);
     }
+    await ensureOwners(db, copies, uid, chatId);
     id = clientId ? nameUUID(uid + '\n' + clientId) : randomUUID();
     msg = {
       _id: 'chat-message:' + chatId + ':' + id,

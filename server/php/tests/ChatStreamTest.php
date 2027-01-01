@@ -84,6 +84,11 @@ $ctx = snapshotContext(["userId" => "s"], "/chat?sessionKind=demo", null, $db);
 $ctx->server->redis = new class extends \Redis {
     public array $commands = [];
     public bool $offline = false;
+    public function eval(string $script, array $args = [], int $num_keys = 0): mixed
+    {
+        if (array_slice($args, 1) !== ["offline", "p"]) throw new \RuntimeException("Unexpected presence check");
+        return [];
+    }
     public function rawCommand(string $command, mixed ...$args): mixed
     {
         $this->commands[] = [$command, ...$args];
@@ -309,3 +314,45 @@ if ($retryRows->finds !== 3 || $events !== $ctx->server->redis->commands || coun
     throw new \RuntimeException("Duplicate send changed room, counters or events");
 }
 echo "PASS stable retries return only the previous message\n";
+
+foreach (["permission" => 503, "denied" => 403, "count" => 503, "copy" => 503, "ok" => 200] as $failure => $status) {
+    $db->chats = $rooms = new SnapshotRows();
+    $rooms->rows = [["memberIds" => ["v", "p"], "unread" => 0] + $room];
+    $db->chatAccess = $permission = new SnapshotRows();
+    $permission->failed = $failure === "permission";
+    if ($failure !== "denied") $permission->rows = [["status" => "approved"]];
+    $rooms->failWrite = $failure === "copy" ? 1 : 0;
+    $messages = $db->chatMessages = new class($failure) {
+        public array $inserted = [], $counted = [];
+        public function __construct(private string $failure) {}
+        public function countDocuments(array $query): int
+        {
+            $this->counted = $query;
+            if ($this->failure === "count") throw new \MongoDB\Driver\Exception\RuntimeException("count");
+            return 3;
+        }
+        public function insertOne(array $doc): void { $this->inserted[] = $doc; }
+    };
+    $ctx->server->redis->commands = $people->batches = [];
+    $send = fn() => writeMessage($ctx, $viewer, "room", ["text" => "hello"]);
+    if ($status !== 200) {
+        expectRoomStatus($status, $send);
+        if ($messages->inserted || $ctx->server->redis->commands || count($rooms->writes) !== (int) ($failure === "copy")) {
+            throw new \RuntimeException("Unexpected write after $failure");
+        }
+        continue;
+    }
+    if ($send()["text"] !== "hello" || count($messages->inserted) !== 1) throw new \RuntimeException("Missing send");
+    $key = chatOwnerKey("p", "room");
+    $copy = $key + ["ownerUserId" => "p", "unread" => 3] + $rooms->rows[0];
+    $event = json_decode($ctx->server->redis->commands[0][7], true);
+    if ($permission->queries !== [["_id" => "1:pv", "status" => "approved"]]
+        || $messages->counted !== ["chatId" => "room", "senderAvatar.id" => ['$ne' => "p"], "readBy.id" => ['$ne' => "p"]]
+        || $rooms->writes !== [[$key, ['$setOnInsert' => $copy], ["upsert" => true]]]
+        || $rooms->batches[0][1]["updateOne"][1]['$inc']["unread"] !== 1
+        || $people->batches[0][0]["updateOne"][1]['$inc']["activities.chat.contacts"] !== 1
+        || $event["recipientIds"] !== ["v" => true, "p" => true]) {
+        throw new \RuntimeException("Missing peer copy or wrong unread counts");
+    }
+}
+echo "PASS repair peer copy after direct approval\n";

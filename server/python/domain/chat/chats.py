@@ -2,9 +2,9 @@ import json
 import re
 from datetime import datetime, timezone
 
-from base.common.bootstrap import db, integer, name_uuid, strings, text
+from base.common.bootstrap import db, integer, strings, text
 from base.domain.accounts.profile import menu
-from base.domain.chat.access import access_fields, available, blocked_ids, change_access, invitation_id, leave, ordered_pair, profile_strings, request_room_id
+from base.domain.chat.access import access_fields, available, blocked_ids, change_access, invitation_id, leave, ordered_pair, owner_key, profile_strings, request_room_id
 from base.domain.accounts.session import body, identify, now
 from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException
@@ -558,7 +558,7 @@ async def open_contact(database, actor, target):
         person = users[peer]
         name = text(person, "name")
         avatar = chat_initials(person, name or peer)
-        key = {"_id": "chat-owner-copy:" + name_uuid(owner + "|" + cid)}
+        key = owner_key(owner, cid)
         update = {
             "$setOnInsert": dict(
                 id=cid,

@@ -395,9 +395,8 @@ public static class Chats
                 { "unread",0 }, { "revision",1L }, { "dateIso",ts }
             });
         }
-        Doc Key(string owner) => new("_id", "chat-owner-copy:" + NameUuid(owner + "|" + id));
         for (int i = 0; i < ids.Length; i++)
-            await rows.UpdateOneAsync(Key(ids[i]), Insert(ids[i], ids[1 - i]), new UpdateOptions { IsUpsert = true });
+            await rows.UpdateOneAsync(ChatAccess.RoomKey(ids[i], id), Insert(ids[i], ids[1 - i]), new UpdateOptions { IsUpsert = true });
         return Results.Json(await ById(db, owner, id));
     }
 

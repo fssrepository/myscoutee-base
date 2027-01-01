@@ -415,6 +415,24 @@ public static class Messages
         catch (MongoException) { throw Reject(503); }
     }
 
+    static async Task EnsureOwners(IMongoDatabase db, List<Doc> copies, string actor, string id)
+    {
+        var members = copies.SelectMany(c => ChatAccess.ProfileStrings(c, "memberIds")).Prepend(actor)
+            .Except(copies.Select(c => c.Text("ownerUserId"))).ToArray();
+        foreach (var owner in members)
+        {
+            var count = await db.Table("chatMessages").CountDocumentsAsync(new Doc {
+                { "chatId", id }, { "senderAvatar.id", new Doc("$ne", owner) }, { "readBy.id", new Doc("$ne", owner) }
+            });
+            var key = ChatAccess.RoomKey(owner, id);
+            var copy = new Doc(copies[0].Elements) {
+                ["_id"] = key["_id"], ["ownerUserId"] = owner, ["unread"] = (int)Math.Min(int.MaxValue, count)
+            };
+            await db.Table("chats").UpdateOneAsync(key, new Doc("$setOnInsert", copy), new UpdateOptions { IsUpsert = true });
+            copies.Add(copy);
+        }
+    }
+
     static async Task<View> WriteMessage(HttpContext ctx, Doc user, string id, Doc data, string action, string key, string client)
     {
         var db = ctx.Db();
@@ -438,11 +456,13 @@ public static class Messages
         Doc msg;
         if (action == "send")
         {
-            var members = viewer.List("memberIds").OfType<BsonString>().Select(s => s.Value).ToArray();
+            var members = ChatAccess.ProfileStrings(viewer, "memberIds").Distinct().ToArray();
             if (viewer.Text("channelType") == "contact" && !viewer.Flag("contactGroup") && members.Length == 2)
             {
-                await ApprovedPair(db, members);
+                foreach (var peer in members)
+                    if (peer != uid) await ApprovedPair(db, [uid, peer]);
             }
+            await EnsureOwners(db, copies, uid, id);
             key = client == "" ? Guid.NewGuid().ToString() : NameUuid(uid + "\n" + client);
             msg = AttachmentFields(attachments);
             msg.AddRange(new Doc {
