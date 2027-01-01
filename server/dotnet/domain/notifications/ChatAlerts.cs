@@ -51,13 +51,17 @@ public static class ChatAlerts
     internal static IEnumerable<(string Id, string Token)> Devices(Doc user)
     {
         var location = user.Object("locationCoordinates");
-        if (!new[] { "latitude", "longitude" }.All(k => location.GetValue(k, BsonNull.Value) is { IsNumeric: true } v && double.IsFinite(v.ToDouble()))) yield break;
+        if (!new[] { "latitude", "longitude" }.All(k => location.GetValue(k, BsonNull.Value) switch
+        {
+            BsonInt32 or BsonInt64 => true,
+            BsonDouble value => double.IsFinite(value.Value),
+            _ => false
+        })) yield break;
         foreach (var d in user.List("devices").OfType<Doc>())
         {
             if (!d.Flag("notificationsEnabled")) continue;
-            var token = d.Text("firebaseToken");
-            if (d.Text("huaweiToken") != "") token = "hms:" + d.Text("huaweiToken");
-            else if (token != "" && d.Text("platform") == "ios-native") token = "ios:" + token;
+            var token = MyScoutee.Devices.Address(d);
+            if (token != "" && d.Text("platform") == "ios-native") token = "ios:" + token;
             if (token != "") yield return (d.Text("deviceId"), token);
         }
     }

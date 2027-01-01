@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ObjectId } from 'mongodb';
+import { destination } from '../accounts/devices.mjs';
 import { chatDate } from '../chat/preview.mjs';
 import { text } from '../../common/bootstrap.mjs';
 const digest = (s) => createHash('sha256').update(s).digest('hex');
@@ -21,10 +22,9 @@ export function* devices(user) {
   const loc = user.locationCoordinates;
   if (!Number.isFinite(loc?.latitude) || !Number.isFinite(loc?.longitude)) return;
   for (const d of user.devices || []) {
-    if (d.notificationsEnabled !== true) continue;
-    let token = text(d, 'firebaseToken');
-    if (text(d, 'huaweiToken')) token = 'hms:' + text(d, 'huaweiToken');
-    else if (token && d.platform === 'ios-native') token = 'ios:' + token;
+    if (d?.notificationsEnabled !== true) continue;
+    let token = destination(d);
+    if (token && text(d, 'platform') === 'ios-native') token = 'ios:' + token;
     if (token) yield [text(d, 'deviceId'), token];
   }
 }

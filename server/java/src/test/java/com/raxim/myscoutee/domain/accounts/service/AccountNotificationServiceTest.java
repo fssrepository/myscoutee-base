@@ -211,6 +211,69 @@ class AccountNotificationServiceTest {
     }
 
     @Test
+    void recipientSelectionSkipsMalformedDestinationsAndRequiresFiniteCoordinates() {
+        var invalid = device("mixed", "f");
+        invalid.setHuaweiToken("h");
+        var ios = device(" d ", " valid ");
+        ios.setPlatform(" ios-native ");
+        var huawei = device(null, null);
+        huawei.setHuaweiToken("two");
+        huawei.setNotificationsEnabled(false);
+        var valid = user("owner", invalid, ios, huawei);
+        valid.getDevices().add(null);
+        valid.setLocationCoordinates(new Users.LocationCoordinatesRecord(0.0, 1.0));
+        var profiles = new ArrayList<Users>();
+        profiles.add(valid);
+        for (var point : List.of(
+                new Users.LocationCoordinatesRecord(null, 1.0), new Users.LocationCoordinatesRecord(1.0, null),
+                new Users.LocationCoordinatesRecord(Double.NaN, 1.0),
+                new Users.LocationCoordinatesRecord(1.0, Double.POSITIVE_INFINITY))) {
+            var profile = user("unlocated");
+            profile.setLocationCoordinates(point);
+            profiles.add(profile);
+        }
+        var absent = mock(Users.class);
+        when(absent.getDevices()).thenReturn(null);
+        profiles.add(absent);
+        when(users.findByUserIdIn(List.of("owner", "unlocated"))).thenReturn(profiles);
+        var result = service.recipients(List.of("owner", "unlocated"));
+        assertThat(result.getFirst().hasDeliveryLocation()).isTrue();
+        assertThat(result.getFirst().devices()).containsExactly(
+                new com.raxim.myscoutee.domain.accounts.api.AccountNotifications.Device("d", "ios:valid", true),
+                new com.raxim.myscoutee.domain.accounts.api.AccountNotifications.Device("", "hms:two", false));
+        assertThat(result.subList(1, result.size())).allMatch(r -> !r.hasDeliveryLocation() && r.devices().isEmpty());
+    }
+
+    @Test
+    void recipientRolesExcludeDeletedWorkspaceAndMissingIdentitiesAndSendersUseTheFirstImage() {
+        Users owner = user("owner");
+        owner.setOperator(true);
+        owner.setName("Ada");
+        owner.setEmail("owner@example.org");
+        owner.setImages(List.of(" ", " a.jpg ", "other"));
+        Users workspace = user("workspace");
+        workspace.setWorkspaceGroupId("group");
+        workspace.setImages(null);
+        Users deleted = user("deleted");
+        deleted.setStatus("D");
+        var emails = List.of("owner@example.org");
+        when(users.findByEmailIn(emails)).thenReturn(List.of(workspace, deleted, user(""), owner));
+        var roles = service.roleRecipients(emails);
+        assertThat(roles).singleElement().satisfies(role -> {
+            assertThat(role.userId()).isEqualTo("owner");
+            assertThat(role.operator()).isTrue();
+        });
+        when(users.findByUserIdIn(List.of("owner", "workspace"))).thenReturn(List.of(owner, workspace));
+        var senders = service.senders(List.of("owner", "workspace"));
+        assertThat(senders.getFirst().avatarUrl()).isEqualTo("a.jpg");
+        assertThat(senders.getLast().avatarUrl()).isNull();
+        when(users.findByUserId("owner")).thenReturn(Optional.of(owner));
+        owner.setNotificationPreferences(new Users.UserNotificationPreferencesRecord(true));
+        assertThat(service.notificationAccountId("owner")).isEqualTo("owner");
+        assertThat(service.muted("owner")).isTrue();
+    }
+
+    @Test
     void recipientBatchReturnsDetachedValuesAndRetainsWorkspaceIdentity() {
         Users user = user("workspace-profile", device("phone", "token-before"));
         user.setAccountUserId("account");

@@ -40,18 +40,17 @@ function pushDevices(array $user): \Generator
 {
     $loc = $user["locationCoordinates"] ?? [];
     foreach (["latitude", "longitude"] as $field) {
-        if (!is_numeric($loc[$field] ?? null) || !is_finite((float) $loc[$field])) {
+        $value = $loc[$field] ?? null;
+        if (!is_int($value) && (!is_float($value) || !is_finite($value))) {
             return;
         }
     }
     foreach ($user["devices"] ?? [] as $d) {
-        if (($d["notificationsEnabled"] ?? null) !== true) {
+        if (!is_array($d) || ($d["notificationsEnabled"] ?? null) !== true) {
             continue;
         }
-        $token = text($d, "firebaseToken");
-        if (text($d, "huaweiToken") !== "") {
-            $token = "hms:" . text($d, "huaweiToken");
-        } elseif ($token !== "" && text($d, "platform") === "ios-native") {
+        $token = deviceAddress($d);
+        if ($token !== "" && text($d, "platform") === "ios-native") {
             $token = "ios:" . $token;
         }
         if ($token !== "") {

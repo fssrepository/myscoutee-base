@@ -14,6 +14,29 @@ namespace MyScoutee.Tests;
 public sealed class ChatNotificationTest
 {
     [TestMethod]
+    public void OnlyValidDestinationsAtFiniteCoordinatesReachDelivery()
+    {
+        var select = typeof(ChatAlerts).GetMethod("Devices",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .CreateDelegate<Func<Doc, IEnumerable<(string Id, string Token)>>>();
+        Doc Active() => new Doc("notificationsEnabled", true);
+        var rows = new BsonArray {
+            BsonNull.Value, false, new Doc(), Active().Add("firebaseToken", "f").Add("huaweiToken", "h"),
+            Active().Add("firebaseToken", "ios:internal"), Active().Add("huaweiToken", new string('x', 8189)),
+            Active().Add("deviceId", " d ").Add("firebaseToken", " valid ").Add("platform", " ios-native "),
+            Active().Add("deviceId", "second").Add("huaweiToken", " two "),
+            Active().Add("deviceId", "third").Add("firebaseToken", "three")
+        };
+        Doc User(BsonValue longitude) => new Doc("devices", rows)
+            .Add("locationCoordinates", new Doc("latitude", 0).Add("longitude", longitude));
+        var expected = new[] { ("d", "ios:valid"), ("second", "hms:two"), ("third", "three") };
+        CollectionAssert.AreEqual(expected, select(User(2.5)).ToArray());
+        CollectionAssert.AreEqual(expected, select(User(2L)).ToArray());
+        foreach (var invalid in new BsonValue[] { BsonNull.Value, "1", true, double.NaN, double.PositiveInfinity })
+            Assert.AreEqual(0, select(User(invalid)).Count());
+    }
+
+    [TestMethod]
     public async Task OnlyOfflineVisibleMembersReceiveThePreviewAndFullPayload()
     {
         var inserted = new List<Doc>();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { notify } from '../domain/notifications/chat.mjs';
+import { devices, notify } from '../domain/notifications/chat.mjs';
 
 function fixture() {
   const inserted = [], inbox = [], updates = [];
@@ -72,4 +72,19 @@ test('missing preview fields, invalid timestamps, empty audiences and storage fa
   }
   tables.notificationOutbox.insertOne = async () => { throw new Error('offline'); };
   await assert.rejects(notify(req, 'room', rooms, event), /offline/);
+});
+
+test('only valid destinations with finite coordinates reach delivery', () => {
+  const active = { notificationsEnabled: true };
+  const rows = [
+    null, false, {}, { ...active, huaweiToken: 'h', firebaseToken: 'f' },
+    { ...active, firebaseToken: 'ios:internal' }, { ...active, huaweiToken: 'x'.repeat(8189) },
+    { ...active, deviceId: ' d ', firebaseToken: ' valid ', platform: ' ios-native ' },
+    { ...active, deviceId: 'second', huaweiToken: ' two ' },
+    { ...active, deviceId: 'third', firebaseToken: 'three' },
+  ];
+  const selected = longitude => [...devices({ devices: rows, locationCoordinates: { latitude: 0, longitude } })];
+  assert.deepEqual(selected(2.5), [['d', 'ios:valid'], ['second', 'hms:two'], ['third', 'three']]);
+  for (const missing of [undefined, '1', false, Infinity, NaN]) assert.deepEqual(selected(missing), []);
+  assert.deepEqual([...devices({ locationCoordinates: { latitude: 1, longitude: 2 } })], []);
 });

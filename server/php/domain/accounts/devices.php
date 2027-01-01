@@ -3,7 +3,7 @@ declare(strict_types=1);
 namespace MyScoutee;
 use Workerman\Protocols\Http\Response;
 
-function deviceAddress(array $data, int $status): string
+function deviceAddress(array $data, ?int $status = null): string
 {
     $firebase = text($data, "firebaseToken");
     $huawei = text($data, "huaweiToken");
@@ -11,7 +11,10 @@ function deviceAddress(array $data, int $status): string
         ($firebase !== "" && $huawei !== "") || preg_match("/^(ios|hms):/", $firebase) ||
         strlen(mb_convert_encoding($huawei, "UTF-16LE", "UTF-8")) > 2 * 8188
     ) {
-        reject($status);
+        if ($status !== null) {
+            reject($status);
+        }
+        return "";
     }
     return $huawei !== "" ? "hms:" . $huawei : $firebase;
 }

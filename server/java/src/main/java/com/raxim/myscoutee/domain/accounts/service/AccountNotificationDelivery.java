@@ -38,12 +38,23 @@ public abstract class AccountNotificationDelivery<P extends NotificationProfile<
                     && Double.isFinite(location.latitude()) && Double.isFinite(location.longitude());
             var devices = user.getDevices() == null ? List.<Device>of() : user.getDevices().stream()
                     .filter(Objects::nonNull)
-                    .map(device -> new Device(device.getDeviceId(), PushDestination.deliveryAddress(device.getPlatform(), device.pushAddress()),
-                            Boolean.TRUE.equals(device.getNotificationsEnabled())))
+                    .map(AccountNotificationDelivery::destination)
+                    .filter(Objects::nonNull)
                     .toList();
             return new Recipient(user.getUserId(), user.getAccountUserId(), user.getWorkspaceGroupId(), located, devices, user.getBlockedUserIds());
         }).toList();
     }
+
+    private static Device destination(NotificationProfile.Device device) {
+        try {
+            String address = PushDestination.deliveryAddress(normalize(device.getPlatform()), device.pushAddress());
+            return new Device(normalize(device.getDeviceId()), address, Boolean.TRUE.equals(device.getNotificationsEnabled()));
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    private static String normalize(String value) { return value == null ? "" : value.trim(); }
 
     @Override
     public List<Sender> senders(Collection<String> profileIds) {
@@ -58,7 +69,8 @@ public abstract class AccountNotificationDelivery<P extends NotificationProfile<
     public List<RoleRecipient> roleRecipients(Collection<String> emails) {
         if (emails.isEmpty()) return List.of();
         return users.findByEmailIn(emails).stream()
-                .filter(user -> !StringUtils.hasText(user.getWorkspaceGroupId()) && !"D".equals(user.getStatus()))
+                .filter(user -> StringUtils.hasText(user.getUserId()) && !StringUtils.hasText(user.getWorkspaceGroupId())
+                        && !"D".equals(user.getStatus()))
                 .map(user -> new RoleRecipient(user.getUserId(), user.getEmail(), user.isOperator())).toList();
     }
 

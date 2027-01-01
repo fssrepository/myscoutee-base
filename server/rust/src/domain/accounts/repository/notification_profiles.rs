@@ -162,3 +162,95 @@ pub(crate) async fn increment_in_session(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mongo_test::{Mongo, cursor};
+
+    #[tokio::test]
+    async fn recipient_selection_skips_mixed_tokens_and_requires_finite_coordinates() {
+        let user = doc! {
+            "userId":"owner", "accountUserId":"account", "workspaceGroupId":"workspace",
+            "locationCoordinates":{"latitude":1_i32,"longitude":2_i64},
+            "blockedUserIds":[false, "blocked"],
+            "devices":[false, {"firebaseToken":"f","huaweiToken":"h"},
+                {"deviceId":" d ","firebaseToken":" valid ","platform":" ios-native ","notificationsEnabled":true},
+                {"huaweiToken":"two","notificationsEnabled":"true"}]
+        };
+        let mongo = Mongo::new(vec![cursor("users", vec![user, doc!{}])]).await;
+        let result = recipients(&mongo.db, &["owner".into()]).await.unwrap();
+        assert_eq!(result.len(), 2);
+        let row = &result[0];
+        assert_eq!(row.account_user_id, "account");
+        assert_eq!(row.workspace_group_id, "workspace");
+        assert_eq!(row.blocked_user_ids, ["blocked"]);
+        assert!(row.has_delivery_location);
+        assert_eq!(row.devices.len(), 2);
+        assert_eq!(row.devices[0].device_id, "d");
+        assert_eq!(row.devices[0].token, "ios:valid");
+        assert!(row.devices[0].enabled);
+        assert_eq!(row.devices[1].token, "hms:two");
+        assert!(!row.devices[1].enabled);
+        assert!(!result[1].has_delivery_location);
+        assert_eq!(mongo.commands()[0].get_document("filter").unwrap(), &doc! {"userId":{"$in":["owner"]}});
+        for n in [0.0, f64::INFINITY, f64::NAN] {
+            let item = recipient(&doc! {"locationCoordinates":{"latitude":1,"longitude":n}});
+            assert_eq!(item.has_delivery_location, n.is_finite());
+        }
+        assert!(!recipient(&doc! {"locationCoordinates":{"latitude":true}}).has_delivery_location);
+    }
+
+    #[tokio::test]
+    async fn roles_and_senders_skip_empty_queries_and_select_the_first_nonblank_image() {
+        let mongo = Mongo::new(vec![
+            cursor("users", vec![doc! {"userId":"workspace","workspaceGroupId":"g"}, doc! {},
+                doc! {"userId":"owner","operator":true,"email":"owner@example.org"}]),
+            cursor("users", vec![doc! {"userId":"owner","name":"Ada","images":[false," "," a.jpg ","b"]}, doc! {}]),
+            doc! {"ok":0,"code":9,"errmsg":"read"},
+        ]).await;
+        assert!(recipients(&mongo.db, &[]).await.unwrap().is_empty());
+        assert!(senders(&mongo.db, &[]).await.unwrap().is_empty());
+        assert!(role_recipients(&mongo.db, &[]).await.unwrap().is_empty());
+        let roles = role_recipients(&mongo.db, &["owner@example.org".into()]).await.unwrap();
+        assert_eq!(roles.len(), 1);
+        assert_eq!(roles[0].user_id, "owner");
+        assert!(roles[0].operator);
+        let ids = ["owner".into()];
+        let profiles = senders(&mongo.db, &ids).await.unwrap();
+        assert_eq!(profiles[0].avatar_url, "a.jpg");
+        assert!(profiles[1].avatar_url.is_empty());
+        assert!(senders(&mongo.db, &ids).await.is_err());
+        assert_eq!(mongo.commands()[0].get_document("filter").unwrap(),
+            &doc! {"email":{"$in":["owner@example.org"]},"status":{"$ne":"D"}});
+    }
+
+    #[tokio::test]
+    async fn notification_mute_and_unread_writes_are_scoped_to_the_owner() {
+        let written = || doc! {"ok":1,"n":1,"nModified":1};
+        let mongo = Mongo::new(vec![
+            cursor("users", vec![]), doc! {"ok":0,"code":9,"errmsg":"read"},
+            cursor("users", vec![doc! {"notificationPreferences":{"muted":true}}]),
+            written(), written(), written(),
+        ]).await;
+        assert!(!muted(&mongo.db, "missing").await.unwrap());
+        assert!(muted(&mongo.db, "failed").await.is_err());
+        assert!(muted(&mongo.db, "owner").await.unwrap());
+        set_muted(&mongo.db, "owner", true).await.unwrap();
+        increment_unread_counter(&mongo.db, "owner", 0).await.unwrap();
+        increment_unread_counter(&mongo.db, "owner", -2).await.unwrap();
+        let mut session = mongo.db.client().start_session().await.unwrap();
+        increment_in_session(&mongo.db, "owner", 1, Some(&mut session)).await.unwrap();
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 6);
+        for (command, expected) in commands[3..].iter().zip([
+            doc! {"$set":{"notificationPreferences.muted":true}},
+            doc! {"$inc":{"activities.notifications":-2}},
+            doc! {"$inc":{"activities.notifications":1}},
+        ]) {
+            let update = command.get_array("updates").unwrap()[0].as_document().unwrap();
+            assert_eq!(update.get_document("q").unwrap(), &doc! {"userId":"owner"});
+            assert_eq!(update.get_document("u").unwrap(), &expected);
+        }
+    }
+}

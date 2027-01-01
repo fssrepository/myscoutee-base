@@ -1,10 +1,29 @@
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
-from base.domain.notifications.chat import notify
+from base.domain.notifications.chat import devices, notify
 
 
 class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
+    def test_only_valid_destinations_at_finite_coordinates_reach_delivery(self):
+        active = {"notificationsEnabled": True}
+        rows = [
+            None, False, {}, dict(active, huaweiToken="h", firebaseToken="f"),
+            dict(active, firebaseToken="ios:internal"), dict(active, huaweiToken="x" * 8189),
+            dict(active, deviceId=" d ", firebaseToken=" valid ", platform=" ios-native "),
+            dict(active, deviceId="second", huaweiToken=" two "),
+            dict(active, deviceId="third", firebaseToken="three"),
+        ]
+
+        def selected(longitude):
+            return list(devices({"devices": rows, "locationCoordinates": {"latitude": 0, "longitude": longitude}}))
+
+        self.assertEqual(selected(2.5), [("d", "ios:valid"), ("second", "hms:two"), ("third", "three")])
+        for invalid in [None, "1", True, float("inf"), float("nan")]:
+            self.assertEqual(selected(invalid), [])
+        self.assertEqual(list(devices({"locationCoordinates": "unknown"})), [])
+        self.assertEqual(list(devices({"locationCoordinates": {"latitude": 1, "longitude": 2}})), [])
+
     def setUp(self):
         self.req = MagicMock(headers={"x-app-session-kind": "demo"}, query_params={})
         self.db = db = self.req.app.state.demo

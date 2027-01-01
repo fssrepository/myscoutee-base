@@ -1,9 +1,12 @@
 import { fail, text, nameUUID } from '../../common/bootstrap.mjs';
 import { MongoError } from 'mongodb';
 import { identify } from './session.mjs';
-function destination(data, status) {
+export function destination(data, status) {
   const firebase = text(data, 'firebaseToken'), huawei = text(data, 'huaweiToken');
-  if ((firebase && huawei) || /^(ios|hms):/.test(firebase) || huawei.length > 8188) fail(status);
+  if ((firebase && huawei) || /^(ios|hms):/.test(firebase) || huawei.length > 8188) {
+    if (status) fail(status);
+    return '';
+  }
   return huawei ? 'hms:' + huawei : firebase;
 }
 

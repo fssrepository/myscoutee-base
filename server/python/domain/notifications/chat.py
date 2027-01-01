@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote_plus
 from uuid import uuid4
 
+from base.domain.accounts.devices import destination
 from base.domain.chat.preview import chat_date
 from base.common.bootstrap import db, is_demo, text
 from bson import ObjectId
@@ -52,15 +53,16 @@ def digest(value):
 
 def devices(user):
     coords = user.get("locationCoordinates") or {}
-    if not all(isinstance(coords.get(k), (float, int)) and math.isfinite(coords[k]) for k in ("latitude", "longitude")):
+    if not isinstance(coords, dict) or not all(
+        isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
+        for value in (coords.get("latitude"), coords.get("longitude"))
+    ):
         return
     for d in user.get("devices") or []:
-        if d.get("notificationsEnabled") is not True:
+        if not isinstance(d, dict) or d.get("notificationsEnabled") is not True:
             continue
-        token = text(d, "firebaseToken")
-        if text(d, "huaweiToken"):
-            token = "hms:" + text(d, "huaweiToken")
-        elif token and d.get("platform") == "ios-native":
+        token = destination(d)
+        if token and text(d, "platform") == "ios-native":
             token = "ios:" + token
         if token:
             yield text(d, "deviceId"), token

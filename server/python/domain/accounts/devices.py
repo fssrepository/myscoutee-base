@@ -7,10 +7,12 @@ from starlette.routing import Route
 from .session import body, identify, now
 
 
-def destination(data, status):
+def destination(data, status=None):
     firebase, huawei = text(data, "firebaseToken"), text(data, "huaweiToken")
     if firebase and huawei or firebase.startswith(("ios:", "hms:")) or len(huawei.encode("utf-16-le")) > 2 * 8188:
-        raise HTTPException(status)
+        if status:
+            raise HTTPException(status)
+        return ""
     return "hms:" + huawei if huawei else firebase
 
 

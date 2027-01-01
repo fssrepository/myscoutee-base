@@ -77,3 +77,21 @@ try {
     throw new \RuntimeException("Suppressed storage failure");
 } catch (\MongoDB\Driver\Exception\RuntimeException) {}
 echo "PASS offline chat recipients, notification preview and timestamp\n";
+
+$enabled = ["notificationsEnabled" => true];
+$targets = [
+    null, false, [], $enabled + ["huaweiToken" => "h", "firebaseToken" => "f"],
+    $enabled + ["firebaseToken" => "ios:internal"], $enabled + ["huaweiToken" => str_repeat("x", 8189)],
+    $enabled + ["deviceId" => " d ", "firebaseToken" => " valid ", "platform" => " ios-native "],
+    $enabled + ["deviceId" => "second", "huaweiToken" => " two "],
+    $enabled + ["deviceId" => "third", "firebaseToken" => "three"],
+];
+$selection = fn($longitude) => iterator_to_array(pushDevices([
+    "locationCoordinates" => ["latitude" => 0, "longitude" => $longitude], "devices" => $targets,
+]));
+if ($selection(2.5) !== ["d" => "ios:valid", "second" => "hms:two", "third" => "three"]) {
+    throw new \RuntimeException("Mixed or malformed push destination");
+}
+foreach ([null, "1", true, INF, NAN] as $invalid) {
+    if ($selection($invalid) !== []) throw new \RuntimeException("Invalid delivery coordinates");
+}

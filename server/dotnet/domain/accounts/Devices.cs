@@ -2,12 +2,16 @@ namespace MyScoutee;
 
 public static class Devices
 {
-    static string Address(Doc data, int status)
+    internal static string Address(Doc data, int? status = null)
     {
         var firebase = data.Text("firebaseToken");
         var huawei = data.Text("huaweiToken");
         if (firebase != "" && huawei != "" || firebase.StartsWith("ios:", StringComparison.Ordinal)
-            || firebase.StartsWith("hms:", StringComparison.Ordinal) || huawei.Length > 8188) throw Reject(status);
+            || firebase.StartsWith("hms:", StringComparison.Ordinal) || huawei.Length > 8188)
+        {
+            if (status.HasValue) throw Reject(status.Value);
+            return "";
+        }
         return huawei == "" ? firebase : "hms:" + huawei;
     }
 
