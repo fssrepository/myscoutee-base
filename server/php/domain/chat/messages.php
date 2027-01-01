@@ -587,6 +587,7 @@ function persistMessage(
             "senderAvatar" => $author,
             "text" => $content,
             "sentAtIso" => $ts,
+            "time" => chatMessageTime($ts),
             "mine" => false,
             "replyTo" => pendingReply($data["replyTo"] ?? null),
             "reactions" => [],

@@ -29,6 +29,9 @@ public static partial class ChatAccess
         return result;
     }
 
+    internal static string MessageTime(string sent) => DateTimeOffset.Parse(sent, CultureInfo.InvariantCulture)
+        .UtcDateTime.ToString("h:mm tt", CultureInfo.InvariantCulture);
+
     internal static Doc RoomKey(string owner, string id) => new("_id", "chat-owner-copy:" + NameUuid(owner + "|" + id));
 
     static async Task ApplyInvitation(IMongoDatabase db, IClientSessionHandle session, Doc row, Dictionary<string, Doc> people)
@@ -61,7 +64,7 @@ public static partial class ChatAccess
                 var msg = new Doc {
                     { "chatId", id }, { "id", mid }, { "clientId", "" },
                     { "sender", sender.Text("name") is { Length: > 0 } name ? name : creator }, { "senderAvatar", Chats.Avatar(sender) },
-                    { "sentAtIso", sent }, { "time", DateTimeOffset.Parse(sent, CultureInfo.InvariantCulture).ToString("h:mm tt", CultureInfo.InvariantCulture) },
+                    { "sentAtIso", sent }, { "time", MessageTime(sent) },
                     { "text", row["message"] }, { "mine", false }, { "reactions", new BsonArray() }, { "readBy", new BsonArray() },
                     { "attachments", new BsonArray() }, { "messageSenderUserIds", new BsonArray { creator } }, { "messageReadByUserIds", new BsonArray() }
                 };

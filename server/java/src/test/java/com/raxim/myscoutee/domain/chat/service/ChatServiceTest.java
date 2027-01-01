@@ -455,6 +455,11 @@ class ChatServiceTest {
             assertThatThrownBy(() -> service.sendMessage("chat-1", "viewer", "retry", " share:stable-command "))
                     .hasMessageContaining("503");
         }
+        var attempt = ArgumentCaptor.forClass(ChatMessage.class);
+        verify(chatMessagesRepository, times(4)).insert(attempt.capture());
+        var inserted = attempt.getValue();
+        assertThat(inserted.getTime()).isEqualTo(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US)
+                .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.parse(inserted.getSentAtIso())));
         verify(chatMessagesRepository, times(3)).findByChatIdAndMessageId("chat-1", stable);
         verify(chatStreamPublisher, never()).publish(any());
         verify(chatMessagesRepository, never()).save(any(ChatMessage.class));

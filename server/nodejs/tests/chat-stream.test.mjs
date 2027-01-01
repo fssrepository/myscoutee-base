@@ -183,6 +183,9 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
   assert.equal(warnings.length, 1);
   assert.equal(sent.senderInitials, 'VA');
   assert.equal(sent.senderGender, 'woman');
+  const sentAt = new Date(stored.sentAtIso);
+  const hour = sentAt.getUTCHours();
+  assert.equal(stored.time, (hour % 12 || 12) + ':' + stored.sentAtIso.slice(14, 16) + (hour < 12 ? ' AM' : ' PM'));
   assert.equal(stored.clientId, 'client');
   assert.equal(stored.attachments.length, 2);
   const [image, thumb] = stored.attachments;

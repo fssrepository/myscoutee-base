@@ -468,7 +468,8 @@ public static class Messages
             msg.AddRange(new Doc {
                 { "_id", $"chat-message:{id}:{key}" }, { "chatId", id }, { "id", key }, { "clientId", client },
                 { "sender", name }, { "senderAvatar", new Doc("id", uid).Add("initials", initials).Add("gender", gender) },
-                { "text", content }, { "sentAtIso", ts }, { "mine", false }, { "replyTo", PendingReply(data.Object("replyTo")) },
+                { "text", content }, { "sentAtIso", ts }, { "time", ChatAccess.MessageTime(ts) },
+                { "mine", false }, { "replyTo", PendingReply(data.Object("replyTo")) },
                 { "reactions", new BsonArray() }, { "readBy", new BsonArray() }, { "messageReactionUserIds", new BsonArray() },
                 { "messageSenderUserIds", new BsonArray { uid } }, { "messageReadByUserIds", new BsonArray() }
             }.Elements);

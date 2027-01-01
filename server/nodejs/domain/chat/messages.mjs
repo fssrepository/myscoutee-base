@@ -1,5 +1,5 @@
 import { messagePreview, order } from './preview.mjs';
-import { accessFields, blockedIds, increments, ownerKey, profileStrings } from './access.mjs';
+import { accessFields, blockedIds, increments, messageTime, ownerKey, profileStrings } from './access.mjs';
 import { mergeVotes, mapVotes, voters } from './polls.mjs';
 import { notify } from '../notifications/chat.mjs';
 import { authorize, chatActions } from '../access/policy.mjs';
@@ -447,6 +447,7 @@ async function writeMessage(req, profile, chatId, data, action, id, clientId) {
       senderAvatar: { id: uid, initials, gender: kind },
       text: content,
       sentAtIso: ts,
+      time: messageTime(ts),
       mine: false,
       replyTo: pendingReply(data.replyTo),
       reactions: [],

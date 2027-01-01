@@ -281,12 +281,7 @@ impl Chats<'_> {
                 let sender = &users[creator];
                 let name = text(sender, "name");
                 let time = parse_instant(sent).ok_or(STORAGE)?;
-                let hour = (time.hour() + 11) % 12 + 1;
-                let label = format!(
-                    "{hour}:{:02} {}",
-                    time.minute(),
-                    if time.hour() < 12 { "AM" } else { "PM" }
-                );
+                let label = crate::domain::chat::mapper::chat_message::message_time(time);
                 let msg = doc! {"chatId":&id,"id":&mid,"clientId":"","sender":if name.is_empty(){creator}else{name},
                 "senderAvatar":{"id":creator,"initials":text(sender,"initials"),"gender":text(sender,"gender")},
                 "text":&row.message,"sentAtIso":sent,"time":label,"mine":false,

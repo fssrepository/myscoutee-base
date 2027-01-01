@@ -217,6 +217,8 @@ $sent = $apply("send", ["attachments" => [
     ["type" => "image", "entityId" => "file", "id" => " thumb ", "previewUrl" => " link ", "status" => " unavailable "],
     ["type" => "voice"], ["title" => "missing"], null,
 ]]);
+$sentAt = new \DateTimeImmutable($stored->msg["sentAtIso"]);
+if ($sentAt->format("g:i A") !== $stored->msg["time"]) throw new \RuntimeException("Wrong send time");
 [$image, $thumb] = $stored->msg["attachments"];
 if (count($stored->msg["attachments"]) !== 2 || !preg_match('/^[0-9a-f-]{36}$/', $image["id"])
     || $image["title"] !== "Photo" || $image["status"] !== "available" || $image["sizeBytes"] !== 0

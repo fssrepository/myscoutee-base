@@ -138,6 +138,8 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
                 dict(type="image", entityId="file", id=" thumb ", previewUrl=" link ", status=" unavailable "),
                 dict(type="voice"), dict(title="missing"), None,
             ])
+        hour = int(stored["sentAtIso"][11:13])
+        self.assertEqual(stored["time"], f"{hour % 12 or 12}:{stored['sentAtIso'][14:16]} {'AM' if hour < 12 else 'PM'}")
         image, thumb = stored["attachments"]
         self.assertRegex(image["id"], "^[0-9a-f-]{36}$")
         self.assertEqual((image["title"], image["status"], image["sizeBytes"]), ("Photo", "available", 0))

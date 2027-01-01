@@ -241,6 +241,9 @@ public sealed class ChatStreamTest
             new Doc("type", "voice"), new Doc("title", "missing"), BsonNull.Value
         };
         var sent = await Apply("send", new Doc("attachments", files));
+        var sentAt = System.DateTimeOffset.Parse(stored.Text("sentAtIso")).UtcDateTime;
+        var expectedTime = $"{(sentAt.Hour + 11) % 12 + 1}:{sentAt.Minute:00} {(sentAt.Hour < 12 ? "AM" : "PM")}";
+        Assert.AreEqual(expectedTime, stored.Text("time"));
         var attachments = stored.List("attachments");
         Assert.AreEqual(2, attachments.Count);
         var image = attachments[0].AsBsonDocument;

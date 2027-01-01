@@ -1,3 +1,12 @@
+pub(in crate::domain::chat) fn message_time(time: time::OffsetDateTime) -> String {
+    format!(
+        "{}:{:02} {}",
+        (time.hour() + 11) % 12 + 1,
+        time.minute(),
+        if time.hour() < 12 { "AM" } else { "PM" }
+    )
+}
+
 pub fn message_initials(s: &str) -> String {
     let mut parts = s.split_whitespace();
     let Some(first) = parts.next() else {

@@ -1,5 +1,5 @@
 import base64
-from datetime import datetime
+from datetime import datetime, timezone
 
 from base.common.bootstrap import db, name_uuid, strings, text
 from base.domain.accounts.session import now
@@ -71,6 +71,10 @@ def decision(current, actor, command, group):
     return {**current, "status": status, "decidedAtIso": now()}
 
 
+def message_time(sent):
+    return datetime.fromisoformat(sent).astimezone(timezone.utc).strftime("%I:%M %p").lstrip("0")
+
+
 def owner_key(owner, room):
     return {"_id": "chat-owner-copy:" + name_uuid(owner + "|" + room)}
 
@@ -92,7 +96,7 @@ async def apply_invitation(database, session, row, users):
             sender, mid = users[creator], room_id + "-request"
             msg = dict(chatId=room_id, id=mid, clientId="", sender=text(sender, "name") or creator,
                        senderAvatar={"id": creator, **strings(sender, "initials gender")}, text=row["message"],
-                       sentAtIso=sent, time=datetime.fromisoformat(sent).strftime("%I:%M %p").lstrip("0"),
+                       sentAtIso=sent, time=message_time(sent),
                        mine=False, reactions=[], readBy=[], attachments=[], messageSenderUserIds=[creator], messageReadByUserIds=[])
             await database.chatMessages.update_one(
                 {"_id": "chat-message:" + room_id + ":" + mid}, {"$setOnInsert": msg}, session=session, upsert=True

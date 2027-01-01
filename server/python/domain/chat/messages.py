@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .preview import message_preview, order
-from .access import access_fields, blocked_ids, increments, owner_key, profile_strings
+from .access import access_fields, blocked_ids, increments, message_time, owner_key, profile_strings
 from .polls import merge_votes, map_votes, voters
 from .chats import approved_pair, avatar, bounds, chat_initials, fetch, message_instant, read_cursor, profiles, resolve_room, visibility
 
@@ -475,6 +475,7 @@ async def _write(req, user, cid, data, action, key, client):
             "senderAvatar": {k: author[k] for k in ("id", "initials", "gender")},
             "text": content,
             "sentAtIso": ts,
+            "time": message_time(ts),
             "mine": False,
             "replyTo": pending_reply(data.get("replyTo")),
             "reactions": [],

@@ -39,6 +39,7 @@ export function requestRoomId(ids, version, pending = false) {
 }
 
 export const pairId = (ids) => ids[0].length + ':' + ids.join('');
+export const messageTime = sentAtIso => new Date(sentAtIso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
 export const ownerKey = (owner, id) => 'chat-owner-copy:' + nameUUID(owner + '|' + id);
 
 export function decision(current, actor, command, groupChatId, now) {
@@ -98,7 +99,7 @@ async function applyInvitation(db, session, row, users) {
         senderAvatar: { id: creator, ...strings(sender, 'initials gender') },
         text: row.message,
         sentAtIso,
-        time: new Date(sentAtIso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }),
+        time: messageTime(sentAtIso),
         mine: false,
         reactions: [],
         readBy: [],

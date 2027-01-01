@@ -8,6 +8,11 @@ use function MongoDB\with_transaction;
 
 const ACCESS_FIELDS = PROFILE_FIELDS + ["accountUserId" => 1, "workspaceGroupId" => 1, "deletedAtIso" => 1, "blockedUserIds" => 1, "city" => 1];
 
+function chatMessageTime(string $sent): string
+{
+    return gmdate("g:i A", strtotime($sent));
+}
+
 function chatOwnerKey(string $owner, string $id): array
 {
     return ["_id" => "chat-owner-copy:" . uuid($owner . "|" . $id)];
@@ -224,7 +229,7 @@ function applyInvitation(Database $db, array $opts, array $row, array $users): v
             $mid = $id . "-request";
             $msg = [
                 "chatId" => $id, "id" => $mid, "clientId" => "", "sender" => text($users[$creator], "name") ?: $creator,
-                "senderAvatar" => avatar($users[$creator]), "sentAtIso" => $sent, "time" => gmdate("g:i A", strtotime($sent)),
+                "senderAvatar" => avatar($users[$creator]), "sentAtIso" => $sent, "time" => chatMessageTime($sent),
                 "text" => $row["message"], "mine" => false, "reactions" => [], "readBy" => [], "attachments" => [],
                 "messageSenderUserIds" => [$creator], "messageReadByUserIds" => [],
             ];

@@ -60,14 +60,23 @@ fn redact_reply(reply: &mut ChatMessageReplyRecord) {
     reply.text = super::chat_privacy::UNAVAILABLE_QUOTE.into();
 }
 
-fn policy(action: &str) -> Result<&'static str, StatusCode> {
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Edit,
+    Delete,
+    Pin,
+    Reaction,
+    Attachments,
+}
+
+fn policy(action: &str) -> Result<(&'static str, Option<Change>), StatusCode> {
     match action {
-        "send" => Ok("chat.message.create"),
-        "edit" => Ok("chat.message.edit"),
-        "delete" => Ok("chat.message.delete"),
-        "pin" => Ok("chat.message.pin"),
-        "reaction" => Ok("chat.reaction.manage"),
-        "attachments" => Ok("chat.attachment.add"),
+        "send" => Ok(("chat.message.create", None)),
+        "edit" => Ok(("chat.message.edit", Some(Change::Edit))),
+        "delete" => Ok(("chat.message.delete", Some(Change::Delete))),
+        "pin" => Ok(("chat.message.pin", Some(Change::Pin))),
+        "reaction" => Ok(("chat.reaction.manage", Some(Change::Reaction))),
+        "attachments" => Ok(("chat.attachment.add", Some(Change::Attachments))),
         _ => Err(StatusCode::NOT_FOUND),
     }
 }
@@ -82,13 +91,13 @@ impl Chats<'_> {
         client: &str,
         mut req: MessageRequest,
     ) -> Result<Value, StatusCode> {
-        let policy = policy(action)?;
+        let (policy, change) = policy(action)?;
         let mut attachments = req.normalize();
         let key = key.trim();
         let client = client.trim();
-        if (action != "send" && key.is_empty())
+        if (change.is_some() && key.is_empty())
             || (req.text.is_empty()
-                && (action == "edit" || (action == "send" && attachments.is_empty())))
+                && (change == Some(Change::Edit) || (change.is_none() && attachments.is_empty())))
         {
             return Err(BAD);
         }
@@ -121,7 +130,7 @@ impl Chats<'_> {
         {
             return Err(DENIED);
         }
-        if matches!(action, "send" | "attachments") && !attachments.is_empty() {
+        if matches!(change, None | Some(Change::Attachments)) && !attachments.is_empty() {
             let temp = ChatMessage {
                 attachments,
                 ..Default::default()
@@ -144,8 +153,7 @@ impl Chats<'_> {
         let gender = mapper::gender(text(u, "gender")).to_owned();
         let sent = OffsetDateTime::now_utc();
         let now = iso(sent);
-        let mut message;
-        if action == "send" {
+        let Some(change) = change else {
             let members = distinct_ids(snap.chat().member_ids.iter().map(String::as_str));
             if snap.chat().channel_type == "contact" && !snap.chat().contact_group && members.len() == 2 {
                 for peer in members {
@@ -165,7 +173,7 @@ impl Chats<'_> {
             } else {
                 name_uuid(&format!("{actor}\n{client}")).to_string()
             };
-            message = ChatMessage {
+            let message = ChatMessage {
                 mongo_id: message_id(&id, &key),
                 chat_id: id.clone(),
                 id: key,
@@ -177,12 +185,7 @@ impl Chats<'_> {
                     gender,
                 }),
                 text: req.text,
-                time: format!(
-                    "{}:{:02} {}",
-                    (sent.hour() + 11) % 12 + 1,
-                    sent.minute(),
-                    if sent.hour() < 12 { "AM" } else { "PM" }
-                ),
+                time: mapper::message_time(sent),
                 sent_at_iso: now,
                 mine: Some(false),
                 reply_to: req.reply_to,
@@ -198,84 +201,82 @@ impl Chats<'_> {
                     Some(("chat.message.sent", &actor)),
                 )
                 .await;
-        } else {
-            message = queries::message(self.db, &id, key)
-                .await
-                .map_err(|_| STORAGE)?
-                .ok_or(StatusCode::NOT_FOUND)?;
-            if matches!(action, "edit" | "delete")
-                && !message
-                    .sender_avatar
-                    .as_ref()
-                    .is_some_and(|a| a.id.trim() == actor)
-            {
-                return Err(DENIED);
+        };
+        let mut message = queries::message(self.db, &id, key)
+            .await
+            .map_err(|_| STORAGE)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if matches!(change, Change::Edit | Change::Delete)
+            && !message
+                .sender_avatar
+                .as_ref()
+                .is_some_and(|a| a.id.trim() == actor)
+        {
+            return Err(DENIED);
+        }
+        if matches!(change, Change::Edit | Change::Attachments) && !message.deleted_at_iso.trim().is_empty()
+        {
+            return Err(BAD);
+        }
+        let version = message_version(&message);
+        match change {
+            Change::Edit if message.text == req.text => {
+                return self.room_message_dto(&message, &actor, false, &snap.records).await;
             }
-            if matches!(action, "edit" | "attachments") && !message.deleted_at_iso.trim().is_empty()
-            {
-                return Err(BAD);
+            Change::Edit => {
+                message.previous_text.push(crate::domain::chat::TextVersion {
+                    text: std::mem::take(&mut message.text),
+                    edited_at_iso: std::mem::take(&mut message.edited_at_iso),
+                });
+                message.text = req.text;
+                message.edited_at_iso = now;
             }
-            let version = message_version(&message);
-            match action {
-                "edit" if message.text == req.text => {
-                    return self.room_message_dto(&message, &actor, false, &snap.records).await;
-                }
-                "edit" => {
-                    message.previous_text.push(crate::domain::chat::TextVersion {
-                        text: std::mem::take(&mut message.text),
-                        edited_at_iso: std::mem::take(&mut message.edited_at_iso),
-                    });
-                    message.text = req.text;
-                    message.edited_at_iso = now;
-                }
-                "delete" => {
-                    message.text.clear();
-                    message.previous_text.clear();
-                    message.deleted_at_iso = now;
-                    message.deleted_by_user_id = actor.clone();
-                    message.deleted_by_name = name;
-                    message.read_by.clear();
-                    message.reactions.clear();
-                    message.attachments.clear();
-                    message.reply_to = None;
-                    message.edited_at_iso.clear();
+            Change::Delete => {
+                message.text.clear();
+                message.previous_text.clear();
+                message.deleted_at_iso = now;
+                message.deleted_by_user_id = actor.clone();
+                message.deleted_by_name = name;
+                message.read_by.clear();
+                message.reactions.clear();
+                message.attachments.clear();
+                message.reply_to = None;
+                message.edited_at_iso.clear();
+                message.pinned_at_iso.clear();
+                message.pinned_by_user_id.clear();
+            }
+            Change::Pin => {
+                if req.pinned {
+                    message.pinned_at_iso = now;
+                    message.pinned_by_user_id = actor.clone();
+                } else {
                     message.pinned_at_iso.clear();
                     message.pinned_by_user_id.clear();
                 }
-                "pin" => {
-                    if req.pinned {
-                        message.pinned_at_iso = now;
-                        message.pinned_by_user_id = actor.clone();
-                    } else {
-                        message.pinned_at_iso.clear();
-                        message.pinned_by_user_id.clear();
-                    }
-                }
-                "reaction" => {
-                    message.reactions.retain(|r| r.user_id.trim() != actor);
-                    if !req.emoji.is_empty() {
-                        message.reactions.push(ChatMessageReactionRecord {
-                            user_id: actor.clone(),
-                            user_name: name,
-                            user_initials: initials,
-                            user_gender: gender,
-                            emoji: req.emoji,
-                            reacted_at_iso: now,
-                        });
-                    }
-                }
-                "attachments" => mapper::merge_votes(&mut message.attachments, attachments, &actor),
-                _ => return Err(StatusCode::NOT_FOUND),
             }
-            message.refresh_message_search_fields();
-            self.save_change(version, &message, action == "delete").await?;
-            if let Some(latest) = queries::message_page(self.db, &id, "", None, 0, 1)
-                .await
-                .map_err(|_| STORAGE)?
-                .first()
-            {
-                self.update_summaries(&snap.records, latest, None).await?;
+            Change::Reaction => {
+                message.reactions.retain(|r| r.user_id.trim() != actor);
+                if !req.emoji.is_empty() {
+                    message.reactions.push(ChatMessageReactionRecord {
+                        user_id: actor.clone(),
+                        user_name: name,
+                        user_initials: initials,
+                        user_gender: gender,
+                        emoji: req.emoji,
+                        reacted_at_iso: now,
+                    });
+                }
             }
+            Change::Attachments => mapper::merge_votes(&mut message.attachments, attachments, &actor),
+        }
+        message.refresh_message_search_fields();
+        self.save_change(version, &message, change == Change::Delete).await?;
+        if let Some(latest) = queries::message_page(self.db, &id, "", None, 0, 1)
+            .await
+            .map_err(|_| STORAGE)?
+            .first()
+        {
+            self.update_summaries(&snap.records, latest, None).await?;
         }
         self.room_message_dto(&message, &actor, true, &snap.records).await
     }
@@ -622,6 +623,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn storage_errors_stop_writes_at_the_failed_operation() {
+        use crate::mongo_test::cursor;
+        let actor = doc! {"userId":"v"};
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let failure = doc! {"ok":0,"code":13,"errmsg":"storage"};
+        let row = cursor("chatMessages", vec![doc! {"chatId":"room","id":"m","text":"old","senderAvatar":{"id":"v"}}]);
+        for (action, mut steps) in [
+            ("edit", vec![]),
+            ("edit", vec![row.clone(), updated()]),
+            ("edit", vec![row.clone(), updated(), row]),
+            ("send", vec![updated()]),
+            ("send", vec![updated(), updated()]),
+        ] {
+            let mut replies = owner_access();
+            replies.append(&mut steps);
+            replies.push(failure.clone());
+            let expected = replies.len();
+            let mongo = Mongo::new(replies).await;
+            let request = MessageRequest { text: "new".into(), ..Default::default() };
+            let result = chats(&mongo, &actor, &redis)
+                .write_message("room", "m", action, "", "", request).await;
+            assert_eq!(result.unwrap_err(), STORAGE);
+            assert_eq!(mongo.commands().len(), expected);
+        }
+        let mongo = Mongo::new(vec![failure]).await;
+        let copy = Chat { mongo_id:"other".into(), owner_user_id:"p".into(), ..Default::default() };
+        let result = chats(&mongo, &actor, &redis)
+            .update_summaries(&[copy], &ChatMessage::default(), Some("v")).await;
+        assert_eq!(result.unwrap_err(), STORAGE);
+        assert!(update(&mongo.commands()[0]).get_array("u").is_ok());
+    }
+
+    #[tokio::test]
+    async fn pending_requesters_can_repeat_sends_without_creating_foreign_copies() {
+        use crate::{domain::administration::Stats, mongo_test::cursor, redis_test::recording};
+        let actor = doc! {"userId":"v"};
+        let streams = if Stats::telemetry_settings().enabled { 4 } else { 2 };
+        for group in [false, true] {
+            let (redis, recorder) = recording(["+1-0\r\n", ":0\r\n"].repeat(streams)).await;
+            let mut replies = owner_access();
+            replies[0] = cursor("chats", vec![doc! {
+                "_id":"mine", "id":"room", "ownerUserId":"v", "channelType":"contact",
+                "memberIds":["v"], "contactGroup":group
+            }]);
+            replies.extend([updated(), updated(), cursor("users", vec![actor.clone()])]);
+            let mongo = Mongo::new([replies.clone(), replies].concat()).await;
+            let service = chats(&mongo, &actor, &redis);
+            for body in ["second", "third"] {
+                let request = MessageRequest { text: body.into(), ..Default::default() };
+                let result = service.write_message("room", "", "send", "", body, request).await.unwrap();
+                assert_eq!(result["text"], body);
+                assert_eq!(result["mine"], true);
+            }
+            assert_eq!(mongo.commands().len(), 12);
+            let calls = tokio::time::timeout(std::time::Duration::from_secs(3), recorder).await.unwrap().unwrap();
+            assert_eq!(calls.iter().filter(|cmd| cmd[0] == "XADD" && cmd[1] == "activities:chat:messages").count(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn quoted_sends_stage_the_reference_and_render_the_persisted_source() {
+        use crate::{mongo_test::cursor, redis_test::recording};
+        let actor = doc! {"userId":"v","name":"Viewer"};
+        let source = doc! {"id":"source","chatId":"room","text":"full","sender":"Viewer","senderAvatar":{"id":"v"}};
+        let message = ChatMessage {
+            id:"m".into(), chat_id:"room".into(), text:"joined".into(), subject_user_id:"p".into(),
+            sender:"Viewer".into(), sender_avatar:Some(ChatAvatarRecord{id:"v".into(), ..Default::default()}),
+            reply_to:Some(ChatMessageReplyRecord {id:"source".into(), text:"excerpt".into(), ..Default::default()}),
+            ..Default::default()
+        };
+        let users = cursor("users", vec![actor.clone(), doc! {"userId":"p","name":"Peer"}]);
+        let mongo = Mongo::new(vec![
+            updated(), cursor("chatMessages", vec![source]), updated(), users.clone(), users.clone(),
+        ]).await;
+        let (redis, recorder) = recording(vec!["+1-0\r\n", ":0\r\n"]).await;
+        let service = chats(&mongo, &actor, &redis);
+        let sent = service.insert_message(&[], message.clone(), "v", false, None).await.unwrap();
+        assert_eq!(sent["replyTo"]["text"], "excerpt");
+        assert_eq!(sent["replyTo"]["sender"], "Viewer");
+        let preview = service.message_dto(&message, "v", false).await.unwrap();
+        assert_eq!(sent["id"], preview["id"]);
+        let writes = tokio::time::timeout(std::time::Duration::from_secs(3), recorder).await.unwrap().unwrap();
+        assert_eq!(writes.len(), 2);
+        let calls = mongo.commands();
+        let pending = calls[0].get_array("documents").unwrap()[0].as_document().unwrap()
+            .get_document("replyTo").unwrap();
+        assert_eq!(text(pending, "id"), "source");
+        assert!(text(pending, "text").is_empty());
+        let reply = update(&calls[2]).get_document("u").unwrap().get_document("$set").unwrap()
+            .get_document("replyTo").unwrap();
+        assert_eq!(text(reply, "senderId"), "v");
+
+        let failure = doc! {"ok":0,"code":13,"errmsg":"notification"};
+        let mongo = Mongo::new(vec![updated(), users, failure]).await;
+        let room = Chat { owner_user_id:"p".into(), ..Default::default() };
+        let (redis, recorder) = recording(vec!["+1-0\r\n", ":0\r\n"]).await;
+        let mut ordinary = message;
+        ordinary.subject_user_id.clear();
+        ordinary.reply_to = None;
+        let result = chats(&mongo, &actor, &redis)
+            .insert_message(&[room], ordinary, "v", false, None).await;
+        assert_eq!(result.unwrap_err(), STORAGE);
+        assert_eq!(mongo.commands().len(), 3);
+        let writes = tokio::time::timeout(std::time::Duration::from_secs(3), recorder).await.unwrap().unwrap();
+        assert_eq!(writes.len(), 2);
+    }
+
+    #[tokio::test]
     async fn only_new_messages_change_unread_and_edits_rebuild_search_fields() {
         use crate::{domain::administration::Stats, mongo_test::cursor, redis_test::recording};
         use serde_json::json;
@@ -675,6 +784,8 @@ mod tests {
             assert!(event.get("messageAttachmentKeys").is_none());
             if action == "send" {
                 stored = calls[3].get_array("documents").unwrap()[0].as_document().unwrap().clone();
+                let sent = crate::common::parse_instant(text(&stored, "sentAtIso")).unwrap();
+                assert_eq!(text(&stored, "time"), mapper::message_time(sent));
                 assert_eq!(item["senderInitials"], "VA");
                 assert_eq!(item["senderGender"], "woman");
                 let summary = update(&calls[4]).get_document("u").unwrap().get_document("$set").unwrap();
