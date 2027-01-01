@@ -77,10 +77,11 @@ impl InboxAccount {
         if include {
             ids.push(sender.to_owned());
         }
-        let mut users = self.recipients(db, ids).await?;
+        let result = self.recipients(db, ids).await;
         if include {
             ids.pop();
         }
+        let mut users = result?;
         if !sender.is_empty() {
             let hidden = users
                 .get(sender)
@@ -685,7 +686,7 @@ impl super::notification_outbox::Outbox<'_> {
 mod tests {
     use super::*;
     use super::super::notification_outbox::Outbox;
-    use crate::mongo_test::Mongo;
+    use crate::mongo_test::{Mongo, cursor};
 
     fn outbox(mongo: &Mongo) -> Outbox<'_> {
         Outbox { db: &mongo.db, routing: Default::default(), firebase: false, demo: false, group: None }
@@ -713,6 +714,67 @@ mod tests {
 
     fn update(command: &Document) -> &Document {
         command.get_array("updates").unwrap()[0].as_document().unwrap()
+    }
+
+    #[tokio::test]
+    async fn delivery_checks_both_block_directions_and_preserves_requested_sender() {
+        let users = cursor("users", vec![
+            doc!{"userId":"a","blockedUserIds":["b"]}, doc!{"userId":"b"},
+            doc!{"userId":"c","blockedUserIds":["a"]},
+        ]);
+        let mongo = Mongo::new(vec![users.clone(), users, cursor("users", vec![doc!{"userId":"a"}]),
+            doc!{"ok":0,"code":13,"errmsg":"denied"}]).await;
+        let account: InboxAccount = false.into();
+        let mut ids = vec!["b".into(), "c".into(), "other".into()];
+        let profiles = account.delivery_profiles(&mongo.db, &mut ids, "a").await.unwrap();
+        assert_eq!(ids, ["other"]);
+        assert!(!profiles.contains_key("a"));
+        let mut ids = vec!["a".into(), "b".into(), "c".into()];
+        let profiles = account.delivery_profiles(&mongo.db, &mut ids, "a").await.unwrap();
+        assert!(profiles.contains_key("a"));
+        assert_eq!(ids, ["a"]);
+        account.delivery_profiles(&mongo.db, &mut ids, "").await.unwrap();
+        assert_eq!(ids, ["a"]);
+        assert!(account.delivery_profiles(&mongo.db, &mut ids, "other").await.is_err());
+        assert_eq!(ids, ["a"]);
+        ids.clear();
+        assert!(account.delivery_profiles(&mongo.db, &mut ids, "a").await.unwrap().is_empty());
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 4);
+        assert_eq!(commands[0].get_document("filter").unwrap(), &doc!{"userId":{"$in":["b","c","other","a"]}});
+    }
+
+    #[tokio::test]
+    async fn invalid_address_cleanup_delegates_to_the_registered_device_store() {
+        let mongo = Mongo::new(vec![cursor("users", vec![doc!{"userId":"owner",
+            "devices":[{"huaweiToken":"invalid"},{"firebaseToken":"keep"}]}]), modified(1)]).await;
+        let account: InboxAccount = false.into();
+        let removed = account.remove_invalid(&mongo.db, &["owner".into()], &["hms:invalid".into()].into()).await.unwrap();
+        assert_eq!(removed, (1, 1));
+        assert_eq!(update(&mongo.commands()[1]).get_document("u").unwrap(),
+            &doc!{"$set":{"devices":[{"firebaseToken":"keep"}]}});
+    }
+
+    #[tokio::test]
+    async fn incomplete_tails_do_not_truncate_cross_workspace_sync() {
+        for (workspace, tail) in [("all", json!({})), ("", json!({"createdAtIso":" ","id":"a"})),
+            ("all", json!({"createdAtIso":"now","id":" "}))] {
+            let count = cursor("userNotifications", vec![doc!{"n":1}]);
+            let mongo = Mongo::new(vec![
+                cursor("userNotifications", vec![doc!{"_id":"a","payload":{"workspaceGroupId":"g"}}]),
+                cursor("userNotifications", vec![]), count.clone(), count,
+            ]).await;
+            let inbox = Inbox { db: mongo.db.clone(), recipient: "owner".into(), account: false.into(), community: false };
+            let integration = Window::integration(Some("all".into()), None, 100);
+            assert_eq!(integration.limit(), 50);
+            assert_eq!(inbox.filter(&integration).unwrap(), doc!{"hiddenByBlock":{"$ne":true},"recipientUserId":"owner"});
+            let window = serde_json::from_value(json!({"workspace":workspace,"loadedTail":tail,"knownItems":[{"id":"a"}]})).unwrap();
+            let result = inbox.sync(window).await.unwrap();
+            assert_eq!(result["removedIds"], json!([]));
+            assert_eq!(result["upserts"], json!([]));
+            assert_eq!(mongo.commands()[1].get_document("filter").unwrap(),
+                &doc!{"hiddenByBlock":{"$ne":true},"recipientUserId":"owner","readAtIso":null});
+        }
     }
 
     #[test]
@@ -809,7 +871,8 @@ mod tests {
         let duplicate = doc!{"ok":1,"n":0,"nModified":0,"writeErrors":[{"index":0,"code":11000,"errmsg":"duplicate"}]};
         for (aggregate, replies, error) in [
             (false, vec![inserted(), modified(1)], false), (false, vec![modified(0)], false),
-            (false, vec![duplicate], false), (false, vec![failed.clone()], true),
+            (false, vec![duplicate], false),
+            (false, vec![doc!{"ok":1,"n":0,"nModified":0,"writeErrors":[{"index":0,"code":121,"errmsg":"invalid"}]}], true), (false, vec![failed.clone()], true),
             (false, vec![inserted(), failed.clone()], true), (true, vec![failed], true),
         ] {
             let size = replies.len();
