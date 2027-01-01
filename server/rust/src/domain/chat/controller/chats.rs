@@ -314,28 +314,13 @@ async fn mutate(
 mod tests {
     use super::*;
     use crate::{
-        common::{bootstrap::Databases, redis::Client},
-        domain::accounts::{AuthenticatedActor, Principal},
+        common::bootstrap::Databases,
         mongo_test::{Mongo, cursor},
     };
     use mongodb::bson::doc;
     use serde_json::json;
 
-    fn actor(mongo: &Mongo, user: &str) -> Authenticated {
-        Authenticated {
-            db: mongo.db.clone(),
-            principal: Principal {
-                workspace: None,
-                actor: AuthenticatedActor {
-                    user_id: user.into(), email: String::new(), authorities: vec![],
-                    identity: None, account_credential: false,
-                },
-                user: Some(doc! {"userId":user}), session_id: "session".into(), provider: "mock".into(),
-                admin: false, operator: false, verified: true,
-            },
-            optional: false, demo: false, redis: Client::new("127.0.0.1:0").unwrap(),
-        }
-    }
+    use super::super::test_support::actor;
 
     fn state() -> Extension<ChatState> {
         Extension(ChatState {
@@ -363,7 +348,7 @@ mod tests {
         let login = Arc::new(AccountLogin::start(&db).await.unwrap());
         // Drop the router before yielding to its background tasks.
         let state = ChatState::new(&login, Default::default());
-        let router = routes(login, state.clone());
+        let router = routes(login.clone(), state.clone()).merge(super::super::chat_devices::routes(login));
         assert!(!state.connected(false, "r", "me"));
         let (_socket, _rx) = chats(&a, state.clone()).unwrap().sessions.register(false, "r", "me");
         assert!(state.connected(false, "r", "me"));

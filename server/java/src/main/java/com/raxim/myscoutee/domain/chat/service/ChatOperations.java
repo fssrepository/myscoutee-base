@@ -1723,12 +1723,12 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (request == null) {
             return;
         }
+        PushDestination destination = destination(request.firebaseToken(), request.huaweiToken());
         String userId = resolveUserId(request.userId());
         if (!StringUtils.hasText(userId)) {
             return;
         }
         String deviceId = normalizeText(request.deviceId());
-        PushDestination destination = destination(request.firebaseToken(), request.huaweiToken());
         if (!StringUtils.hasText(deviceId) && !StringUtils.hasText(destination.token())) {
             return;
         }

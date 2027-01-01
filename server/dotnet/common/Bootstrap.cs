@@ -78,11 +78,13 @@ public static class Bootstrap
     }
 
     public static string Iso() => DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
-    public static async Task<Doc> Body(this HttpContext ctx)
+    public static Task<Doc> Body(this HttpContext ctx) => ctx.Body(allowNull: false);
+    internal static async Task<Doc> Body(this HttpContext ctx, bool allowNull)
     {
         try
         {
             using var json = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ctx.RequestAborted);
+            if (allowNull && json.RootElement.ValueKind == System.Text.Json.JsonValueKind.Null) return new Doc();
             if (json.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) throw Reject(400);
             return (Doc)ReadValue(json.RootElement);
         }

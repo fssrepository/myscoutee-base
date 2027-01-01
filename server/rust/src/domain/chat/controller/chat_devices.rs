@@ -69,6 +69,10 @@ async fn update(
             ..Default::default()
         }
     } else {
+        // Serde also accepts positional arrays for structs. Device fields must be named.
+        if body.trim_ascii_start().starts_with(b"[") {
+            return Err(StatusCode::BAD_REQUEST);
+        }
         serde_json::from_slice::<Option<Request>>(&body)
             .map_err(|_| StatusCode::BAD_REQUEST)?
             .unwrap_or_default()
@@ -115,4 +119,116 @@ pub fn remote_routes(login: Arc<AccountLogin>) -> Result<Router, Error> {
         .route("/activities/chats/devices", post(remote).delete(remote))
         .layer(axum::Extension(ACCOUNT_DEVICES.client()?))
         .with_state(login))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::test_support::actor;
+    use crate::mongo_test::{Mongo, cursor};
+    use mongodb::bson::{Document, doc};
+    use serde_json::json;
+
+    fn users(rows: Vec<Document>) -> Document {
+        cursor("users", vec![doc! {"_id":"owner","devices":rows}])
+    }
+
+    fn written(n: i32) -> Document {
+        doc! {"ok":1,"n":n,"nModified":n}
+    }
+
+    fn update_command(command: &Document) -> &Document {
+        command.get_array("updates").unwrap()[0].as_document().unwrap()
+    }
+
+    fn devices(command: &Document) -> Vec<&Document> {
+        update_command(command).get_document("u").unwrap().get_document("$set").unwrap()
+            .get_array("devices").unwrap().iter().map(|d| d.as_document().unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn malformed_requests_and_empty_owners_never_access_accounts() {
+        let mongo = Mongo::new(vec![]).await;
+        let long = "😀".repeat(4094) + "x";
+        for body in [
+            String::new(), "{} {}".into(), " []".into(), r#"["phone"]"#.into(), r#"{"notificationsEnabled":"false"}"#.into(),
+            r#"{"deviceId":1}"#.into(), r#"{"firebaseToken":"one","huaweiToken":"two"}"#.into(),
+            r#"{"firebaseToken":"hms:x"}"#.into(), r#"{"firebaseToken":"ios:x"}"#.into(),
+            r#"{"platform":"huawei-native","firebaseToken":"one"}"#.into(),
+            r#"{"huaweiToken":"two"}"#.into(),
+            json!({"platform":"ios-native","firebaseToken":long}).to_string(),
+            json!({"platform":"huawei-native","huaweiToken":long}).to_string(),
+        ] {
+            assert_eq!(change(actor(&mongo, "me"), Uri::default(), Method::POST, body.into()).await,
+                Err(StatusCode::BAD_REQUEST));
+        }
+        let mut missing = actor(&mongo, "me");
+        missing.principal.user = None;
+        change(missing, Uri::default(), Method::POST, r#"{"deviceId":"phone"}"#.into()).await.unwrap();
+        for body in ["{}", "null", r#"{"deviceId":" "}"#] {
+            change(actor(&mongo, "me"), Uri::default(), Method::POST, body.into()).await.unwrap();
+        }
+        change(actor(&mongo, "me"), "/?huaweiToken=two".parse().unwrap(),
+            Method::DELETE, Bytes::new()).await.unwrap();
+        assert!(mongo.commands().is_empty());
+    }
+
+    #[tokio::test]
+    async fn registration_retries_against_the_current_devices_and_only_changes_the_owner() {
+        let phone = doc! {"deviceId":"phone","firebaseToken":"old"};
+        let other = doc! {"deviceId":"other","huaweiToken":"fresh"};
+        let mongo = Mongo::new(vec![
+            users(vec![phone.clone()]), written(0), users(vec![other.clone(), phone.clone()]), written(1),
+            users(vec![other.clone()]), written(1), users(vec![]), written(1),
+        ]).await;
+        let limit = "😀".repeat(4094);
+        for body in [
+            json!({"userId":"forged","deviceId":" phone ","firebaseToken":" fresh ",
+                   "platform":" ios-native ","notificationsEnabled":false}),
+            json!({"platform":"huawei-native","huaweiToken":" fresh "}),
+            json!({"platform":"ios-native","firebaseToken":limit}),
+        ] {
+            change(actor(&mongo, "me"), Uri::default(), Method::POST, body.to_string().into()).await.unwrap();
+        }
+        let commands = mongo.commands();
+        for pair in commands.chunks_exact(2) {
+            assert_eq!(pair[0].get_document("filter").unwrap(), &doc! {"userId":"me"});
+        }
+        assert_eq!(update_command(&commands[3]).get_document("q").unwrap(),
+            &doc! {"_id":"owner","devices":[&other, phone]});
+        let rows = devices(&commands[3]);
+        assert_eq!(rows[0], &other);
+        assert_eq!(rows[1].get_str("deviceId").unwrap(), "phone");
+        assert_eq!(rows[1].get_str("firebaseToken").unwrap(), "fresh");
+        assert_eq!(rows[1].get_str("platform").unwrap(), "ios-native");
+        assert!(!rows[1].get_bool("notificationsEnabled").unwrap());
+        assert_eq!(rows[1]["lastRegisteredAtIso"], rows[1]["lastSeenAtIso"]);
+        let rows = devices(&commands[5]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get_str("deviceId").unwrap(), crate::common::name_uuid("hms:fresh"));
+        assert!(rows[0].get_bool("notificationsEnabled").unwrap());
+        assert_eq!(rows[0].get_str("huaweiToken").unwrap(), "fresh");
+        assert_eq!(devices(&commands[7])[0].get_str("firebaseToken").unwrap(), limit);
+    }
+
+    #[tokio::test]
+    async fn removal_checks_both_keys_again_after_rotation_and_prefers_the_body() {
+        let phone = doc! {"deviceId":"phone","firebaseToken":"one"};
+        let other = doc! {"deviceId":"second","huaweiToken":"two"};
+        let before = || users(vec![phone.clone(), other.clone()]);
+        let mongo = Mongo::new(vec![
+            before(), written(0), users(vec![doc! {"deviceId":"phone","firebaseToken":"fresh"}]),
+            before(), written(1), before(), written(1),
+            cursor("users", vec![]), doc! {"ok":0,"code":9,"errmsg":"read"},
+        ]).await;
+        let uri: Uri = "/?deviceId=phone&firebaseToken=one".parse().unwrap();
+        for body in ["", "", r#"{"huaweiToken":"two"}"#, r#"{"deviceId":"phone"}"#] {
+            change(actor(&mongo, "me"), uri.clone(), Method::DELETE, body.into()).await.unwrap();
+        }
+        assert_eq!(change(actor(&mongo, "me"), uri, Method::DELETE, Bytes::new()).await,
+            Err(StatusCode::SERVICE_UNAVAILABLE));
+        let commands = mongo.commands();
+        assert_eq!(devices(&commands[4]), [&other]);
+        assert_eq!(devices(&commands[6]), [&phone]);
+    }
 }

@@ -6,6 +6,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
+import com.mongodb.client.result.UpdateResult;
+import org.bson.Document;
+import org.springframework.data.mongodb.core.convert.MappingMongoConverter;
+import org.springframework.data.mongodb.core.convert.NoOpDbRefResolver;
+import org.springframework.data.mongodb.core.mapping.MongoMappingContext;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -19,6 +24,7 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
 import com.raxim.myscoutee.domain.accounts.document.Users;
+import com.raxim.myscoutee.domain.accounts.api.PushDestination;
 import com.raxim.myscoutee.domain.accounts.repository.UsersRepository;
 
 @Tag("standard")
@@ -26,6 +32,109 @@ class AccountNotificationServiceTest {
     private final UsersRepository users = mock(UsersRepository.class);
     private final MongoTemplate mongo = mock(MongoTemplate.class);
     private final AccountNotificationService<Users> service = new AccountNotificationService<>(users, mongo);
+
+    private AccountDeviceService<Users> deviceRegistry() {
+        var mapping = new MongoMappingContext();
+        mapping.afterPropertiesSet();
+        var converter = new MappingMongoConverter(NoOpDbRefResolver.INSTANCE, mapping);
+        converter.afterPropertiesSet();
+        when(mongo.getConverter()).thenReturn(converter);
+        when(mongo.getCollectionName(Users.class)).thenReturn("users");
+        return new AccountDeviceService<>(users, mongo);
+    }
+
+    @Test
+    void deviceRegistrationRetriesOnlyTheDevicesFieldAndPreservesConcurrentRows() {
+        var registry = deviceRegistry();
+        var phone = new Document("deviceId", "phone").append("firebaseToken", "one");
+        var other = new Document("huaweiToken", "two").append("deviceId", "other").append("custom", true);
+        var before = List.of(false, other, phone);
+        when(mongo.findOne(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(new Document("_id", 42), new Document("_id", 42).append("devices", before));
+        when(mongo.updateFirst(any(Query.class), any(Update.class), eq("users")))
+                .thenReturn(UpdateResult.acknowledged(0, 0L, null), UpdateResult.acknowledged(1, 1L, null));
+        registry.register("b", "phone", "two", "ios-native", false);
+        var reads = ArgumentCaptor.forClass(Query.class);
+        verify(mongo, times(2)).findOne(reads.capture(), eq(Document.class), eq("users"));
+        assertThat(reads.getValue().getQueryObject()).isEqualTo(new Document("userId", "b"));
+        assertThat(reads.getValue().getFieldsObject()).isEqualTo(new Document("devices", 1));
+        var match = ArgumentCaptor.forClass(Query.class);
+        var update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).updateFirst(match.capture(), update.capture(), eq("users"));
+        assertThat(match.getAllValues().getFirst().getQueryObject()).isEqualTo(new Document("_id", 42).append("devices", null));
+        assertThat(match.getValue().getQueryObject()).isEqualTo(new Document("_id", 42).append("devices", before));
+        var fields = update.getValue().getUpdateObject().get("$set", Document.class);
+        assertThat(fields.keySet()).containsExactly("devices");
+        var rows = fields.getList("devices", Object.class);
+        assertThat(rows).hasSize(3).startsWith(false, other);
+        var record = (Document) rows.getLast();
+        assertThat(record).containsEntry("deviceId", "phone").containsEntry("firebaseToken", "two")
+                .containsEntry("platform", "ios-native").containsEntry("notificationsEnabled", false)
+                .doesNotContainKeys("huaweiToken", "_class");
+        assertThat(record.getString("lastSeenAtIso")).isNotBlank().isEqualTo(record.getString("lastRegisteredAtIso"));
+        verifyNoInteractions(users);
+    }
+
+    @Test
+    void deviceRemovalRechecksRotatedTokenAndHandlesMissingOrCorruptStorage() {
+        var registry = deviceRegistry();
+        var old = new Document("deviceId", "phone").append("firebaseToken", "one");
+        var rotated = new Document("deviceId", "phone").append("firebaseToken", "new");
+        var other = new Document("deviceId", "second").append("huaweiToken", "two");
+        var invalid = new Document("firebaseToken", "f").append("huaweiToken", "h");
+        when(mongo.findOne(any(Query.class), eq(Document.class), eq("users"))).thenReturn(
+                new Document("_id", 42).append("devices", List.of(false, old, other)),
+                new Document("_id", 42).append("devices", List.of(rotated, other)),
+                new Document("_id", 42).append("devices", List.of(rotated, other)),
+                new Document("_id", 42).append("devices", List.of(invalid)), null);
+        when(mongo.updateFirst(any(Query.class), any(Update.class), eq("users")))
+                .thenReturn(UpdateResult.acknowledged(0, 0L, null), UpdateResult.acknowledged(1, 1L, null));
+        registry.remove("b", "phone", "one");
+        verify(mongo).updateFirst(any(Query.class), any(Update.class), eq("users"));
+        registry.remove("b", "", "hms:two");
+        assertThatThrownBy(() -> registry.remove("b", "", "hms:h"))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        registry.remove("b", "phone", "");
+        var update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).updateFirst(any(Query.class), update.capture(), eq("users"));
+        assertThat(update.getAllValues().getFirst().getUpdateObject())
+                .isEqualTo(new Document("$set", new Document("devices", List.of(other))));
+        assertThat(update.getValue().getUpdateObject())
+                .isEqualTo(new Document("$set", new Document("devices", List.of(rotated))));
+    }
+
+    @Test
+    void deviceRepositoryConstructorSupportsMissingProfilesAndProviderQualifiedIds() {
+        var registry = new AccountDeviceService<>(users);
+        Users account = user("b");
+        account.setDevices(null);
+        when(users.findByUserId("b")).thenReturn(Optional.empty(), Optional.of(account));
+        registry.register("b", "phone", "missing", null, true);
+        registry.register("b", null, "two", "huawei-native", null);
+        var installed = account.getDevices().getFirst();
+        assertThat(installed.getDeviceId()).isEqualTo(java.util.UUID.nameUUIDFromBytes(
+                "hms:two".getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
+        assertThat(installed.getNotificationsEnabled()).isTrue();
+        account.getDevices().add(null);
+        registry.register("b", "", "two", "huawei-native", true);
+        registry.register("b", "other", "", null, null);
+        registry.register("b", "third", "", null, null);
+        registry.remove("b", "", "");
+        assertThat(account.getDevices()).hasSize(3).doesNotContainNull();
+        assertThat(account.getDevices().getLast().getPlatform()).isEmpty();
+    }
+
+    @Test
+    void deviceAddressesRoundTripWithoutMixingProviderPrefixes() {
+        var ios = PushDestination.fromAddress("ios:apple");
+        assertThat(ios.toString()).isEqualTo("IOS");
+        assertThat(ios.token()).isEqualTo("apple");
+        assertThat(ios.address()).isEqualTo("ios:apple");
+        assertThat(PushDestination.fromAddress("hms:h").address()).isEqualTo("hms:h");
+        assertThat(PushDestination.fromAddress("f").address()).isEqualTo("f");
+        assertThat(PushDestination.fromAddress(null).address()).isEmpty();
+        assertThat(PushDestination.deliveryAddress("ios-native", "")).isEmpty();
+    }
 
     @Test
     void lateRemovalAfterChangingStoreCannotClearTheNewRegistration() {

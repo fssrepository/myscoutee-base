@@ -2,6 +2,7 @@ package com.raxim.myscoutee.domain.chat.controller;
 
 import java.util.List;
 import java.util.Map;
+import tools.jackson.databind.JsonNode;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -234,7 +235,28 @@ public class ChatsController {
         return chatService.updateMessageAttachments(chatId, userId, messageId, request == null ? null : request.attachments());
     }
 
+    private static String deviceField(JsonNode body, String key) {
+        var value = body.get(key);
+        if (value == null || value.isNull()) return null;
+        if (!value.isString()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return value.asString();
+    }
+
+    private static ChatDeviceUpsertRequestDto deviceRequest(JsonNode body) {
+        if (body.isNull()) return null;
+        var enabled = body.get("notificationsEnabled");
+        if (!body.isObject() || (enabled != null && !enabled.isNull() && !enabled.isBoolean()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return new ChatDeviceUpsertRequestDto(null, deviceField(body, "deviceId"), deviceField(body, "platform"),
+                deviceField(body, "firebaseToken"), deviceField(body, "huaweiToken"),
+                enabled == null || enabled.isNull() ? null : enabled.booleanValue());
+    }
+
     @PostMapping("/devices")
+    public void registerDevice(@RequestBody JsonNode body) {
+        upsertDevice(deviceRequest(body), null);
+    }
+
     public void upsertDevice(
             @RequestBody ChatDeviceUpsertRequestDto request,
             @RequestParam(value = "userId", required = false) String userId) {
@@ -250,6 +272,16 @@ public class ChatsController {
     }
 
     @DeleteMapping("/devices")
+    public void removeDevice(@RequestBody(required = false) JsonNode body, @RequestParam Map<String, String> query) {
+        if (body == null) {
+            deleteDevice(null, null, query.get("deviceId"), query.get("firebaseToken"));
+            return;
+        }
+        var input = deviceRequest(body);
+        if (input != null) deleteDevice(new ChatDeviceDeleteRequestDto(null, input.deviceId(),
+                input.firebaseToken(), input.huaweiToken()), null, null, null);
+    }
+
     public void deleteDevice(
             @RequestBody(required = false) ChatDeviceDeleteRequestDto request,
             @RequestParam(value = "userId", required = false) String userId,

@@ -69,20 +69,32 @@ impl AccountDevices for Devices<'_> {
             PushDestination::new(token, "")?
         };
         let address = target.address();
-        self.update(user,|before|{
- let mut at=before.len();
- for (i,d) in before.iter().enumerate(){
- let Some(dev)=d.as_document() else{continue};
- if (!id.is_empty()&&id==dev.get_str("deviceId").unwrap_or_default().trim())||(!address.is_empty()&&destination(dev)?.address()==address){at=i;break}
- }
- let now=iso(OffsetDateTime::now_utc());
- let device_id=if id.is_empty(){name_uuid(&address)}else{id.to_owned()};
- let mut record=doc!{"deviceId":device_id,"platform":platform.trim(),"notificationsEnabled":enabled.unwrap_or(true),"lastRegisteredAtIso":&now,"lastSeenAtIso":&now};
- record.insert(if target.huawei{"huaweiToken"}else{"firebaseToken"},target.token);
- let mut next=before.to_vec();
- if at<next.len(){next[at]=record.into()}else{next.push(record.into())}
- Ok(Some(next))
- }).await
+        self.update(user, |before| {
+            let mut at = before.len();
+            for (i, row) in before.iter().enumerate() {
+                let Some(device) = row.as_document() else { continue };
+                if !id.is_empty() && id == device.get_str("deviceId").unwrap_or_default().trim()
+                    || destination(device)?.address() == address && !address.is_empty()
+                {
+                    at = i;
+                    break;
+                }
+            }
+            let now = iso(OffsetDateTime::now_utc());
+            let device_id = if id.is_empty() { name_uuid(&address) } else { id.to_owned() };
+            let mut record = doc! {
+                "deviceId":device_id, "platform":platform.trim(), "notificationsEnabled":enabled.unwrap_or(true),
+                "lastRegisteredAtIso":&now, "lastSeenAtIso":&now,
+            };
+            record.insert(if target.huawei { "huaweiToken" } else { "firebaseToken" }, target.token);
+            let mut next = before.to_vec();
+            if at < next.len() {
+                next[at] = record.into();
+            } else {
+                next.push(record.into());
+            }
+            Ok(Some(next))
+        }).await
     }
     async fn remove(&self, user: &str, id: &str, address: &str) -> Result<(), Error> {
         self.update(user, |before| {
@@ -90,7 +102,7 @@ impl AccountDevices for Devices<'_> {
             for b in before {
                 let Some(d) = b.as_document() else { continue };
                 if (!id.is_empty() && id != d.get_str("deviceId").unwrap_or_default().trim())
-                    || (!address.is_empty() && destination(d)?.address() != address)
+                    || (destination(d)?.address() != address && !address.is_empty())
                     || (id.is_empty() && address.is_empty())
                 {
                     next.push(b.clone())
@@ -141,5 +153,65 @@ impl Devices<'_> {
             }
         }
         Ok((removed, changed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mongo_test::{Mongo, cursor};
+
+    fn owner(rows: Vec<Bson>) -> Document {
+        cursor("users", vec![doc! {"_id":"owner","devices":rows}])
+    }
+
+    fn written(n: i32) -> Document {
+        doc! {"ok":1,"n":n,"nModified":n}
+    }
+
+    #[tokio::test]
+    async fn id_only_changes_validate_stored_addresses_and_skip_non_documents() {
+        let invalid = doc! {"firebaseToken":"f","huaweiToken":"h"};
+        let empty = doc! {"deviceId":"old","firebaseToken":""};
+        let mongo = Mongo::new(vec![
+            owner(vec![invalid.clone().into()]), owner(vec![invalid.into()]),
+            owner(vec![false.into(), empty.clone().into()]), written(1),
+            owner(vec![false.into(), doc! {"deviceId":"old","firebaseToken":"stored"}.into()]), written(1),
+            owner(vec![empty.into()]),
+        ]).await;
+        let devices = Devices(&mongo.db);
+        assert!(devices.register("me", "new", "", "", None).await.is_err());
+        assert!(devices.remove("me", "", "hms:h").await.is_err());
+        devices.register("me", "new", "", "", None).await.unwrap();
+        devices.remove("me", "old", "").await.unwrap();
+        devices.remove("me", "", "").await.unwrap();
+        let commands = mongo.commands();
+        let rows = |i: usize| commands[i].get_array("updates").unwrap()[0].as_document().unwrap()
+            .get_document("u").unwrap().get_document("$set").unwrap().get_array("devices").unwrap();
+        assert_eq!(rows(3).len(), 3);
+        assert_eq!(rows(3)[2].as_document().unwrap().get_str("deviceId").unwrap(), "new");
+        assert!(rows(5).is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_push_cleanup_rechecks_replaced_tokens_and_counts_committed_removals() {
+        let old = doc! {"platform":"ios-native","firebaseToken":"old"};
+        let new = doc! {"platform":"ios-native","firebaseToken":"new"};
+        let disabled = doc! {"platform":"ios-native","firebaseToken":""};
+        let bad = doc! {"huaweiToken":"f","firebaseToken":"f"};
+        let rejected = doc! {"huaweiToken":"invalid"};
+        let mongo = Mongo::new(vec![
+            owner(vec![old.into()]), written(0), owner(vec![new.clone().into(), disabled.into()]),
+            owner(vec![rejected.into(), new.clone().into(), bad.clone().into(), false.into()]), written(1),
+        ]).await;
+        let devices = Devices(&mongo.db);
+        let ids = ["first".into(), "second".into()];
+        assert_eq!(devices.remove_invalid(&ids, &Default::default()).await.unwrap(), (0, 0));
+        let invalid = ["ios:old".into(), "hms:invalid".into()].into();
+        assert_eq!(devices.remove_invalid(&ids, &invalid).await.unwrap(), (1, 1));
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 5);
+        let update = commands[4].get_array("updates").unwrap()[0].as_document().unwrap();
+        assert_eq!(update.get_document("u").unwrap(), &doc! {"$set":{"devices":[new,bad,false]}});
     }
 }

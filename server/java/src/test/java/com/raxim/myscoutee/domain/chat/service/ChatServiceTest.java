@@ -36,6 +36,8 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -110,6 +112,8 @@ class ChatServiceTest {
     @Mock
     private AccessControlService accessControlService;
 
+    @Mock
+    private com.raxim.myscoutee.domain.accounts.api.AccountDevices devices;
     private ChatService service;
 
     @BeforeEach
@@ -120,7 +124,7 @@ class ChatServiceTest {
                 profileDirectory(), homeUserProfileService,
                 chatStreamPublisher, chatPushNotificationService, userNotificationService,
                 adminTelemetryService, adminMenuCounterService, accessControlService,
-                new ChatMapper(), new ChatMessageMapper(profileDirectory(), java.util.Optional.empty()), null, null, null);
+                new ChatMapper(), new ChatMessageMapper(profileDirectory(), java.util.Optional.empty()), devices, null, null);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "chatCounters",
                 new com.raxim.myscoutee.domain.accounts.service.AccountChatCounterService(mongoTemplate));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "selectedProfile", selectedProfile);
@@ -842,6 +846,70 @@ class ChatServiceTest {
         assertThat(change.get("$set")).isEqualTo(new Document("lastMessage", "Message unavailable").append("lastSenderId", ""));
         assertThat(change.get("$unset", Document.class)).containsKey("lastSubjectUserId");
         verify(chatMessagesRepository, never()).save(any(ChatMessage.class));
+    }
+
+    @Test
+    void deviceRequestsUseTheSelectedProfileAndValidateBothProviders() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(new ChatsController(service)).build();
+        var path = "/activities/chats/devices";
+        var type = "application/json";
+        String limit = "😀".repeat(4094);
+        String ios = "{\"platform\":\"ios-native\",\"firebaseToken\":\"";
+        String huawei = "{\"platform\":\"huawei-native\",\"huaweiToken\":\"";
+        when(selectedProfile.resolveSelectedUserId(null)).thenReturn("b");
+        for (String invalid : List.of("", "{} {}", "[]", "1", "{\"deviceId\":7}", "{\"notificationsEnabled\":\"false\"}",
+                "{\"firebaseToken\":\"one\",\"huaweiToken\":\"two\"}", "{\"firebaseToken\":\"hms:x\"}",
+                "{\"firebaseToken\":\"ios:x\"}", "{\"huaweiToken\":\"two\"}",
+                "{\"platform\":\"huawei-native\",\"firebaseToken\":\"one\"}", ios + limit + "x\"}", huawei + limit + "x\"}"))
+            mvc.perform(post(path).contentType(type).content(invalid)).andExpect(status().isBadRequest());
+        for (String empty : List.of("{}", "null", "{\"deviceId\":null,\"notificationsEnabled\":null}"))
+            mvc.perform(post(path).contentType(type).content(empty)).andExpect(status().isOk());
+        mvc.perform(delete(path).param("huaweiToken", "two")).andExpect(status().isOk());
+        mvc.perform(delete(path).param("deviceId", "phone").contentType(type).content("null")).andExpect(status().isOk());
+        mvc.perform(delete(path).contentType(type).content("{\"notificationsEnabled\":1}")).andExpect(status().isBadRequest());
+        service.deleteDevice(null);
+        org.mockito.Mockito.verifyNoInteractions(devices);
+        mvc.perform(post(path).contentType(type).content(ios + limit + "\"}")).andExpect(status().isOk());
+        verify(devices).register("b", "", limit, "ios-native", null);
+        mvc.perform(post(path).param("userId", "forged").contentType(type).content("""
+                {"userId":"forged","deviceId":" phone ","firebaseToken":" fresh ",
+                 "platform":" ios-native ","notificationsEnabled":false}
+                """)).andExpect(status().isOk());
+        verify(devices).register("b", "phone", "fresh", "ios-native", false);
+        mvc.perform(post(path).contentType(type).content(huawei + " two \"}")).andExpect(status().isOk());
+        verify(devices).register("b", "", "two", "huawei-native", null);
+        mvc.perform(delete(path).param("deviceId", "phone").param("firebaseToken", "one")).andExpect(status().isOk());
+        verify(devices).remove("b", "phone", "one");
+        mvc.perform(delete(path).param("deviceId", "phone").contentType(type).content("{\"huaweiToken\":\"two\"}"))
+                .andExpect(status().isOk());
+        verify(devices).remove("b", "", "hms:two");
+        org.mockito.Mockito.doThrow(new DataAccessResourceFailureException("storage")).when(devices).remove("b", "phone", "");
+        mvc.perform(delete(path).param("deviceId", "phone")).andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void deviceTypedCallersStillResolveTheRequestedWorkspace() {
+        var controller = new ChatsController(service);
+        when(selectedProfile.resolveSelectedUserId("workspace")).thenReturn("b");
+        controller.upsertDevice(new com.raxim.myscoutee.domain.chat.dto.ConversationDtos.ChatDeviceUpsertRequestDto(
+                "workspace", "phone", "android", "one", null, true), "fallback");
+        controller.deleteDevice(new com.raxim.myscoutee.domain.chat.dto.ConversationDtos.ChatDeviceDeleteRequestDto(
+                "workspace", "phone", "one", null), "fallback", null, null);
+        verify(devices).register("b", "phone", "one", "android", true);
+        verify(devices).remove("b", "phone", "one");
+    }
+
+    @Test
+    void deviceMissingProfileCannotBeReplacedByRequestData() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(new ChatsController(service)).build();
+        var path = "/activities/chats/devices";
+        mvc.perform(post(path).param("userId", "forged").contentType("application/json")
+                .content("{\"userId\":\"forged\",\"deviceId\":\"phone\"}")).andExpect(status().isOk());
+        mvc.perform(delete(path).param("userId", "forged").param("deviceId", "phone")).andExpect(status().isOk());
+        mvc.perform(delete(path).contentType("application/json")
+                .content("{\"firebaseToken\":\"ios:x\"}")).andExpect(status().isBadRequest());
+        verify(selectedProfile, times(2)).resolveSelectedUserId(null);
+        org.mockito.Mockito.verifyNoInteractions(devices);
     }
 
     @Test

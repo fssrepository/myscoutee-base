@@ -1,82 +1,124 @@
 package com.raxim.myscoutee.domain.accounts.service;
+
+import com.raxim.myscoutee.domain.accounts.api.AccountDevices;
 import com.raxim.myscoutee.domain.accounts.api.PushDestination;
-import java.util.*;
+import com.raxim.myscoutee.domain.accounts.document.UserProfile;
+import com.raxim.myscoutee.domain.accounts.document.UserProfile.UserDeviceRecord;
+import com.raxim.myscoutee.domain.accounts.repository.AccountProfiles;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Predicate;
+import org.bson.Document;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
-import com.raxim.myscoutee.domain.accounts.api.AccountDevices;
-import com.raxim.myscoutee.domain.accounts.document.UserProfile;
-import com.raxim.myscoutee.domain.accounts.repository.AccountProfiles;
+
 @Service
 public class AccountDeviceService<P extends UserProfile> implements AccountDevices {
-    private final AccountProfiles<P> usersRepository;
-    public AccountDeviceService(AccountProfiles<P> users) { usersRepository = users; }
+    private final AccountProfiles<P> users;
+    private final MongoTemplate mongo;
+
+    public AccountDeviceService(AccountProfiles<P> users) {
+        this(users, null);
+    }
+
+    @Autowired
+    public AccountDeviceService(AccountProfiles<P> users, MongoTemplate mongo) {
+        this.users = users;
+        this.mongo = mongo;
+    }
+
+    @Override
     public void register(String userId, String deviceId, String token, String platform, Boolean enabled) {
         boolean huawei = PushDestination.HUAWEI_PLATFORM.equals(platform);
         PushDestination destination = huawei ? PushDestination.of(null, token) : PushDestination.of(token, null);
         String address = destination.address();
-        P user = usersRepository.findByUserId(userId).orElse(null);
-        if (user == null) {
-            return;
-        }
-
-        String nowIso = Instant.now().toString();
-        List<UserProfile.UserDeviceRecord> devices = new ArrayList<>(user.getDevices() == null ? List.of() : user.getDevices());
-        UserProfile.UserDeviceRecord target = null;
-        for (UserProfile.UserDeviceRecord device : devices) {
-            if (device == null) {
-                continue;
-            }
-            if (StringUtils.hasText(deviceId) && deviceId.equals(normalizeId(device.getDeviceId()))) {
-                target = device;
-                break;
-            }
-            if (StringUtils.hasText(address) && address.equals(device.pushAddress())) {
-                target = device;
-                break;
-            }
-        }
-        if (target == null) {
-            target = new UserProfile.UserDeviceRecord();
-            devices.add(target);
-        }
-        target.setDeviceId(StringUtils.hasText(deviceId) ? deviceId : stableDeviceId(address));
-        target.setPlatform(normalizeText(platform));
-        target.setFirebaseToken(huawei ? null : destination.token());
-        target.setHuaweiToken(huawei ? destination.token() : null);
-        target.setNotificationsEnabled(enabled == null ? Boolean.TRUE : enabled);
-        target.setLastRegisteredAtIso(nowIso);
-        target.setLastSeenAtIso(nowIso);
-        user.setDevices(devices);
-        usersRepository.save(user);
+        String now = Instant.now().toString();
+        var record = new UserDeviceRecord();
+        record.setDeviceId(StringUtils.hasText(deviceId) ? deviceId
+                : UUID.nameUUIDFromBytes(address.getBytes(StandardCharsets.UTF_8)).toString());
+        record.setPlatform(normalize(platform));
+        if (huawei) record.setHuaweiToken(destination.token());
+        else record.setFirebaseToken(destination.token());
+        record.setNotificationsEnabled(enabled == null || enabled);
+        record.setLastRegisteredAtIso(now);
+        record.setLastSeenAtIso(now);
+        update(userId, device -> (StringUtils.hasText(deviceId) && deviceId.equals(normalize(device.getDeviceId())))
+                || (storedAddress(device).equals(address) && StringUtils.hasText(address)), record);
     }
+
+    @Override
     public void remove(String userId, String deviceId, String address) {
-        P user = usersRepository.findByUserId(userId).orElse(null);
-        if (user == null || user.getDevices() == null || user.getDevices().isEmpty()) {
+        update(userId, device -> {
+            if (StringUtils.hasText(deviceId) && !deviceId.equals(normalize(device.getDeviceId()))) return false;
+            String current = storedAddress(device);
+            return StringUtils.hasText(address) ? address.equals(current) : StringUtils.hasText(deviceId);
+        }, null);
+    }
+
+    private static String storedAddress(UserDeviceRecord device) {
+        try {
+            return device.pushAddress();
+        } catch (IllegalArgumentException invalid) {
+            throw new DataIntegrityViolationException("Invalid stored device address", invalid);
+        }
+    }
+
+    private static <T> boolean change(List<T> rows, Predicate<T> matches, T replacement) {
+        if (replacement == null) return rows.removeIf(matches);
+        for (int i = 0; i < rows.size(); i++) {
+            if (matches.test(rows.get(i))) {
+                rows.set(i, replacement);
+                return true;
+            }
+        }
+        rows.add(replacement);
+        return true;
+    }
+
+    private void update(String userId, Predicate<UserDeviceRecord> matches, UserDeviceRecord replacement) {
+        // Keep the repository-only constructor usable by existing standalone consumers.
+        if (mongo == null) {
+            P user = users.findByUserId(userId).orElse(null);
+            if (user == null) return;
+            var rows = new ArrayList<>(user.getDevices());
+            if (change(rows, device -> device == null ? replacement == null : matches.test(device), replacement)) {
+                user.setDevices(rows);
+                users.save(user);
+            }
             return;
         }
 
-        List<UserProfile.UserDeviceRecord> retained = user.getDevices().stream()
-                .filter(Objects::nonNull)
-                .filter(device -> !matchesDevice(device, deviceId, address))
-                .toList();
-        if (retained.size() == user.getDevices().size()) {
-            return;
+        // Preserve the exact BSON order and unknown fields of other installations.
+        String collection = mongo.getCollectionName(AccountProfiles.profileType(users));
+        Query lookup = Query.query(Criteria.where("userId").is(userId));
+        lookup.fields().include("devices");
+        Document record = null;
+        if (replacement != null) {
+            record = new Document();
+            mongo.getConverter().write(replacement, record);
+            record.remove("_class");
         }
-        user.setDevices(new ArrayList<>(retained));
-        usersRepository.save(user);
-    }
-    private boolean matchesDevice(UserProfile.UserDeviceRecord device, String deviceId, String address) {
-        if (device == null) {
-            return false;
+        while (true) {
+            Document owner = mongo.findOne(lookup, Document.class, collection);
+            if (owner == null) return;
+            Object before = owner.get("devices");
+            var rows = new ArrayList<Object>(before instanceof List<?> list ? list : List.of());
+            if (!change(rows, item -> item instanceof Document device
+                    ? matches.test(mongo.getConverter().read(UserDeviceRecord.class, device))
+                    : replacement == null, record)) return;
+            Query expected = Query.query(Criteria.where("_id").is(owner.get("_id")).and("devices").is(before));
+            if (mongo.updateFirst(expected, Update.update("devices", rows), collection).getMatchedCount() > 0) return;
         }
-        // An old token may be removed after the same installation changed provider or rotated its token.
-        if (StringUtils.hasText(deviceId) && !deviceId.equals(normalizeId(device.getDeviceId()))) return false;
-        return StringUtils.hasText(address) ? address.equals(device.pushAddress()) : StringUtils.hasText(deviceId);
     }
-    private String stableDeviceId(String address) {
-        return UUID.nameUUIDFromBytes(normalizeText(address).getBytes()).toString();
-    }
-    private String normalizeId(String value) { return value == null ? "" : value.trim(); }
-    private String normalizeText(String value) { return value == null ? "" : value.trim(); }
+
+    private static String normalize(String value) { return value == null ? "" : value.trim(); }
 }

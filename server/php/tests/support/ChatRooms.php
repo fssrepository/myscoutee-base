@@ -22,12 +22,18 @@ final class SnapshotRows
     public ?array $latest = null;
     public ?array $archive = null;
     public int $failWrite = 0;
-    public function updateOne(array $key, array $update, array $options): void
+    public int $conflict = 0;
+    public function getMatchedCount(): int
+    {
+        return count($this->writes) === $this->conflict ? 0 : 1;
+    }
+    public function updateOne(array $key, array $update, array $options = []): self
     {
         $this->writes[] = [$key, $update, $options];
         if (count($this->writes) === $this->failWrite) {
             throw new \MongoDB\Driver\Exception\RuntimeException("write");
         }
+        return $this;
     }
     public array $rows = [];
     public bool $failed = false;
@@ -53,7 +59,8 @@ final class SnapshotRows
     }
 }
 
-function snapshotContext(array $owner, string $path = "/navigator/chat-access", ?array $payload = null, ?\MongoDB\Database $database = null): Context
+function snapshotContext(array $owner, string $path = "/navigator/chat-access", ?array $payload = null, ?\MongoDB\Database $database = null,
+    ?string $method = null, ?string $body = null): Context
 {
     $app = new Server();
     $app->real = $app->demo = $database ?? new class extends \MongoDB\Database {
@@ -72,8 +79,8 @@ function snapshotContext(array $owner, string $path = "/navigator/chat-access", 
         public function __destruct() {}
         public function getRemoteIp(): string { return "127.0.0.1"; }
     };
-    $method = $payload === null ? "GET" : "POST";
-    $body = $payload === null ? "" : json_encode($payload, JSON_THROW_ON_ERROR);
+    $method ??= $payload === null ? "GET" : "POST";
+    $body ??= $payload === null ? "" : json_encode($payload, JSON_THROW_ON_ERROR);
     $request = new \Workerman\Protocols\Http\Request(
         "$method $path HTTP/1.1\r\nHost: local\r\nContent-Length: " . strlen($body) . "\r\n\r\n" . $body
     );
@@ -82,7 +89,7 @@ function snapshotContext(array $owner, string $path = "/navigator/chat-access", 
     return $ctx;
 }
 
-function readRoom(Context $ctx, string $path, string $method = "GET"): array
+function readRoom(Context $ctx, string $path, string $method = "GET"): array|\Workerman\Protocols\Http\Response
 {
     $routes = (new \ReflectionProperty(Server::class, "routes"))->getValue($ctx->server);
     if (isset($routes[$method . " " . $path])) {

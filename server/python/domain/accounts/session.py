@@ -33,11 +33,13 @@ def session_id(req):
     ).strip()
 
 
-async def body(req):
+async def body(req, *, allow_null=False):
     try:
         data = await req.json()
     except ValueError:
         raise HTTPException(400)
+    if allow_null and data is None:
+        return {}
     if not isinstance(data, dict):
         raise HTTPException(400)
     return data
