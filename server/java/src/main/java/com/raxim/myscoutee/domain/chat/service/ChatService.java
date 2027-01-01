@@ -191,6 +191,19 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         return queryChatById(chatId, actorId);
     }
 
+    @Override
+    void persistNewOwnerCopies(List<Chat> copies) {
+        for (Chat copy : copies) {
+            // A concurrent sender may already have updated the new owner's unread count.
+            Document fields = new Document();
+            mongoTemplate.getConverter().write(copy, fields);
+            fields.remove("_id");
+            Update insert = new Update();
+            fields.forEach(insert::setOnInsert);
+            mongoTemplate.upsert(Query.query(Criteria.where("_id").is(copy.getMongoId())), insert, "chats");
+        }
+    }
+
     UserMenuCountersDto menu(String actor) {
         return profilePresentation.queryMenuCounters(actor);
     }

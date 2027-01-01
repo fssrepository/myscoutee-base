@@ -440,6 +440,7 @@ class ChatServiceTest {
 
     @Test
     void retriedShareReturnsThePersistedMessageWithoutAnotherUnreadIncrement() {
+        mapOwnerCopies();
         when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
         when(accessControlService.canCurrentActorCreateChatMessage("viewer", "chat-1")).thenReturn(true);
         when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", "viewer", 0)));
@@ -2351,6 +2352,15 @@ class ChatServiceTest {
         assertThat(ChatMessageMapper.buildInitials(" ")).isEqualTo("CH");
     }
 
+    private void mapOwnerCopies() {
+        var mapping = new org.springframework.data.mongodb.core.mapping.MongoMappingContext();
+        mapping.afterPropertiesSet();
+        var converter = new org.springframework.data.mongodb.core.convert.MappingMongoConverter(
+                org.springframework.data.mongodb.core.convert.NoOpDbRefResolver.INSTANCE, mapping);
+        converter.afterPropertiesSet();
+        when(mongoTemplate.getConverter()).thenReturn(converter);
+    }
+
     @Test
     void directRoomChecksApprovalBeforeRepairingMissingCopies() {
         var room = chat("room", "viewer", 7, "2026-01-03T08:00:00Z", "contact");
@@ -2369,7 +2379,9 @@ class ChatServiceTest {
                 .thenThrow(new DataAccessResourceFailureException("count")).thenReturn(3L);
         assertThatThrownBy(() -> service.requireChatAccessForSend("room", "viewer")).hasMessageContaining("503");
         verify(chatsRepository, never()).saveAll(anyList());
-        when(chatsRepository.saveAll(anyList())).thenThrow(new DataAccessResourceFailureException("copy")).thenReturn(List.of());
+        mapOwnerCopies();
+        when(mongoTemplate.upsert(any(Query.class), any(Update.class), eq("chats")))
+                .thenThrow(new DataAccessResourceFailureException("copy")).thenReturn(null);
         assertThatThrownBy(() -> service.requireChatAccessForSend("room", "viewer")).hasMessageContaining("503");
         var snapshot = service.requireChatAccessForSend("room", "viewer");
         assertThat(snapshot.chatDocuments()).hasSize(2);
@@ -2387,6 +2399,7 @@ class ChatServiceTest {
         room.setMemberIds(java.util.Arrays.asList("viewer", " sender ", "sender", null, ""));
         when(chatsRepository.findByChatId("room")).thenReturn(List.of(room));
         when(mongoTemplate.count(any(Query.class), eq(ChatMessage.class))).thenReturn(3L);
+        mapOwnerCopies();
         var copies = service.ensureOwnerCopies(List.of(room));
         assertThat(copies).hasSize(2);
         var repaired = copies.get(1);
@@ -2394,14 +2407,120 @@ class ChatServiceTest {
         assertThat(repaired.getOwnerUserId()).isEqualTo("sender");
         assertThat(repaired.getUnread()).isEqualTo(3);
         assertThat(room.getUnread()).isEqualTo(7);
-        verify(chatsRepository).saveAll(List.of(repaired));
+        var key = ArgumentCaptor.forClass(Query.class);
+        var insert = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).upsert(key.capture(), insert.capture(), eq("chats"));
+        assertThat(key.getValue().getQueryObject()).isEqualTo(new Document("_id", repaired.getMongoId()));
+        var update = insert.getValue().getUpdateObject();
+        assertThat(update).containsOnlyKeys("$setOnInsert");
+        assertThat(update.get("$setOnInsert", Document.class)).containsEntry("id", "room")
+                .containsEntry("ownerUserId", "sender").containsEntry("unread", 3).doesNotContainKey("_id");
         var query = ArgumentCaptor.forClass(Query.class);
         verify(mongoTemplate).count(query.capture(), eq(ChatMessage.class));
         assertThat(query.getValue().getQueryObject()).isEqualTo(new Document("chatId", "room")
                 .append("senderAvatar.id", new Document("$ne", "sender"))
                 .append("readBy.id", new Document("$ne", "sender")));
         assertThat(service.ensureOwnerCopies(copies)).hasSize(2);
-        verify(chatsRepository, times(1)).saveAll(anyList());
+        verify(mongoTemplate, times(1)).upsert(any(Query.class), any(Update.class), eq("chats"));
+        verify(chatsRepository, never()).saveAll(anyList());
+    }
+
+    @Test
+    void directRoomRepairRetainsGroupMembershipInvitationAndCaseMetadata() {
+        mapOwnerCopies();
+        var source = chat("room", "sender", 0);
+        source.setChannelType("contact");
+        source.setContactGroup(true);
+        source.setInvitedByUserId("sender");
+        source.setCaseOfferId("offer");
+        source.setRevision(null);
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(source));
+        when(mongoTemplate.count(any(Query.class), eq(ChatMessage.class))).thenReturn(Long.MAX_VALUE);
+        var snapshot = service.requireChatAccessForSend("room", "viewer");
+        assertThat(snapshot.viewerChat().getUnread()).isEqualTo(Integer.MAX_VALUE);
+        var update = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).upsert(any(Query.class), update.capture(), eq("chats"));
+        assertThat(update.getValue().getUpdateObject().get("$setOnInsert", Document.class))
+                .containsEntry("contactGroup", true).containsEntry("invitedByUserId", "sender")
+                .containsEntry("caseOfferId", "offer").containsEntry("revision", 1L)
+                .containsEntry("ownerUserId", "viewer").containsEntry("unread", Integer.MAX_VALUE);
+        verify(mongoTemplate, never()).findById(any(), eq(ContactChatAccess.class));
+        snapshot.viewerChat().getMemberIds().clear();
+        assertThat(source.getMemberIds()).containsExactly("viewer", "sender");
+    }
+
+    @Test
+    void directRoomSelectionPrefersNewerCopiesThenTheLongestHistory() {
+        var older = chat("room", " viewer ", 0, "2026-01-03T08:00:00Z");
+        var newer = chat("room", "viewer", 0, "2026-01-03T09:00:00Z");
+        var longer = chat("room", "viewer", 0, "2026-01-03T10:00:00+01:00");
+        longer.setMessages(List.of(new ChatMessage(), new ChatMessage()));
+        when(chatMessagesRepository.countByChatId("room")).thenReturn(1L);
+        var all = java.util.Arrays.asList(null, older, newer, older, longer, newer, chat("room", "other", 0));
+        assertThat(service.findOwnerChat(all, " viewer ")).isSameAs(longer);
+        assertThat(service.findOwnerChat(all, "missing")).isNull();
+        verify(chatMessagesRepository, times(2)).countByChatId("room");
+        assertThat(service.messageCount(null)).isZero();
+        assertThat(service.messageCount(new Chat())).isZero();
+        assertThat(service.countUnreadMessages(" ", "viewer")).isZero();
+        assertThat(service.countUnreadMessages("room", null)).isZero();
+        assertThat(service.ensureOwnerCopies(null)).isEmpty();
+        assertThat(service.ensureOwnerCopies(java.util.Arrays.asList(null, new Chat()))).isEmpty();
+        verify(mongoTemplate, never()).upsert(any(Query.class), any(Update.class), eq("chats"));
+    }
+
+    @Test
+    void directRoomCopiesKeepSupportStateIndependent() {
+        var source = chat("support", "viewer", 2);
+        source.setSupportBaseGroupId("office");
+        assertThat(service.supportStatus(null)).isEmpty();
+        assertThat(service.supportStatus(source)).isEmpty();
+        var record = new Chat.SupportCaseRecord();
+        source.setSupportCase(record);
+        record.setStatus(" Picked ");
+        record.setUpdatedAtIso("now");
+        assertThat(service.copyChat(source).getSupportCase().getAssignee()).isNull();
+        var agent = new Chat.SupportCaseAssigneeRecord();
+        agent.setUserId("a");
+        agent.setName("Ada");
+        agent.setInitials("A");
+        record.setAssignee(agent);
+        var copy = service.copyChat(source);
+        assertThat(copy.getSupportBaseGroupId()).isEqualTo("office");
+        assertThat(copy.getSupportCase()).usingRecursiveComparison().isEqualTo(record);
+        copy.getSupportCase().getAssignee().setName("new");
+        assertThat(agent.getName()).isEqualTo("Ada");
+        assertThat(service.normalizeSupportCaseStatus(service.supportStatus(copy))).isEqualTo("picked");
+        assertThat(service.normalizeSupportCaseStatus("unknown")).isEqualTo("pending");
+        for (String status : List.of("pending", "warned", "picked", "blocked", "solved")) {
+            assertThat(service.normalizeSupportCaseStatus(status)).isEqualTo(status);
+            assertThat(service.normalizeSupportCaseFilter(status)).isEqualTo(status);
+        }
+    }
+
+    @Test
+    void readDeltaSkipsDamagedReaderEntriesAndKeepsAvatarSnapshotsIndependent() {
+        var message = new ChatMessage();
+        message.setReadBy(java.util.Arrays.asList(null, readAvatar(" other ", "O")));
+        var reader = readAvatar("viewer", "V");
+        assertThat(service.hasReader(null, "viewer")).isFalse();
+        assertThat(service.hasReader(message, " ")).isFalse();
+        assertThat(service.hasReader(message, "other")).isTrue();
+        assertThat(service.hasReader(message, "viewer")).isFalse();
+        assertThat(service.addReader(null, reader)).isFalse();
+        assertThat(service.addReader(message, null)).isFalse();
+        assertThat(service.addReader(message, readAvatar(" ", "V"))).isFalse();
+        assertThat(service.addReader(message, reader)).isTrue();
+        assertThat(service.addReader(message, reader)).isFalse();
+        reader.setInitials("changed");
+        assertThat(message.getReadBy().getLast().getInitials()).isEqualTo("V");
+        message.refreshMessageSearchFields();
+        assertThat(service.hasReader(message, " viewer ")).isTrue();
+        assertThat(service.copyReadAvatarRecord(null)).isNull();
+        assertThat(service.copySenderAvatarRecord(null)).isNull();
+        var sender = avatar("sender", "S");
+        var snapshot = service.copySenderAvatarRecord(sender);
+        assertThat(snapshot).isNotSameAs(sender).usingRecursiveComparison().isEqualTo(sender);
     }
 
     @Test

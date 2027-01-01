@@ -447,7 +447,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (prepareOwnerCopies && viewerChat == null) {
             Chat baseChat = chatDocuments.get(0);
             Chat createdViewerChat = createOwnerCopy(baseChat, userId);
-            chatsRepository.save(createdViewerChat);
+            persistNewOwnerCopies(List.of(createdViewerChat));
             chatDocuments = new ArrayList<>(chatDocuments);
             chatDocuments.add(createdViewerChat);
             viewerChat = createdViewerChat;
@@ -520,9 +520,13 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             }
         }
         if (!created.isEmpty()) {
-            chatsRepository.saveAll(created);
+            persistNewOwnerCopies(created);
         }
         return flattenChatGroups(chatsByChatId);
+    }
+
+    void persistNewOwnerCopies(List<Chat> copies) {
+        chatsRepository.saveAll(copies);
     }
 
     Map<String, List<Chat>> groupChatsByChatId(List<Chat> chatDocuments) {
@@ -712,6 +716,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         }
         if (message.getMessageReadByUserIds().contains(normalizedViewerUserId)) return true;
         return safeReadBy(message.getReadBy()).stream()
+                .filter(Objects::nonNull)
                 .map(ChatReadAvatarRecord::getId)
                 .map(ChatRecordValues::normalizeId)
                 .anyMatch(normalizedViewerUserId::equals);
@@ -932,6 +937,10 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         copy.setMongoId(source.getMongoId());
         copy.setChatId(source.getChatId());
         copy.setOwnerUserId(source.getOwnerUserId());
+        copy.setContactGroup(source.getContactGroup());
+        copy.setInvitedByUserId(source.getInvitedByUserId());
+        copy.setCaseOfferId(source.getCaseOfferId());
+        copy.setArchivedAtIso(source.getArchivedAtIso());
         copy.setAvatar(source.getAvatar());
         copy.setTitle(source.getTitle());
         copy.setLastMessageId(source.getLastMessageId());
