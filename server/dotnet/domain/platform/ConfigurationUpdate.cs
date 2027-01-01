@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 namespace MyScoutee;
@@ -8,7 +9,7 @@ static class ConfigurationUpdate
     {
         var raw = d.GetValue(key, BsonNull.Value);
         if (raw.IsBsonNull) return "";
-        if (!raw.IsString || raw.AsString.Length > limit || raw.AsString.Trim().Any(char.IsControl)) throw Reject(400);
+        if (!raw.IsString || raw.AsString.EnumerateRunes().Count() > limit || raw.AsString.Trim().Any(char.IsControl)) throw Reject(400);
         return raw.AsString.Trim();
     }
     static string Endpoint(string value, bool local = false)
@@ -53,6 +54,30 @@ static class ConfigurationUpdate
         }
         return f;
     }
+    internal static bool ValidPrivacyContact(string owner, string mail) =>
+        (owner == "") == (mail == "") && owner.EnumerateRunes().Count() <= 160 && Encoding.UTF8.GetByteCount(mail) <= 254 &&
+        !owner.Any(char.IsControl) && !mail.Any(char.IsControl) &&
+        (mail == "" || mail == mail.ToLowerInvariant() && Regex.IsMatch(mail, @"\A[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+\z"));
+
+    internal static BsonArray SocialLinks(BsonArray links, bool stored = false)
+    {
+        HashSet<string> urls = [], providers = [];
+        BsonArray social = [];
+        foreach (var raw in links)
+        {
+            if (raw is not Doc item) throw Reject(400);
+            Doc row = new() { { "provider", Field(item, "provider", 32).ToLowerInvariant() }, { "url", Field(item, "url", 2048) }, { "label", Field(item, "label", 80) } };
+            if (!Regex.IsMatch(row.Text("provider"), @"\A[a-z0-9][a-z0-9._-]*\z") || row.Text("label") == "") throw Reject(400);
+            row["icon"] = Field(item, "icon", 64) is { Length: > 0 } icon ? new BsonString(icon) : BsonNull.Value;
+            row["handle"] = Field(item, "handle", 80) is { Length: > 0 } handle ? new BsonString(handle) : BsonNull.Value;
+            if (!stored && social.Contains(row)) continue;
+            var url = Endpoint(row.Text("url"));
+            if (!urls.Add(stored ? row.Text("url") : url) || !providers.Add(row.Text("provider"))) throw Reject(400);
+            social.Add(row);
+        }
+        return social;
+    }
+
     public static async Task Save(HttpContext ctx, Doc doc)
     {
         var data = await ctx.Body();
@@ -61,25 +86,13 @@ static class ConfigurationUpdate
            data.GetValue("branding", BsonNull.Value) is not Doc b) throw Reject(400);
         if (admins.Any(v => !v.IsString || v.AsString.Length > 254 || !Regex.IsMatch(v.AsString.Trim(), @"\A[^\s@]+@[^\s@]+\z"))) throw Reject(400);
         var emails = new BsonArray(admins.Select(v => v.AsString.Trim().ToLowerInvariant()).Distinct());
-        HashSet<string> urls = [];
-        BsonArray social = [];
-        foreach (var raw in links)
-        {
-            if (raw is not Doc item) throw Reject(400);
-            Doc row = new() { { "provider", Field(item, "provider", 32).ToLowerInvariant() }, { "url", Field(item, "url", 2048) }, { "label", Field(item, "label", 80) } };
-            if (row.Text("provider") == "" || row.Text("label") == "") throw Reject(400);
-            row["icon"] = Field(item, "icon", 64) is { Length: > 0 } icon ? new BsonString(icon) : BsonNull.Value;
-            row["handle"] = Field(item, "handle", 80) is { Length: > 0 } handle ? new BsonString(handle) : BsonNull.Value;
-            if (social.Contains(row)) continue;
-            if (!urls.Add(Endpoint(row.Text("url")))) throw Reject(400);
-            social.Add(row);
-        }
+        var social = SocialLinks(links);
         var name = Field(b, "productName", 80);
         var logo = Field(b, "logoUrl", 2048);
         if (b.GetValue("logoCharacterIndex", 0) is not BsonInt32 i || name == "" || i.Value < -1 || i.Value >= name.EnumerateRunes().Count() ||
             !b.Contains("logoUrl") || b["logoUrl"].IsBsonNull || b.Text("homeLabel").Length > 120) throw Reject(400);
         if (logo is not ("" or "assets/logo/heart.webp" or "assets/logo/heart.png") && !Regex.IsMatch(logo, @"\A/media/public\?(?:[^ #\\]*&)?key=[^ #\\]+\z")) throw Reject(400);
-        var brand = doc.Object("branding");
+        var brand = doc.Object("branding").DeepClone().AsBsonDocument;
         brand["productName"] = name;
         brand["logoUrl"] = logo;
         brand["logoCharacterIndex"] = i;
@@ -89,7 +102,7 @@ static class ConfigurationUpdate
         {
             var owner = Field(contact, "dataControllerName", 160);
             var mail = Field(contact, "privacyContactEmail", 254).ToLowerInvariant();
-            if ((owner == "") != (mail == "") || mail != "" && !Regex.IsMatch(mail, @"\A[^\s@]+@[^\s@.]+\.[^\s@]+\z")) throw Reject(400);
+            if (!ValidPrivacyContact(owner, mail)) throw Reject(400);
             changes["privacyContact"] = new Doc { { "dataControllerName", owner }, { "privacyContactEmail", mail } };
         }
         if (data.GetValue("integration", BsonNull.Value) is Doc integration)

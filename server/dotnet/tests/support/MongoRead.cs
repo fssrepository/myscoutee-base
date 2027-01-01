@@ -77,14 +77,17 @@ public class MongoRead : DispatchProxy
             }
         }
 
-        public async Task<DefaultHttpContext> Get(WebApplication app, string path, string query = "", BsonDocument actor = null,
-            Action<DefaultHttpContext> prepare = null)
+        public Task<DefaultHttpContext> Get(WebApplication app, string path, string query = "", BsonDocument actor = null,
+            Action<DefaultHttpContext> prepare = null) => Request(app, "GET", path, query, actor, prepare);
+
+        public async Task<DefaultHttpContext> Request(WebApplication app, string method, string path, string query = "",
+            BsonDocument actor = null, Action<DefaultHttpContext> prepare = null)
         {
             var route = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints)
                 .OfType<RouteEndpoint>().Single(e => e.RoutePattern.RawText == path &&
-                    e.Metadata.GetMetadata<IHttpMethodMetadata>().HttpMethods.Contains("GET"));
+                    e.Metadata.GetMetadata<IHttpMethodMetadata>().HttpMethods.Contains(method));
             var ctx = new DefaultHttpContext { RequestServices = app.Services };
-            ctx.Request.Method = "GET";
+            ctx.Request.Method = method;
             ctx.Request.Path = path;
             ctx.Request.QueryString = new QueryString(query);
             ctx.Response.Body = new MemoryStream();

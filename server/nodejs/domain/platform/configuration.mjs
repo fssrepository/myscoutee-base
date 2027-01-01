@@ -3,7 +3,7 @@ import { fail, text, strings } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { settings } from '../localization/bundle.mjs';
 import { changeFirebase } from './firebase.mjs';
-import { save } from './update.mjs';
+import { normalizeSocialLinks, save, validPrivacyContact } from './update.mjs';
 import { unseal } from './credentials.mjs';
 
 // Stable 1.x deployment schemas starting at 1.6.0.
@@ -48,6 +48,28 @@ function landing(raw) {
   return { defaultWorkspaceType, availableWorkspaceTypes };
 }
 
+function views(doc) {
+  const { branding: b, privacyContact: privacy, firebase: f } = doc;
+  if (doc.integration == null || b.logoUrl == null || f?.projectId == null ||
+      !privacy || typeof privacy !== 'object' || Array.isArray(privacy) || !Array.isArray(doc.socialLinks)) fail(503);
+  const branding = strings(b, 'productName homeLabel logoUrl');
+  const index = b.logoCharacterIndex ?? 0;
+  if (!Number.isInteger(index) || index < -1 || index >= Array.from(branding.productName).length ||
+      !Number.isInteger(b.revision) || b.revision < 0 ||
+      !Number.isInteger(f.revision ?? 0) || f.revision < 0) fail(503);
+  const privacyContact = strings(privacy, 'dataControllerName privacyContactEmail');
+  const { dataControllerName: owner, privacyContactEmail: mail } = privacyContact;
+  if (Object.entries(privacyContact).some(([k, v]) => privacy[k] != null && privacy[k] !== v) ||
+      !validPrivacyContact(owner, mail)) fail(503);
+  privacyContact.configured = !!owner;
+  branding.logoCharacterIndex = index;
+  branding.revision = b.revision;
+  branding.socialLinks = normalizeSocialLinks(doc.socialLinks, true);
+  const firebase = firebaseView(f);
+  if (!branding.productName || !branding.homeLabel || (firebase.active && !firebase.readyToActivate)) fail(503);
+  return { branding, privacyContact, firebase };
+}
+
 async function read(req, reply) {
   const path = req.routeOptions.url,
     operator = path.startsWith('/operator/'),
@@ -71,17 +93,7 @@ async function read(req, reply) {
     if (result) return result;
   }
   if (req.method === 'PUT') await save(req.db, doc, req.body);
-  const b = doc.branding,
-    privacyContact = strings(doc.privacyContact, 'dataControllerName privacyContactEmail');
-  privacyContact.configured = Object.values(privacyContact).every(Boolean);
-  const branding = {
-    ...strings(b, 'productName homeLabel logoUrl'),
-    logoCharacterIndex: b.logoCharacterIndex || 0,
-    revision: b.revision || 0,
-    socialLinks: doc.socialLinks || [],
-  };
-  const firebase = firebaseView(doc.firebase || {});
-  if (!branding.productName || !branding.homeLabel || (firebase.active && !firebase.readyToActivate)) fail(503);
+  const { branding, privacyContact, firebase } = views(doc);
   if (client) {
     if (!firebase.active) return reply.code(204).send();
     for (const k of kinds) await unseal('firebase-' + k + '-credential', doc.firebase[k + 'CredentialEnvelope']);

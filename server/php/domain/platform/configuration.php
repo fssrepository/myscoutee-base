@@ -10,7 +10,7 @@ const FIREBASE_KINDS = ["authentication", "messaging"];
 function firebaseView(array $f): array
 {
     $client = strings(
-        $f["publicClient"] ?? [],
+        is_array($f["publicClient"] ?? null) ? $f["publicClient"] : [],
         "apiKey authDomain storageBucket messagingSenderId appId measurementId vapidKey",
     ) + ["projectId" => text($f, "projectId"), "revision" => $f["revision"] ?? 0];
     $ready = true;
@@ -67,6 +67,43 @@ function deploymentConfiguration(Context $ctx): array|Response
     return $result;
 }
 
+function deploymentViews(array $d): array
+{
+    $b = $d["branding"];
+    $f = $d["firebase"] ?? null;
+    $privacy = $d["privacyContact"] ?? null;
+    $index = $b["logoCharacterIndex"] ?? 0;
+    $revision = $f["revision"] ?? 0;
+    if (!is_array($b) || !is_array($f) || !isset($d["integration"], $b["logoUrl"], $f["projectId"])
+        || !is_array($privacy) || !is_array($d["socialLinks"] ?? null) || !array_is_list($d["socialLinks"])
+        || !is_int($b["revision"] ?? null) || $b["revision"] < 0 || !is_int($revision) || $revision < 0
+        || !is_int($index) || $index < -1 || $index >= mb_strlen(text($b, "productName"))) {
+        reject(503);
+    }
+    $privacyContact = strings($privacy, "dataControllerName privacyContactEmail");
+    $owner = $privacyContact["dataControllerName"];
+    $mail = $privacyContact["privacyContactEmail"];
+    if (($privacy["dataControllerName"] ?? "") !== $owner || ($privacy["privacyContactEmail"] ?? "") !== $mail
+        || !validPrivacyContact($owner, $mail)) {
+        reject(503);
+    }
+    $privacyContact["configured"] = $owner !== "";
+    try {
+        $links = configSocialLinks($d["socialLinks"], true);
+    } catch (Rejected) {
+        reject(503);
+    }
+    $branding = strings($b, "productName homeLabel logoUrl") + [
+        "logoCharacterIndex" => $index, "revision" => $b["revision"], "socialLinks" => $links,
+    ];
+    $firebase = firebaseView($f);
+    if ($branding["productName"] === "" || $branding["homeLabel"] === "" ||
+        ($firebase["active"] && !$firebase["readyToActivate"])) {
+        reject(503);
+    }
+    return [$branding, $privacyContact, $firebase];
+}
+
 function readDeploymentConfiguration(Context $ctx, bool $client): array|Response
 {
     $operator = str_starts_with($ctx->request->path(), "/operator/");
@@ -98,22 +135,7 @@ function readDeploymentConfiguration(Context $ctx, bool $client): array|Response
     if ($ctx->request->method() === "PUT") {
         $d = updateConfiguration($ctx, $d);
     }
-    $b = $d["branding"];
-    $privacyContact = strings($d["privacyContact"] ?? [], "dataControllerName privacyContactEmail");
-    $privacyContact["configured"] = !in_array("", $privacyContact, true);
-    $branding = strings($b, "productName homeLabel logoUrl") + [
-        "logoCharacterIndex" => $b["logoCharacterIndex"] ?? 0,
-        "revision" => $b["revision"] ?? 0,
-        "socialLinks" => $d["socialLinks"] ?? [],
-    ];
-    $firebase = firebaseView($d["firebase"] ?? []);
-    if (
-        !$branding["productName"] ||
-        !$branding["homeLabel"] ||
-        ($firebase["active"] && !$firebase["readyToActivate"])
-    ) {
-        reject(503);
-    }
+    [$branding, $privacyContact, $firebase] = deploymentViews($d);
     if ($client) {
         if (!$firebase["active"]) {
             return new Response(204, HEADERS);

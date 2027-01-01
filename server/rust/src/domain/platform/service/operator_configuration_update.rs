@@ -38,7 +38,7 @@ pub struct ConfigurationUpdate {
     firebase: Option<Fields>,
 }
 
-static EMAIL: LazyLock<Regex> =
+pub(crate) static EMAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$").unwrap());
 static HOST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?$").unwrap()

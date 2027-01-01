@@ -11,7 +11,7 @@ from .credentials import seal
 
 def field(data, k, maximum):
     value = data.get(k) or ""
-    if not isinstance(value, str) or len(value) > maximum or re.search(r"[\x00-\x1f\x7f]", value.strip()):
+    if not isinstance(value, str) or len(value) > maximum or re.search(r"[\x00-\x1f\x7f-\x9f]", value.strip()):
         raise HTTPException(400)
     return value.strip()
 
@@ -70,6 +70,43 @@ def update_firebase(f, source):
             f[k + "TestedRevision"] = f[k + "TestedAt"] = None
 
 
+def valid_privacy_contact(owner, mail):
+    return (
+        bool(owner) == bool(mail) and len(owner) <= 160 and len(mail.encode()) <= 254
+        and not re.search(r"[\x00-\x1f\x7f-\x9f]", owner + mail)
+        and (not mail or (mail == mail.lower() and re.fullmatch(r"[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+", mail) is not None))
+    )
+
+
+def social_links(links, *, stored=False):
+    social = []
+    urls = set()
+    providers = set()
+    for raw in links:
+        if not isinstance(raw, dict):
+            raise HTTPException(400)
+        item = {
+            k: field(raw, k, limit) or None
+            for k, limit in zip(("provider", "label", "url", "icon", "handle"), (32, 80, 2048, 64, 80))
+        }
+        if not item["provider"] or not item["label"] or not item["url"]:
+            raise HTTPException(400)
+        item["provider"] = item["provider"].lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", item["provider"]):
+            raise HTTPException(400)
+        if not stored and item in social:
+            continue
+        url = endpoint(item["url"])
+        if stored:
+            url = item["url"]
+        if url in urls or item["provider"] in providers:
+            raise HTTPException(400)
+        providers.add(item["provider"])
+        urls.add(url)
+        social.append(item)
+    return social
+
+
 async def save(database, catalog, doc, data):
     admins, links, b = data.get("adminEmails"), data.get("socialLinks"), data.get("branding")
     if (
@@ -83,25 +120,7 @@ async def save(database, catalog, doc, data):
     if any(not isinstance(a, str) or len(a) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+", a.strip()) for a in admins):
         raise HTTPException(400)
     admins = list(dict.fromkeys(a.strip().lower() for a in admins))
-    social = []
-    urls = set()
-    for raw in links:
-        if not isinstance(raw, dict):
-            raise HTTPException(400)
-        item = {
-            k: field(raw, k, limit) or None
-            for k, limit in zip(("provider", "label", "url", "icon", "handle"), (32, 80, 2048, 64, 80))
-        }
-        if not item["provider"] or not item["label"] or not item["url"]:
-            raise HTTPException(400)
-        item["provider"] = item["provider"].lower()
-        if item in social:
-            continue
-        url = endpoint(item["url"])
-        if url in urls:
-            raise HTTPException(400)
-        urls.add(url)
-        social.append(item)
+    social = social_links(links)
     name, index, logo = field(b, "productName", 80), b.get("logoCharacterIndex", 0), field(b, "logoUrl", 2048)
     if (
         not name
@@ -115,14 +134,14 @@ async def save(database, catalog, doc, data):
         r"/media/public\?(?:[^ #\\]*&)?key=[^ #\\]+", logo
     ):
         raise HTTPException(400)
-    branding = doc["branding"]
+    branding = doc["branding"].copy()
     branding.update(productName=name, logoCharacterIndex=index, logoUrl=logo, revision=branding["revision"] + 1)
     changes = {"branding": branding, "updatedAt": now(), "socialLinks": social}
     if (contact := data.get("privacyContact")) is not None:
         if not isinstance(contact, dict):
             raise HTTPException(400)
         owner, mail = field(contact, "dataControllerName", 160), field(contact, "privacyContactEmail", 254).lower()
-        if bool(owner) != bool(mail) or mail and not re.fullmatch(r"[^\s@]+@[^\s@.]+\.[^\s@]+", mail):
+        if not valid_privacy_contact(owner, mail):
             raise HTTPException(400)
         changes["privacyContact"] = {"dataControllerName": owner, "privacyContactEmail": mail}
     if (integration := data.get("integration")) is not None:

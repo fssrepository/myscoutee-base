@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,7 +13,7 @@ public static class Deployment
     {
         var client = f.Object("publicClient").Strings("apiKey authDomain storageBucket messagingSenderId appId measurementId vapidKey");
         client["projectId"] = f.Text("projectId");
-        var revision = f.CountOf("revision");
+        var revision = Integer(f, "revision");
         client["revision"] = revision;
         var ready = "projectId apiKey authDomain messagingSenderId appId vapidKey".Split(' ').All(k => client[k] is string { Length: > 0 });
         View state = new() { { "projectId", client["projectId"] }, { "publicConfiguration", client }, { "active", f.Flag("active") }, { "activatedAt", f.Value("activatedAt") } };
@@ -21,11 +22,19 @@ public static class Deployment
             var configured = f.Value(k + "CredentialEnvelope") != null;
             state[k + "CredentialConfigured"] = configured;
             state[k + "TestedAt"] = f.Value(k + "TestedAt");
-            ready &= configured && f.Value(k + "TestedRevision") != null && f.CountOf(k + "TestedRevision") == revision;
+            ready &= configured && f.Value(k + "TestedRevision") != null && Integer(f, k + "TestedRevision") == revision;
         }
         state["readyToActivate"] = ready;
         return state;
     }
+    static long Integer(Doc row, string field) => row.GetValue(field, BsonNull.Value) switch
+    {
+        BsonInt32 i => i.Value,
+        BsonInt64 i => i.Value,
+        BsonNull => 0,
+        _ => throw Reject(503)
+    };
+
     static async Task<IResult> Read(HttpContext ctx)
     {
         var op = ctx.Request.Path.StartsWithSegments("/operator");
@@ -50,13 +59,29 @@ public static class Deployment
         if (HttpMethods.IsPost(ctx.Request.Method) && await Firebase.Change(ctx, doc) is IResult response) return response;
         if (HttpMethods.IsPut(ctx.Request.Method)) await ConfigurationUpdate.Save(ctx, doc);
         var b = doc.Object("branding");
-        var contact = doc.Object("privacyContact").Strings("dataControllerName privacyContactEmail");
-        contact["configured"] = contact.Values.All(v => v is string { Length: > 0 });
-        var brand = b.Strings("productName homeLabel logoUrl");
-        brand["logoCharacterIndex"] = b.Value("logoCharacterIndex") ?? 0;
-        brand["revision"] = b.CountOf("revision");
-        brand["socialLinks"] = doc.Value("socialLinks") ?? Array.Empty<object>();
         var f = doc.Object("firebase");
+        if (doc.GetValue("privacyContact", BsonNull.Value) is not Doc privacy ||
+            doc.GetValue("socialLinks", BsonNull.Value) is not BsonArray links ||
+            doc.Value("integration") == null || b.Value("logoUrl") == null || f.Value("projectId") == null ||
+            b.Value("revision") == null || Integer(b, "revision") < 0 || Integer(f, "revision") < 0)
+            throw Reject(503);
+        var index = Integer(b, "logoCharacterIndex");
+        if (index < -1 || index >= b.Text("productName").EnumerateRunes().Count()) throw Reject(503);
+        var owner = privacy.Text("dataControllerName");
+        var mail = privacy.Text("privacyContactEmail");
+        if (!Equals(privacy.Value("dataControllerName") ?? "", owner) || !Equals(privacy.Value("privacyContactEmail") ?? "", mail) ||
+            !ConfigurationUpdate.ValidPrivacyContact(owner, mail))
+            throw Reject(503);
+        var contact = privacy.Strings("dataControllerName privacyContactEmail");
+        contact["configured"] = owner != "";
+        var brand = b.Strings("productName homeLabel logoUrl");
+        brand["logoCharacterIndex"] = index;
+        brand["revision"] = Integer(b, "revision");
+        try
+        {
+            brand["socialLinks"] = BsonTypeMapper.MapToDotNetValue(ConfigurationUpdate.SocialLinks(links, stored: true));
+        }
+        catch (BadHttpRequestException error) when (error.StatusCode == 400) { throw Reject(503); }
         var firebase = FirebaseView(f);
         if (b.Text("productName") == "" || b.Text("homeLabel") == "" || f.Flag("active") && firebase["readyToActivate"] is not true) throw Reject(503);
         if (client)

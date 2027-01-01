@@ -1,5 +1,6 @@
 use crate::common::bootstrap::{Databases, is_demo};
 use crate::domain::platform::firebase;
+use crate::domain::platform::service::operator_configuration_update::EMAIL;
 use axum::{
     Json, Router,
     extract::{OriginalUri, Query, State},
@@ -35,7 +36,7 @@ fn links(row: &Document) -> Option<Vec<Value>> {
             ("handle", 80),
         ] {
             let value = text(link, key);
-            if value.encode_utf16().count() > limit
+            if value.chars().count() > limit
                 || value.chars().any(char::is_control)
                 || (value.is_empty() && !matches!(key, "icon" | "handle"))
             {
@@ -45,6 +46,11 @@ fn links(row: &Document) -> Option<Vec<Value>> {
         }
         let name = text(link, "provider").to_ascii_lowercase();
         let href = text(link, "url");
+        // URL parsing can otherwise turn a missing authority into a host.
+        let (_, authority) = href.split_once("://")?;
+        if authority.starts_with('/') || href.contains('\\') {
+            return None;
+        }
         let u = Url::parse(href).ok()?;
         if !name
             .bytes()
@@ -103,24 +109,15 @@ pub(super) fn public(row: &Document, payments: bool) -> Option<Value> {
     if owner != owner.trim()
         || mail != mail.trim()
         || owner.is_empty() != mail.is_empty()
-        || owner.encode_utf16().count() > 160
+        || owner.chars().count() > 160
         || mail.len() > 254
         || mail != mail.to_lowercase()
         || owner.chars().chain(mail.chars()).any(char::is_control)
     {
         return None;
     }
-    if !mail.is_empty() {
-        let (user, host) = mail.split_once('@')?;
-        let (domain, suffix) = host.split_once('.')?;
-        if user.is_empty()
-            || domain.is_empty()
-            || suffix.is_empty()
-            || host.contains('@')
-            || mail.chars().any(char::is_whitespace)
-        {
-            return None;
-        }
+    if !mail.is_empty() && !EMAIL.is_match(mail) {
+        return None;
     }
     let mut result = json!({"productName":name,"homeLabel":home,"logoCharacterIndex":index,"revision":revision,
         "logoUrl":text(brand,"logoUrl"),"firebaseMessagingConfigured":present(f,"messagingCredentialEnvelope"),
@@ -231,14 +228,18 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
 
-    #[tokio::test]
-    async fn deployment_firebase_never_caches_failures_or_demo() {
-        use crate::mongo_test::{Mongo, cursor};
-        let row = doc! {
+    fn deployment() -> Document {
+        doc! {
             "schemaVersion": "1.6.2", "version": 1, "integration": {},
             "branding": {"productName": "Sample", "homeLabel": "Home", "revision": 0, "logoUrl": ""},
             "firebase": {"projectId": ""}, "socialLinks": [], "privacyContact": {}
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn deployment_firebase_never_caches_failures_or_demo() {
+        use crate::mongo_test::{Mongo, cursor};
+        let row = deployment();
         let mongo = Mongo::new(vec![
             cursor("deploymentConfigurations", vec![row]),
             cursor("deploymentConfigurations", vec![]),
@@ -274,11 +275,7 @@ mod tests {
 
     #[tokio::test]
     async fn deployment_landing_entry() {
-        let mut row = doc! {
-            "schemaVersion": "1.6.2", "version": 1, "integration": {},
-            "branding": {"productName": "Sample", "homeLabel": "Home", "revision": 0, "logoUrl": ""},
-            "firebase": {"projectId": ""}, "socialLinks": [], "privacyContact": {}
-        };
+        let mut row = deployment();
         let mut expected = public(&row, false).unwrap();
         assert!(expected.get("interfaceModeSwitchEnabled").is_none());
         row.insert("interfaceModeSwitchEnabled", false);
@@ -304,6 +301,110 @@ mod tests {
                 want["availableWorkspaceTypes"] = json!(["work","dating"]);
             }
             assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), want);
+        }
+    }
+
+    #[test]
+    fn public_schema_and_firebase() {
+        let mut row = deployment();
+        row.insert("firebase", doc! {
+            "active": true, "projectId": "test", "revision": 1,
+            "authenticationTestedRevision": 1, "messagingTestedRevision": 1,
+            "authenticationCredentialEnvelope": {}, "messagingCredentialEnvelope": {},
+            "publicClient": {
+                "apiKey": "test", "authDomain": "test.invalid", "messagingSenderId": "test",
+                "appId": "test", "vapidKey": "test"
+            }
+        });
+        for schema in ["1.6.0", "1.6.1", "1.6.2", "1.6.10", "1.10.0"] {
+            row.insert("schemaVersion", schema);
+            assert_eq!(public(&row, false).unwrap()["firebaseMessagingConfigured"], true);
+        }
+        row.get_document_mut("firebase").unwrap().insert("authenticationTestedRevision", 0);
+        assert!(public(&row, false).is_none());
+        let mut row = deployment();
+        for schema in ["", "1.5.2", "1.6", "1.6.01", "1.6.3-invalid", "1.6.3+build", "2.0.0"] {
+            row.insert("schemaVersion", schema);
+            assert!(public(&row, false).is_none(), "{schema}");
+        }
+        row.insert("schemaVersion", 5);
+        assert!(public(&row, false).is_none());
+    }
+
+    #[test]
+    fn public_requires_complete_fields() {
+        use mongodb::bson::Bson;
+        for key in ["schemaVersion", "version", "branding", "privacyContact", "integration", "socialLinks", "firebase"] {
+            let mut row = deployment();
+            row.insert(key, Bson::Null);
+            assert!(public(&row, false).is_none(), "{key}");
+        }
+        for (group, field, value) in [
+            ("branding", "productName", Bson::from("")),
+            ("branding", "homeLabel", Bson::from(" ")),
+            ("branding", "logoUrl", Bson::Null),
+            ("branding", "revision", Bson::Null),
+            ("branding", "revision", Bson::Int32(-1)),
+            ("branding", "logoCharacterIndex", Bson::Int32(-2)),
+            ("branding", "logoCharacterIndex", Bson::Int32(6)),
+            ("firebase", "projectId", Bson::Null),
+            ("firebase", "revision", Bson::Int64(-1)),
+        ] {
+            let mut row = deployment();
+            row.get_document_mut(group).unwrap().insert(field, value);
+            assert!(public(&row, false).is_none(), "{field}");
+        }
+        let email = "privacy@example.org";
+        for (owner, mail, valid) in [
+            ("Example", email, true), ("Example", "", false), ("", email, false),
+            ("Example", "PRIVACY@example.org", false), ("Example", "invalid", false),
+            ("Example ", email, false), ("Example", " privacy@example.org", false),
+            ("A\nB", email, false), (&"x".repeat(161), email, false),
+            (&"🌍".repeat(160), email, true), ("Example", &format!("{}@example.org", "é".repeat(122)), false),
+        ] {
+            let mut row = deployment();
+            row.insert("privacyContact", doc! {"dataControllerName": owner, "privacyContactEmail": mail});
+            assert_eq!(public(&row, false).is_some(), valid, "{owner} {mail}");
+        }
+    }
+
+    #[test]
+    fn public_social_links() {
+        let first = doc! {"provider": "Site", "label": "Visit", "url": "https://site.test", "secret": "private"};
+        let mut row = deployment();
+        row.insert("socialLinks", vec![first.clone()]);
+        assert_eq!(public(&row, false).unwrap()["socialLinks"], json!([{
+            "provider": "site", "label": "Visit", "url": "https://site.test", "icon": null, "handle": null
+        }]));
+        for (key, value) in [
+            ("provider", "site"), ("provider", "bad name"), ("url", "https://site.test"),
+            ("url", "http://other.test"), ("url", "https://user@other.test"),
+            ("url", "https:///a"), ("url", "%zz"), ("label", " "),
+            ("icon", "embedded\nnewline"), ("handle", &"x".repeat(81)),
+        ] {
+            let mut other = doc! {"provider": "other", "label": "Another", "url": "https://other.test"};
+            other.insert(key, value);
+            row.insert("socialLinks", vec![first.clone(), other]);
+            assert!(public(&row, false).is_none(), "{key} {value}");
+        }
+    }
+
+    #[test]
+    fn payment_is_required_only_with_provider() {
+        let mut row = deployment();
+        assert!(public(&row, true).is_none());
+        let payment = doc! {
+            "providerId": "barion", "publicBaseUrl": "https://shop.example",
+            "credentialMask": "••••", "credentialEnvelope": {}, "merchantAccount": "a@b.example"
+        };
+        row.insert("payment", payment.clone());
+        assert_eq!(public(&row, true).unwrap()["paymentProviderId"], "barion");
+        for key in ["providerId", "publicBaseUrl", "credentialMask", "merchantAccount"] {
+            let mut incomplete = payment.clone();
+            incomplete.remove(key);
+            row.insert("payment", incomplete);
+            assert!(public(&row, true).is_none(), "{key}");
+            assert!(public(&row, false).unwrap().get("paymentProviderId").is_none());
         }
     }
 }

@@ -6,7 +6,7 @@ use MongoDB\Operation\FindOneAndUpdate;
 function configText(array $data, string $key, int $max): string
 {
     $v = $data[$key] ?? "";
-    if (!is_string($v) || mb_strlen($v) > $max || preg_match('/[\x00-\x1f\x7f]/', trim($v))) {
+    if (!is_string($v) || mb_strlen($v) > $max || preg_match('/\p{Cc}/u', trim($v))) {
         reject(400);
     }
     return trim($v);
@@ -94,6 +94,49 @@ function changeFirebase(array $f, array $source): array
     }
     return $f;
 }
+function validPrivacyContact(string $owner, string $mail): bool
+{
+    return ($owner === "") === ($mail === "") && mb_strlen($owner) <= 160 && strlen($mail) <= 254
+        && !preg_match('/\p{Cc}/u', $owner . $mail)
+        && ($mail === "" || ($mail === mb_strtolower($mail) && preg_match('/\A[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+\z/u', $mail)));
+}
+
+function configSocialLinks(array $links, bool $stored = false): array
+{
+    $social = [];
+    $urls = $providers = [];
+    foreach ($links as $raw) {
+        if (!is_array($raw)) {
+            reject(400);
+        }
+        $item = [];
+        foreach (["provider" => 32, "label" => 80, "url" => 2048, "icon" => 64, "handle" => 80] as $k => $max) {
+            $value = configText($raw, $k, $max);
+            $item[$k] = $value === "" ? null : $value;
+        }
+        if (!isset($item["provider"], $item["label"], $item["url"])) {
+            reject(400);
+        }
+        $item["provider"] = strtolower($item["provider"]);
+        if (!preg_match('/\A[a-z0-9][a-z0-9._-]*\z/', $item["provider"])) {
+            reject(400);
+        }
+        if (!$stored && in_array($item, $social, true)) {
+            continue;
+        }
+        $url = configEndpoint($item["url"]);
+        if ($stored) {
+            $url = $item["url"];
+        }
+        if (isset($urls[$url]) || isset($providers[$item["provider"]])) {
+            reject(400);
+        }
+        $urls[$url] = $providers[$item["provider"]] = true;
+        $social[] = $item;
+    }
+    return $social;
+}
+
 function updateConfiguration(Context $ctx, array $doc): array
 {
     $data = $ctx->body();
@@ -119,30 +162,7 @@ function updateConfiguration(Context $ctx, array $doc): array
         $emails[] = strtolower(trim($v));
     }
     $emails = array_values(array_unique($emails));
-    $social = [];
-    $urls = [];
-    foreach ($links as $raw) {
-        if (!is_array($raw)) {
-            reject(400);
-        }
-        $item = [];
-        foreach (["provider" => 32, "label" => 80, "url" => 2048, "icon" => 64, "handle" => 80] as $k => $max) {
-            $item[$k] = configText($raw, $k, $max) ?: null;
-        }
-        if (!$item["provider"] || !$item["label"] || !$item["url"]) {
-            reject(400);
-        }
-        $item["provider"] = strtolower($item["provider"]);
-        if (in_array($item, $social, true)) {
-            continue;
-        }
-        $url = configEndpoint($item["url"]);
-        if (isset($urls[$url])) {
-            reject(400);
-        }
-        $urls[$url] = true;
-        $social[] = $item;
-    }
+    $social = configSocialLinks($links);
     $name = configText($b, "productName", 80);
     $index = $b["logoCharacterIndex"] ?? 0;
     $logo = configText($b, "logoUrl", 2048);
@@ -176,8 +196,8 @@ function updateConfiguration(Context $ctx, array $doc): array
     }
     if (isset($data["privacyContact"])) {
         $owner = configText($data["privacyContact"], "dataControllerName", 160);
-        $mail = strtolower(configText($data["privacyContact"], "privacyContactEmail", 254));
-        if (!!$owner !== !!$mail || ($mail && !preg_match('/^[^\s@]+@[^\s@.]+\.[^\s@]+$/D', $mail))) {
+        $mail = mb_strtolower(configText($data["privacyContact"], "privacyContactEmail", 254));
+        if (!validPrivacyContact($owner, $mail)) {
             reject(400);
         }
         $changes["privacyContact"] = ["dataControllerName" => $owner, "privacyContactEmail" => $mail];

@@ -23,6 +23,7 @@ import com.raxim.myscoutee.common.config.mongo.MongoSessionMode;
 import com.raxim.myscoutee.common.config.mongo.MongoSessionModeContext;
 import com.raxim.myscoutee.domain.platform.config.OperatorConfigurationProperties;
 import com.raxim.myscoutee.domain.platform.document.DeploymentConfiguration;
+import com.raxim.myscoutee.domain.platform.dto.EncryptedSecret;
 import com.raxim.myscoutee.domain.platform.dto.OperatorConfigurationDtos.*;
 import com.raxim.myscoutee.domain.platform.dto.DeploymentDtos.*;
 import com.raxim.myscoutee.domain.platform.mapper.OperatorConfigurationMapper;
@@ -52,9 +53,8 @@ class OperatorConfigurationServiceTest {
     private OperatorFirebaseCapabilityClient firebase;
     private OperatorConfigurationService service;
 
-    @BeforeEach void setup() throws Exception {
-        MongoSessionModeContext.clear();
-        configuration = new DeploymentConfiguration();
+    private static DeploymentConfiguration deployment() {
+        var configuration = new DeploymentConfiguration();
         configuration.setId(DeploymentConfiguration.SINGLETON_ID);
         configuration.setVersion(0L);
         configuration.setSchemaVersion(DeploymentConfiguration.SCHEMA_VERSION);
@@ -73,6 +73,12 @@ class OperatorConfigurationServiceTest {
         var firebaseConfig = new DeploymentConfiguration.Firebase();
         firebaseConfig.setProjectId("");
         configuration.setFirebase(firebaseConfig);
+        return configuration;
+    }
+
+    @BeforeEach void setup() throws Exception {
+        MongoSessionModeContext.clear();
+        configuration = deployment();
         repository = mock(DeploymentConfigurationRepository.class);
         when(repository.findById(DeploymentConfiguration.SINGLETON_ID)).thenReturn(Optional.of(configuration));
         when(repository.save(any())).thenAnswer(call -> call.getArgument(0));
@@ -111,6 +117,138 @@ class OperatorConfigurationServiceTest {
             assertThatThrownBy(service::configuration).as(version)
                     .isInstanceOf(ResponseStatusException.class);
         }
+    }
+
+    private void assertUnavailable() {
+        assertThatThrownBy(service::publicConfiguration).isInstanceOfSatisfying(
+                ResponseStatusException.class,
+                error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+    }
+
+    @Test void publicDeploymentRequiresCompleteSeed() {
+        List<java.util.function.Consumer<DeploymentConfiguration>> invalid = List.of(
+                row -> row.setId("other"), row -> row.setVersion(null), row -> row.setSchemaVersion("1.6"),
+                row -> row.setBranding(null), row -> row.setPrivacyContact(null), row -> row.setSocialLinks(null),
+                row -> row.setIntegration(null), row -> row.setFirebase(null),
+                row -> row.getFirebase().setProjectId(null), row -> row.getFirebase().setRevision(-1L),
+                row -> row.getBranding().setProductName(""), row -> row.getBranding().setHomeLabel(" "),
+                row -> row.getBranding().setLogoUrl(null), row -> row.getBranding().setRevision(null),
+                row -> row.getBranding().setRevision(-1L), row -> row.getBranding().setLogoCharacterIndex(-2),
+                row -> row.getBranding().setLogoCharacterIndex(9));
+        for (var mutation : invalid) {
+            var row = deployment();
+            mutation.accept(row);
+            when(repository.findById(DeploymentConfiguration.SINGLETON_ID)).thenReturn(Optional.of(row));
+            assertUnavailable();
+        }
+        when(repository.findById(DeploymentConfiguration.SINGLETON_ID)).thenReturn(Optional.empty());
+        assertUnavailable();
+        verifyNoInteractions(settings, firebase);
+    }
+
+    @Test void publicDeploymentValidatesPrivacyContact() {
+        var contact = configuration.getPrivacyContact();
+        String email = "privacy@example.org";
+        assertThat(service.publicConfiguration().privacyContact().configured()).isFalse();
+        contact.setDataControllerName(null);
+        contact.setPrivacyContactEmail(null);
+        assertThat(service.publicConfiguration().privacyContact().configured()).isFalse();
+        contact.setDataControllerName("🌍".repeat(160));
+        contact.setPrivacyContactEmail(email);
+        assertThat(service.publicConfiguration().privacyContact().configured()).isTrue();
+        for (String[] pair : new String[][] {
+                {"Example", ""}, {"", email}, {"Example", "PRIVACY@example.org"}, {"Example", "invalid"},
+                {"Example ", email}, {"Example", " " + email}, {"A\nB", email}, {"Example", "a\nb@example.org"},
+                {"x".repeat(161), email}, {"Example", "é".repeat(122) + "@example.org"}}) {
+            contact.setDataControllerName(pair[0]);
+            contact.setPrivacyContactEmail(pair[1]);
+            assertUnavailable();
+        }
+    }
+
+    @Test void publicDeploymentRejectsOversizeContactBeforeWriting() {
+        var request = new OperatorConfigurationUpdateDto(List.of(),
+                new PrivacyContactUpdateDto("Example", "é".repeat(122) + "@example.org"), List.of(),
+                new BrandingUpdateDto("Templates", 0, ""), null, null);
+        assertThatThrownBy(() -> service.update(request)).isInstanceOfSatisfying(
+                ResponseStatusException.class,
+                error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        verify(repository, never()).save(any());
+        verify(settings, never()).updateAdminEmails(any());
+    }
+
+    private static DeploymentConfiguration.SocialLink link(String name, String url) {
+        var link = new DeploymentConfiguration.SocialLink();
+        link.setProvider(name);
+        link.setLabel("Visit");
+        link.setUrl(url);
+        return link;
+    }
+
+    @Test void publicDeploymentValidatesSocialLinks() {
+        var first = link("Site", "https://site.test");
+        first.setLabel("🌍".repeat(80));
+        configuration.setSocialLinks(List.of(first));
+        var result = service.publicConfiguration().socialLinks().getFirst();
+        assertThat(result.provider()).isEqualTo("site");
+        assertThat(result.handle()).isNull();
+        List<java.util.function.Consumer<DeploymentConfiguration.SocialLink>> invalid = List.of(
+                row -> row.setProvider("site"), row -> row.setProvider("bad name"),
+                row -> row.setUrl(first.getUrl()), row -> row.setUrl("http://other.test"),
+                row -> row.setUrl("https://user@other.test"), row -> row.setUrl("https:///a"),
+                row -> row.setUrl("%zz"), row -> row.setLabel(" "), row -> row.setIcon("embedded\nnewline"),
+                row -> row.setHandle("x".repeat(81)));
+        for (var mutation : invalid) {
+            var other = link("other", "https://other.test");
+            mutation.accept(other);
+            configuration.setSocialLinks(List.of(first, other));
+            assertUnavailable();
+        }
+    }
+
+    @Test void publicDeploymentRequiresCurrentFirebaseTestsAndBothCredentials() {
+        var secrets = mock(DeploymentConfigurationCrypto.class);
+        service = new OperatorConfigurationService(repository, settings, new OperatorConfigurationMapper(), secrets,
+                Clock.systemUTC(), firebase);
+        MongoSessionModeContext.set(MongoSessionMode.DEMO);
+        assertThat(service.publicFirebaseConfiguration()).isNull();
+        verifyNoInteractions(repository);
+        MongoSessionModeContext.clear();
+        assertThat(service.publicFirebaseConfiguration()).isNull();
+        var f = configuration.getFirebase();
+        f.setRevision(1L);
+        f.setProjectId("test");
+        f.setActive(true);
+        assertUnavailable();
+        var client = new DeploymentConfiguration.FirebasePublicClient();
+        client.setApiKey("test");
+        client.setAuthDomain("test.invalid");
+        client.setMessagingSenderId("id");
+        client.setAppId("app");
+        client.setVapidKey("key");
+        f.setPublicClient(client);
+        assertUnavailable();
+        f.setAuthenticationCredentialEnvelope(new EncryptedSecret());
+        assertUnavailable();
+        f.setMessagingCredentialEnvelope(new EncryptedSecret());
+        f.setAuthenticationTestedRevision(0L);
+        assertUnavailable();
+        f.setAuthenticationTestedRevision(1L);
+        assertUnavailable();
+        f.setMessagingTestedRevision(1L);
+        assertThat(service.publicConfiguration().firebaseMessagingConfigured()).isTrue();
+        verifyNoInteractions(secrets);
+        assertThat(service.publicFirebaseConfiguration().projectId()).isEqualTo("test");
+        verify(secrets).decrypt(OperatorConfigurationService.FIREBASE_AUTHENTICATION_PURPOSE,
+                f.getAuthenticationCredentialEnvelope());
+        verify(secrets).decrypt(OperatorConfigurationService.FIREBASE_MESSAGING_PURPOSE,
+                f.getMessagingCredentialEnvelope());
+        when(secrets.decrypt(OperatorConfigurationService.FIREBASE_MESSAGING_PURPOSE,
+                f.getMessagingCredentialEnvelope())).thenThrow(new IllegalStateException("unavailable"));
+        assertThatThrownBy(service::publicFirebaseConfiguration).isInstanceOfSatisfying(
+                ResponseStatusException.class,
+                error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        verifyNoInteractions(firebase);
     }
 
     @Test void savesGenericSettingsAndPreservesOmittedFirebaseConfiguration() {

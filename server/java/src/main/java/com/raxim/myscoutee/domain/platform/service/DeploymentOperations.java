@@ -4,6 +4,7 @@ import com.raxim.myscoutee.domain.platform.service.DeploymentFirebaseRuntime;
 import com.raxim.myscoutee.domain.platform.service.OperatorFirebaseCapabilityClient;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -600,8 +601,8 @@ public abstract class DeploymentOperations<D extends DeploymentDocument, M exten
                     "Data controller name and privacy contact email must "
                             + "either both be configured or both be blank.");
         }
-        if (hasPrivacyContactEmail
-                && !PRIVACY_CONTACT_EMAIL_PATTERN
+        if (privacyContactEmail.getBytes(StandardCharsets.UTF_8).length > PRIVACY_CONTACT_EMAIL_MAX
+                || hasPrivacyContactEmail && !PRIVACY_CONTACT_EMAIL_PATTERN
                         .matcher(privacyContactEmail)
                         .matches()) {
             throw badRequest("Privacy contact email is invalid.");
@@ -885,8 +886,8 @@ public abstract class DeploymentOperations<D extends DeploymentDocument, M exten
         boolean hasPrivacyContactEmail =
                 StringUtils.hasText(privacyContactEmail);
         boolean invalid = hasDataControllerName != hasPrivacyContactEmail
-                || dataControllerName.length() > DATA_CONTROLLER_NAME_MAX
-                || privacyContactEmail.length()
+                || dataControllerName.codePointCount(0, dataControllerName.length()) > DATA_CONTROLLER_NAME_MAX
+                || privacyContactEmail.getBytes(StandardCharsets.UTF_8).length
                         > PRIVACY_CONTACT_EMAIL_MAX
                 || dataControllerName.chars()
                         .anyMatch(Character::isISOControl)
@@ -1031,7 +1032,7 @@ public abstract class DeploymentOperations<D extends DeploymentDocument, M exten
             String fieldName,
             int maximumLength) {
         String normalized = value == null ? "" : value.trim();
-        if (normalized.length() > maximumLength
+        if (normalized.codePointCount(0, normalized.length()) > maximumLength
                 || normalized.chars().anyMatch(Character::isISOControl)) {
             throw badRequest(fieldName + " is invalid.");
         }

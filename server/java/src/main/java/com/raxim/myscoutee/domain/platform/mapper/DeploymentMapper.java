@@ -217,7 +217,7 @@ public abstract class DeploymentMapper {
             int maximumLength,
             String fieldName) {
         String normalized = value == null ? "" : value.trim();
-        if (normalized.length() > maximumLength
+        if (normalized.codePointCount(0, normalized.length()) > maximumLength
                 || normalized.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalStateException(
                     "Deployment social-link " + fieldName + " is invalid.");

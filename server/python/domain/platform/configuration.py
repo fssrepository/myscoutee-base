@@ -10,7 +10,7 @@ from starlette.routing import Route
 
 from .credentials import unseal
 from .firebase import change
-from .update import save
+from .update import save, social_links, valid_privacy_contact
 
 # Stable 1.x deployment schemas starting at 1.6.0.
 deployment_schema = re.compile(r"1\.(?:[6-9]|[1-9][0-9]+)\.(?:0|[1-9][0-9]*)")
@@ -18,9 +18,10 @@ kinds = ("authentication", "messaging")
 
 
 def firebase_view(f):
+    public = f.get("publicClient")
     client = {
         **strings(
-            f.get("publicClient") or {},
+            public if isinstance(public, dict) else {},
             "apiKey authDomain storageBucket messagingSenderId appId measurementId vapidKey",
         ),
         "projectId": text(f, "projectId"),
@@ -42,18 +43,37 @@ def firebase_view(f):
 
 
 def views(doc):
-    if not doc.get("branding") or doc.get("version") is None:
+    brand, firebase, privacy = doc.get("branding"), doc.get("firebase"), doc.get("privacyContact")
+    if (
+        doc.get("version") is None or doc.get("integration") is None
+        or not isinstance(brand, dict) or brand.get("logoUrl") is None
+        or not isinstance(firebase, dict) or firebase.get("projectId") is None
+        or not isinstance(privacy, dict) or not isinstance(doc.get("socialLinks"), list)
+    ):
         raise HTTPException(503)
-    brand = doc["branding"]
-    contact = strings(doc.get("privacyContact") or {}, "dataControllerName privacyContactEmail")
-    contact["configured"] = all(contact.values())
-    branding = {
-        **strings(brand, "productName homeLabel logoUrl"),
-        "logoCharacterIndex": brand.get("logoCharacterIndex", 0),
-        "revision": brand.get("revision", 0),
-        "socialLinks": doc.get("socialLinks") or [],
-    }
-    fb = firebase_view(doc.get("firebase") or {})
+    branding = strings(brand, "productName homeLabel logoUrl")
+    index, revision = brand.get("logoCharacterIndex", 0), brand.get("revision")
+    fb_revision = firebase.get("revision", 0)
+    if (
+        not isinstance(index, int) or not -1 <= index < len(branding["productName"])
+        or not isinstance(revision, int) or revision < 0
+        or not isinstance(fb_revision, int) or fb_revision < 0
+    ):
+        raise HTTPException(503)
+    contact = strings(privacy, "dataControllerName privacyContactEmail")
+    owner, mail = contact["dataControllerName"], contact["privacyContactEmail"]
+    if (
+        any(privacy.get(key) not in (None, value) for key, value in contact.items())
+        or not valid_privacy_contact(owner, mail)
+    ):
+        raise HTTPException(503)
+    contact["configured"] = bool(owner)
+    try:
+        links = social_links(doc["socialLinks"], stored=True)
+    except HTTPException as error:
+        raise HTTPException(503) from error
+    branding.update(logoCharacterIndex=index, revision=revision, socialLinks=links)
+    fb = firebase_view(firebase)
     if not branding["productName"] or not branding["homeLabel"] or fb["active"] and not fb["readyToActivate"]:
         raise HTTPException(503)
     return branding, contact, fb

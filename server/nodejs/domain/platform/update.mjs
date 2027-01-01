@@ -2,31 +2,32 @@ import { fail } from '../../common/bootstrap.mjs';
 import { setSettings } from '../localization/bundle.mjs';
 import { seal } from './credentials.mjs';
 
-function field(data, k, limit) {
+function field(data, k, limit, status = 400) {
   const v = data?.[k] ?? '';
-  if (typeof v !== 'string' || v.length > limit || /[\x00-\x1f\x7f]/.test(v.trim())) fail(400);
+  if (typeof v !== 'string' || Array.from(v).length > limit || /[\x00-\x1f\x7f-\x9f]/.test(v.trim())) fail(status);
   return v.trim();
 }
-function endpoint(value, local = false) {
+function endpoint(value, local = false, status = 400) {
   let u;
   try {
     u = new URL(value);
   } catch {
-    fail(400);
+    fail(status);
   }
   if (
     !u.hostname ||
+    !/^https?:\/\/[^/]/i.test(value) ||
     u.username ||
     u.password ||
     /[ \\]/.test(value) ||
     (local && (/[?#]/.test(value) || value.includes('..')))
   )
-    fail(400);
+    fail(status);
   if (
     u.protocol !== 'https:' &&
     !(local && u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname))
   )
-    fail(400);
+    fail(status);
   return u.href;
 }
 async function updateFirebase(f, source) {
@@ -70,6 +71,35 @@ async function updateFirebase(f, source) {
   }
 }
 
+export function validPrivacyContact(owner, mail) {
+  return !!owner === !!mail && Array.from(owner).length <= 160 && Buffer.byteLength(mail) <= 254 &&
+    !/\p{Cc}/u.test(owner + mail) &&
+    (!mail || (mail === mail.toLowerCase() && /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/.test(mail)));
+}
+
+export function normalizeSocialLinks(links, stored = false) {
+  const status = stored ? 503 : 400;
+  const socialLinks = [], urls = new Set(), providers = new Set();
+  for (const raw of links) {
+    const item = {
+      provider: field(raw, 'provider', 32, status).toLowerCase(),
+      label: field(raw, 'label', 80, status),
+      url: field(raw, 'url', 2048, status),
+      icon: field(raw, 'icon', 64, status) || null,
+      handle: field(raw, 'handle', 80, status) || null,
+    };
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(item.provider) || !item.label || !item.url) fail(status);
+    if (!stored && socialLinks.some((v) => JSON.stringify(v) === JSON.stringify(item))) continue;
+    const url = endpoint(item.url, false, status);
+    const key = stored ? item.url : url;
+    if (urls.has(key) || providers.has(item.provider)) fail(status);
+    providers.add(item.provider);
+    urls.add(key);
+    socialLinks.push(item);
+  }
+  return socialLinks;
+}
+
 export async function save(db, doc, data) {
   const {
     adminEmails: admins,
@@ -82,23 +112,7 @@ export async function save(db, doc, data) {
   if (!Array.isArray(admins) || admins.length > 32 || !Array.isArray(links) || links.length > 12 || !b) fail(400);
   if (admins.some((a) => typeof a !== 'string' || a.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(a.trim()))) fail(400);
   const adminEmails = [...new Set(admins.map((a) => a.trim().toLowerCase()))];
-  const socialLinks = [],
-    urls = new Set();
-  for (const raw of links) {
-    const item = {
-      provider: field(raw, 'provider', 32).toLowerCase(),
-      label: field(raw, 'label', 80),
-      url: field(raw, 'url', 2048),
-      icon: field(raw, 'icon', 64) || null,
-      handle: field(raw, 'handle', 80) || null,
-    };
-    if (!item.provider || !item.label || !item.url) fail(400);
-    if (socialLinks.some((v) => JSON.stringify(v) === JSON.stringify(item))) continue;
-    const url = endpoint(item.url);
-    if (urls.has(url)) fail(400);
-    urls.add(url);
-    socialLinks.push(item);
-  }
+  const socialLinks = normalizeSocialLinks(links);
   const productName = field(b, 'productName', 80),
     logoCharacterIndex = b.logoCharacterIndex ?? 0,
     logoUrl = field(b, 'logoUrl', 2048);
@@ -121,11 +135,7 @@ export async function save(db, doc, data) {
   if (contact != null) {
     const dataControllerName = field(contact, 'dataControllerName', 160),
       privacyContactEmail = field(contact, 'privacyContactEmail', 254).toLowerCase();
-    if (
-      !!dataControllerName !== !!privacyContactEmail ||
-      (privacyContactEmail && !/^[^\s@]+@[^\s@.]+\.[^\s@]+$/.test(privacyContactEmail))
-    )
-      fail(400);
+    if (!validPrivacyContact(dataControllerName, privacyContactEmail)) fail(400);
     changes.privacyContact = { dataControllerName, privacyContactEmail };
   }
   if (integration != null) {
