@@ -565,7 +565,9 @@ public sealed class ChatPageTest
             ctx.Request.QueryString = new QueryString("?limit=-1&cursor=" + cursor);
             Assert.AreEqual((0, 10), Chats.Bounds(ctx));
         }
-        foreach (var raw in new[] { "{", "{}", """{"id":1}""", """{"id":"a","at":1}""", """{"id":"a","unread":2147483648}""" })
+        Assert.AreEqual("0", Chats.ReadCursor("""{"id":"0","at":null,"unread":null}""")!.id);
+        foreach (var raw in new[] { "{", "{}", """{"id":1}""", """{"id":"a","at":1}""", """{"id":"a"}{}""",
+            """{"id":"a","unread":1.0}""", """{"id":"a","unread":1e0}""", """{"id":"a","unread":2147483648}""" })
             Assert.IsNull(Chats.ReadCursor(raw));
         var page = Chats.Page([new()], 7, long.MaxValue);
         Assert.AreEqual((long)int.MaxValue, page["total"]);

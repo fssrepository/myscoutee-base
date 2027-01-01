@@ -33,7 +33,7 @@ pub struct MemberPage {
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Cursor {
     pub id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "crate::common::null_default", skip_serializing_if = "String::is_empty")]
     pub at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<i32>,
@@ -632,7 +632,10 @@ mod tests {
 
     #[test]
     fn cursor_validates_values_and_handles_missing_unread_in_both_directions() {
-        for raw in ["{", "malformed", r#"{"id":""}"#, r#"{"id":"a","unread":2147483648}"#] {
+        let member = Cursor::read(r#"{"id":"0","at":null,"unread":null}"#).unwrap();
+        assert_eq!(member.encode(), r#"{"id":"0"}"#);
+        for raw in ["{", "malformed", r#"{"id":""}"#, r#"{"id":"a"}{}"#,
+            r#"{"id":"a","unread":1.0}"#, r#"{"id":"a","unread":1e0}"#, r#"{"id":"a","unread":2147483648}"#] {
             assert!(Cursor::read(raw).is_none());
         }
         let mut c = Cursor::read(r#"{"id":"id","at":"date"}"#).unwrap();

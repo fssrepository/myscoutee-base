@@ -236,7 +236,10 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bounds({"cursor": raw, "limit": "-1"}), (0, 10))
         self.assertEqual(bounds({"cursor": " +002 ", "limit": "3"}), (2, 3))
         self.assertEqual(page([{}], 7, 3_000_000_000), {"items": [{}], "total": 2147483647, "nextCursor": "8"})
-        for raw in ("{", "{}", '{"id":1}', '{"id":"a","at":1}', '{"id":"a","unread":2147483648}', '{"id":"a","unread":true}'):
+        self.assertEqual(read_cursor('{"id":"0","at":null,"unread":null}')["id"], "0")
+        for raw in ("{", "{}", '{"id":1}', '{"id":"a","at":1}', '{"id":"a"}{}',
+                    '{"id":"a","unread":1.0}', '{"id":"a","unread":1e0}',
+                    '{"id":"a","unread":2147483648}', '{"id":"a","unread":true}'):
             self.assertEqual(read_cursor(raw), {})
 
     async def test_missing_date_only_uses_numeric_cursor_on_first_page(self):

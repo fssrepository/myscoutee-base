@@ -250,7 +250,12 @@ foreach (["-2", "2147483648", "1.2", "1e2", "garbage", ""] as $raw) {
         throw new \RuntimeException("Invalid offset $raw");
     }
 }
-foreach (["{", "{}", '{"id":1}', '{"id":"a","at":1}', '{"id":"a","unread":2147483648}', '{"id":"a","unread":true}'] as $raw) {
+if (chatCursor('{"id":"0","at":null,"unread":null}')["id"] !== "0") {
+    throw new \RuntimeException("Missing sort values must preserve the member cursor");
+}
+foreach (["{", "{}", '{"id":1}', '{"id":"a","at":1}', '{"id":"a"}{}',
+    '{"id":"a","unread":1.0}', '{"id":"a","unread":1e0}',
+    '{"id":"a","unread":2147483648}', '{"id":"a","unread":true}'] as $raw) {
     if (chatCursor($raw)) {
         throw new \RuntimeException("Invalid cursor $raw");
     }

@@ -35,7 +35,10 @@ export function page(items, offset, total) {
 export function readCursor(raw) {
   if (typeof raw !== 'string' || !raw.startsWith('{')) return null;
   try {
-    const { id, at, unread } = JSON.parse(raw);
+    // JSON.parse normally turns 1.0 and 1e0 into indistinguishable integer values.
+    const { id, at, unread } = JSON.parse(raw, (key, value, context) =>
+      key === 'unread' && typeof value === 'number' && /[.eE]/.test(context.source) ? NaN : value,
+    );
     if (!id || typeof id !== 'string' || (at != null && typeof at !== 'string')) return null;
     if (unread != null && (!Number.isInteger(unread) || unread < -2147483648 || unread > 2147483647)) return null;
     return { id, at, unread: unread ?? null };

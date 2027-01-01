@@ -205,7 +205,9 @@ test('reject invalid offsets and cursor fields, clamp totals independently of co
     assert.deepEqual(bounds({ cursor, limit: '-1' }), [0, 10]);
   assert.deepEqual(bounds({ cursor: ' +002 ', limit: '3' }), [2, 3]);
   assert.deepEqual(page([{}], 7, 3e9), { items: [{}], total: 2147483647, nextCursor: '8' });
-  for (const raw of ['{', '{}', '{"id":1}', '{"id":"a","at":1}', ...[0.5, 2147483648, -2147483649].map(unread =>
+  assert.deepEqual(readCursor('{"id":"0","at":null,"unread":null}'), { id: '0', at: null, unread: null });
+  for (const raw of ['{', '{}', '{"id":1}', '{"id":"a","at":1}', '{"id":"a"}{}',
+    '{"id":"a","unread":1.0}', '{"id":"a","unread":1e0}', ...[0.5, 2147483648, -2147483649].map(unread =>
     JSON.stringify({ id: 'a', unread }))]) assert.equal(readCursor(raw), null);
 });
 
