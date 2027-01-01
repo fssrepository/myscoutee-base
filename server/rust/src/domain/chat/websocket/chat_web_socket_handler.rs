@@ -35,17 +35,32 @@ pub fn allowed_origin(headers: &HeaderMap) -> bool {
     {
         return true;
     }
-    let fallback = if std::env::var("SPRING_PROFILES_ACTIVE").as_deref() == Ok("prod") {
-        "https://localhost,https://127.0.0.1,http://localhost:8080,http://127.0.0.1:8080"
-    } else {
-        "http://localhost,http://localhost:4200,https://localhost,https://localhost:4200"
-    };
-    let configured =
-        std::env::var("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS").unwrap_or_else(|_| fallback.to_owned());
-    configured.split([',', ';']).any(|s| {
+    let prod = std::env::var("SPRING_PROFILES_ACTIVE").as_deref() == Ok("prod");
+    matches_origin(origin, &crate::common::bootstrap::websocket_origins(prod))
+}
+
+fn matches_origin(origin: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|s| {
         let expression = regex::escape(s.trim()).replace(r"\*", "[^/]*");
         regex::Regex::new(&format!("(?i)^{expression}$")).is_ok_and(|r| r.is_match(origin))
     })
+}
+
+#[test]
+fn origin_validation_checks_the_authority_and_anchored_patterns() {
+    let mut headers = HeaderMap::new();
+    assert!(allowed_origin(&headers));
+    for raw in [b"\xff".as_slice(), b"not a url", b"/path"] {
+        headers.insert("origin", axum::http::HeaderValue::from_bytes(raw).unwrap());
+        assert!(!allowed_origin(&headers));
+    }
+    headers.insert("origin", "https://App.example:8080".parse().unwrap());
+    headers.insert("host", "app.example:8080".parse().unwrap());
+    assert!(allowed_origin(&headers));
+    let patterns = ["https://*.example".to_string()];
+    assert!(matches_origin("https://App.Example", &patterns));
+    assert!(!matches_origin("https://app.example.invalid", &patterns));
+    assert!(!matches_origin("https://elsewhere/app.example", &patterns));
 }
 
 pub async fn acknowledge_close(socket: &mut axum::extract::ws::WebSocket) {

@@ -89,7 +89,14 @@ public sealed class ChatSocketTest
         ws.IsWebSocketRequest = false;
         await Reject(400);
         ws.IsWebSocketRequest = true;
+        ctx.Request.QueryString = new QueryString("?chatId=event%3Aone+two&chatId=other");
         await Reject(404);
+        Assert.AreEqual("event:one+two", rooms.Filter["id"].AsString);
+        foreach (var query in new[] { "?chatId=%20", "?chatId=%zz", "?chatId=room&bad=%", "?chatId=x;y" })
+        {
+            ctx.Request.QueryString = new QueryString(query);
+            await Reject(400);
+        }
         ctx.Request.QueryString = QueryString.Empty;
         await Reject(400);
         Assert.IsFalse(ws.Accepted);

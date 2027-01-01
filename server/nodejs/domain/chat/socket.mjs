@@ -133,7 +133,9 @@ export function socket(app) {
       websocket: true,
       preValidation: async (req) => {
         if (req.headers.origin && !origins.has(req.headers.origin)) fail(403);
-        req.query.chatId = text(req.query, 'chatId');
+        const query = req.raw.url.slice(req.raw.url.indexOf('?') + 1);
+        if (/;|%(?![\da-f]{2})/i.test(query)) fail(400);
+        req.query.chatId = new URLSearchParams(query.replaceAll('+', '%2B')).get('chatId')?.trim();
         if (!req.query.chatId) fail(400);
         req.chatProfile = await identify(req);
         req.chatUser = (await requireChat(req.db, req.chatProfile, req.query.chatId)).actor;

@@ -10,7 +10,7 @@ from base.domain.chat.socket import Rooms, connect, stream
 class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         user = dict(userId="viewer")
-        ws = self.ws = MagicMock(headers={}, query_params=dict(chatId=" room "), scope={"state": {"delegated": user}})
+        ws = self.ws = MagicMock(headers={}, query_params=dict(chatId=" room "), scope={"state": {"delegated": user}, "query_string": b"chatId=%20room%20"})
         ws.state.delegated = user
         ws.close, ws.accept, ws.send_json, ws.receive = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
         self.db = ws.app.state.real
@@ -31,14 +31,16 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
         ws.headers = dict(origin="https://other.invalid")
         await connect(ws)
         ws.headers = {}
-        ws.query_params = {}
-        await connect(ws)
+        for query in (b"", b"chatId=%20&chatId=other", b"chatId=%zz", b"chatId=room&bad=%", b"chatId=x;y"):
+            ws.scope["query_string"] = query
+            await connect(ws)
         self.db.chats.find.assert_not_called()
-        ws.query_params = dict(chatId="room")
+        ws.scope["query_string"] = b"chatId=event%3Aone+two&chatId=other"
         self.db.chats.find.return_value.to_list.side_effect = [[], PyMongoError("read")]
         await connect(ws)
         await connect(ws)
-        self.assertEqual(ws.close.await_count, 4)
+        self.db.chats.find.assert_called_with({"id": "event:one+two", "archivedAtIso": None})
+        self.assertEqual(ws.close.await_count, 8)
         ws.close.assert_awaited_with(code=1008)
         ws.accept.assert_not_awaited()
         self.redis.eval.assert_not_awaited()

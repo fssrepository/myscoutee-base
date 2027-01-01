@@ -27,7 +27,12 @@ public class ChatHandshakeInterceptor implements HandshakeInterceptor {
             ServerHttpResponse response,
             WebSocketHandler wsHandler,
             Map<String, Object> attributes) {
-        var queryParams = UriComponentsBuilder.fromUri(request.getURI()).build().getQueryParams();
+        var uri = request.getURI();
+        if (uri.getRawQuery() != null && uri.getRawQuery().contains(";")) {
+            response.setStatusCode(HttpStatus.BAD_REQUEST);
+            return false;
+        }
+        var queryParams = UriComponentsBuilder.fromUri(uri).build().getQueryParams();
         String sessionKind = decodeQueryParam(queryParams.getFirst("sessionKind"));
         if (!StringUtils.hasText(sessionKind)) {
             sessionKind = request.getHeaders().getFirst(DemoSessionRequestSupport.SESSION_KIND_HEADER);
@@ -36,7 +41,7 @@ public class ChatHandshakeInterceptor implements HandshakeInterceptor {
             attributes.put(SESSION_KIND_ATTRIBUTE, sessionKind.trim());
         }
         String chatId = decodeQueryParam(queryParams.getFirst("chatId"));
-        String path = request.getURI().getPath();
+        String path = uri.getPath();
         if (path != null && path.endsWith("/admin/notifications/ws")) {
             String userId = decodeQueryParam(queryParams.getFirst("userId"));
             if (StringUtils.hasText(userId)) {

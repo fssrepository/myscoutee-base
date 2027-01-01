@@ -36,7 +36,7 @@ public class ChatWebSocketConfig implements WebSocketConfigurer {
             String allowedOriginPatterns) {
         this.chatWebSocketHandler = chatWebSocketHandler;
         this.chatHandshakeInterceptor = chatHandshakeInterceptor;
-        this.allowedOrigins = Arrays.stream(allowedOriginPatterns.split("[,;]"))
+        this.allowedOrigins = Arrays.stream(allowedOriginPatterns.split("[,; ]+"))
                 .map(String::trim).filter(StringUtils::hasText).distinct().toArray(String[]::new);
     }
 

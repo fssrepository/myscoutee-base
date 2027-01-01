@@ -160,7 +160,18 @@ final class Rooms
         if (strtolower($req->header("upgrade", "")) !== "websocket") {
             reject(400);
         }
-        $cid = text($ctx->query, "chatId");
+        $query = $req->queryString();
+        if (preg_match('/;|%(?![0-9a-fA-F]{2})/', $query)) {
+            reject(400);
+        }
+        $cid = "";
+        foreach (explode("&", $query) as $param) {
+            [$key, $value] = array_pad(explode("=", $param, 2), 2, "");
+            if (rawurldecode($key) === "chatId") {
+                $cid = trim(rawurldecode($value));
+                break;
+            }
+        }
         if ($cid === "") {
             reject(400);
         }

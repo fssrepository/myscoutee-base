@@ -31,6 +31,29 @@ pub fn env_or(key: &str, default: &str) -> String {
         .unwrap_or_else(|| default.into())
 }
 
+pub(crate) fn websocket_origins(prod: bool) -> Vec<String> {
+    let configured = env_or("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS", "");
+    origin_patterns(prod, &configured)
+}
+
+fn origin_patterns(prod: bool, configured: &str) -> Vec<String> {
+    let raw = match (configured, prod) {
+        ("", true) => "https://localhost,https://127.0.0.1,http://localhost:8080,http://127.0.0.1:8080",
+        ("", false) => "http://localhost,http://localhost:4200,https://localhost,https://localhost:4200",
+        (value, _) => value,
+    };
+    crate::common::distinct_ids(raw.split([',', ';', ' ']))
+}
+
+#[test]
+fn websocket_origin_profiles_and_overrides() {
+    assert!(origin_patterns(false, "").contains(&"http://localhost:4200".into()));
+    let prod = origin_patterns(true, "");
+    assert!(prod.contains(&"https://localhost".into()));
+    assert!(!prod.contains(&"http://localhost:4200".into()));
+    assert_eq!(origin_patterns(true, "a, b;c d a"), ["a", "b", "c", "d"]);
+}
+
 async fn connect(name: &str, uri: &str, prod: bool) -> Result<Database, Error> {
     let mut options = if uri.is_empty() {
         let mut config = ClientOptions::default();

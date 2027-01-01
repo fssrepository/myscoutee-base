@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Hosting;
 using StackExchange.Redis;
 namespace MyScoutee;
@@ -146,7 +148,9 @@ public sealed class ChatRooms(Store store) : BackgroundService
     public async Task Connect(HttpContext ctx)
     {
         if (ctx.Header("Origin") is { Length: > 0 } origin && !Origins.Contains(origin)) throw Reject(403);
-        var id = ctx.Param("chatId");
+        var query = ctx.Request.QueryString.ToString();
+        if (Regex.IsMatch(query, @";|%(?![0-9A-Fa-f]{2})")) throw Reject(400);
+        var id = QueryHelpers.ParseQuery(query.Replace("+", "%2B")).GetValueOrDefault("chatId").FirstOrDefault()?.Trim() ?? "";
         if (id == "" || !ctx.WebSockets.IsWebSocketRequest) throw Reject(400);
         var profile = await Session.Identify(ctx);
         var (_, _, _, user) = await Chats.ResolveRoom(ctx.Db(), profile, id, false);

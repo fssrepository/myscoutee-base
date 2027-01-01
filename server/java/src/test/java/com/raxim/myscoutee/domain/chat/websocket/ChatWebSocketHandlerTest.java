@@ -62,11 +62,13 @@ class ChatWebSocketHandlerTest {
         assertThat(interceptor.beforeHandshake(request, response, handler, attrs)).isFalse();
         when(request.getURI()).thenReturn(URI.create("urn:invalid"));
         assertThat(interceptor.beforeHandshake(request, response, handler, attrs)).isFalse();
-        verify(response, times(2)).setStatusCode(HttpStatus.BAD_REQUEST);
+        when(request.getURI()).thenReturn(URI.create("/activities/chats/ws?chatId=x;y"));
+        assertThat(interceptor.beforeHandshake(request, response, handler, attrs)).isFalse();
+        verify(response, times(3)).setStatusCode(HttpStatus.BAD_REQUEST);
         headers.set("X-App-Session-Kind", "demo");
-        when(request.getURI()).thenReturn(URI.create("/activities/chats/ws?chatId=%20room%20&userId=%20viewer"));
+        when(request.getURI()).thenReturn(URI.create("/activities/chats/ws?chatId=%20event%3Aone+two%20&chatId=other&userId=%20viewer"));
         assertThat(interceptor.beforeHandshake(request, response, handler, attrs)).isTrue();
-        assertThat(attrs).containsEntry("chatId", "room").containsEntry("userId", "viewer")
+        assertThat(attrs).containsEntry("chatId", "event:one+two").containsEntry("userId", "viewer")
                 .containsEntry(ChatHandshakeInterceptor.SESSION_KIND_ATTRIBUTE, "demo");
         attrs.clear();
         when(request.getURI()).thenReturn(URI.create("/activities/chats/ws?chatId=only"));

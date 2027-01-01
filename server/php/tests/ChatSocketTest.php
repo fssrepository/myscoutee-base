@@ -80,7 +80,9 @@ $open = function ($query, $headers = "Upgrade: websocket\r\n") use ($app, $rooms
 };
 expectRoomStatus(403, fn() => $open("chatId=room", "Origin: https://other.invalid\r\n"));
 expectRoomStatus(400, fn() => $open("chatId=room", ""));
-expectRoomStatus(400, fn() => $open(""));
+foreach (["", "chatId=%20&chatId=other", "chatId=%zz", "chatId=room&bad=%", "chatId=x;y"] as $query) {
+    expectRoomStatus(400, fn() => $open($query));
+}
 $ws = $open("chatId=%20room%20");
 if (!str_starts_with($ws->sent[0], "HTTP/1.1 101 ") || $ws->maxPackageSize !== 65536) {
     throw new \RuntimeException("Missing handshake or read limit");
@@ -110,6 +112,12 @@ if (!$ws->closed || count($ws->sent) !== 8 || $timers->getTimerCount() !== 0) th
 [$join, $leave] = $redis->presence;
 if ($join !== ["activities:chat:presence:real:room", "join", "viewer", $leave[3]] || $leave[1] !== "leave") {
     throw new \RuntimeException("Presence mismatch");
+}
+$db->chats->rows = [["id" => "event:one+two", "ownerUserId" => "viewer"]];
+$ws = $open("userId=viewer&chatId=event%3Aone+two&chatId=other");
+$ws->close();
+if ($redis->presence[2][0] !== "activities:chat:presence:real:event:one+two") {
+    throw new \RuntimeException("Lost literal plus in room id");
 }
 $db->chats->rows = [["id" => "0", "ownerUserId" => "viewer"]];
 $ws = $open("chatId=0");

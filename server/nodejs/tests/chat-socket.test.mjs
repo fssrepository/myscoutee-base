@@ -27,7 +27,7 @@ function setup(t) {
     authorize = options.preValidation;
     open = start;
   } });
-  const req = { server: { redis }, db, demo: false, headers: {}, query: { chatId: ' room ' }, delegated: owner };
+  const req = { server: { redis }, db, demo: false, raw: { url: '/ws?chatId=%20room%20' }, headers: {}, query: { chatId: ' room ' }, delegated: owner };
   const sent = [], closed = [];
   const ws = new EventEmitter();
   ws.readyState = 1;
@@ -56,7 +56,12 @@ function setup(t) {
 test('handshake normalizes the room and rejects missing or inaccessible rooms before joining', async t => {
   const { req, authorize, rows, presence } = setup(t);
   await assert.rejects(authorize({ ...req, headers: { origin: 'https://other.invalid' } }), { statusCode: 403 });
-  await assert.rejects(authorize({ ...req, query: {} }), { statusCode: 400 });
+  for (const url of ['/ws', '/ws?chatId=%20', '/ws?chatId=%zz', '/ws?chatId=room&bad=%', '/ws?chatId=x;y']) {
+    await assert.rejects(authorize({ ...req, raw: { url }, query: {} }), { statusCode: 400 });
+  }
+  const literal = { ...req, raw: { url: '/ws?chatId=event%3Aone+two&chatId=other' }, query: {} };
+  await authorize(literal);
+  assert.equal(literal.query.chatId, 'event:one+two');
   await authorize(req);
   assert.equal(req.query.chatId, 'room');
   assert.equal(req.chatUser.userId, 'b');

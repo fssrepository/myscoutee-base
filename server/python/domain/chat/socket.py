@@ -4,6 +4,7 @@ import os
 import re
 import time
 from contextlib import suppress
+from urllib.parse import parse_qs
 from uuid import uuid4
 
 from base.common.bootstrap import db, is_demo, prod, text
@@ -101,7 +102,11 @@ class Rooms:
 
     async def listen(self, ws):
         origin = ws.headers.get("origin")
-        cid = text(ws.query_params, "chatId")
+        query = ws.scope["query_string"].decode("utf-8", "replace")
+        if re.search(r";|%(?![0-9a-fA-F]{2})", query):
+            return await ws.close(code=1008)
+        params = parse_qs(query.replace("+", "%2B"), keep_blank_values=True)
+        cid = params.get("chatId", [""])[0].strip()
         if not cid or origin and origin not in origins:
             return await ws.close(code=1008)
         try:

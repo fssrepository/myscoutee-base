@@ -26,18 +26,10 @@ impl Runtime {
                 .unwrap_or(fallback)
         };
         let prod = env("SPRING_PROFILES_ACTIVE", "dev") == "prod";
-        let (member, path, origins) = if prod {
-            (
-                "",
-                "/run/secrets/firebase-service-account.json",
-                "https://localhost,https://127.0.0.1,http://localhost:8080,http://127.0.0.1:8080",
-            )
+        let (member, path) = if prod {
+            ("", "/run/secrets/firebase-service-account.json")
         } else {
-            (
-                "member1@myscoutee.local",
-                "../../secrets/firebase-service-account.json",
-                "http://localhost,http://localhost:4200,https://localhost,https://localhost:4200",
-            )
+            ("member1@myscoutee.local", "../../secrets/firebase-service-account.json")
         };
         Self {
             operator_user: env("OPERATOR_USER", ""),
@@ -58,9 +50,7 @@ impl Runtime {
                     "http://localhost:6274/oauth/callback".into(),
                 ]
             },
-            allowed_origins: distinct_ids(
-                env("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS", origins).split([',', ';']),
-            ),
+            allowed_origins: crate::common::bootstrap::websocket_origins(prod),
             deployment_firebase: AtomicBool::new(false),
         }
     }
