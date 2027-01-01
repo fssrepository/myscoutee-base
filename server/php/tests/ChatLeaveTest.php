@@ -55,6 +55,31 @@ if ($result["chats"] !== 3 || $result["chatCounters"]["contacts"] !== 2
 }
 echo "PASS group departure and unread counters\n";
 
+$legacy = ["lastMessage" => "Sent an image", "memberIds" => ["me"]] + $room;
+$item = ["id" => "m", "sentAtIso" => "then", "attachments" => [["type" => "image"]]];
+foreach ([[$item, "m"], [null, null], [["text" => "other"] + $item, null]] as [$latest, $expected]) {
+    $db = new ChatDatabase([$legacy, null, $latest, null, $owner]);
+    leaveFrom($db);
+    $fields = $db->calls[3][2]['$set'];
+    if (($fields["lastMessageId"] ?? null) !== $expected || $db->calls[2] !== [
+        "chatMessages.findOne", ["chatId" => "room", "sentAtIso" => ['$lte' => $fields["archivedAtIso"]]],
+    ]) {
+        throw new \RuntimeException("Wrong legacy preview at departure");
+    }
+}
+$known = new ChatDatabase([["lastMessageId" => "known"] + $legacy, null, null, $owner]);
+leaveFrom($known);
+if ($known->calls[2][0] !== "chats.findOneAndUpdate") throw new \RuntimeException("Unexpected preview lookup");
+$failure = new \MongoDB\Driver\Exception\RuntimeException("preview");
+$db = new ChatDatabase([$legacy, null, $failure]);
+try {
+    leaveFrom($db);
+    throw new \RuntimeException("Preview lookup failure should abort the transaction");
+} catch (\MongoDB\Driver\Exception\RuntimeException $error) {
+    if ($error !== $failure || count($db->calls) !== 3) throw $error;
+}
+echo "PASS archive only links matching previews at departure\n";
+
 $archived = ["archivedAtIso" => "2026-03-09"] + $room;
 $retry = new ChatDatabase([$archived, $owner]);
 $last = new ChatDatabase([["memberIds" => ["me"]] + $room, null, null, $owner]);

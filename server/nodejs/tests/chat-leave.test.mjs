@@ -38,6 +38,22 @@ test('leaving retires only this group, archives the account copy and returns fre
   assert.deepEqual(calls[6], ['users.findOne', { userId: 'me' }]);
 });
 
+test('archive links only matching legacy previews and caps lookup at departure', async () => {
+  const legacy = { ...room, memberIds: ['me'], lastMessage: 'Sent an image' };
+  const item = { id: 'm', sentAtIso: 'then', attachments: [{ type: 'image' }] };
+  for (const [latest, expected] of [[item, 'm'], [null, undefined], [{ ...item, text: 'other' }, undefined]]) {
+    const { run, calls } = script(legacy, {}, latest, null, owner);
+    await run();
+    const archived = calls[3][2].$set;
+    assert.equal(archived.lastMessageId, expected);
+    assert.deepEqual(calls[2], ['chatMessages.findOne', { chatId: 'room', sentAtIso: { $lte: archived.archivedAtIso } }]);
+  }
+  const known = script({ ...legacy, lastMessageId: 'known' }, {}, null, owner);
+  await known.run();
+  assert.equal(known.calls[2][0], 'chats.findOneAndUpdate');
+  await assert.rejects(script(legacy, {}, new MongoServerError({ message: 'preview' })).run(), { statusCode: 503 });
+});
+
 test('retry and last member departure do not decrement counters twice', async () => {
   const retry = script({ ...room, archivedAtIso: '2026-03-09' }, owner);
   assert.equal((await retry.run({ userId: 'me' })).chats, 3);

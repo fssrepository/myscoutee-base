@@ -8,7 +8,8 @@ use crate::{
     domain::{
         accounts::{count, profile_strings},
         chat::{
-            Chat, ContactChatAccess,
+            Chat, ChatMessage, ContactChatAccess,
+            mapper::chat_message::summary,
             mapper::chat::{nullable, text},
         },
     },
@@ -90,15 +91,30 @@ impl Chats<'_> {
         &self,
         session: &mut ClientSession,
         actor: &str,
-        key: &Bson,
+        room: &Document,
         stamp: &str,
     ) -> Result<(), StatusCode> {
+        let key = room.get("_id").ok_or(MISSING)?;
+        let mut fields = doc! {"unread":0,"archivedAtIso":stamp};
+        if text(room, "lastMessageId").is_empty() && !text(room, "lastMessage").is_empty() {
+            let latest = self.db.collection::<ChatMessage>(ChatMessage::COLLECTION)
+                .find_one(doc! {"chatId":text(room, "id"),"sentAtIso":{"$lte":stamp}})
+                .sort(doc! {"sentAtIso":-1,"id":-1})
+                .session(&mut *session)
+                .await
+                .map_err(storage)?;
+            if let Some(item) = latest
+                && room.get_str("lastMessage").ok() == Some(summary(&item))
+            {
+                fields.insert("lastMessageId", item.id);
+            }
+        }
         let old = self
             .db
             .collection::<Document>(Chat::COLLECTION)
             .find_one_and_update(
                 doc! {"_id":key,"ownerUserId":actor,"archivedAtIso":null},
-                doc! {"$set":{"unread":0,"archivedAtIso":stamp},"$inc":{"revision":1}},
+                doc! {"$set":fields,"$inc":{"revision":1}},
             )
             .projection(doc! {"unread":1})
             .session(&mut *session)
@@ -192,7 +208,7 @@ impl Chats<'_> {
             .session(&mut *session)
             .await
             .map_err(storage)?;
-        self.archive(session, actor, room.get("_id").ok_or(MISSING)?, &stamp)
+        self.archive(session, actor, &room, &stamp)
             .await
     }
 
@@ -239,14 +255,14 @@ impl Chats<'_> {
                     query.insert("ownerUserId", actor);
                     let mut copies = rooms
                         .find(query)
-                        .projection(doc! {"_id":1})
+                        .projection(doc! {"id":1,"lastMessage":1,"lastMessageId":1})
                         .session(&mut *session)
                         .await
                         .map_err(storage)?;
                     while let Some(room) =
                         copies.next(session).await.transpose().map_err(storage)?
                     {
-                        self.archive(session, actor, room.get("_id").ok_or(MISSING)?, &stamp)
+                        self.archive(session, actor, &room, &stamp)
                             .await?;
                     }
                 } else if row.status == "approved" {
@@ -522,6 +538,46 @@ mod tests {
             &doc! {"$inc":{"activities.chats":-2_i64,"activities.chat.all":-2_i64,"activities.chat.contacts":-2_i64}});
         assert!(commands[6].contains_key("commitTransaction"));
         assert_eq!(commands[7].get_document("filter").unwrap(), &doc! {"userId":"me"});
+    }
+
+    #[tokio::test]
+    async fn leave_only_links_a_matching_legacy_preview_at_departure() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me"};
+        let mut legacy = room();
+        legacy.insert("memberIds", vec!["me"]);
+        legacy.insert("lastMessage", "Sent an image");
+        for (latest, expected) in [
+            (vec![doc! {"id":"m","attachments":[{"type":"image"}]}], Some("m")),
+            (vec![doc! {"id":"m","text":"other"}], None),
+            (vec![], None),
+        ] {
+            let mongo = Mongo::new(vec![
+                cursor("chats",vec![legacy.clone()]), updated(), cursor("chatMessages",latest),
+                doc! {"ok":1,"value":null}, doc! {"ok":1}, counters(),
+            ]).await;
+            chats(&mongo,&owner,&redis).leave("room").await.unwrap();
+            let calls = mongo.commands();
+            let fields = calls[3].get_document("update").unwrap().get_document("$set").unwrap();
+            assert_eq!(fields.get_str("lastMessageId").ok(), expected);
+            assert_eq!(calls[2].get_document("filter").unwrap(), &doc! {
+                "chatId":"room","sentAtIso":{"$lte":fields.get_str("archivedAtIso").unwrap()}
+            });
+            assert_eq!(calls[2].get_document("sort").unwrap(), &doc! {"sentAtIso":-1,"id":-1});
+            assert_eq!(calls[2].get_bool("autocommit"), Ok(false));
+        }
+        let mongo = Mongo::new(vec![
+            cursor("chats",vec![legacy.clone()]), updated(),
+            doc! {"ok":0,"code":13,"errmsg":"preview"}, doc! {"ok":1},
+        ]).await;
+        assert_eq!(chats(&mongo,&owner,&redis).leave("room").await, Err(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(mongo.commands()[3].contains_key("abortTransaction"));
+        legacy.insert("lastMessageId","known");
+        let mongo = Mongo::new(vec![
+            cursor("chats",vec![legacy]), updated(), doc! {"ok":1,"value":null}, doc! {"ok":1}, counters(),
+        ]).await;
+        chats(&mongo,&owner,&redis).leave("room").await.unwrap();
+        assert_eq!(mongo.commands().len(), 5);
     }
 
     #[tokio::test]

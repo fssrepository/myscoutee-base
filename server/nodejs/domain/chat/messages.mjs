@@ -1,3 +1,4 @@
+import { messagePreview, order } from './preview.mjs';
 import { accessFields, blockedIds, increments, profileStrings } from './access.mjs';
 import { mergeVotes, mapVotes, voters } from './polls.mjs';
 import { notify } from '../notifications/chat.mjs';
@@ -11,8 +12,8 @@ import { identify } from '../accounts/session.mjs';
 import { unread } from '../notifications/inbox.mjs';
 import { approvedPair, avatar, bounds, chatInitials, fetch, messageInstant, readCursor, profiles, requireChat, visibility } from './chats.mjs';
 
+export { messagePreview };
 export const stream = 'activities:chat:messages';
-const order = { sentAtIso: -1, id: -1 };
 export async function activityRecipients(db, copies, sender) {
   const owners = new Set(copies.map(c => c.ownerUserId).filter(Boolean));
   const first = copies[0];
@@ -337,33 +338,6 @@ export async function finishReply(rows, message, input) {
   const filter = { _id: message._id, 'replyTo.id': id, 'replyTo.sender': '', 'replyTo.text': '' };
   const result = await rows.updateOne(filter, { $set: { replyTo: reply } });
   return result.matchedCount ? reply : unavailable;
-}
-
-const attachmentSummaries = new Map([
-  ['image', 'Sent an image'],
-  ['event', 'Shared an event'],
-  ['asset', 'Shared an asset'],
-  ['voice', 'Sent a voice clip'],
-  ['poll', 'Created a poll'],
-  ['link', 'Shared a link'],
-]);
-
-function messageSummary(latest) {
-  const body = text(latest, 'text');
-  const first = latest.attachments?.[0];
-  if (body || !first) return body;
-  return attachmentSummaries.get(text(first, 'type').toLowerCase()) || text(first, 'title') || 'Shared an attachment';
-}
-
-export function messagePreview(latest) {
-  const deleted = text(latest, 'deletedAtIso');
-  return {
-    lastMessageId: text(latest, 'id'),
-    lastMessage: deleted ? 'Deleted a message' : messageSummary(latest),
-    lastSubjectUserId: deleted ? null : text(latest, 'subjectUserId') || null,
-    lastSenderId: text(latest.senderAvatar, 'id'),
-    dateIso: latest.sentAtIso,
-  };
 }
 
 export async function saveChange(db, message, change) {

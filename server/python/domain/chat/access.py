@@ -6,6 +6,7 @@ from base.domain.accounts.session import now
 from base.domain.accounts.profile import menu
 from base.domain.notifications.inbox import hide_sender
 from base.domain.notifications.chat import notify_access
+from .preview import message_preview, order
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from starlette.exceptions import HTTPException
@@ -257,9 +258,16 @@ async def retire(database, session, row, actor, stamp):
 
 async def archive(database, session, room, stamp):
     uid = room["ownerUserId"]
+    fields = {"unread": 0, "archivedAtIso": stamp}
+    if not text(room, "lastMessageId") and text(room, "lastMessage"):
+        latest = await database.chatMessages.find_one(
+            {"chatId": room["id"], "sentAtIso": {"$lte": stamp}}, sort=order, session=session
+        )
+        if latest and message_preview(latest)["lastMessage"] == room["lastMessage"]:
+            fields["lastMessageId"] = latest["id"]
     old = await database.chats.find_one_and_update(
         {"_id": room["_id"], "ownerUserId": uid, "archivedAtIso": None},
-        {"$set": {"unread": 0, "archivedAtIso": stamp}, "$inc": {"revision": 1}},
+        {"$set": fields, "$inc": {"revision": 1}},
         projection={"unread": 1}, session=session,
     )
     delta = -max(0, (old or {}).get("unread") or 0)
@@ -290,7 +298,8 @@ async def personal_block(database, session, people, actor, target, block):
                     {"$pull": {"memberIds": actor}, "$set": {"title": "", "avatar": "", "lastSenderId": ""}, "$inc": {"revision": 1}},
                     session=session,
                 )
-                async for room in database.chats.find({**match, "ownerUserId": actor}, {"ownerUserId": 1, "channelType": 1}, session=session):
+                projection = {"ownerUserId": 1, "channelType": 1, "id": 1, "lastMessage": 1, "lastMessageId": 1}
+                async for room in database.chats.find({**match, "ownerUserId": actor}, projection, session=session):
                     await archive(database, session, room, stamp)
             count = await retire(database, session, row, actor, stamp)
             if count is not None:

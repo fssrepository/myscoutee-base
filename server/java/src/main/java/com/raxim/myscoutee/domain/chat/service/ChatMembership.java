@@ -15,6 +15,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.raxim.myscoutee.domain.chat.document.ContactChatAccess;
+import com.raxim.myscoutee.domain.chat.mapper.ChatMessageMapper;
 
 record ChatMembership(MongoDatabase db, String actor) {
     private static Document active() {
@@ -46,7 +47,20 @@ record ChatMembership(MongoDatabase db, String actor) {
 
     private void archive(Document room, String stamp) {
         var key = new Document("_id", room.get("_id")).append("ownerUserId", actor).append("archivedAtIso", null);
-        var update = new Document("$set", new Document("unread", 0).append("archivedAtIso", stamp))
+        var fields = new Document("unread", 0).append("archivedAtIso", stamp);
+        if (text(room, "lastMessageId").isEmpty() && !text(room, "lastMessage").isEmpty()) {
+            var latest = db.getCollection("chatMessages")
+                    .find(new Document("chatId", room.get("id")).append("sentAtIso", new Document("$lte", stamp)))
+                    .sort(new Document("sentAtIso", -1).append("id", -1)).first();
+            if (latest != null) {
+                var files = latest.getList("attachments", Document.class, List.of());
+                var first = files.isEmpty() ? null : files.getFirst();
+                var summary = ChatMessageMapper.previewText(text(latest, "deletedAtIso"), text(latest, "text"),
+                        first == null ? null : text(first, "type"), first == null ? null : text(first, "title"));
+                if (summary.equals(room.get("lastMessage"))) fields.append("lastMessageId", latest.get("id"));
+            }
+        }
+        var update = new Document("$set", fields)
                 .append("$inc", new Document("revision", 1));
         var old = db.getCollection("chats").findOneAndUpdate(key, update,
                 new FindOneAndUpdateOptions().projection(new Document("unread", 1)));
@@ -113,7 +127,8 @@ record ChatMembership(MongoDatabase db, String actor) {
                     var clear = new Document("title", "").append("avatar", "").append("lastSenderId", "");
                     rooms.updateMany(new Document(match).append("ownerUserId", target).append("memberIds", actor),
                             removeMember().append("$set", clear));
-                    for (var room : rooms.find(match.append("ownerUserId", actor)).projection(new Document("_id", 1)))
+                    for (var room : rooms.find(match.append("ownerUserId", actor)).projection(
+                            new Document("id", 1).append("lastMessage", 1).append("lastMessageId", 1)))
                         archive(room, stamp);
                 }
                 Integer pending = retire(row, stamp);

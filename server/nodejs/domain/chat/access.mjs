@@ -1,3 +1,4 @@
+import { messagePreview, order } from './preview.mjs';
 import { notifyAccess } from '../notifications/chat.mjs';
 import { hideSender } from '../notifications/inbox.mjs';
 import { menu } from '../accounts/profile.mjs';
@@ -310,11 +311,18 @@ async function retire(db, session, row, actor, now) {
 }
 
 async function archive(db, session, room, now) {
+  const fields = { unread: 0, archivedAtIso: now };
+  if (!text(room, 'lastMessageId') && text(room, 'lastMessage')) {
+    const latest = await db.collection('chatMessages').findOne(
+      { chatId: room.id, sentAtIso: { $lte: now } }, { sort: order, session },
+    );
+    if (latest && messagePreview(latest).lastMessage === room.lastMessage) fields.lastMessageId = latest.id;
+  }
   const old = await db
     .collection('chats')
     .findOneAndUpdate(
       { _id: room._id, ownerUserId: room.ownerUserId, archivedAtIso: null },
-      { $set: { unread: 0, archivedAtIso: now }, $inc: { revision: 1 } },
+      { $set: fields, $inc: { revision: 1 } },
       { session, projection: { unread: 1 } },
     );
   const delta = -Math.max(0, old?.unread || 0);
@@ -364,7 +372,7 @@ async function personalBlock(db, session, users, actor, target, block) {
         };
         const rooms = db.collection('chats');
         const mine = await rooms
-          .find({ ...filter, ownerUserId: actor }, { session, projection: { ownerUserId: 1, channelType: 1 } })
+          .find({ ...filter, ownerUserId: actor }, { session, projection: { ownerUserId: 1, channelType: 1, id: 1, lastMessage: 1, lastMessageId: 1 } })
           .toArray();
         await rooms.updateMany(
           { ...filter, ownerUserId: target, memberIds: actor },

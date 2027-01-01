@@ -30,7 +30,15 @@ public static partial class ChatAccess
     {
         var uid = room.Text("ownerUserId");
         var key = new Doc { { "_id", room["_id"] }, { "ownerUserId", uid }, { "archivedAtIso", BsonNull.Value } };
-        var update = new Doc { { "$set", new Doc { { "unread", 0 }, { "archivedAtIso", stamp } } }, { "$inc", new Doc("revision", 1) } };
+        var fields = new Doc { { "unread", 0 }, { "archivedAtIso", stamp } };
+        if (room.Text("lastMessageId") == "" && room.Text("lastMessage") != "")
+        {
+            var match = new Doc("chatId", room["id"]).Add("sentAtIso", new Doc("$lte", stamp));
+            var latest = await db.Table("chatMessages").Find(tx, match).Sort(Messages.Order).FirstOrDefaultAsync();
+            if (latest != null && Messages.MessagePreview(latest)["lastMessage"] == room["lastMessage"])
+                fields["lastMessageId"] = latest["id"];
+        }
+        var update = new Doc { { "$set", fields }, { "$inc", new Doc("revision", 1) } };
         var old = await db.Table("chats").FindOneAndUpdateAsync(tx, key, update, new FindOneAndUpdateOptions<Doc> { Projection = new Doc("unread", 1) });
         if (old != null && old.CountOf("unread") > 0)
             await db.Table("users").UpdateOneAsync(tx, new Doc("userId", uid), new Doc("$inc", Messages.Increments(room, -old.CountOf("unread"))));
@@ -62,7 +70,9 @@ public static partial class ChatAccess
                     await rooms.UpdateManyAsync(tx, new Doc(match.Elements).Add("ownerUserId", target).Add("memberIds", actor),
                         Remove(actor).Add("$set", new Doc { { "title", "" }, { "avatar", "" }, { "lastSenderId", "" } }));
                     var copies = await rooms.Find(tx, match.Add("ownerUserId", actor))
-                        .Project<Doc>(new Doc { { "ownerUserId", 1 }, { "channelType", 1 } }).ToListAsync(token);
+                        .Project<Doc>(new Doc {
+                            { "ownerUserId", 1 }, { "channelType", 1 }, { "id", 1 }, { "lastMessage", 1 }, { "lastMessageId", 1 }
+                        }).ToListAsync(token);
                     foreach (var room in copies) await Archive(db, tx, room, stamp);
                 }
                 pending = await Retire(db, tx, row, actor, stamp, token) ?? pending;

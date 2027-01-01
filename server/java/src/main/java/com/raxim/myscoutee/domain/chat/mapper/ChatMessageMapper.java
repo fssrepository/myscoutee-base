@@ -228,19 +228,17 @@ public class ChatMessageMapper {
     }
 
     private static String previewText(ChatMessage message) {
-        if (StringUtils.hasText(message == null ? "" : message.getDeletedAtIso())) {
-            return "Deleted a message";
-        }
-        String text = message == null ? "" : safeText(message.getText());
-        if (StringUtils.hasText(text)) {
-            return text;
-        }
-        var attachments = message == null ? null : message.getAttachments();
-        var attachment = attachments == null || attachments.isEmpty() ? null : attachments.get(0);
-        if (attachment == null) {
-            return "";
-        }
-        String type = safeText(attachment.getType()).toLowerCase(Locale.US);
+        if (message == null) return "";
+        var attachments = message.getAttachments();
+        var first = attachments == null || attachments.isEmpty() ? null : attachments.getFirst();
+        return previewText(message.getDeletedAtIso(), message.getText(),
+                first == null ? null : safeText(first.getType()), first == null ? null : first.getTitle());
+    }
+
+    public static String previewText(String deletedAt, String body, String attachmentType, String title) {
+        if (StringUtils.hasText(deletedAt)) return "Deleted a message";
+        if (StringUtils.hasText(body) || attachmentType == null) return safeText(body);
+        String type = attachmentType.toLowerCase(Locale.US);
         return switch (type) {
             case "image" -> "Sent an image";
             case "event" -> "Shared an event";
@@ -248,7 +246,7 @@ public class ChatMessageMapper {
             case "voice" -> "Sent a voice clip";
             case "poll" -> "Created a poll";
             case "link" -> "Shared a link";
-            default -> StringUtils.hasText(attachment.getTitle()) ? safeText(attachment.getTitle()) : "Shared an attachment";
+            default -> StringUtils.hasText(title) ? safeText(title) : "Shared an attachment";
         };
     }
 

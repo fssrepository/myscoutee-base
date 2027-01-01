@@ -416,9 +416,18 @@ function retireAccess(Database $db, array $opts, array $row, string $actor, stri
 function archiveMember(Database $db, array $opts, array $room, string $stamp): void
 {
     $uid = $room["ownerUserId"];
+    $fields = ["unread" => 0, "archivedAtIso" => $stamp];
+    if (text($room, "lastMessageId") === "" && text($room, "lastMessage") !== "") {
+        $latest = $db->chatMessages->findOne(
+            ["chatId" => $room["id"], "sentAtIso" => ['$lte' => $stamp]], $opts + ["sort" => MESSAGE_ORDER]
+        );
+        if ($latest && messagePreview($latest)["lastMessage"] === $room["lastMessage"]) {
+            $fields["lastMessageId"] = $latest["id"];
+        }
+    }
     $old = $db->chats->findOneAndUpdate(
         ["_id" => $room["_id"], "ownerUserId" => $uid, "archivedAtIso" => null],
-        ['$set' => ["unread" => 0, "archivedAtIso" => $stamp], '$inc' => ["revision" => 1]],
+        ['$set' => $fields, '$inc' => ["revision" => 1]],
         $opts + ["projection" => ["unread" => 1]],
     );
     $delta = -max(0, $old["unread"] ?? 0);
@@ -460,7 +469,7 @@ function personalBlock(Database $db, array $opts, array $users, string $actor, s
                     ['$pull' => ["memberIds" => $actor], '$set' => ["title" => "", "avatar" => "", "lastSenderId" => ""], '$inc' => ["revision" => 1]],
                     $opts,
                 );
-                $projection = ["ownerUserId" => 1, "channelType" => 1];
+                $projection = ["ownerUserId" => 1, "channelType" => 1, "id" => 1, "lastMessage" => 1, "lastMessageId" => 1];
                 foreach ($db->chats->find($match + ["ownerUserId" => $actor], $opts + ["projection" => $projection]) as $room) {
                     archiveMember($db, $opts, $room, $stamp);
                 }

@@ -306,6 +306,41 @@ class ChatServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void chatLeaveLinksOnlyMatchingLegacyPreviewsAtDeparture() {
+        var db = mock(MongoDatabase.class);
+        MongoCollection<Document> rooms = mock(MongoCollection.class);
+        MongoCollection<Document> messages = mock(MongoCollection.class);
+        when(db.getCollection("chats")).thenReturn(rooms);
+        when(db.getCollection("chatMessages")).thenReturn(messages);
+        var room = new Document("_id", "mine").append("id", "room").append("memberIds", List.of("me"))
+                .append("lastMessage", "Sent an image");
+        FindIterable<Document> copies = mock(FindIterable.class);
+        when(rooms.find(any(Document.class))).thenReturn(copies);
+        when(copies.first()).thenReturn(room);
+        FindIterable<Document> latest = mock(FindIterable.class);
+        when(messages.find(any(Document.class))).thenReturn(latest);
+        when(latest.sort(new Document("sentAtIso", -1).append("id", -1))).thenReturn(latest);
+        var image = new Document("id", "m").append("attachments", List.of(new Document("type", "image")));
+        when(latest.first()).thenReturn(image, new Document("text", "other"), null);
+        var membership = new ChatMembership(db, "me");
+        for (int i = 0; i < 3; i++) membership.leave("room");
+        room.append("lastMessageId", "known");
+        membership.leave("room");
+        var query = ArgumentCaptor.forClass(Document.class);
+        verify(messages, times(3)).find(query.capture());
+        var updates = ArgumentCaptor.forClass(Document.class);
+        verify(rooms, times(4)).findOneAndUpdate(any(Document.class), updates.capture(), any(FindOneAndUpdateOptions.class));
+        for (int i = 0; i < 4; i++) {
+            var fields = updates.getAllValues().get(i).get("$set", Document.class);
+            if (i == 0) assertThat(fields).containsEntry("lastMessageId", "m");
+            else assertThat(fields).doesNotContainKey("lastMessageId");
+            if (i < 3) assertThat(query.getAllValues().get(i)).isEqualTo(new Document("chatId", "room")
+                    .append("sentAtIso", new Document("$lte", fields.get("archivedAtIso"))));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void chatLeaveMissingRoomAndLastMember() {
         var db = mock(MongoDatabase.class);
         MongoCollection<Document> rooms = mock(MongoCollection.class);

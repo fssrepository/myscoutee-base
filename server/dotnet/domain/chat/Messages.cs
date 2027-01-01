@@ -5,7 +5,7 @@ namespace MyScoutee;
 public static class Messages
 {
     public const string Stream = "activities:chat:messages";
-    static readonly Doc Order = new() { { "sentAtIso", -1 }, { "id", -1 } };
+    internal static readonly Doc Order = new() { { "sentAtIso", -1 }, { "id", -1 } };
     public static async Task<Dictionary<string, bool>> ActivityRecipients(IMongoDatabase db, List<Doc> copies, string sender)
     {
         var owners = copies.Select(c => c.Text("ownerUserId")).Where(id => id.Length > 0).ToHashSet();

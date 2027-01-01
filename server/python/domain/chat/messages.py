@@ -14,12 +14,12 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from .preview import message_preview, order
 from .access import access_fields, blocked_ids, increments, profile_strings
 from .polls import merge_votes, map_votes, voters
 from .chats import approved_pair, avatar, bounds, chat_initials, fetch, message_instant, read_cursor, profiles, resolve_room, visibility
 
 stream = "activities:chat:messages"
-order = [("sentAtIso", -1), ("id", -1)]
 
 
 async def activity_recipients(database, copies, sender):
@@ -352,31 +352,6 @@ async def finish_reply(rows, message, value):
     match = {"_id": message["_id"], "replyTo.id": key, "replyTo.sender": "", "replyTo.text": ""}
     result = await rows.update_one(match, {"$set": {"replyTo": reply}})
     return reply if result.matched_count else unavailable
-
-
-_ATTACHMENT_SUMMARIES = {
-    "image": "Sent an image",
-    "event": "Shared an event",
-    "asset": "Shared an asset",
-    "voice": "Sent a voice clip",
-    "poll": "Created a poll",
-    "link": "Shared a link",
-}
-
-
-def message_preview(latest):
-    deleted = text(latest, "deletedAtIso")
-    summary = "Deleted a message" if deleted else text(latest, "text")
-    if not summary and latest.get("attachments"):
-        first = latest["attachments"][0]
-        summary = _ATTACHMENT_SUMMARIES.get(text(first, "type").lower()) or text(first, "title") or "Shared an attachment"
-    return {
-        "lastMessageId": text(latest, "id"),
-        "lastMessage": summary,
-        "lastSubjectUserId": None if deleted else text(latest, "subjectUserId") or None,
-        "lastSenderId": text(latest.get("senderAvatar") or {}, "id"),
-        "dateIso": latest["sentAtIso"],
-    }
 
 
 async def save_change(database, message, change):

@@ -13,6 +13,33 @@ namespace MyScoutee.Tests;
 [TestClass]
 public sealed class ChatLeaveTest
 {
+    [TestMethod]
+    public async Task ArchiveLinksOnlyMatchingLegacyPreviewsAtDeparture()
+    {
+        var users = new MongoRead.Script("users") { Rows = [Owner()] };
+        var messages = new MongoRead.Script("chatMessages") { Related = users };
+        var legacy = Room().Set("memberIds", new BsonArray { "me" }).Add("lastMessage", "Sent an image");
+        Doc fields = null;
+        var rooms = new MongoRead.Script("chats") {
+            Rows = [legacy], Related = messages, Update = (_, _) => Saved(0),
+            FindAndUpdate = (_, update, _) => { fields = update["$set"].AsBsonDocument; return null; }
+        };
+        var item = new Doc("id", "m").Add("sentAtIso", "then").Add("attachments", new BsonArray { new Doc("type", "image") });
+        foreach (var latest in new[] { item, null, new Doc("text", "other") })
+        {
+            messages.Rows = latest == null ? [] : [latest];
+            await Leave(rooms);
+            Assert.AreEqual(latest == item ? "m" : "", fields.Text("lastMessageId"));
+            Assert.AreEqual(new Doc("chatId", "room").Add("sentAtIso", new Doc("$lte", fields["archivedAtIso"])), messages.Filter);
+            Assert.AreEqual(new Doc("sentAtIso", -1).Add("id", -1), messages.Options.Sort.Render(messages.Render));
+        }
+        messages.Failure = "find";
+        await Rejects(rooms, 503);
+        legacy["lastMessageId"] = "known";
+        await Leave(rooms);
+        Assert.AreEqual(4, messages.Finds);
+    }
+
     static Doc Room() => new()
     {
         { "_id", "mine" }, { "id", "room" }, { "ownerUserId", "me" },

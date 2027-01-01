@@ -61,6 +61,26 @@ class ChatLeaveTests(unittest.IsolatedAsyncioTestCase):
             "activities.chats": -2, "activities.chat.all": -2, "activities.chat.contacts": -2,
         }}, session=self.session)
 
+    async def test_archive_links_only_matching_legacy_previews_at_departure(self):
+        self.room.update(memberIds=["me"], lastMessage="Sent an image")
+        item = dict(id="m", sentAtIso="then", attachments=[dict(type="image")])
+        find = self.db.chatMessages.find_one = AsyncMock()
+        for latest, expected in [(item, "m"), (None, None), (dict(item, text="other"), None)]:
+            find.return_value = latest
+            await leave(self.db, self.actor, "room")
+            fields = self.db.chats.find_one_and_update.await_args.args[1]["$set"]
+            self.assertEqual(fields.get("lastMessageId"), expected)
+            find.assert_awaited_with(
+                {"chatId": "room", "sentAtIso": {"$lte": fields["archivedAtIso"]}},
+                sort=[("sentAtIso", -1), ("id", -1)], session=self.session,
+            )
+        find.reset_mock()
+        find.side_effect = OperationFailure("preview")
+        await self.reject(503)
+        self.room.update(lastMessageId="known")
+        await leave(self.db, self.actor, "room")
+        self.assertEqual(find.await_count, 1)
+
     async def test_retry_and_last_member_departure(self):
         self.room.update(archivedAtIso="2026-03-09")
         self.assertEqual((await leave(self.db, {"userId": "me"}, "room"))["chats"], 3)
