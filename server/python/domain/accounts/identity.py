@@ -49,9 +49,12 @@ async def password(req, email, raw):
     if int(await redis.get(key) or 0) >= 5:
         raise HTTPException(429)
     if not hmac.compare_digest(hashlib.sha256(raw.encode()).hexdigest(), expected):
-        await redis.eval(
-            "local n=redis.call('incr',KEYS[1]); if n==1 then redis.call('expire',KEYS[1],60) end; return n", 1, key
-        )
+        tx = redis.pipeline(transaction=True)
+        tx.incr(key)
+        tx.expire(key, 60, nx=True)
+        attempts, _ = await tx.execute()
+        if attempts > 5:
+            raise HTTPException(429)
         raise HTTPException(401)
     await redis.delete(key)
 
@@ -133,7 +136,7 @@ def new_account(uid, email, name, operator):
 
 
 async def proof(req, data):
-    if len(text(data, "provider")) > 32:
+    if len(text(data, "provider").encode("utf-16-le")) > 2 * 32:
         raise HTTPException(400)
     password_login = data.get("email") is not None or data.get("password") is not None
     if is_demo(req):
@@ -145,12 +148,12 @@ async def proof(req, data):
     verified = False
     name = ""
     if password_login:
-        raw = data.get("password") or ""
+        raw = data.get("password") if data.get("password") is not None else ""
         email = text(data, "email").lower()
         if (
             not isinstance(raw, str)
-            or len(raw) > 512
-            or len(email) > 254
+            or len(raw.encode("utf-16-le")) > 2 * 512
+            or len(email.encode("utf-16-le")) > 2 * 254
             or email
             and not re.fullmatch(r"[^\s@]+@[^\s@]+", email)
         ):

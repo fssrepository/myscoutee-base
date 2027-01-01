@@ -29,7 +29,12 @@ static class Identity
         if ((long)(await redis.StringGetAsync(key)) >= 5) throw Reject(429);
         if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(raw)), Convert.FromHexString(expected)))
         {
-            await redis.ScriptEvaluateAsync("local n=redis.call('incr',KEYS[1]); if n==1 then redis.call('expire',KEYS[1],60) end; return n", new RedisKey[] { key });
+            var tx = redis.CreateTransaction();
+            var attempts = tx.StringIncrementAsync(key);
+            var expiry = tx.KeyExpireAsync(key, TimeSpan.FromMinutes(1), ExpireWhen.HasNoExpiry);
+            await tx.ExecuteAsync();
+            await expiry;
+            if (await attempts > 5) throw Reject(429);
             throw Reject(401);
         }
         await redis.KeyDeleteAsync(key);

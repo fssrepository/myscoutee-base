@@ -1,8 +1,6 @@
 using System.Text.Json;
 using System.Linq;
 using System.Collections.Generic;
-using System.Reflection;
-using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -155,15 +153,7 @@ public sealed class ChatStreamTest
                 ConnectionFailureType.SocketFailure, CommandFlags.None, "stream offline", null, CommandStatus.Sent));
             return Task.FromResult<RedisResult>(null);
         });
-        var connection = MongoRead.Mock<IConnectionMultiplexer>((method, _) =>
-        {
-            Assert.AreEqual("GetDatabase", method.Name);
-            return redis;
-        });
-        var store = (Bootstrap.Store)RuntimeHelpers.GetUninitializedObject(typeof(Bootstrap.Store));
-        typeof(Bootstrap.Store).GetField("<Redis>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance)
-            .SetValue(store, connection);
-        return new ServiceCollection().AddSingleton(store).AddSingleton<Catalog>().BuildServiceProvider();
+        return RedisFixture.Services(redis);
     }
 
     [TestMethod]

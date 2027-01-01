@@ -38,11 +38,17 @@ function operatorPassword(Context $ctx, string $email, string $raw): void
         reject(429);
     }
     if (!hash_equals($expected, hash("sha256", $raw))) {
-        $redis->eval(
-            "local n=redis.call('incr',KEYS[1]); if n==1 then redis.call('expire',KEYS[1],60) end; return n",
-            [$key],
-            1,
-        );
+        if (!$redis->multi()) throw new \RedisException("Login counter unavailable");
+        try {
+            $redis->incr($key);
+            $redis->expire($key, 60, "NX");
+        } catch (\Throwable $error) {
+            $redis->discard();
+            throw $error;
+        }
+        $result = $redis->exec();
+        if ($result === false || $result[0] === false) throw new \RedisException("Login counter unavailable");
+        if ($result[0] > 5) reject(429);
         reject(401);
     }
     $redis->del($key);
@@ -161,7 +167,7 @@ function newAccount(string $id, string $email, string $name, bool $operator): ar
 }
 function loginProof(Context $ctx, array $data): ?array
 {
-    if (strlen(text($data, "provider")) > 32) {
+    if (strlen(mb_convert_encoding(text($data, "provider"), "UTF-16LE", "UTF-8")) > 2 * 32) {
         reject(400);
     }
     $password = isset($data["email"]) || isset($data["password"]);
@@ -179,8 +185,8 @@ function loginProof(Context $ctx, array $data): ?array
         $raw = $data["password"] ?? "";
         if (
             !is_string($raw) ||
-            strlen($raw) > 512 ||
-            strlen($email) > 254 ||
+            strlen(mb_convert_encoding($raw, "UTF-16LE", "UTF-8")) > 2 * 512 ||
+            strlen(mb_convert_encoding($email, "UTF-16LE", "UTF-8")) > 2 * 254 ||
             ($email && !preg_match('/^[^\s@]+@[^\s@]+$/D', $email))
         ) {
             reject(400);

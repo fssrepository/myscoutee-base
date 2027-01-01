@@ -32,9 +32,8 @@ async function password(req, email, raw) {
     key = 'login:bootstrap:' + sha(email + ':' + expected);
   if (Number(await redis.get(key)) >= 5) fail(429);
   if (!timingSafeEqual(Buffer.from(sha(raw), 'hex'), Buffer.from(expected, 'hex'))) {
-    await redis.eval("local n=redis.call('incr',KEYS[1]); if n==1 then redis.call('expire',KEYS[1],60) end; return n", {
-      keys: [key],
-    });
+    const [attempts] = await redis.multi().incr(key).expire(key, 60, 'NX').exec();
+    if (attempts > 5) fail(429);
     fail(401);
   }
   await redis.del(key);
