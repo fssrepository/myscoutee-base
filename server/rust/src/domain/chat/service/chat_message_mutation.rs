@@ -746,6 +746,9 @@ mod tests {
             ("attachments", json!({"attachments":[{"type":"event","entityId":"e","ownerUserId":"v","url":" event "}]})),
             ("delete", json!({})),
         ] {
+            if action == "edit" && data["text"] == "second" {
+                stored.insert("text", " old ");
+            }
             let mut replies = owner_access();
             let mut stream = Vec::new();
             if action == "send" {
@@ -808,7 +811,7 @@ mod tests {
                 "send" => assert_eq!(message.message_attachment_keys, ["image:file"]),
                 "edit" => {
                     assert_eq!(message.text, data["text"].as_str().unwrap().trim());
-                    let previous = if message.text == "first" { "" } else { "first" };
+                    let previous = if message.text == "first" { "" } else { " old " };
                     assert_eq!(message.previous_text.last().unwrap().text, previous);
                 }
                 "pin" => {

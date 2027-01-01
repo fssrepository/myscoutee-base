@@ -3,8 +3,19 @@ import test from 'node:test';
 import { nameUUID } from '../common/bootstrap.mjs';
 import { fixture } from './support/chat-rooms.mjs';
 import { MongoServerError } from 'mongodb';
-import { activityRecipients, mark, messageDelivery, publish, write } from '../domain/chat/messages.mjs';
+import { activityRecipients, mark, messageChange, messageDelivery, publish, write } from '../domain/chat/messages.mjs';
 import { frame, receive } from '../domain/chat/socket.mjs';
+
+test('editing preserves original spacing and does not mutate prior history before a successful write', () => {
+  const actor = { uid: 'a', name: 'Alex' };
+  const msg = { senderAvatar: { id: 'a' }, previousText: [{ text: 'first' }], text: ' old ', editedAtIso: 'at' };
+  const change = action => messageChange(msg, action, { text: ' new ' }, [], actor, 'now');
+  assert.deepEqual(change('edit').previousText, [{ text: 'first' }, { text: ' old ', editedAtIso: 'at' }]);
+  assert.deepEqual(msg.previousText, [{ text: 'first' }]);
+  delete msg.text;
+  assert.equal(change('edit').previousText[1].text, '');
+  assert.throws(() => change('send'), { statusCode: 404 });
+});
 
 test('private views stay separate from cached sender and recipient frames', () => {
   const hidden = { senderHidden: true, text: 'masked', mine: false };

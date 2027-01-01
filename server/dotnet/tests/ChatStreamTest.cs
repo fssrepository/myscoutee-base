@@ -16,6 +16,20 @@ namespace MyScoutee.Tests;
 public sealed class ChatStreamTest
 {
     [TestMethod]
+    public void EditsPreserveOriginalSpacingAndDoNotMutatePriorHistoryBeforeStorage()
+    {
+        var msg = new Doc("senderAvatar", new Doc("id", "a")).Add("previousText", new BsonArray { new Doc("text", "first") })
+            .Add("text", " old ").Add("editedAtIso", "at");
+        Doc Change(string action) => Messages.MessageChange(msg, action, new Doc("text", " new "), new BsonArray(),
+            ("a", "Alex", "A", "man"), "now");
+        Assert.AreEqual(new Doc("text", " old ").Add("editedAtIso", "at"), Change("edit")["previousText"][1]);
+        Assert.AreEqual(1, msg.List("previousText").Count);
+        msg["text"] = BsonNull.Value;
+        Assert.AreEqual("", Change("edit")["previousText"][1]["text"].AsString);
+        Assert.AreEqual(404, Assert.Throws<BadHttpRequestException>(() => Change("send")).StatusCode);
+    }
+
+    [TestMethod]
     public async Task DeliveryIsolatesBothBlockDirectionsAndLimitsContactRecipients()
     {
         var users = new MongoRead.Script("users")

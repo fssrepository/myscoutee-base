@@ -243,6 +243,16 @@ if ($sent["senderInitials"] !== "VA" || $sent["senderGender"] !== "woman" || $st
     || $people->batches[0][0]["updateOne"][1]['$inc']["activities.chat.contacts"] !== -2) {
     throw new \RuntimeException("Wrong initial message indexes or counters");
 }
+$history = [["text" => "first"]];
+$original = ["senderAvatar" => ["id" => "a"], "previousText" => $history, "text" => " old ", "editedAtIso" => "at"];
+$change = static fn($msg, $action) => messageChange($msg, $action, ["text" => " new "], [], ["id" => "a"], "Alex", "now");
+if ($change($original, "edit")["previousText"] !== [...$history, ["text" => " old ", "editedAtIso" => "at"]]
+    || $original["previousText"] !== $history) {
+    throw new \RuntimeException("Original edit history was altered");
+}
+unset($original["text"]);
+if ($change($original, "edit")["previousText"][1]["text"] !== "") throw new \RuntimeException("Missing prior text");
+expectRoomStatus(404, fn() => $change($original, "send"));
 $first = $apply("edit", ["text" => " first "]);
 $edited = $stored->msg["editedAtIso"];
 $apply("edit", ["text" => "second"]);

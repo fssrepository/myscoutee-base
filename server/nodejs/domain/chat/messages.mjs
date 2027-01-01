@@ -430,6 +430,63 @@ async function ensureOwners(db, copies, actor, chatId) {
   }
 }
 
+export function messageChange(msg, action, data, attachments, actor, ts) {
+  const { uid, name, initials, kind } = actor;
+  if (['edit', 'delete'].includes(action) && text(msg.senderAvatar, 'id') !== uid) fail(403);
+  if (text(msg, 'deletedAtIso') && ['edit', 'attachments'].includes(action)) fail(400);
+  let change;
+  switch (action) {
+    case 'edit': {
+      const content = text(data, 'text');
+      if (msg.text === content) return null;
+      change = {
+        text: content,
+        editedAtIso: ts,
+        previousText: [...(msg.previousText || []), { text: msg.text ?? '', editedAtIso: msg.editedAtIso || '' }],
+      };
+      break;
+    }
+    case 'delete':
+      change = {
+        text: '',
+        deletedAtIso: ts,
+        previousText: [],
+        deletedByUserId: uid,
+        deletedByName: name,
+        ...attachmentFields([]),
+        replyTo: null,
+        editedAtIso: '',
+        pinnedAtIso: '',
+        pinnedByUserId: '',
+      };
+      break;
+    case 'pin':
+      change = { pinnedAtIso: data?.pinned ? ts : '', pinnedByUserId: data?.pinned ? uid : '' };
+      break;
+    case 'attachments':
+      change = attachmentFields(mergeVotes(msg.attachments || [], attachments, uid));
+      break;
+    case 'reaction': {
+      const reactions = (msg.reactions || []).filter((r) => text(r, 'userId') !== uid);
+      if (text(data, 'emoji'))
+        reactions.push({
+          userId: uid,
+          userName: name,
+          userInitials: initials,
+          userGender: kind,
+          emoji: text(data, 'emoji'),
+          reactedAtIso: ts,
+        });
+      const ids = reactions.map(r => text(r, 'userId')).filter(Boolean);
+      change = { reactions, messageReactionUserIds: [...new Set(ids)] };
+      break;
+    }
+    default:
+      fail(404);
+  }
+  return change;
+}
+
 async function writeMessage(req, profile, chatId, data, action, id, clientId) {
   const db = req.db;
   if (!Object.hasOwn(chatActions, action)) fail(404);
@@ -495,56 +552,8 @@ async function writeMessage(req, profile, chatId, data, action, id, clientId) {
   } else {
     msg = await rows.findOne({ chatId, id });
     if (!msg) fail(404);
-    if (['edit', 'delete'].includes(action) && text(msg.senderAvatar, 'id') !== uid) fail(403);
-    if (text(msg, 'deletedAtIso') && ['edit', 'attachments'].includes(action)) fail(400);
-    let change;
-    switch (action) {
-      case 'edit':
-        if (msg.text === content) return (await project(db, [msg], user, viewer))[0];
-        change = {
-          text: content,
-          editedAtIso: ts,
-          previousText: [...(msg.previousText || []), { text: msg.text, editedAtIso: msg.editedAtIso || '' }],
-        };
-        break;
-      case 'delete':
-        change = {
-          text: '',
-          deletedAtIso: ts,
-          previousText: [],
-          deletedByUserId: uid,
-          deletedByName: name,
-          ...attachmentFields([]),
-          replyTo: null,
-          editedAtIso: '',
-          pinnedAtIso: '',
-          pinnedByUserId: '',
-        };
-        break;
-      case 'pin':
-        change = { pinnedAtIso: data?.pinned ? ts : '', pinnedByUserId: data?.pinned ? uid : '' };
-        break;
-      case 'attachments':
-        change = attachmentFields(mergeVotes(msg.attachments || [], attachments, uid));
-        break;
-      case 'reaction': {
-        const reactions = (msg.reactions || []).filter((r) => text(r, 'userId') !== uid);
-        if (text(data, 'emoji'))
-          reactions.push({
-            userId: uid,
-            userName: name,
-            userInitials: initials,
-            userGender: kind,
-            emoji: text(data, 'emoji'),
-            reactedAtIso: ts,
-          });
-        const ids = reactions.map(r => text(r, 'userId')).filter(Boolean);
-        change = { reactions, messageReactionUserIds: [...new Set(ids)] };
-        break;
-      }
-      default:
-        fail(404);
-    }
+    const change = messageChange(msg, action, data, attachments, { uid, name, initials, kind }, ts);
+    if (!change) return (await project(db, [msg], user, viewer))[0];
     await saveChange(db, msg, change);
   }
   const latest = action === 'send' ? msg : await rows.findOne({ chatId }, { sort: order });

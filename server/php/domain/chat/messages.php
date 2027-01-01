@@ -566,6 +566,70 @@ function ensureChatOwners(Database $db, array $copies, string $actor, string $ci
     return $copies;
 }
 
+function messageChange(
+    array $msg, string $action, array $data, array $attachments, array $author, string $name, string $ts,
+): ?array {
+    $uid = $author["id"];
+    if (in_array($action, ["edit", "delete"], true) && text($msg["senderAvatar"] ?? null, "id") !== $uid) {
+        reject(403);
+    }
+    if (text($msg, "deletedAtIso") !== "" && in_array($action, ["edit", "attachments"], true)) {
+        reject(400);
+    }
+    switch ($action) {
+        case "edit":
+            $content = text($data, "text");
+            if (($msg["text"] ?? "") === $content) return null;
+            $previous = $msg["previousText"] ?? [];
+            $previous[] = ["text" => $msg["text"] ?? "", "editedAtIso" => $msg["editedAtIso"] ?? ""];
+            $change = ["text" => $content, "editedAtIso" => $ts, "previousText" => $previous];
+            break;
+        case "delete":
+            $change = [
+                "text" => "",
+                "deletedAtIso" => $ts,
+                "previousText" => [],
+                "deletedByUserId" => $uid,
+                "deletedByName" => $name,
+                ...messageAttachmentFields([]),
+                "replyTo" => null,
+                "editedAtIso" => "",
+                "pinnedAtIso" => "",
+                "pinnedByUserId" => "",
+            ];
+            break;
+        case "pin":
+            $change = [
+                "pinnedAtIso" => !empty($data["pinned"]) ? $ts : "",
+                "pinnedByUserId" => !empty($data["pinned"]) ? $uid : "",
+            ];
+            break;
+        case "attachments":
+            $merged = mergePollVotes($msg["attachments"] ?? [], $attachments, $uid);
+            $change = messageAttachmentFields($merged);
+            break;
+        case "reaction":
+            $reactions = array_values(array_filter($msg["reactions"] ?? [], fn($r) => text($r, "userId") !== $uid));
+            $emoji = text($data, "emoji");
+            if ($emoji !== "") {
+                $reactions[] = [
+                    "userId" => $uid,
+                    "userName" => $name,
+                    "userInitials" => $author["initials"],
+                    "userGender" => $author["gender"],
+                    "emoji" => $emoji,
+                    "reactedAtIso" => $ts,
+                ];
+            }
+            $ids = profileStrings(array_column($reactions, "userId"));
+            $change = ["reactions" => $reactions, "messageReactionUserIds" => array_values(array_unique($ids))];
+            break;
+        default:
+            reject(404);
+    }
+    return $change;
+}
+
 function persistMessage(
     Context $ctx, array $u, string $cid, array $data, string $action, string $id, string $client,
 ): array {
@@ -645,62 +709,8 @@ function persistMessage(
         if (!$msg) {
             reject(404);
         }
-        if (in_array($action, ["edit", "delete"], true) && text($msg["senderAvatar"] ?? null, "id") !== $uid) {
-            reject(403);
-        }
-        if (text($msg, "deletedAtIso") !== "" && in_array($action, ["edit", "attachments"], true)) {
-            reject(400);
-        }
-        switch ($action) {
-            case "edit":
-                if (($msg["text"] ?? "") === $content) return messageViews($db, [$msg], $u, $viewer)[0];
-                $previous = $msg["previousText"] ?? [];
-                $previous[] = ["text" => $msg["text"], "editedAtIso" => $msg["editedAtIso"] ?? ""];
-                $change = ["text" => $content, "editedAtIso" => $ts, "previousText" => $previous];
-                break;
-            case "delete":
-                $change = [
-                    "text" => "",
-                    "deletedAtIso" => $ts,
-                    "previousText" => [],
-                    "deletedByUserId" => $uid,
-                    "deletedByName" => $name,
-                    ...messageAttachmentFields([]),
-                    "replyTo" => null,
-                    "editedAtIso" => "",
-                    "pinnedAtIso" => "",
-                    "pinnedByUserId" => "",
-                ];
-                break;
-            case "pin":
-                $change = [
-                    "pinnedAtIso" => !empty($data["pinned"]) ? $ts : "",
-                    "pinnedByUserId" => !empty($data["pinned"]) ? $uid : "",
-                ];
-                break;
-            case "attachments":
-                $merged = mergePollVotes($msg["attachments"] ?? [], $attachments, $uid);
-                $change = messageAttachmentFields($merged);
-                break;
-            case "reaction":
-                $reactions = array_values(array_filter($msg["reactions"] ?? [], fn($r) => text($r, "userId") !== $uid));
-                $emoji = text($data, "emoji");
-                if ($emoji !== "") {
-                    $reactions[] = [
-                        "userId" => $uid,
-                        "userName" => $name,
-                        "userInitials" => $author["initials"],
-                        "userGender" => $author["gender"],
-                        "emoji" => $emoji,
-                        "reactedAtIso" => $ts,
-                    ];
-                }
-                $ids = profileStrings(array_column($reactions, "userId"));
-                $change = ["reactions" => $reactions, "messageReactionUserIds" => array_values(array_unique($ids))];
-                break;
-            default:
-                reject(404);
-        }
+        $change = messageChange($msg, $action, $data, $attachments, $author, $name, $ts);
+        if ($change === null) return messageViews($db, [$msg], $u, $viewer)[0];
         $msg = saveMessageChange($db, $msg, $change);
     }
     $latest = $action === "send" ? $msg : $rows->findOne(["chatId" => $cid], ["sort" => MESSAGE_ORDER]);

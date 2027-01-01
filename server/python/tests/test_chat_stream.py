@@ -4,12 +4,26 @@ from unittest.mock import AsyncMock, MagicMock
 from redis.exceptions import RedisError
 from pymongo.errors import DuplicateKeyError, OperationFailure
 from starlette.exceptions import HTTPException
-from base.domain.chat.messages import activity_recipients, mark, message_delivery, publish, write
+from base.domain.chat.messages import activity_recipients, mark, message_change, message_delivery, publish, write
 
 from base.domain.chat.socket import frame, receive
 
 
 class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
+    def test_edit_preserves_original_spacing_and_does_not_mutate_history_before_storage(self):
+        msg = dict(senderAvatar={"id": "a"}, previousText=[{"text": "first"}], text=" old ", editedAtIso="at")
+
+        def change(action):
+            return message_change(msg, action, {"text": " new "}, [], {"id": "a"}, "Alex", "now")
+
+        self.assertEqual(change("edit")["previousText"], [{"text": "first"}, dict(text=" old ", editedAtIso="at")])
+        self.assertEqual(msg["previousText"], [{"text": "first"}])
+        del msg["text"]
+        self.assertEqual(change("edit")["previousText"][1]["text"], "")
+        with self.assertRaises(HTTPException) as rejected:
+            change("send")
+        self.assertEqual(rejected.exception.status_code, 404)
+
     def test_only_the_selected_view_is_visible(self):
         hidden = dict(senderHidden=True, text="masked", mine=False)
         shared = dict(senderId="s", senderName="Alex", text="shared")

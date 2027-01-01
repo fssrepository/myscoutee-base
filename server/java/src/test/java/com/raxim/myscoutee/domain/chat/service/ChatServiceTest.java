@@ -795,9 +795,11 @@ class ChatServiceTest {
                 .thenReturn(List.of(stored));
         when(mongoTemplate.replace(any(Query.class), eq(stored))).thenReturn(UpdateResult.acknowledged(1L, 1L, null));
 
+        stored.setText(" old ");
         var edited = service.editMessage("chat-1", "viewer", " m ", " updated ");
         assertThat(edited.text()).isEqualTo("updated");
         assertThat(stored.getPreviousText()).hasSize(1);
+        assertThat(stored.getPreviousText().getFirst().text()).isEqualTo(" old ");
         assertThat(stored.getEditedAtIso()).isNotBlank();
         service.pinMessage("chat-1", "viewer", "m", true);
         assertThat(stored.getPinnedByUserId()).isEqualTo("viewer");

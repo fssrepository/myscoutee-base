@@ -457,6 +457,60 @@ async def ensure_owners(database, copies, actor, cid):
         copies.append(copy)
 
 
+def message_change(msg, action, data, attachments, author, name, ts):
+    uid = author["id"]
+    if action in ("edit", "delete") and text(msg.get("senderAvatar") or {}, "id") != uid:
+        raise HTTPException(403)
+    if text(msg, "deletedAtIso") and action in ("edit", "attachments"):
+        raise HTTPException(400)
+    if action == "edit":
+        content = text(data, "text")
+        if msg.get("text") == content:
+            return None
+        previous = list(msg.get("previousText") or [])
+        previous.append({"text": msg.get("text") or "", "editedAtIso": msg.get("editedAtIso") or ""})
+        change = {"text": content, "editedAtIso": ts, "previousText": previous}
+    elif action == "delete":
+        change = {
+            "text": "",
+            "deletedAtIso": ts,
+            "previousText": [],
+            "deletedByUserId": uid,
+            "deletedByName": name,
+            **attachment_fields([]),
+            "replyTo": None,
+            "editedAtIso": "",
+            "pinnedAtIso": "",
+            "pinnedByUserId": "",
+        }
+    elif action == "pin":
+        change = {
+            "pinnedAtIso": ts if data.get("pinned") else "",
+            "pinnedByUserId": uid if data.get("pinned") else "",
+        }
+    elif action == "attachments":
+        merged = merge_votes(msg.get("attachments") or [], attachments, uid)
+        change = attachment_fields(merged)
+    elif action == "reaction":
+        reactions = [r for r in msg.get("reactions") or [] if text(r, "userId") != uid]
+        if text(data, "emoji"):
+            reactions.append(
+                {
+                    "userId": uid,
+                    "userName": name,
+                    "userInitials": author["initials"],
+                    "userGender": author["gender"],
+                    "emoji": text(data, "emoji"),
+                    "reactedAtIso": ts,
+                }
+            )
+        ids = dict.fromkeys(text(row, "userId") for row in reactions)
+        change = {"reactions": reactions, "messageReactionUserIds": [key for key in ids if key]}
+    else:
+        raise HTTPException(404)
+    return change
+
+
 async def _write(req, user, cid, data, action, key, client):
     if action not in chat_actions:
         raise HTTPException(404)
@@ -527,54 +581,9 @@ async def _write(req, user, cid, data, action, key, client):
         msg = await rows.find_one({"chatId": cid, "id": key})
         if not msg:
             raise HTTPException(404)
-        if action in ("edit", "delete") and text(msg.get("senderAvatar") or {}, "id") != uid:
-            raise HTTPException(403)
-        if text(msg, "deletedAtIso") and action in ("edit", "attachments"):
-            raise HTTPException(400)
-        if action == "edit":
-            if msg.get("text") == content:
-                return (await project(database, [msg], user, chat))[0]
-            previous = msg.get("previousText") or []
-            previous.append({"text": msg.get("text", ""), "editedAtIso": msg.get("editedAtIso") or ""})
-            change = {"text": content, "editedAtIso": ts, "previousText": previous}
-        elif action == "delete":
-            change = {
-                "text": "",
-                "deletedAtIso": ts,
-                "previousText": [],
-                "deletedByUserId": uid,
-                "deletedByName": name,
-                **attachment_fields([]),
-                "replyTo": None,
-                "editedAtIso": "",
-                "pinnedAtIso": "",
-                "pinnedByUserId": "",
-            }
-        elif action == "pin":
-            change = {
-                "pinnedAtIso": ts if data.get("pinned") else "",
-                "pinnedByUserId": uid if data.get("pinned") else "",
-            }
-        elif action == "attachments":
-            merged = merge_votes(msg.get("attachments") or [], attachments, uid)
-            change = attachment_fields(merged)
-        elif action == "reaction":
-            reactions = [r for r in msg.get("reactions") or [] if text(r, "userId") != uid]
-            if text(data, "emoji"):
-                reactions.append(
-                    {
-                        "userId": uid,
-                        "userName": name,
-                        "userInitials": author["initials"],
-                        "userGender": author["gender"],
-                        "emoji": text(data, "emoji"),
-                        "reactedAtIso": ts,
-                    }
-                )
-            ids = dict.fromkeys(text(row, "userId") for row in reactions)
-            change = {"reactions": reactions, "messageReactionUserIds": [key for key in ids if key]}
-        else:
-            raise HTTPException(404)
+        change = message_change(msg, action, data, attachments, author, name, ts)
+        if change is None:
+            return (await project(database, [msg], user, chat))[0]
         await save_change(database, msg, change)
     latest = msg if action == "send" else await rows.find_one({"chatId": cid}, sort=order)
     summary = message_preview(latest) if latest else None

@@ -451,6 +451,50 @@ public static class Messages
         }
     }
 
+    public static Doc? MessageChange(Doc msg, string action, Doc data, BsonArray attachments,
+        (string uid, string name, string initials, string gender) actor, string ts)
+    {
+        var (uid, name, initials, gender) = actor;
+        if ((action is "edit" or "delete") && msg.Object("senderAvatar").Text("id") != uid) throw Reject(403);
+        if (msg.Text("deletedAtIso") != "" && (action is "edit" or "attachments")) throw Reject(400);
+        Doc change;
+        switch (action)
+        {
+            case "edit":
+                var content = data.Text("text");
+                var original = msg.GetValue("text", "") is BsonString value ? value.Value : "";
+                if (original == content) return null;
+                var previous = new BsonArray(msg.List("previousText"));
+                previous.Add(new Doc { { "text", original }, { "editedAtIso", msg.Text("editedAtIso") } });
+                change = new Doc { { "text", content }, { "editedAtIso", ts }, { "previousText", previous } };
+                break;
+            case "delete":
+                change = AttachmentFields(new BsonArray());
+                change.AddRange(new Doc {
+                    { "text", "" }, { "deletedAtIso", ts }, { "previousText", new BsonArray() },
+                    { "deletedByUserId", uid }, { "deletedByName", name }, { "replyTo", BsonNull.Value },
+                    { "editedAtIso", "" }, { "pinnedAtIso", "" }, { "pinnedByUserId", "" }
+                }.Elements);
+                break;
+            case "pin": change = new Doc { { "pinnedAtIso", data.Flag("pinned") ? ts : "" }, { "pinnedByUserId", data.Flag("pinned") ? uid : "" } }; break;
+            case "attachments":
+                var merged = Polls.MergeVotes(msg.List("attachments"), attachments, uid);
+                change = AttachmentFields(merged);
+                break;
+            case "reaction":
+                var reactions = new BsonArray(msg.List("reactions").OfType<Doc>().Where(r => r.Text("userId") != uid));
+                if (data.Text("emoji") is { Length: > 0 } emoji) reactions.Add(new Doc {
+                    { "userId", uid }, { "userName", name }, { "userInitials", initials },
+                    { "userGender", gender }, { "emoji", emoji }, { "reactedAtIso", ts }
+                });
+                var ids = reactions.OfType<Doc>().Select(r => r.Text("userId")).Where(id => id != "").Distinct();
+                change = new Doc("reactions", reactions).Add("messageReactionUserIds", new BsonArray(ids));
+                break;
+            default: throw Reject(404);
+        }
+        return change;
+    }
+
     static async Task<View> WriteMessage(HttpContext ctx, Doc user, string id, Doc data, string action, string key, string client)
     {
         var db = ctx.Db();
@@ -505,41 +549,8 @@ public static class Messages
         else
         {
             msg = await rows.Find(new Doc { { "chatId", id }, { "id", key } }).FirstOrDefaultAsync() ?? throw Reject(404);
-            if ((action is "edit" or "delete") && msg.Object("senderAvatar").Text("id") != uid) throw Reject(403);
-            if (msg.Text("deletedAtIso") != "" && (action is "edit" or "attachments")) throw Reject(400);
-            Doc change;
-            switch (action)
-            {
-                case "edit":
-                    if (msg.GetValue("text", BsonNull.Value) == content) return (await Project(db, [msg], user, viewer))[0];
-                    var previous = new BsonArray(msg.List("previousText"));
-                    previous.Add(new Doc { { "text", msg.Text("text") }, { "editedAtIso", msg.Text("editedAtIso") } });
-                    change = new Doc { { "text", content }, { "editedAtIso", ts }, { "previousText", previous } };
-                    break;
-                case "delete":
-                    change = AttachmentFields(new BsonArray());
-                    change.AddRange(new Doc {
-                        { "text", "" }, { "deletedAtIso", ts }, { "previousText", new BsonArray() },
-                        { "deletedByUserId", uid }, { "deletedByName", name }, { "replyTo", BsonNull.Value },
-                        { "editedAtIso", "" }, { "pinnedAtIso", "" }, { "pinnedByUserId", "" }
-                    }.Elements);
-                    break;
-                case "pin": change = new Doc { { "pinnedAtIso", data.Flag("pinned") ? ts : "" }, { "pinnedByUserId", data.Flag("pinned") ? uid : "" } }; break;
-                case "attachments":
-                    var merged = Polls.MergeVotes(msg.List("attachments"), attachments, uid);
-                    change = AttachmentFields(merged);
-                    break;
-                case "reaction":
-                    var reactions = new BsonArray(msg.List("reactions").OfType<Doc>().Where(r => r.Text("userId") != uid));
-                    if (data.Text("emoji") is { Length: > 0 } emoji) reactions.Add(new Doc {
-                        { "userId", uid }, { "userName", name }, { "userInitials", initials },
-                        { "userGender", gender }, { "emoji", emoji }, { "reactedAtIso", ts }
-                    });
-                    var ids = reactions.OfType<Doc>().Select(r => r.Text("userId")).Where(id => id != "").Distinct();
-                    change = new Doc("reactions", reactions).Add("messageReactionUserIds", new BsonArray(ids));
-                    break;
-                default: throw Reject(404);
-            }
+            var change = MessageChange(msg, action, data, attachments, (uid, name, initials, gender), ts);
+            if (change == null) return (await Project(db, [msg], user, viewer))[0];
             await SaveChange(rows, msg, change);
         }
         var latest = action == "send" ? msg : await rows.Find(new Doc("chatId", id)).Sort(Order).FirstOrDefaultAsync();
