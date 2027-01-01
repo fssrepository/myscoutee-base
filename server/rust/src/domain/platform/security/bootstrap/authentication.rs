@@ -105,6 +105,7 @@ mod tests {
         let auth = Bootstrap::default();
         for (user, email, password, login) in [
             ("other", EMAIL, "x", EMAIL),
+            (EMAIL, EMAIL, &"g".repeat(64), EMAIL),
             ("other", "other", "x", "other"),
             (EMAIL, EMAIL, "x", EMAIL),
             (EMAIL, EMAIL, &"A".repeat(64), EMAIL),
