@@ -28,6 +28,8 @@ import java.util.Optional;
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.raxim.myscoutee.common.config.mongo.MongoSessionMode;
+import com.raxim.myscoutee.common.config.mongo.MongoSessionModeContext;
 import org.bson.Document;
 import com.raxim.myscoutee.domain.chat.controller.ChatAccessController;
 import com.raxim.myscoutee.domain.chat.dto.ChatDtos.InvitationChat;
@@ -666,6 +668,91 @@ class ChatServiceTest {
         }
         verify(userNotificationService, never()).markChatRead(anyString(), anyString());
         verify(mongoTemplate, never()).updateMulti(any(Query.class), any(), eq(ChatMessage.class));
+    }
+
+    @Test
+    void queryMessagesPageOnlyFallsBackToDemoAdminsInDemoMode() {
+        var admin = "admin-demo-one";
+        try {
+            MongoSessionModeContext.set(MongoSessionMode.REAL);
+            assertThatThrownBy(() -> service.queryMessagesPage("chat-1", admin, 10, null))
+                    .hasMessageContaining("401");
+            MongoSessionModeContext.set(MongoSessionMode.DEMO);
+            assertThatThrownBy(() -> service.queryMessagesPage("chat-1", "viewer", 10, null))
+                    .hasMessageContaining("401");
+            org.mockito.Mockito.verifyNoInteractions(chatsRepository);
+            when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", admin, 0)));
+            assertThat(service.queryMessagesPage("chat-1", " " + admin + " ", 10, null).items()).isEmpty();
+            verify(userNotificationService).currentUnreadCount(admin);
+        } finally {
+            MongoSessionModeContext.clear();
+        }
+    }
+
+    @Test
+    void queryMessagesPageHidesBlockedVotersReadersAndReactionsEvenWithLegacyListEntries() {
+        var item = message("a", "sender", "sender", "2026-03-04T12:15:00Z");
+        var poll = new ChatMessage.ChatMessageAttachmentRecord();
+        poll.setId("poll");
+        poll.setType("poll");
+        poll.setTitle("Choose");
+        poll.setDescription("{options:[{id:'one',votes:[{userId:'voter',name:'Private'}]}]}");
+        var reaction = new ChatMessage.ChatMessageReactionRecord();
+        reaction.setUserId("reactor");
+        reaction.setEmoji("yes");
+        item.setReadBy(java.util.Arrays.asList(null, readAvatar("reader", "R")));
+        item.setReactions(java.util.Arrays.asList(null, reaction));
+        item.setAttachments(java.util.Arrays.asList(null, poll));
+        var empty = message("b", "viewer", "viewer", "2026-03-04T12:14:00Z");
+        empty.setReadBy(null);
+        empty.setReactions(null);
+        empty.setAttachments(null);
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", "", null));
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", "viewer", 0)));
+        when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(2L);
+        when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(eq("chat-1"), any(Pageable.class)))
+                .thenReturn(List.of(item, empty));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenAnswer(call -> {
+            Query query = call.getArgument(0);
+            var peers = query.getQueryObject().getList("$or", Document.class).getLast();
+            assertThat(peers.get("userId", Document.class).get("$in"))
+                    .isEqualTo(java.util.Set.of("sender", "reader", "reactor", "voter"));
+            return List.of(new Document("userId", "viewer").append("blockedUserIds", List.of("reader", "reactor")),
+                    new Document("userId", "voter").append("blockedUserIds", List.of("viewer")));
+        });
+        var page = service.queryMessagesPage("chat-1", "viewer", 10, null, null, false);
+        var visible = page.items().getFirst();
+        assertThat(visible.readBy()).isEmpty();
+        assertThat(visible.reactions()).isEmpty();
+        assertThat(visible.attachments().getFirst().description()).doesNotContain("Private", "voter");
+        assertThat(page.items().getLast().attachments()).isEmpty();
+        assertThat(page.read()).isNull();
+        verify(userNotificationService, never()).markChatRead(anyString(), anyString());
+    }
+
+    @Test
+    void readDeltaWholeChannelOnlyPublishesAfterWinningTheConcurrentReadWithoutAnOwnerCopy() {
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", "sender", 3)));
+        when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(2L);
+        var sent = "2026-03-04T12:15:00Z";
+        var incoming = message("incoming", "sender", "sender", sent);
+        incoming.setSenderAvatar(null);
+        when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(eq("chat-1"), any(Pageable.class)))
+                .thenReturn(List.of(incoming, message("own", "viewer", "sender", sent)));
+        when(mongoTemplate.updateMulti(any(Query.class), any(Update.class), eq(ChatMessage.class)))
+                .thenReturn(UpdateResult.acknowledged(1, 0L, null), UpdateResult.acknowledged(1, 1L, null));
+        assertThat(service.queryMessagesPage("chat-1", "viewer", 10, null).read()).isNull();
+        org.mockito.Mockito.verifyNoInteractions(chatStreamPublisher);
+        var read = service.queryMessagesPage("chat-1", "viewer", 10, null).read();
+        assertThat(read.messageIds()).containsExactly("incoming");
+        assertThat(read.unread()).isZero();
+        var event = ArgumentCaptor.forClass(ChatStreamEvent.class);
+        verify(chatStreamPublisher).publish(event.capture());
+        assertThat(event.getValue().recipientIds()).containsOnlyKeys("sender");
+        verify(mongoTemplate, never()).findAndModify(any(Query.class), any(AggregationUpdate.class), eq(Chat.class));
     }
 
     @Test
