@@ -77,6 +77,7 @@ public class MongoRead : DispatchProxy
         public int Finds;
         public int Counts;
         public BsonDocument Filter;
+        public BsonDocument CountFilter;
         public FindOptions<BsonDocument, BsonDocument> Options;
         public readonly RenderArgs<BsonDocument> Render = new(BsonDocumentSerializer.Instance, BsonSerializer.SerializerRegistry);
 
@@ -122,6 +123,7 @@ public class MongoRead : DispatchProxy
                     return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor<BsonDocument>(SelectRows?.Invoke(Filter) ?? (transaction ? TransactionRows ?? Rows : Rows)));
                 case "CountDocumentsAsync":
                     Counts++;
+                    CountFilter = ((FilterDefinition<BsonDocument>)args[0]).Render(Render);
                     if (Failure == "count") throw new MongoException("count");
                     Assert.IsTrue(Total.HasValue, "Unexpected count");
                     return Task.FromResult(Total.Value);

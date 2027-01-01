@@ -200,6 +200,12 @@ public static class Messages
         else if (chat.Text("channelType") is "appSupport" or "supportCase") inc.Add("activities.chat.appSupport", delta);
         return inc;
     }
+    static string InboxOwner(Doc user)
+    {
+        var account = user.Text("accountUserId");
+        return account == "" ? user.Text("userId") : account;
+    }
+
     public static async Task<View?> Mark(HttpContext ctx, Doc user, Doc chat, List<Doc> rows, bool whole, string target = "", List<Doc>? copies = null)
     {
         var db = ctx.Db();
@@ -212,7 +218,7 @@ public static class Messages
         var ts = Iso();
         List<string> ids = [];
         var match = new Doc { { "chatId", id }, { "senderAvatar.id", new Doc("$ne", uid) }, { "messageReadByUserIds", new Doc("$ne", uid) }, { "deletedAtIso", new Doc("$in", new BsonArray { BsonNull.Value, "" }) } };
-        var recipient = user.Text("accountUserId") is { Length: > 0 } account ? account : uid;
+        var recipient = InboxOwner(user);
         var alerts = new Doc { { "recipientUserId", recipient }, { "hiddenByBlock", new Doc("$ne", true) }, { "kind", "chat-message" }, { "sourceType", "chat" }, { "sourceId", id }, { "readAtIso", BsonNull.Value } };
         var messages = db.Table("chatMessages");
         var update = new Doc("$addToSet", new Doc("readBy", reader).Add("messageReadByUserIds", uid));
@@ -284,7 +290,6 @@ public static class Messages
         var db = ctx.Db();
         var (offset, size) = Bounds(ctx, 20);
         (var chat, var copies, _, user) = await ResolveRoom(db, user, id, history: true);
-        var uid = user.Text("userId");
         var match = new Doc("chatId", chat.Text("id"));
         var cutoff = chat.Text("archivedAtIso");
         if (cutoff != "") match["sentAtIso"] = new Doc("$lte", cutoff);
@@ -313,7 +318,7 @@ public static class Messages
         var read = cutoff == "" && reading && items.Count > 0 ? await Mark(ctx, user, chat, items, offset == 0 && target == "" && string.IsNullOrEmpty(anchor?.at), target, copies) : null;
         var result = new View { { "items", await Project(db, items, user, chat) }, { "total", total }, { "nextCursor", next } };
         result["read"] = read;
-        result["notificationUnread"] = await Inbox.Unread(db, user.Text("accountUserId") is { Length: > 0 } account ? account : uid);
+        result["notificationUnread"] = await Inbox.Unread(db, InboxOwner(user));
         return result;
     }
 
@@ -333,7 +338,8 @@ public static class Messages
             reply = source.Text("subjectUserId") is { Length: > 0 } subject
                 ? new Doc { { "id", id }, { "subjectUserId", subject }, { "sender", "System" }, { "text", source.Text("text") } }
                 : new Doc { { "id", id }, { "sender", source.Text("sender") }, { "text", input.Text("text") } };
-            if (source.Object("senderAvatar").Text("id") is { Length: > 0 } author) reply["senderId"] = author;
+            var author = source.Object("senderAvatar").Text("id");
+            if (author != "") reply["senderId"] = author;
         }
         var filter = new Doc { { "_id", message["_id"] }, { "replyTo.id", id }, { "replyTo.sender", "" }, { "replyTo.text", "" } };
         var result = await rows.UpdateOneAsync(filter, new Doc("$set", new Doc("replyTo", reply)));
@@ -483,7 +489,8 @@ public static class Messages
                 break;
             case "reaction":
                 var reactions = new BsonArray(msg.List("reactions").OfType<Doc>().Where(r => r.Text("userId") != uid));
-                if (data.Text("emoji") is { Length: > 0 } emoji) reactions.Add(new Doc {
+                var emoji = data.Text("emoji");
+                if (emoji != "") reactions.Add(new Doc {
                     { "userId", uid }, { "userName", name }, { "userInitials", initials },
                     { "userGender", gender }, { "emoji", emoji }, { "reactedAtIso", ts }
                 });

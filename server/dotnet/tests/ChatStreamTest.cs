@@ -74,6 +74,18 @@ public sealed class ChatStreamTest
     }
 
     [TestMethod]
+    public async Task PublishingDoesNotSwallowUnexpectedFailures()
+    {
+        var failure = new System.InvalidOperationException("unexpected");
+        var redis = MongoRead.Mock<IDatabase>((_, _) => Task.FromException<RedisResult>(failure));
+        using var services = RedisFixture.Services(redis);
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        var caught = await Assert.ThrowsAsync<System.InvalidOperationException>(
+            () => Messages.Publish(ctx, new Dictionary<string, object> { ["type"] = "typing" }));
+        Assert.AreSame(failure, caught);
+    }
+
+    [TestMethod]
     public void OnlyTheSelectedViewIsSent()
     {
         var message = Doc.Parse("""
@@ -388,7 +400,10 @@ public sealed class ChatStreamTest
         Doc inserted = null;
         messages.Insert = item => {
             inserted = item;
-            throw MongoRead.WriteFailure(code);
+            var failure = MongoRead.WriteFailure(code);
+            // An unconfirmed write without a server write error cannot prove a duplicate.
+            if (code == 0) throw new MongoDB.Driver.MongoWriteException(failure.ConnectionId, null, null, null);
+            throw failure;
         };
         messages.SelectRows = filter => {
             Assert.AreEqual(new Doc("_id", inserted["_id"]).Add("senderAvatar.id", "v"), filter);
@@ -415,7 +430,7 @@ public sealed class ChatStreamTest
         Assert.AreEqual("v", original.GetProperty("senderName").GetString());
         Assert.AreEqual("client", inserted.Text("clientId"));
         foreach (var (client, failure, error) in new[] {
-            ("client", 11000, ""), ("client", 11000, "find"), (" ", 11000, ""), ("client", 121, "")
+            ("client", 11000, ""), ("client", 11000, "find"), (" ", 11000, ""), ("client", 121, ""), ("client", 0, "")
         }) {
             code = failure;
             messages.Failure = error;
@@ -509,6 +524,10 @@ public sealed class ChatStreamTest
         await Messages.Mark(ctx, user, chat, [new Doc("id", "m")], true);
         Assert.AreEqual(3, matches.Count);
         Assert.AreEqual(2, counters.Count(c => c.User == "v"));
+        chat["ownerUserId"] = "v";
+        before = new Doc("unread", 1).Add("channelType", "appSupport");
+        await Messages.Mark(ctx, user, chat, [new Doc("id", "support")], true);
+        Assert.AreEqual(-1, counters[^1].Change["activities.chat.appSupport"].AsInt32);
     }
 
     [TestMethod]
@@ -556,6 +575,10 @@ public sealed class ChatStreamTest
         }
         messages.Rows = [];
         Assert.IsNull((await Messages.History(ctx, user, "room", true))["read"]);
+        Assert.AreEqual("parent", inbox.CountFilter.Text("recipientUserId"));
+        user.Remove("accountUserId");
+        await Messages.History(ctx, user, "room");
+        Assert.AreEqual("v", inbox.CountFilter.Text("recipientUserId"));
         Assert.AreEqual(4, marked);
         Assert.AreEqual(4, writes.Count);
     }
