@@ -170,13 +170,29 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
     },
   } } };
   const apply = (action, data) => write(req, viewer, 'room', data, action, stored?.id, ' client ');
-  const attachments = [{ type: ' IMAGE ', entityId: ' file ' }, { type: 'image', entityId: 'file' },
-    { type: 'voice' }, { entityId: 'missing' }];
+  for (const attachments of ['bad', [null, { type: 'image', entityId: 'file' }]])
+    await assert.rejects(apply('send', { attachments }), { statusCode: 400 });
+  assert.equal(stored, undefined);
+  const attachments = [
+    { type: ' IMAGE ', entityId: ' file ', title: ' Photo ', sizeBytes: -5, lifecycleRevision: 9 },
+    { type: 'image', entityId: 'file', id: ' thumb ', previewUrl: ' link ', status: ' unavailable ' },
+    { type: 'voice' }, { title: 'missing' }, null,
+  ];
   const sent = await apply('send', { attachments });
   assert.equal(warnings.length, 1);
   assert.equal(sent.senderInitials, 'VA');
   assert.equal(sent.senderGender, 'woman');
   assert.equal(stored.clientId, 'client');
+  assert.equal(stored.attachments.length, 2);
+  const [image, thumb] = stored.attachments;
+  assert.equal(image.title, 'Photo');
+  assert.match(image.id, /^[0-9a-f-]{36}$/);
+  assert.equal(image.status, 'available');
+  assert.equal(image.sizeBytes, 0);
+  assert.equal(Object.hasOwn(image, 'lifecycleRevision'), false);
+  assert.equal(thumb.id, 'thumb');
+  assert.equal(thumb.previewUrl, 'link');
+  assert.equal(thumb.status, 'unavailable');
   assert.deepEqual(stored.messageAttachmentKeys, ['image:file']);
   assert.deepEqual(stored.messageReactionUserIds, []);
   assert.equal(summaries[0].update.$set.unread, 0);
@@ -199,7 +215,7 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
   assert.equal(stored.reactions[1].emoji, 'yes');
   await apply('reaction', { emoji: '' });
   assert.deepEqual(stored.messageReactionUserIds, ['p']);
-  await apply('attachments', { attachments: [{ type: 'event', entityId: 'e' }] });
+  await apply('attachments', { attachments: [{ type: 'event', entityId: 'e', url: ' event ' }] });
   assert.deepEqual(stored.messageAttachmentKeys, ['event:e']);
   assert.equal(summaries.length, 8);
   for (const change of summaries.slice(1)) {

@@ -158,11 +158,33 @@ public sealed class ChatStreamTest
         };
         async Task<JsonElement> Apply(string action, Doc data) => JsonSerializer.SerializeToElement(
             await Messages.Write(ctx, viewer, "room", data, action, stored.Text("id"), " client "));
+        foreach (var invalid in new BsonValue[] { "bad", new BsonArray { BsonNull.Value, new Doc("type", "image") } })
+        {
+            try
+            {
+                await Apply("send", new Doc("attachments", invalid));
+                Assert.Fail("Unexpected send");
+            }
+            catch (BadHttpRequestException e) { Assert.AreEqual(400, e.StatusCode); }
+        }
+        Assert.AreEqual(0, stored.ElementCount);
         var files = new BsonArray {
-            new Doc("type", " IMAGE ").Add("entityId", " file "), new Doc("type", "image").Add("entityId", "file"),
-            new Doc("type", "voice"), new Doc("entityId", "missing")
+            new Doc("type", " IMAGE ").Add("entityId", " file ").Add("title", " Photo ").Add("sizeBytes", -5).Add("lifecycleRevision", 9),
+            new Doc("type", "image").Add("entityId", "file").Add("id", " thumb ").Add("previewUrl", " link ").Add("status", " unavailable "),
+            new Doc("type", "voice"), new Doc("title", "missing"), BsonNull.Value
         };
         var sent = await Apply("send", new Doc("attachments", files));
+        var attachments = stored.List("attachments");
+        Assert.AreEqual(2, attachments.Count);
+        var image = attachments[0].AsBsonDocument;
+        Assert.IsTrue(System.Guid.TryParse(image["id"].AsString, out _));
+        Assert.AreEqual("Photo", image["title"].AsString);
+        Assert.AreEqual("available", image["status"].AsString);
+        Assert.AreEqual(0L, image["sizeBytes"].AsInt64);
+        Assert.IsFalse(image.Contains("lifecycleRevision"));
+        Assert.AreEqual("thumb", attachments[1]["id"].AsString);
+        Assert.AreEqual("unavailable", attachments[1]["status"].AsString);
+        Assert.AreEqual("link", attachments[1]["previewUrl"].AsString);
         Assert.AreEqual("VA", sent.GetProperty("senderInitials").GetString());
         Assert.AreEqual("woman", sent.GetProperty("senderGender").GetString());
         Assert.AreEqual("client", stored.Text("clientId"));
@@ -187,7 +209,7 @@ public sealed class ChatStreamTest
         Assert.AreEqual("yes", stored["reactions"][1]["emoji"].AsString);
         await Apply("reaction", new Doc());
         Assert.AreEqual(new BsonArray { "p" }, stored.List("messageReactionUserIds"));
-        await Apply("attachments", new Doc("attachments", new BsonArray { new Doc("type", "event").Add("entityId", "e") }));
+        await Apply("attachments", new Doc("attachments", new BsonArray { new Doc("type", "event").Add("entityId", "e").Add("url", " event ") }));
         Assert.AreEqual(new BsonArray { "event:e" }, stored.List("messageAttachmentKeys"));
         latest = false;
         await Apply("delete", new Doc());

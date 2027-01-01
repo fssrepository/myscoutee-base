@@ -382,6 +382,23 @@ public static class Messages
         message.Merge(change, true);
     }
 
+    static BsonArray NormalizeAttachments(Doc data)
+    {
+        if (data.GetValue("attachments", BsonNull.Value) is not (BsonNull or BsonArray)) throw Reject(400);
+        var items = new BsonArray();
+        foreach (var value in data.List("attachments").OfType<Doc>())
+        {
+            var item = new Doc(value.Strings("id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType"));
+            if (item.Text("type") == "" || (item.Text("title") == "" && item.Text("url") == "" && item.Text("previewUrl") == "")) continue;
+            if (item.Text("id") == "") item["id"] = Guid.NewGuid().ToString();
+            if (item.Text("status") != "unavailable") item["status"] = "available";
+            if (value.GetValue("sizeBytes", BsonNull.Value) is BsonInt32 or BsonInt64)
+                item["sizeBytes"] = Math.Max(0L, value["sizeBytes"].ToInt64());
+            items.Add(item);
+        }
+        return items;
+    }
+
     static Doc AttachmentFields(BsonArray attachments)
     {
         var keys = attachments.OfType<Doc>()
@@ -404,7 +421,7 @@ public static class Messages
         if (!Policy.ChatActions.TryGetValue(action, out var policy)) throw Reject(404);
         if (action != "send" && key == "") throw Reject(400);
         var content = data.Text("text");
-        var attachments = data.List("attachments");
+        var attachments = NormalizeAttachments(data);
         if (content == "" && (action == "edit" || action == "send" && attachments.Count == 0)) throw Reject(400);
         var profileId = user.Text("userId");
         (var viewer, var copies, _, user) = await ResolveRoom(db, user, id, false, missingStatus: 403);

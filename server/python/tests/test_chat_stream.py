@@ -126,10 +126,23 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         async def apply(action, **data):
             return await write(req, viewer, "room", data, action, stored.get("id", ""), " client ")
 
+        for invalid in ("bad", [None, dict(type="image", entityId="file")]):
+            with self.assertRaises(HTTPException) as error:
+                await apply("send", attachments=invalid)
+            self.assertEqual(error.exception.status_code, 400)
+        rows.insert_one.assert_not_called()
         req.app.state.redis.xadd.side_effect = RedisError("stream offline")
         with self.assertLogs("base.domain.chat.messages", level="WARNING"):
-            sent = await apply("send", attachments=[dict(type=" IMAGE ", entityId=" file "), dict(type="image", entityId="file"),
-                                               dict(type="voice"), dict(entityId="missing")])
+            sent = await apply("send", attachments=[
+                dict(type=" IMAGE ", entityId=" file ", title=" Photo ", sizeBytes=-5, lifecycleRevision=9),
+                dict(type="image", entityId="file", id=" thumb ", previewUrl=" link ", status=" unavailable "),
+                dict(type="voice"), dict(title="missing"), None,
+            ])
+        image, thumb = stored["attachments"]
+        self.assertRegex(image["id"], "^[0-9a-f-]{36}$")
+        self.assertEqual((image["title"], image["status"], image["sizeBytes"]), ("Photo", "available", 0))
+        self.assertNotIn("lifecycleRevision", image)
+        self.assertEqual((thumb["id"], thumb["status"], thumb["previewUrl"]), ("thumb", "unavailable", "link"))
         req.app.state.redis.xadd.side_effect = None
         self.assertEqual((sent["senderInitials"], sent["senderGender"], stored["clientId"]), ("VA", "woman", "client"))
         self.assertEqual(stored["messageAttachmentKeys"], ["image:file"])
@@ -152,7 +165,7 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((reaction["userInitials"], reaction["userGender"], reaction["emoji"]), ("VA", "woman", "yes"))
         await apply("reaction", emoji="")
         self.assertEqual(stored["messageReactionUserIds"], ["p"])
-        await apply("attachments", attachments=[dict(type="event", entityId="e")])
+        await apply("attachments", attachments=[dict(type="event", entityId="e", url=" event ")])
         self.assertEqual(stored["messageAttachmentKeys"], ["event:e"])
         self.assertEqual(summaries.await_count, 8)
         for call in summaries.await_args_list[1:]:

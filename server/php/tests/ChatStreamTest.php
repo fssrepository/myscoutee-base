@@ -202,11 +202,23 @@ $stored = $db->chatMessages = new class {
     public function updateMany(array $filter, array $change): void { $this->hidden[] = $filter; }
 };
 $apply = fn($action, $data) => writeMessage($ctx, $viewer, "room", $data, $action, $stored->msg["id"] ?? "", " client ");
+foreach (["bad", [null, ["type" => "image", "entityId" => "file"]]] as $invalid) {
+    expectRoomStatus(400, fn() => $apply("send", ["attachments" => $invalid]));
+}
+if ($stored->msg) throw new \RuntimeException("Invalid attachment reached storage");
 $ctx->server->redis->offline = true;
 $sent = $apply("send", ["attachments" => [
-    ["type" => " IMAGE ", "entityId" => " file "], ["type" => "image", "entityId" => "file"],
-    ["type" => "voice"], ["entityId" => "missing"],
+    ["type" => " IMAGE ", "entityId" => " file ", "title" => " Photo ", "sizeBytes" => -5, "lifecycleRevision" => 9],
+    ["type" => "image", "entityId" => "file", "id" => " thumb ", "previewUrl" => " link ", "status" => " unavailable "],
+    ["type" => "voice"], ["title" => "missing"], null,
 ]]);
+[$image, $thumb] = $stored->msg["attachments"];
+if (count($stored->msg["attachments"]) !== 2 || !preg_match('/^[0-9a-f-]{36}$/', $image["id"])
+    || $image["title"] !== "Photo" || $image["status"] !== "available" || $image["sizeBytes"] !== 0
+    || array_key_exists("lifecycleRevision", $image) || $thumb["id"] !== "thumb"
+    || $thumb["status"] !== "unavailable" || $thumb["previewUrl"] !== "link") {
+    throw new \RuntimeException("Unexpected normalized attachments");
+}
 $ctx->server->redis->offline = false;
 if ($sent["senderInitials"] !== "VA" || $sent["senderGender"] !== "woman" || $stored->msg["clientId"] !== "client"
     || $stored->msg["messageAttachmentKeys"] !== ["image:file"] || $stored->msg["messageReactionUserIds"] !== []
@@ -234,7 +246,7 @@ if ($stored->msg["messageReactionUserIds"] !== ["p", "v"] || $reaction["emoji"] 
     throw new \RuntimeException("Wrong stored reaction");
 }
 $apply("reaction", []);
-$apply("attachments", ["attachments" => [["type" => "event", "entityId" => "e"]]]);
+$apply("attachments", ["attachments" => [["type" => "event", "entityId" => "e", "url" => " event "]]]);
 if ($stored->msg["messageReactionUserIds"] !== ["p"] || $stored->msg["messageAttachmentKeys"] !== ["event:e"]) {
     throw new \RuntimeException("Stale search fields");
 }

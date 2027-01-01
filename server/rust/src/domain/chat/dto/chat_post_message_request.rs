@@ -69,3 +69,47 @@ impl MessageRequest {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_displayable_attachments_keep_normalized_client_fields() {
+        let mut request: MessageRequest = serde_json::from_value(json!({
+            "text":" hello ", "emoji":" yes ",
+            "replyTo":{"id":" m ","text":" excerpt ","senderId":"fake","subjectUserId":"fake"},
+            "attachments":[
+                null, {"title":"No type"}, {"type":"image","entityId":"file","url":" "},
+                {"type":" IMAGE ","entityId":" file ","title":" Photo ","sizeBytes":-5,"lifecycleRevision":9},
+                {"type":"image","id":" thumb ","previewUrl":" link ","status":" unavailable "},
+                {"type":"event","url":" event ","sizeBytes":2}
+            ]
+        })).unwrap();
+        let items = request.normalize();
+        assert_eq!(request.text, "hello");
+        assert_eq!(request.emoji, "yes");
+        let reply = request.reply_to.as_ref().unwrap();
+        assert_eq!(reply.id, "m");
+        assert_eq!(reply.text, "excerpt");
+        assert!(reply.sender_id.is_empty() && reply.subject_user_id.is_empty());
+        assert_eq!(items.len(), 3);
+        assert!(uuid::Uuid::parse_str(&items[0].id).is_ok());
+        assert_eq!(items[0].title, "Photo");
+        assert_eq!(items[0].entity_id, "file");
+        assert_eq!(items[0].status, "available");
+        assert_eq!(items[0].size_bytes, Some(0));
+        assert_eq!(items[0].lifecycle_revision, None);
+        assert_eq!(items[1].id, "thumb");
+        assert_eq!(items[1].preview_url, "link");
+        assert_eq!(items[1].status, "unavailable");
+        assert_eq!(items[1].size_bytes, None);
+        assert_eq!(items[2].url, "event");
+        assert_eq!(items[2].size_bytes, Some(2));
+
+        request.reply_to.as_mut().unwrap().id = " ".into();
+        assert!(request.normalize().is_empty());
+        assert!(request.reply_to.is_none());
+    }
+}

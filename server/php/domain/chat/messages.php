@@ -478,6 +478,22 @@ function messagePreview(array $latest): array
     ];
 }
 
+function normalizeMessageAttachments(mixed $values): array
+{
+    if (!is_array($values) || !array_is_list($values)) reject(400);
+    $items = [];
+    foreach ($values as $value) {
+        if (!is_array($value)) continue;
+        $item = strings($value, "id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType");
+        if ($item["type"] === "" || ($item["title"] === "" && $item["url"] === "" && $item["previewUrl"] === "")) continue;
+        if ($item["id"] === "") $item["id"] = uuid();
+        if ($item["status"] !== "unavailable") $item["status"] = "available";
+        if (is_int($value["sizeBytes"] ?? null)) $item["sizeBytes"] = max(0, $value["sizeBytes"]);
+        $items[] = $item;
+    }
+    return $items;
+}
+
 function messageAttachmentFields(array $attachments): array
 {
     $keys = [];
@@ -514,8 +530,8 @@ function persistMessage(
     if (!isset(CHAT_ACTIONS[$action])) reject(404);
     if ($action !== "send" && $id === "") reject(400);
     $content = text($data, "text");
-    $attachments = $data["attachments"] ?? [];
-    if (!is_array($attachments) || ($content === "" && ($action === "edit" || ($action === "send" && !$attachments)))) {
+    $attachments = normalizeMessageAttachments($data["attachments"] ?? []);
+    if ($content === "" && ($action === "edit" || ($action === "send" && !$attachments))) {
         reject(400);
     }
     $profileId = $u["userId"];

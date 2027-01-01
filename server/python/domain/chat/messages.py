@@ -383,6 +383,26 @@ async def save_change(database, message, change):
     message.update(change)
 
 
+def normalize_attachments(values):
+    if not isinstance(values, list):
+        raise HTTPException(400)
+    items = []
+    for value in values:
+        if not isinstance(value, dict):
+            continue
+        item = strings(value, "id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType")
+        if not item["type"] or not (item["title"] or item["url"] or item["previewUrl"]):
+            continue
+        item["id"] = item["id"] or str(uuid.uuid4())
+        if item["status"] != "unavailable":
+            item["status"] = "available"
+        size = value.get("sizeBytes")
+        if type(size) is int:
+            item["sizeBytes"] = max(0, size)
+        items.append(item)
+    return items
+
+
 def attachment_fields(attachments):
     keys = {}
     for item in attachments:
@@ -406,12 +426,9 @@ async def _write(req, user, cid, data, action, key, client):
     if action != "send" and not key:
         raise HTTPException(400)
     content = text(data, "text")
-    attachments = data.get("attachments") or []
-    if (
-        not isinstance(attachments, list)
-        or not content
-        and (action == "edit" or (action == "send" and not attachments))
-    ):
+    values = data.get("attachments")
+    attachments = normalize_attachments([] if values is None else values)
+    if not content and (action == "edit" or (action == "send" and not attachments)):
         raise HTTPException(400)
     database, profile_id = db(req), user["userId"]
     chat, copies, _, user = await resolve_room(database, user, cid, missing_status=403)

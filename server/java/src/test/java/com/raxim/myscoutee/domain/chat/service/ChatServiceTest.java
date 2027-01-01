@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.bson.Document;
 import com.raxim.myscoutee.domain.chat.controller.ChatAccessController;
 import com.raxim.myscoutee.domain.chat.dto.ChatDtos.InvitationChat;
+import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageAttachmentDto;
 import com.raxim.myscoutee.domain.accounts.dto.ProfileSummaryDto;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -616,6 +617,31 @@ class ChatServiceTest {
         assertThat(controller.syncChatHeader("r", "viewer", null).lastSenderId()).isEqualTo("bob");
         room.setOwnerUserId("c");
         assertThat(controller.queryChatById("r", "viewer").invitedByUserId()).isNull();
+    }
+
+    @Test
+    void messageAttachmentsRequireDisplayContentAndNormalizeClientMetadata() {
+        assertThat(service.normalizeAttachments(null)).isEmpty();
+        assertThat(service.normalizeAttachments(List.of())).isEmpty();
+        var missing = new ChatMessageAttachmentDto(null, " ", "Photo", null, null, null, null, null, null, null, null, null, null, null);
+        var empty = new ChatMessageAttachmentDto(null, "image", " ", "file", null, null, null, null, null, null, "", null, null, null);
+        var photo = new ChatMessageAttachmentDto(" ", " IMAGE ", " Photo ", " file ", " asset ", " v ", null, null,
+                " sub ", " desc ", null, null, " image/png ", -5L);
+        var thumb = new ChatMessageAttachmentDto(" thumb ", "image", "", "file", null, null, " unavailable ", " old ",
+                null, null, null, " link ", null, null);
+        var link = new ChatMessageAttachmentDto(null, "event", null, null, null, null, null, null, null, null, " event ", null, null, 2L);
+        var saved = service.normalizeAttachments(java.util.Arrays.asList(null, missing, empty, photo, thumb, link));
+        assertThat(saved).hasSize(3);
+        assertThat(saved.get(0).getId()).matches("[0-9a-f-]{36}");
+        assertThat(saved.get(0).getTitle()).isEqualTo("Photo");
+        assertThat(saved.get(0).getStatus()).isEqualTo("available");
+        assertThat(saved.get(0).getSizeBytes()).isZero();
+        assertThat(saved.get(1).getId()).isEqualTo("thumb");
+        assertThat(saved.get(1).getPreviewUrl()).isEqualTo("link");
+        assertThat(saved.get(1).getStatus()).isEqualTo("unavailable");
+        assertThat(saved.get(1).getSizeBytes()).isNull();
+        assertThat(saved.get(2).getUrl()).isEqualTo("event");
+        assertThat(saved.get(2).getSizeBytes()).isEqualTo(2L);
     }
 
     @Test

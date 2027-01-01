@@ -365,6 +365,20 @@ export async function saveChange(db, message, change) {
   Object.assign(message, change);
 }
 
+function normalizeAttachments(values) {
+  if (!Array.isArray(values)) fail(400);
+  const items = [];
+  for (const value of values) {
+    const item = strings(value, 'id type title entityId assetType ownerUserId status unavailableReason subtitle description url previewUrl mimeType');
+    if (!item.type || !(item.title || item.url || item.previewUrl)) continue;
+    item.id ||= randomUUID();
+    if (item.status !== 'unavailable') item.status = 'available';
+    if (Number.isSafeInteger(value.sizeBytes)) item.sizeBytes = Math.max(0, value.sizeBytes);
+    items.push(item);
+  }
+  return items;
+}
+
 function attachmentFields(attachments) {
   const keys = new Set();
   for (const item of attachments) {
@@ -388,8 +402,8 @@ async function writeMessage(req, profile, chatId, data, action, id, clientId) {
   if (!Object.hasOwn(chatActions, action)) fail(404);
   if (action !== 'send' && !id) fail(400);
   const content = text(data, 'text');
-  let attachments = data?.attachments || [];
-  if (!Array.isArray(attachments) || (!content && (action === 'edit' || (action === 'send' && !attachments.length))))
+  let attachments = normalizeAttachments(data?.attachments ?? []);
+  if (!content && (action === 'edit' || (action === 'send' && !attachments.length)))
     fail(400);
   const { viewer, copies, actor: user } = await requireChat(db, profile, chatId, false, 403);
   chatId = viewer.id;
