@@ -141,6 +141,11 @@ class ChatInvitationTests(unittest.IsolatedAsyncioTestCase):
         self.db.chatAccess.find_one = AsyncMock()
         self.db.chatAccess.replace_one = AsyncMock(return_value=SimpleNamespace(matched_count=1))
         self.db.users.find_one_and_update = AsyncMock(return_value=None)
+        for version in (True, 1.5, 2**63, -(2**63) - 1):
+            with self.assertRaises(HTTPException) as error:
+                await change_access(self.req, "b", "a", {"action": "approve", "version": version})
+            self.assertEqual(error.exception.status_code, 400)
+        self.session.with_transaction.assert_not_awaited()
         for version in (None, 2**63 - 1):
             self.db.chatAccess.find_one.return_value = dict(self.pending, version=version, status="archived")
             with self.assertRaises(HTTPException) as error:

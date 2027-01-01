@@ -15,6 +15,25 @@ public sealed class ChatAccessTest
         .GetMethod("Decision", BindingFlags.Static | BindingFlags.NonPublic)
         .CreateDelegate<Func<Doc, string, Doc, string, Doc>>();
 
+    [TestMethod]
+    public async System.Threading.Tasks.Task ApprovedPairsUseTheSameUtf16KeyInBothDirections()
+    {
+        var access = new MongoRead.Script("chatAccess") { Rows = [new Doc("version", 3L)] };
+        foreach (var (a, b, key) in new[] {
+            ("sender", "viewer", "6:senderviewer"), ("a", "bc", "1:abc"), ("ab", "c", "2:abc"),
+            ("Éva", "Őrs", "3:ÉvaŐrs"), ("😀", "\uE000", "2:😀\uE000"), ("a😀", "b", "3:a😀b")
+        })
+        {
+            foreach (var pair in new[] { new[] { a, b }, new[] { b, a } })
+            {
+                var (ids, version) = await Chats.ApprovedPair(access.Database(), pair);
+                CollectionAssert.AreEqual(new[] { a, b }, ids);
+                Assert.AreEqual(3L, version);
+                Assert.AreEqual(new Doc("_id", key).Add("status", "approved"), access.Filter);
+            }
+        }
+    }
+
     static Doc Pending() => new()
     {
         { "status", "pending" }, { "requestedBy", "peer" }, { "message", "Hello" },

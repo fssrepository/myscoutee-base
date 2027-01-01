@@ -2,11 +2,19 @@ import unittest
 from unittest.mock import patch
 
 from starlette.exceptions import HTTPException
-from base.domain.chat.access import decision
+from base.domain.chat.access import decision, ordered_pair
 
 
 @patch("base.domain.chat.access.now", return_value="now")
 class ChatAccessTests(unittest.TestCase):
+    def test_pair_keys_use_utf16_length_and_order_in_both_directions(self, clock):
+        for a, b, key in [
+            ("sender", "viewer", "6:senderviewer"), ("a", "bc", "1:abc"), ("ab", "c", "2:abc"),
+            ("Éva", "Őrs", "3:ÉvaŐrs"), ("😀", "\ue000", "2:😀\ue000"), ("a😀", "b", "3:a😀b"),
+        ]:
+            for pair in ([a, b], [b, a]):
+                self.assertEqual(ordered_pair(pair), ([a, b], key))
+
     def test_request_boundaries_and_retries(self, clock):
         expected = {"requestedBy": "me", "status": "pending", "requestedAtIso": "now"}
         for message in ["á" * 160, "🌍" * 80]:

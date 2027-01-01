@@ -160,7 +160,8 @@ async def change_access(req, actor, target, command):
         raise HTTPException(404)
     if any(command.get(k) is not None and not isinstance(command[k], str) for k in ("action", "message", "groupChatId")):
         raise HTTPException(400)
-    if command.get("version") is not None and type(command["version"]) is not int:
+    version = command.get("version")
+    if version is not None and (type(version) is not int or not -(2**63) <= version < 2**63):
         raise HTTPException(400)
     database = db(req)
     ids, pair = ordered_pair([actor, target])

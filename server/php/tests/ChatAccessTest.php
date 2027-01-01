@@ -5,6 +5,15 @@ namespace MyScoutee;
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
 
+foreach ([
+    ["sender", "viewer", "6:senderviewer"], ["a", "bc", "1:abc"], ["ab", "c", "2:abc"],
+    ["Éva", "Őrs", "3:ÉvaŐrs"], ["😀", "\u{E000}", "2:😀\u{E000}"], ["a😀", "b", "3:a😀b"],
+] as [$a, $b, $key]) {
+    foreach ([[$a, $b], [$b, $a]] as $pair) {
+        if (contactPair($pair) !== [[$a, $b], $key]) throw new \RuntimeException("Pair ordering or UTF-16 length");
+    }
+}
+
 function expectDecisionFailure(int $code, ?array $row, string $action, ?int $version = 3, string $group = "", string $message = ""): void
 {
     try {

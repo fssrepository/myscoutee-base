@@ -77,3 +77,89 @@ impl Permissions<'_> {
         Err("contact permission was modified concurrently".into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mongo_test::{Mongo, cursor};
+    use mongodb::bson::Document;
+
+    #[test]
+    fn pair_keys_match_java_utf16_order_and_length() {
+        for (a, b, key) in [
+            ("sender", "viewer", "6:senderviewer"), ("a", "bc", "1:abc"), ("ab", "c", "2:abc"),
+            ("Éva", "Őrs", "3:ÉvaŐrs"), ("😀", "\u{e000}", "2:😀\u{e000}"), ("a😀", "b", "3:a😀b"),
+        ] {
+            assert_eq!(pair_id(a, b), key);
+            assert_eq!(pair_id(b, a), key);
+        }
+    }
+
+    fn change(status: &str, version: Option<i64>) -> Change {
+        Change {
+            id: pair_id("b", "a"), left_user_id: "a".into(), right_user_id: "b".into(),
+            requested_by: "a".into(), status: status.into(), requested_at_iso: "sent".into(),
+            version, ..Default::default()
+        }
+    }
+
+    fn row(status: &str, version: i64) -> Document {
+        doc! {"_id":"1:ab","leftUserId":"a","rightUserId":"b","requestedBy":"a",
+              "requestedAtIso":"sent","status":status,"version":version}
+    }
+
+    fn written(n: i32) -> Document {
+        doc! {"ok":1,"n":n,"nModified":n}
+    }
+
+    fn failure(code: i32) -> Document {
+        doc! {"ok":1,"n":0,"writeErrors":[{"index":0,"code":code,"errmsg":"write error"}]}
+    }
+
+    #[tokio::test]
+    async fn save_only_accepts_identical_retries_and_checks_versions_before_writing() {
+        let saved = |status, version| cursor("chatAccess", vec![row(status, version)]);
+        let mongo = Mongo::new(vec![
+            written(1), failure(11000), saved("pending", 0), written(1),
+            written(0), saved("approved", 1), written(0), saved("rejected", 1),
+            written(0), saved("approved", 2), failure(121),
+        ]).await;
+        let permissions = Permissions(&mongo.db);
+        let pending = change("pending", None);
+        let decision = change("approved", Some(0));
+        for _ in 0..2 {
+            assert_eq!(permissions.save(pending.clone()).await.unwrap().version, Some(0));
+        }
+        for _ in 0..2 {
+            assert_eq!(permissions.save(decision.clone()).await.unwrap().version, Some(1));
+        }
+        for _ in 0..2 {
+            assert!(permissions.save(decision.clone()).await.err().unwrap().to_string().contains("concurrently"));
+        }
+        assert!(permissions.save(pending).await.is_err());
+        assert!(permissions.save(change("approved", Some(i64::MAX))).await.is_err());
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 11);
+        let update = commands[3].get_array("updates").unwrap()[0].as_document().unwrap();
+        assert_eq!(update.get_document("q").unwrap(), &doc! {"_id":"1:ab","version":0_i64});
+        assert_eq!(update.get_document("u").unwrap().get_i64("version").unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_an_approved_permission_grants_access() {
+        let mongo = Mongo::new(vec![
+            cursor("chatAccess", vec![row("approved", 1)]),
+            cursor("chatAccess", vec![row("pending", 0)]), cursor("chatAccess", vec![]),
+            cursor("chatAccess", vec![row("pending", 0), row("approved", 1)]),
+        ]).await;
+        let permissions = Permissions(&mongo.db);
+        assert!(permissions.approved("b", "a").await.unwrap());
+        assert!(!permissions.approved("a", "b").await.unwrap());
+        assert!(!permissions.approved("a", "b").await.unwrap());
+        assert_eq!(permissions.for_user("a").await.unwrap().len(), 2);
+        let commands = mongo.commands();
+        assert_eq!(commands[0].get_document("filter").unwrap(), &doc! {"_id":"1:ab"});
+        assert_eq!(commands[3].get_document("filter").unwrap(),
+            &doc! {"$or":[{"leftUserId":"a"},{"rightUserId":"a"}]});
+    }
+}

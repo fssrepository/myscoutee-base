@@ -29,6 +29,7 @@ sourceSets {
     }
     test.java {
         srcDirs = [rootProject.canonicalTests]
+        include 'com/raxim/myscoutee/domain/chat/service/ContactPermissionServiceTest.java'
         include 'com/raxim/myscoutee/domain/chat/service/ChatStreamIsolationTest.java'
         include 'com/raxim/myscoutee/domain/chat/websocket/ChatWebSocketHandlerTest.java'
     }
