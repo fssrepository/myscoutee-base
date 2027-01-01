@@ -540,7 +540,7 @@ class ChatServiceTest {
         assertThatThrownBy(() -> service.queryMessagesPage("chat-1", "child", 10, null))
                 .hasMessageContaining("401");
         when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(user("viewer", "Viewer", "V")));
-        var page = service.queryMessagesPage("chat-1", "child", 10, null);
+        var page = new ChatsController(service).queryMessagesPage("chat-1", "child", null, 10, null);
         assertThat(page.read()).isNull();
         assertThat(contact.getMemberIds()).isEmpty();
         verify(userNotificationService).currentUnreadCount("viewer");

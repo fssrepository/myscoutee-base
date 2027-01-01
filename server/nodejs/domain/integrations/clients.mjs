@@ -1,3 +1,5 @@
+import { MongoError } from 'mongodb';
+import { activityCount } from '../accounts/profile.mjs';
 import { fail, text, integer } from '../../common/bootstrap.mjs';
 import { settings } from '../localization/bundle.mjs';
 import { listing, byId } from '../chat/chats.mjs';
@@ -38,10 +40,12 @@ async function access(req) {
     );
   if (!token) fail(401);
   const user = await req.db.collection('users').findOne({ userId: token.ownerUserId });
-  if (!active(user) || user.workspaceGroupId || (adminPath && !admin(user))) fail(401);
+  if (adminPath && !admin(user)) fail(403);
+  if (!active(user)) fail(401);
+  if (!adminPath && text(user, 'workspaceGroupId')) fail(403);
   const accessMode = mode(user, token._id, mcp);
   if (accessMode === 'blocked') fail(403);
-  const config = await settings(req.db);
+  const config = adminPath || text(user, 'accountUserId') ? null : await settings(req.db);
   user.admin =
     adminPath || !!(config?.adminAccessEnabled && config.adminEmails?.includes(text(user, 'email').toLowerCase()));
   return { user, accessMode, grant };
@@ -73,23 +77,29 @@ async function api(req) {
     };
   }
   if (path.includes('/mcp/events')) return events(req, user, accessMode, grant);
-  if (!read) fail(403);
   if (path.endsWith('/overview')) {
-    if (!user.admin) fail(403);
-    const row = await req.db
-      .collection('chats')
-      .findOne(
+    if (!user.admin || !admin(user) || (!read && !path.startsWith('/admin-client/'))) fail(403);
+    let row;
+    try {
+      row = await req.db.collection('chats').findOne(
         { ownerUserId: uid, unread: { $gt: 0 }, lastSenderId: { $ne: uid } },
         { projection: { dateIso: 1 }, sort: { dateIso: -1 } },
       );
+    } catch (error) {
+      if (error instanceof MongoError) fail(503);
+      throw error;
+    }
+    const unreadVersion = row?.dateIso ?? '';
+    if (typeof unreadVersion !== 'string') fail(503);
     return {
       attention: {
-        unreadMessages: user.activities?.chat?.all || 0,
-        unreadVersion: text(row, 'dateIso'),
-        failedJobs: user.activities?.adminJobs || 0,
+        unreadMessages: activityCount(user.activities?.chat?.all),
+        unreadVersion,
+        failedJobs: activityCount(user.activities?.adminJobs),
       },
     };
   }
+  if (!read) fail(403);
   if (!personal) fail(403);
   const q = req.query,
     limit = integer(q.limit, 20);

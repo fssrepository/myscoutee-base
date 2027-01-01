@@ -2,11 +2,18 @@
 declare(strict_types=1);
 namespace MyScoutee;
 
+function activityCount(mixed $value): int
+{
+    if (!is_int($value) && (!is_float($value) || !is_finite($value))) {
+        return 0;
+    }
+    return (int) min(2147483647, max(0, $value));
+}
 function counters(?array $source, string $keys): array
 {
     $result = [];
     foreach (explode(" ", $keys) as $key) {
-        $result[$key] = max(0, $source[$key] ?? 0);
+        $result[$key] = activityCount($source[$key] ?? null);
     }
     return $result;
 }

@@ -14,7 +14,7 @@ public class AdminClientAccessService {
     public AdminClientAccessService(WorkspaceProfile.Lookup users, AdministratorClassification admins) { this.users = users; this.admins = admins; }
     public WorkspaceProfile requireAdmin(String id) {
         WorkspaceProfile user = users.findByUserId(id).orElse(null);
-        if (!admins.isAdminUser(user) || user == null || org.springframework.util.StringUtils.hasText(user.getDeletedAtIso())
+        if (user == null || !admins.isAdminUser(user) || org.springframework.util.StringUtils.hasText(user.getDeletedAtIso())
                 || java.util.Set.of("blocked", "deleted", "inactive").contains(String.valueOf(user.getProfileStatus()).toLowerCase())
                 || java.util.Set.of("B", "D", "I").contains(String.valueOf(user.getStatus())))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "An active administrator is required.");

@@ -1,8 +1,16 @@
+from math import isfinite
+
 from base.common.bootstrap import strings, text
 
 
+def activity_count(value):
+    if type(value) is int or (type(value) is float and isfinite(value)):
+        return min(2147483647, max(0, int(value)))
+    return 0
+
+
 def counters(source, fields):
-    return {k: max(0, (source or {}).get(k) or 0) for k in fields.split()}
+    return {k: activity_count((source or {}).get(k)) for k in fields.split()}
 
 
 def menu(user):

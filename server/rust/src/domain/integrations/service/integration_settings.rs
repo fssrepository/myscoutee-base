@@ -3,7 +3,7 @@ use crate::domain::integrations::{IntegrationAccess, Mode};
 use axum::http::StatusCode;
 use mongodb::{
     Database,
-    bson::{Document, doc},
+    bson::{Bson, Document, doc},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,22 +25,31 @@ fn mode(s: &str) -> Mode {
     }
 }
 
-pub(crate) fn profile_access(row: &Document) -> IntegrationAccess {
-    let mut access = IntegrationAccess::default();
-    if let Ok(value) = row.get_document("integrationAccess") {
-        access.revision = value
-            .get_i64("revision")
-            .unwrap_or_else(|_| i64::from(value.get_i32("revision").unwrap_or_default()));
-        access.mcp = mode(value.get_str("mcp").unwrap_or_default());
-        if let Ok(clients) = value.get_document("clients") {
-            for (k, v) in clients {
-                access
-                    .clients
-                    .insert(k.clone(), mode(v.as_str().unwrap_or_default()));
-            }
-        }
+pub(crate) fn profile_access(row: &Document) -> Option<IntegrationAccess> {
+    let value = match row.get("integrationAccess") {
+        None | Some(Bson::Null) => return Some(IntegrationAccess::default()),
+        Some(value) => value.as_document()?,
+    };
+    let mut access = IntegrationAccess {
+        revision: match value.get("revision") {
+            None | Some(Bson::Null) => 0,
+            Some(Bson::Int32(v)) => i64::from(*v),
+            Some(v) => v.as_i64()?,
+        },
+        mcp: match value.get("mcp") {
+            None | Some(Bson::Null) => Mode::Blocked,
+            Some(v) => mode(v.as_str()?),
+        },
+        ..Default::default()
+    };
+    let clients = match value.get("clients") {
+        None | Some(Bson::Null) => return Some(access),
+        Some(v) => v.as_document()?,
+    };
+    for (k, v) in clients {
+        access.clients.insert(k.clone(), mode(v.as_str()?));
     }
-    access
+    Some(access)
 }
 
 pub(super) async fn load_profile(
@@ -57,7 +66,8 @@ pub(super) async fn load_profile(
     else {
         return Ok(None);
     };
-    let access = profile_access(&row);
+    let access = profile_access(&row)
+        .ok_or_else(|| mongodb::error::Error::custom("invalid integration access"))?;
     Ok(Some(Profile {
         account: row
             .get_str("accountUserId")

@@ -1,4 +1,6 @@
 from base.common.bootstrap import db, integer, text
+from base.domain.accounts.profile import activity_count
+from pymongo.errors import PyMongoError
 from base.domain.chat.chats import chat_by_id, listing
 from base.domain.chat.messages import messages
 from base.domain.notifications.inbox import page
@@ -45,12 +47,16 @@ async def access(req):
     if not token:
         raise HTTPException(401)
     u = await database.users.find_one({"userId": token["ownerUserId"]})
-    if not settings.active(u) or u.get("workspaceGroupId") or admin_path and not settings.admin(u):
+    if admin_path and not settings.admin(u):
+        raise HTTPException(403)
+    if not settings.active(u):
         raise HTTPException(401)
+    if not admin_path and text(u, "workspaceGroupId"):
+        raise HTTPException(403)
     mode = settings.mode(u, token["_id"], mcp)
     if mode == "blocked":
         raise HTTPException(403)
-    cfg = await req.app.state.catalogs[database].settings()
+    cfg = {} if admin_path or text(u, "accountUserId") else await req.app.state.catalogs[database].settings()
     u["admin"] = admin_path or (
         cfg.get("adminAccessEnabled") and text(u, "email").lower() in cfg.get("adminEmails", [])
     )
@@ -85,26 +91,34 @@ async def api(req):
         )
     if "/mcp/events" in path:
         return JSONResponse(await events.handle(req, database, u, mode, grant))
-    if not readable:
-        raise HTTPException(403)
     if path.endswith("/overview"):
-        if not u["admin"]:
+        if not u["admin"] or not settings.admin(u) or (not readable and not path.startswith("/admin-client/")):
             raise HTTPException(403)
-        row = await database.chats.find_one(
-            {"ownerUserId": uid, "unread": {"$gt": 0}, "lastSenderId": {"$ne": uid}},
-            {"dateIso": 1},
-            sort=[("dateIso", -1)],
-        )
-        a = u.get("activities") or {}
+        try:
+            row = await database.chats.find_one(
+                {"ownerUserId": uid, "unread": {"$gt": 0}, "lastSenderId": {"$ne": uid}},
+                {"dateIso": 1},
+                sort=[("dateIso", -1)],
+            )
+        except PyMongoError as error:
+            raise HTTPException(503) from error
+        version = (row or {}).get("dateIso")
+        if version is not None and not isinstance(version, str):
+            raise HTTPException(503)
+        activity = u.get("activities")
+        activity = activity if isinstance(activity, dict) else {}
+        chat = activity.get("chat")
         return JSONResponse(
             {
                 "attention": {
-                    "unreadMessages": (a.get("chat") or {}).get("all", 0),
-                    "unreadVersion": text(row or {}, "dateIso"),
-                    "failedJobs": a.get("adminJobs", 0),
+                    "unreadMessages": activity_count(chat.get("all") if isinstance(chat, dict) else None),
+                    "unreadVersion": version or "",
+                    "failedJobs": activity_count(activity.get("adminJobs")),
                 }
             }
         )
+    if not readable:
+        raise HTTPException(403)
     if not personal:
         raise HTTPException(403)
     q = req.query_params

@@ -44,14 +44,20 @@ function clientAccess(Context $ctx): array
         reject(401);
     }
     $u = $db->users->findOne(["userId" => $token["ownerUserId"]]);
-    if (!$u || !active($u) || !empty($u["workspaceGroupId"]) || ($admin && !admin($u))) {
+    if ($admin && (!$u || !admin($u))) {
+        reject(403);
+    }
+    if (!$u || !active($u)) {
         reject(401);
+    }
+    if (!$admin && text($u, "workspaceGroupId") !== "") {
+        reject(403);
     }
     $access = mode($u, $token["_id"], $mcp);
     if ($access === "blocked") {
         reject(403);
     }
-    $settings = catalog($ctx)->settings();
+    $settings = $admin || text($u, "accountUserId") !== "" ? [] : catalog($ctx)->settings();
     $u["admin"] =
         $admin ||
         (!empty($settings["adminAccessEnabled"]) &&
@@ -87,25 +93,33 @@ function clientRequest(Context $ctx, ?string $cid = null): array
     if (str_contains($path, "/mcp/events")) {
         return Events::handle($ctx, $u, $access, $grant);
     }
-    if (!$read) {
-        reject(403);
-    }
     if (str_ends_with($path, "/overview")) {
-        if (!$u["admin"]) {
+        if (!$u["admin"] || !admin($u) || (!$read && !str_starts_with($path, "/admin-client/"))) {
             reject(403);
         }
-        $latest = $ctx->db->chats->findOne(
-            ["ownerUserId" => $uid, "unread" => ['$gt' => 0], "lastSenderId" => ['$ne' => $uid]],
-            ["projection" => ["dateIso" => 1], "sort" => ["dateIso" => -1]],
-        );
+        try {
+            $latest = $ctx->db->chats->findOne(
+                ["ownerUserId" => $uid, "unread" => ['$gt' => 0], "lastSenderId" => ['$ne' => $uid]],
+                ["projection" => ["dateIso" => 1], "sort" => ["dateIso" => -1]],
+            );
+        } catch (\MongoDB\Driver\Exception\Exception) {
+            reject(503);
+        }
+        $version = $latest["dateIso"] ?? "";
+        if (!is_string($version)) {
+            reject(503);
+        }
         $a = $u["activities"] ?? [];
         return [
             "attention" => [
-                "unreadMessages" => $a["chat"]["all"] ?? 0,
-                "unreadVersion" => text($latest, "dateIso"),
-                "failedJobs" => $a["adminJobs"] ?? 0,
+                "unreadMessages" => activityCount($a["chat"]["all"] ?? null),
+                "unreadVersion" => $version,
+                "failedJobs" => activityCount($a["adminJobs"] ?? null),
             ],
         ];
+    }
+    if (!$read) {
+        reject(403);
     }
     if (!$personal) {
         reject(403);

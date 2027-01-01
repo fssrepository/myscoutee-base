@@ -80,11 +80,24 @@ function endpoint(Database $db): array
 function mode(array $u, ?string $token = null, bool $mcp = false): string
 {
     $access = $u["integrationAccess"] ?? [];
+    if (!is_array($access) || ($access && array_is_list($access)) ||
+        (isset($access["mcp"]) && !is_string($access["mcp"]))) {
+        return "blocked";
+    }
+    $clients = $access["clients"] ?? [];
+    if (!is_array($clients) || ($clients && array_is_list($clients))) {
+        return "blocked";
+    }
+    foreach ($clients as $value) {
+        if (!is_string($value)) {
+            return "blocked";
+        }
+    }
     $ceiling = (int) array_search(strtolower(text($access, "mcp")), MODES, true);
     if ($token === null) {
         return MODES[$ceiling];
     }
-    $rank = (int) array_search(strtolower($access["clients"][$token] ?? "write"), MODES, true);
+    $rank = (int) array_search(strtolower($clients[$token] ?? "write"), MODES, true);
     return MODES[$mcp ? min($rank, $ceiling) : $rank];
 }
 function tokenView(array $t, array $u): array

@@ -1,6 +1,9 @@
 import { strings, text } from '../../common/bootstrap.mjs';
 
-const counts = (doc, names) => Object.fromEntries(names.split(' ').map((key) => [key, Math.max(0, doc?.[key] || 0)]));
+export function activityCount(value) {
+  return Number.isFinite(value) ? Math.min(2147483647, Math.max(0, Math.trunc(value))) : 0;
+}
+const counts = (doc, names) => Object.fromEntries(names.split(' ').map((key) => [key, activityCount(doc?.[key])]));
 export function menu(user) {
   const a = user.activities,
     c = a?.chat;

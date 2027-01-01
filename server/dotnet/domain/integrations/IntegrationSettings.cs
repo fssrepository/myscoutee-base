@@ -29,10 +29,14 @@ public static class IntegrationSettings
     }
     public static string Mode(Doc u, string? id = null, bool mcp = false)
     {
+        if (u.GetValue("integrationAccess", BsonNull.Value) is not (BsonNull or Doc)) return "blocked";
         var access = u.Object("integrationAccess");
+        if (access.GetValue("mcp", BsonNull.Value) is not (BsonNull or BsonString) ||
+            access.GetValue("clients", BsonNull.Value) is not (BsonNull or Doc)) return "blocked";
         var ceiling = Math.Max(0, Array.IndexOf(Modes, access.Text("mcp").ToLowerInvariant()));
         if (id == null) return Modes[ceiling];
         var clients = access.Object("clients");
+        if (clients.Values.Any(value => !value.IsString)) return "blocked";
         var rank = clients.Contains(id) ? Math.Max(0, Array.IndexOf(Modes, clients.Text(id).ToLowerInvariant())) : 1;
         return Modes[mcp ? Math.Min(ceiling, rank) : rank];
     }

@@ -334,12 +334,7 @@ mod tests {
     use super::super::test_support::actor;
 
     fn state() -> Extension<ChatState> {
-        Extension(ChatState {
-            #[cfg(feature = "transport")]
-            inbox: None,
-            presentation: Default::default(), notifications: Default::default(),
-            sessions: Arc::default(), config: Arc::new(crate::domain::platform::Runtime::load()),
-        })
+        Extension(ChatState::for_test())
     }
 
     fn query<T: serde::de::DeserializeOwned>(raw: &str) -> Query<T> {
@@ -454,5 +449,19 @@ mod tests {
             Json::from_bytes(br#"{"text":"hello"}"#)).await;
         assert_eq!(result.unwrap_err(), StatusCode::FORBIDDEN);
         assert_eq!(mongo.commands().len(), 2);
+    }
+}
+
+#[cfg(test)]
+impl ChatState {
+    pub(crate) fn for_test() -> Self {
+        Self {
+            #[cfg(feature = "transport")]
+            inbox: None,
+            presentation: Default::default(),
+            notifications: Default::default(),
+            sessions: Arc::default(),
+            config: Arc::new(crate::domain::platform::Runtime::load()),
+        }
     }
 }

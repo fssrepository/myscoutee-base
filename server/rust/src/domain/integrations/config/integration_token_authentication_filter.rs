@@ -169,7 +169,7 @@ pub async fn load_client(
             denied
         })?;
     identity.access_mode =
-        profile_access(&profile).effective(&identity.token_id, identity.scope == MCP);
+        profile_access(&profile).ok_or(StatusCode::FORBIDDEN)?.effective(&identity.token_id, identity.scope == MCP);
     if identity.access_mode == Mode::Blocked {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -188,7 +188,7 @@ pub async fn load_client(
     } else {
         None
     };
-    let base = group.is_empty() && owner.is_empty();
+    let base = !admin_client && group.is_empty() && owner.is_empty();
     let email = text(&profile, "email");
     let is_admin = base && login.roles(demo).settings.is_admin_email(email);
     let operator =

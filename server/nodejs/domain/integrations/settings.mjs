@@ -56,7 +56,11 @@ export async function endpoint(db) {
   return { base, origin: new URL(base).origin };
 }
 export function mode(u, token, mcp = false) {
-  const access = u.integrationAccess || {};
+  const access = u.integrationAccess ?? {};
+  if (typeof access !== 'object' || Array.isArray(access) ||
+      (access.clients != null && (typeof access.clients !== 'object' || Array.isArray(access.clients) ||
+        Object.values(access.clients).some(value => typeof value !== 'string'))) ||
+      (access.mcp != null && typeof access.mcp !== 'string')) return 'blocked';
   const ceiling = Math.max(0, modes.indexOf(text(access, 'mcp').toLowerCase()));
   if (token == null) return modes[ceiling];
   const rank = Math.max(0, modes.indexOf((access.clients?.[token] ?? 'write').toLowerCase()));

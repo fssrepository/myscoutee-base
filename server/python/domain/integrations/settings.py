@@ -91,7 +91,16 @@ async def endpoint(database):
 
 
 def mode(user, token=None, mcp=False):
-    access = user.get("integrationAccess") or {}
+    access = user.get("integrationAccess")
+    if access is None:
+        access = {}
+    if not isinstance(access, dict):
+        return "blocked"
+    clients = access.get("clients")
+    if clients is not None and (not isinstance(clients, dict) or not all(isinstance(v, str) for v in clients.values())):
+        return "blocked"
+    if access.get("mcp") is not None and not isinstance(access["mcp"], str):
+        return "blocked"
     ceiling = text(access, "mcp").lower()
     ceiling = ceiling if ceiling in modes else "blocked"
     if token is None:

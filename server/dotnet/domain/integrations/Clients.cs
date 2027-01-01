@@ -27,10 +27,13 @@ public static class Clients
         else token = await Claim(ctx, db, value, ctx.Header("X-MyScoutee-Client-Id"), admin ? "admin-client" : "integration");
         if (token == null) throw Reject(401);
         var u = await db.Table("users").Find(new Doc("userId", token["ownerUserId"])).FirstOrDefaultAsync();
-        if (!Active(u) || u.Text("workspaceGroupId") != "" || admin && !Admin(u)) throw Reject(401);
+        if (admin && !Admin(u)) throw Reject(403);
+        if (!Active(u)) throw Reject(401);
+        if (!admin && u.Text("workspaceGroupId") != "") throw Reject(403);
         var mode = Mode(u, token.Id(), mcp);
         if (mode == "blocked") throw Reject(403);
-        var settings = await ctx.RequestServices.GetRequiredService<Catalog>().Settings(db);
+        var settings = admin || u.Text("accountUserId") != "" ? null
+            : await ctx.RequestServices.GetRequiredService<Catalog>().Settings(db);
         u["admin"] = admin || settings.Flag("adminAccessEnabled") && settings.List("adminEmails").Contains(u.Text("email").ToLowerInvariant());
         return (u, mode, grant);
     }
@@ -49,15 +52,22 @@ public static class Clients
             return Results.Json(new { connected = true, maxBatchSize = 1000, profileId = uid, profileName = u.Text("name"), groupId = (string?)null, groupName = (string?)null, operations, inviteGroups = Array.Empty<string>(), accessMode });
         }
         if (path.Contains("/mcp/events")) return await Events.Handle(ctx, u, accessMode, grant);
-        if (!read) throw Reject(403);
         if (path.EndsWith("/overview"))
         {
-            if (!u.Flag("admin")) throw Reject(403);
-            var row = await db.Table("chats").Find(new Doc { { "ownerUserId", uid }, { "unread", new Doc("$gt", 0) }, { "lastSenderId", new Doc("$ne", uid) } })
-                .Sort(new Doc("dateIso", -1)).Project<Doc>(new Doc("dateIso", 1)).FirstOrDefaultAsync();
+            if (!u.Flag("admin") || !Admin(u) || !read && !ctx.Request.Path.StartsWithSegments("/admin-client")) throw Reject(403);
+            Doc? row;
+            try
+            {
+                row = await db.Table("chats").Find(new Doc { { "ownerUserId", uid }, { "unread", new Doc("$gt", 0) }, { "lastSenderId", new Doc("$ne", uid) } })
+                    .Sort(new Doc("dateIso", -1)).Project<Doc>(new Doc("dateIso", 1)).FirstOrDefaultAsync();
+            }
+            catch (MongoException) { throw Reject(503); }
+            var date = row?.GetValue("dateIso", BsonNull.Value);
+            if (date is not (null or BsonNull or BsonString)) throw Reject(503);
             var act = u.Object("activities");
-            return Results.Json(new { attention = new { unreadMessages = act.Object("chat").CountOf("all"), unreadVersion = row.Text("dateIso"), failedJobs = act.CountOf("adminJobs") } });
+            return Results.Json(new { attention = new { unreadMessages = act.Object("chat").CountOf("all"), unreadVersion = (date as BsonString)?.Value ?? "", failedJobs = act.CountOf("adminJobs") } });
         }
+        if (!read) throw Reject(403);
         if (!personal) throw Reject(403);
         var limit = ctx.Number("limit", 20);
         if (limit is < 1 or > 100) throw Reject(400);

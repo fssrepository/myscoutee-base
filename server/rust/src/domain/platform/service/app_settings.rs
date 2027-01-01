@@ -57,7 +57,7 @@ impl Settings {
     }
     pub fn is_admin_email(&self, email: &str) -> bool {
         let v = self.snapshot.read().unwrap();
-        v.admin_access_enabled.unwrap_or(true)
+        v.admin_access_enabled == Some(true)
             && v.admin_emails.contains(&email.trim().to_lowercase())
     }
     pub fn admin_emails(&self) -> Vec<String> {
