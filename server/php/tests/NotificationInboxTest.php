@@ -159,3 +159,44 @@ $notices->failure = "page";
 expectRoomStatus(503, fn() => $page(""));
 $notices->failure = "";
 echo "PASS timestamp and id cursors keep the requested workspace\n";
+
+$sync = function (mixed $payload) use ($database) {
+    $path = "/notifications/sync";
+    $body = is_string($payload) ? $payload : json_encode($payload, JSON_THROW_ON_ERROR);
+    $ctx = snapshotContext(["userId" => "owner"], $path, null, $database, "POST", $body);
+    inbox($ctx->server);
+    return readRoom($ctx, $path, "POST");
+};
+$notices->finds = $notices->counts = [];
+foreach (["{", "{} {}", [], 4, ["bucket" => 1], ["workspace" => false], ["limit" => "1"], ["loadedTail" => []],
+    ["loadedTail" => ["id" => true]], '{"knownItems":{}}', ["knownItems" => [1]], ["knownItems" => [["id" => 1]]],
+    ["knownItems" => [["revision" => "2"]]], ["knownItems" => array_fill(0, 501, ["id" => "n"])]] as $body) {
+    expectRoomStatus(400, fn() => $sync($body));
+}
+if ($notices->counts || $notices->finds) throw new \RuntimeException("Invalid sync reached storage");
+$notices->page = [];
+$valid = $sync(["knownItems" => [null, ["id" => " "], ...array_fill(0, 500, ["id" => "0"])]]);
+if ($valid["removedIds"] !== ["0"] || end($notices->finds)[1]["limit"] !== 500) {
+    throw new \RuntimeException("Valid sync limit or numeric id lost");
+}
+if ($sync(null)["upserts"] !== []) throw new \RuntimeException("Unexpected empty sync result");
+$row = fn($id, $revision, $group = "g") => ["_id" => $id, "revision" => $revision, "payload" => ["workspaceGroupId" => $group]];
+$notices->finds = [];
+$notices->cached = [$row("later", 3), $row("same", 4000000000), $row("other", 2, "h"),
+    $row("read", 1) + ["readAtIso" => $date], $row("edited", 2)];
+$notices->page = [$row("new", 1), $row("edited", 4)];
+$known = array_map(fn($id) => ["id" => $id], [" edited ", "later", "0", "other", "read", "edited", " "]);
+$known[] = ["id" => "same", "revision" => 4000000000];
+$result = $sync(["workspace" => "g", "knownItems" => $known, "loadedTail" => ["id" => "0", "createdAtIso" => $date]]);
+[$match, $options] = $notices->finds[1];
+if ($result["removedIds"] !== ["0", "other", "read"] || array_column($result["upserts"], "id") !== ["edited", "later", "new"] ||
+    array_column($result["upserts"], "revision") !== [4, 3, 1] || $options["limit"] !== 27 ||
+    $notices->finds[0][0] != $visible + ["_id" => ['$in' => ["edited", "later", "0", "other", "read", "same"]]] ||
+    $match['$or'] !== [["createdDate" => ['$gt' => $date]], ["createdDate" => $date, "_id" => ['$gte' => "0"]]]) {
+    throw new \RuntimeException("Invalid sync order, revision or workspace filter");
+}
+$notices->cached = [$row("read", 2, "") + ["readAtIso" => $date], $row("moved", 2)];
+$notices->page = [];
+$main = $sync(["workspace" => "main", "bucket" => "all", "knownItems" => [["id" => "read"], ["id" => "moved"]]]);
+if ($main["removedIds"] !== ["moved"] || $main["upserts"][0]["id"] !== "read") throw new \RuntimeException("Main workspace");
+echo "PASS sync tracks revisions, removals, ties and counted ids\n";

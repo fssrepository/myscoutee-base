@@ -150,3 +150,60 @@ test('pages retain the timestamp and id tie breaker inside the requested workspa
   rows.userNotifications = new MongoServerError({ message: 'unavailable' });
   assert.equal((await app.inject('/notifications')).statusCode, 503);
 });
+
+function syncing(t) {
+  const { app, rows, db } = setup(t);
+  rows.total = 3;
+  rows.userNotifications = [];
+  const notifications = db.collection('userNotifications');
+  const find = notifications.find;
+  notifications.find = (q, opts) => {
+    if (opts) { rows.match = q; return find(q, opts); }
+    rows.visible = q;
+    return rows.cached;
+  };
+  const collection = db.collection;
+  db.collection = key => key === 'userNotifications' ? notifications : collection(key);
+  const sync = payload => app.inject({ method: 'POST', url: '/notifications/sync',
+    headers: { 'content-type': 'application/json' }, payload });
+  return { rows, sync };
+}
+
+test('sync validates known items before reading and counts only nonblank ids', async t => {
+  const { rows, sync } = syncing(t);
+  for (const body of [undefined, '{', '{} {}', [], 4, { bucket: 1 }, { workspace: false }, { limit: '1' },
+    { loadedTail: [] }, { loadedTail: { id: true } }, { knownItems: {} }, { knownItems: [1] },
+    { knownItems: [{ id: 1 }] }, { knownItems: [{ revision: '2' }] }, { knownItems: [{ revision: 1e20 }] },
+    { knownItems: Array(501).fill({ id: 'n' }) }])
+    assert.equal((await sync(body)).statusCode, 400, JSON.stringify(body)?.slice(0, 60));
+  assert.equal(rows.counted, undefined);
+  assert.equal(rows.visible, undefined);
+  rows.cached = [];
+  const valid = await sync({ knownItems: [null, { id: ' ' }, ...Array(500).fill({ id: '0' })] });
+  assert.deepEqual(valid.json().removedIds, ['0']);
+  assert.equal(rows.options[0].limit, 500);
+  assert.equal((await sync('null')).statusCode, 200);
+});
+
+test('sync preserves known order and removes read, moved and missing notifications', async t => {
+  const { rows, sync } = syncing(t);
+  const row = (id, revision, group = 'g') => ({ _id: id, revision, payload: { workspaceGroupId: group } });
+  rows.cached = [row('later', 3), row('same', 4000000000), row('other', 2, 'h'),
+    { ...row('read', 1), readAtIso: date }, row('edited', 2)];
+  rows.userNotifications = [row('new', 1), row('edited', 4)];
+  const knownItems = [' edited ', 'later', '0', 'other', 'read', 'edited', ' '].map(id => ({ id }));
+  knownItems.push({ id: 'same', revision: 4000000000 });
+  const result = await sync({ workspace: 'g', knownItems, loadedTail: { id: '0', createdAtIso: date } });
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(result.json().removedIds, ['0', 'other', 'read']);
+  assert.deepEqual(result.json().upserts.map(r => [r.id, r.revision]), [['edited', 4], ['later', 3], ['new', 1]]);
+  assert.deepEqual(rows.visible, { recipientUserId: 'b', hiddenByBlock: { $ne: true },
+    _id: { $in: ['edited', 'later', '0', 'other', 'read', 'same'] } });
+  assert.deepEqual(rows.match.$or, [{ createdDate: { $gt: date } }, { createdDate: date, _id: { $gte: '0' } }]);
+  assert.equal(rows.options[0].limit, 27);
+  rows.userNotifications = [];
+  rows.cached = [{ ...row('read', 2, ''), readAtIso: date }, row('moved', 2)];
+  const main = (await sync({ bucket: 'all', workspace: 'main', knownItems: [{ id: 'read' }, { id: 'moved' }] })).json();
+  assert.deepEqual(main.removedIds, ['moved']);
+  assert.equal(main.upserts[0].id, 'read');
+});

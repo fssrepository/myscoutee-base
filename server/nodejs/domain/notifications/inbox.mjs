@@ -39,6 +39,32 @@ function notificationBucket(value) {
   return name;
 }
 
+function syncWindow(q) {
+  function checkStrings(obj, fields) {
+    if (obj == null) return;
+    if (typeof obj !== 'object' || Array.isArray(obj) ||
+        fields.some(k => obj[k] != null && typeof obj[k] !== 'string')) fail(400);
+  }
+  if (q === undefined) fail(400);
+  checkStrings(q, ['bucket', 'workspace']);
+  checkStrings(q.loadedTail, ['id', 'createdAtIso']);
+  if (q.limit != null && !Number.isInteger(q.limit)) fail(400);
+  const items = q.knownItems ?? [];
+  if (!Array.isArray(items)) fail(400);
+  const revisions = new Map();
+  let size = 0;
+  for (const item of items) {
+    checkStrings(item, ['id']);
+    const revision = item?.revision ?? 1;
+    if (!Number.isInteger(revision) || revision < -(2 ** 63) || revision >= 2 ** 63) fail(400);
+    const id = text(item, 'id');
+    if (!id) continue;
+    if (++size > 500) fail(400);
+    revisions.set(id, Math.max(1, revision));
+  }
+  return { size, revisions };
+}
+
 export async function page(db, user, q, sync = false) {
   const recipientUserId = user.userId,
     bucket = notificationBucket(text(q, 'bucket')),
@@ -48,8 +74,7 @@ export async function page(db, user, q, sync = false) {
   const query = { recipientUserId, hiddenByBlock: { $ne: true } };
   if (bucket === 'new') query.readAtIso = null;
   if (workspace && workspace !== 'all') query['payload.workspaceGroupId'] = workspace === 'main' ? null : workspace;
-  const known = sync ? q?.knownItems || [] : [];
-  if (!Array.isArray(known) || known.length > 500) fail(400);
+  const known = sync ? syncWindow(q) : null;
   let tail = sync ? q?.loadedTail : null;
   const token = sync ? '' : text(q, 'cursor');
   if (token) {
@@ -58,6 +83,12 @@ export async function page(db, user, q, sync = false) {
     const parts = Buffer.from(cursor, 'base64url').toString().split('\n');
     if (parts.length !== 3 || notificationBucket(parts[0]) !== bucket || !chatDate(parts[1], true) || !parts[2].trim()) fail(400);
     tail = { id: parts[2].trim(), createdAtIso: parts[1] };
+  }
+  const cached = new Map();
+  if (known?.revisions.size) {
+    const ids = [...known.revisions.keys()].map(key);
+    for await (const row of rows.find({ recipientUserId, hiddenByBlock: { $ne: true }, _id: { $in: ids } }))
+      cached.set(String(row._id), row);
   }
   const total = await rows.countDocuments(query);
   const unreadCount =
@@ -72,18 +103,23 @@ export async function page(db, user, q, sync = false) {
       { createdDate: date, _id: { [sync ? '$gte' : '$lt']: key(last) } },
     ];
   const loaded = await rows
-    .find(match, { sort: { createdDate: -1, _id: -1 }, limit: sync ? Math.min(500, known.length + limit) : limit + 1 })
+    .find(match, { sort: { createdDate: -1, _id: -1 }, limit: sync ? Math.min(500, known.size + limit) : limit + 1 })
     .toArray();
-  if (sync) {
-    const revisions = new Map(known.filter((k) => text(k, 'id')).map((k) => [k.id, Math.max(1, k.revision || 0)]));
-    const cached = new Map();
-    if (revisions.size)
-      for await (const row of rows.find({ ...query, _id: { $in: [...revisions.keys()].map(key) } }))
-        cached.set(String(row._id), row);
-    const removedIds = [...revisions.keys()].filter((id) => !cached.has(id));
-    for (const row of loaded) cached.set(String(row._id), row);
-    const changed = [...cached.values()].filter((r) => revisions.get(String(r._id)) !== Math.max(1, r.revision || 0));
-    return { ...summary, removedIds, upserts: await records(db, changed) };
+  if (known) {
+    const removedIds = [], changes = new Map();
+    const add = row => {
+      const id = String(row._id);
+      if (known.revisions.get(id) !== Math.max(1, row.revision || 0)) changes.set(id, row);
+    };
+    for (const id of known.revisions.keys()) {
+      const row = cached.get(id);
+      const group = text(row?.payload, 'workspaceGroupId');
+      const moved = workspace && workspace !== 'all' && group !== (workspace === 'main' ? '' : workspace);
+      if (!row || moved || (bucket === 'new' && text(row, 'readAtIso'))) removedIds.push(id);
+      else add(row);
+    }
+    loaded.forEach(add);
+    return { ...summary, removedIds, upserts: await records(db, [...changes.values()]) };
   }
   let nextCursor = null;
   if (loaded.length > limit) {
@@ -108,7 +144,7 @@ function authenticated(handle) {
 
 export function inbox(app) {
   app.get('/notifications', authenticated((req, user) => page(req.db, user, req.query)));
-  app.post('/notifications/sync', authenticated((req, user) => page(req.db, user, req.body, true)));
+  app.post('/notifications/sync', authenticated((req, user) => page(req.db, user, req.body === null ? {} : req.body, true)));
   app.post('/notifications/:id/read', authenticated(async (req, { userId }) => {
     const id = text(req.params, 'id');
     if (!id) fail(400);

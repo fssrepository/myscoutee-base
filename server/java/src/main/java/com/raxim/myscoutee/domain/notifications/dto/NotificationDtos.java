@@ -30,10 +30,31 @@ public final class NotificationDtos {
             Long revision) {
     }
 
+    private static String optionalText(Object value) {
+        if (value != null && !(value instanceof String)) {
+            throw new IllegalArgumentException("Expected a text field.");
+        }
+        return (String) value;
+    }
+
     public record UserNotificationSyncKnownItemDto(String id, Long revision) {
+        @JsonCreator
+        static UserNotificationSyncKnownItemDto read(
+                @JsonProperty("id") Object id, @JsonProperty("revision") Object revision) {
+            if (revision != null && !(revision instanceof Integer || revision instanceof Long)) {
+                throw new IllegalArgumentException("Invalid notification revision.");
+            }
+            return new UserNotificationSyncKnownItemDto(optionalText(id),
+                    revision == null ? null : ((Number) revision).longValue());
+        }
     }
 
     public record UserNotificationSyncBoundaryDto(String id, String createdAtIso) {
+        @JsonCreator
+        static UserNotificationSyncBoundaryDto read(
+                @JsonProperty("id") Object id, @JsonProperty("createdAtIso") Object date) {
+            return new UserNotificationSyncBoundaryDto(optionalText(id), optionalText(date));
+        }
     }
 
     public record UserNotificationsSyncRequestDto(
@@ -41,6 +62,18 @@ public final class NotificationDtos {
             Integer limit,
             List<UserNotificationSyncKnownItemDto> knownItems,
             UserNotificationSyncBoundaryDto loadedTail, String workspace) {
+        @JsonCreator
+        static UserNotificationsSyncRequestDto read(
+                @JsonProperty("bucket") Object bucket, @JsonProperty("limit") Object limit,
+                @JsonProperty("knownItems") List<UserNotificationSyncKnownItemDto> known,
+                @JsonProperty("loadedTail") UserNotificationSyncBoundaryDto tail,
+                @JsonProperty("workspace") Object workspace) {
+            if (limit != null && !(limit instanceof Integer)) {
+                throw new IllegalArgumentException("Invalid notification limit.");
+            }
+            return new UserNotificationsSyncRequestDto(optionalText(bucket), (Integer) limit, known, tail, optionalText(workspace));
+        }
+
         public UserNotificationsSyncRequestDto(String bucket, Integer limit, List<UserNotificationSyncKnownItemDto> knownItems,
                 UserNotificationSyncBoundaryDto loadedTail) { this(bucket, limit, knownItems, loadedTail, null); }
     }

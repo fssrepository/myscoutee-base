@@ -67,11 +67,17 @@ async fn page(inbox: Inbox, Query(query): Query<PageQuery>) -> Response {
     let window = Window::page_request(query.bucket, query.cursor, query.workspace, limit);
     inbox.page(window).await.map(Json)
 }
-async fn sync(inbox: Inbox, body: Result<Json<Window>, JsonRejection>) -> Response {
-    inbox
-        .sync(body.map_err(|_| StatusCode::BAD_REQUEST)?.0)
-        .await
-        .map(Json)
+async fn sync(inbox: Inbox, body: Result<Json<Value>, JsonRejection>) -> Response {
+    let bad = StatusCode::BAD_REQUEST;
+    let Json(input) = body.map_err(|_| bad)?;
+    // Serde also accepts positional arrays for structs. These fields require named keys.
+    if input.is_array() || input["loadedTail"].is_array()
+        || input["knownItems"].as_array().is_some_and(|items| items.iter().any(Value::is_array))
+    {
+        return Err(bad);
+    }
+    let window = serde_json::from_value::<Option<Window>>(input).map_err(|_| bad)?.unwrap_or_default();
+    inbox.sync(window).await.map(Json)
 }
 async fn read(inbox: Inbox, Path(id): Path<String>) -> Response {
     inbox.read(&id).await.map(Json)
@@ -219,6 +225,96 @@ mod tests {
         assert_eq!(commands[5].get_i64("limit").unwrap(), 51);
         assert_eq!(commands[8].get_i64("limit").unwrap(), 21);
         assert!(commands[8].get_document("filter").unwrap().is_null("readAtIso"));
+    }
+
+    #[tokio::test]
+    async fn sync_validates_items_and_counts_only_nonblank_ids() {
+        let mongo = Mongo::new(vec![]).await;
+        for raw in ["{", "{} {}", "[]", "4", r#"{"limit":"1"}"#, r#"{"workspace":false}"#,
+            r#"{"bucket":"bad"}"#, r#"{"loadedTail":[]}"#, r#"{"loadedTail":{"id":1}}"#,
+            r#"{"knownItems":[[]]}"#, r#"{"knownItems":[{"revision":"1"}]}"#] {
+            let result = sync(local(&mongo), Json::from_bytes(raw.as_bytes())).await;
+            assert_eq!(result.unwrap_err(), StatusCode::BAD_REQUEST);
+        }
+        let mut items = vec![json!({"id":"0"}); 501];
+        assert_eq!(sync(local(&mongo), Ok(Json(json!({"knownItems":items})))).await.unwrap_err(), StatusCode::BAD_REQUEST);
+        assert!(mongo.commands().is_empty());
+
+        items[500] = Value::Null;
+        items.push(json!({"id":" "}));
+        let mongo = Mongo::new(vec![
+            cursor("userNotifications", vec![]), cursor("userNotifications", vec![]), count(0), count(0),
+            cursor("userNotifications", vec![]), count(0), count(0),
+        ]).await;
+        let result = sync(local(&mongo), Ok(Json(json!({"knownItems":items})))).await.unwrap().0;
+        assert_eq!(result["removedIds"], json!(["0"]));
+        let result = sync(local(&mongo), Ok(Json(Value::Null))).await.unwrap().0;
+        assert_eq!(result["upserts"], json!([]));
+        let commands = mongo.commands();
+        assert_eq!(commands[1].get_i64("limit").unwrap(), 500);
+        assert_eq!(commands[4].get_i64("limit").unwrap(), 20);
+    }
+
+    #[tokio::test]
+    async fn sync_returns_changes_in_requested_order_and_removes_read_and_moved_items() {
+        let date = "2026-03-01T10:00:00Z";
+        let row = |id: &str, revision: i64, group: &str| {
+            doc!{"_id":id, "revision":revision, "payload":{"workspaceGroupId":group}}
+        };
+        let mut read = row("read", 1, "g");
+        read.insert("readAtIso", date);
+        let mut main = row("read", 2, "");
+        main.insert("readAtIso", date);
+        let mongo = Mongo::new(vec![
+            cursor("userNotifications", vec![row("later",3,"g"), row("same",4_000_000_000,"g"),
+                row("other",2,"h"), read, row("edited",2,"g")]),
+            cursor("userNotifications", vec![row("new",1,"g"), row("edited",4,"g")]),
+            count(3), count(3),
+            cursor("userNotifications", vec![main, row("moved",2,"g")]),
+            cursor("userNotifications", vec![]), count(1), count(0),
+        ]).await;
+        let mut known = [" edited ", "later", "0", "other", "read", "edited", " "]
+            .map(|id| json!({"id":id})).to_vec();
+        known.push(json!({"id":"same","revision":4_000_000_000_i64}));
+        let input = json!({"workspace":"g","knownItems":known,"loadedTail":{"id":"0","createdAtIso":date}});
+        let result = sync(local(&mongo), Ok(Json(input))).await.unwrap().0;
+        assert_eq!(result["removedIds"], json!(["0","other","read"]));
+        let changes: Vec<_> = result["upserts"].as_array().unwrap().iter()
+            .map(|r| json!([r["id"],r["revision"]])).collect();
+        assert_eq!(json!(changes), json!([["edited",4],["later",3],["new",1]]));
+        let input = json!({"workspace":"main","bucket":"all","knownItems":[{"id":"read"},{"id":"moved"}]});
+        let main = sync(local(&mongo), Ok(Json(input))).await.unwrap().0;
+        assert_eq!(main["removedIds"], json!(["moved"]));
+        assert_eq!(main["upserts"][0]["id"], "read");
+        let commands = mongo.commands();
+        assert_eq!(commands[0].get_document("filter").unwrap(), &doc!{
+            "hiddenByBlock":{"$ne":true}, "recipientUserId":"owner",
+            "_id":{"$in":["edited","later","0","other","read","same"]}});
+        assert_eq!(commands[1].get_i64("limit").unwrap(), 27);
+        let filter = commands[1].get_document("filter").unwrap();
+        assert_eq!(filter.get_array("$or").unwrap()[1].as_document().unwrap(),
+            &doc!{"createdDate":date,"_id":{"$gte":"0"}});
+    }
+
+    #[tokio::test]
+    async fn page_and_sync_stop_on_each_storage_failure() {
+        for (is_sync, replies) in [
+            (false, vec![count(1), count(1), cursor("userNotifications", vec![])]),
+            (true, vec![cursor("userNotifications", vec![]), cursor("userNotifications", vec![]), count(1), count(1)]),
+        ] {
+            for n in 0..replies.len() {
+                let mut script = replies[..n].to_vec();
+                script.push(failed());
+                let mongo = Mongo::new(script).await;
+                let result = if is_sync {
+                    sync(local(&mongo), Ok(Json(json!({"knownItems":[{"id":"saved"}]})))).await
+                } else {
+                    page(local(&mongo), query("")).await
+                };
+                assert_eq!(result.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(mongo.commands().len(), n + 1);
+            }
+        }
     }
 
     #[tokio::test]

@@ -64,19 +64,53 @@ public static class Inbox
         _ => throw Reject(400)
     };
 
+    static (int Size, Dictionary<string, long> Revisions) SyncWindow(Doc input)
+    {
+        static void ValidateText(Doc doc, params string[] fields)
+        {
+            foreach (var key in fields)
+                if (doc.GetValue(key, BsonNull.Value) is not (BsonNull or BsonString)) throw Reject(400);
+        }
+        ValidateText(input, "bucket", "workspace");
+        if (input.GetValue("limit", BsonNull.Value) is not (BsonNull or BsonInt32) ||
+            input.GetValue("knownItems", BsonNull.Value) is not (BsonNull or BsonArray) ||
+            input.GetValue("loadedTail", BsonNull.Value) is not (BsonNull or Doc)) throw Reject(400);
+        ValidateText(input.Object("loadedTail"), "id", "createdAtIso");
+        Dictionary<string, long> revisions = [];
+        var size = 0;
+        foreach (var item in input.List("knownItems"))
+        {
+            if (item.IsBsonNull) continue;
+            if (item is not Doc row || row.GetValue("revision", BsonNull.Value) is not (BsonNull or BsonInt32 or BsonInt64))
+                throw Reject(400);
+            ValidateText(row, "id");
+            var id = row.Text("id");
+            if (id.Length == 0) continue;
+            if (++size > 500) throw Reject(400);
+            revisions[id] = Revision(row);
+        }
+        return (size, revisions);
+    }
+
     public static async Task<View> Page(IMongoDatabase db, Doc user, Doc q, bool sync = false)
     {
         var uid = user.Text("userId");
         var bucket = Bucket(q.Text("bucket"));
         var workspace = q.Text("workspace");
-        var limit = Math.Clamp(q.Contains("limit") ? q.CountOf("limit") : 20, 1, 50);
+        var (known, revisions) = sync ? SyncWindow(q) : (0, null);
+        var limit = Math.Clamp(q.GetValue("limit", BsonNull.Value) is BsonInt32 n ? n.Value : 20, 1, 50);
         var rows = db.Table("userNotifications");
         var query = Visible(uid);
         if (bucket == "new") query.Add("readAtIso", BsonNull.Value);
         if (workspace is not ("" or "all")) query.Add("payload.workspaceGroupId", workspace == "main" ? BsonNull.Value : new BsonString(workspace));
         var tail = sync ? q.Object("loadedTail") : new Doc();
-        var known = sync ? q.List("knownItems") : new BsonArray();
-        if (known.Count > 500) throw Reject(400);
+        Dictionary<string, Doc> cache = [];
+        if (revisions is { Count: > 0 })
+        {
+            var ids = new BsonArray(revisions.Keys.Select(Key));
+            var cached = await rows.Find(Visible(uid).Add("_id", new Doc("$in", ids))).ToListAsync();
+            foreach (var row in cached) cache[row.Id()] = row;
+        }
         var cursor = q.Text("cursor");
         if (!sync && cursor.Length > 0)
         {
@@ -98,21 +132,27 @@ public static class Inbox
             match.Add("$or", new BsonArray{new Doc("createdDate",new Doc(sync?"$gt":"$lt",date)),
                 new Doc{{"createdDate",date},{"_id",new Doc(sync?"$gte":"$lt",Key(last))}}});
         }
-        var loaded = await rows.Find(match).Sort(new Doc { { "createdDate", -1 }, { "_id", -1 } }).Limit(sync ? Math.Min(500, known.Count + limit) : limit + 1).ToListAsync();
-        if (sync)
+        var loaded = await rows.Find(match).Sort(new Doc { { "createdDate", -1 }, { "_id", -1 } }).Limit(sync ? Math.Min(500, known + limit) : limit + 1).ToListAsync();
+        if (revisions != null)
         {
-            Dictionary<string, long> revisions = [];
-            foreach (var k in known.OfType<Doc>()) if (k.Text("id") is { Length: > 0 } id) revisions[id] = Revision(k);
-            Dictionary<string, Doc> cache = [];
-            if (revisions.Count > 0)
+            List<string> removed = [];
+            Dictionary<string, Doc> changed = [];
+            void Add(Doc row)
             {
-                var ids = new BsonArray(revisions.Keys.Select(Key));
-                var cached = await rows.Find(query.Add("_id", new Doc("$in", ids))).ToListAsync();
-                foreach (var row in cached) cache[row.Id()] = row;
+                var id = row.Id();
+                if (revisions.GetValueOrDefault(id) != Revision(row)) changed[id] = row;
             }
-            result["removedIds"] = revisions.Keys.Except(cache.Keys).ToArray();
-            foreach (var row in loaded) cache[row.Id()] = row;
-            result["upserts"] = await Records(db, cache.Values.Where(r => revisions.GetValueOrDefault(r.Id()) != Revision(r)).ToArray());
+            foreach (var id in revisions.Keys)
+            {
+                var row = cache.GetValueOrDefault(id);
+                var group = row.Object("payload").Text("workspaceGroupId");
+                var moved = workspace is not ("" or "all") && group != (workspace == "main" ? "" : workspace);
+                if (row == null || moved || bucket == "new" && row.Text("readAtIso") != "") removed.Add(id);
+                else Add(row);
+            }
+            foreach (var row in loaded) Add(row);
+            result["removedIds"] = removed;
+            result["upserts"] = await Records(db, changed.Values);
         }
         else
         {
@@ -147,7 +187,7 @@ public static class Inbox
             return Results.Json(await Page(ctx.Db(), user, query));
         }));
         app.MapPost("/notifications/sync", Task<IResult> (HttpContext ctx) => Authenticated(ctx, async user =>
-            Results.Json(await Page(ctx.Db(), user, await ctx.Body(), true))));
+            Results.Json(await Page(ctx.Db(), user, await ctx.Body(allowNull: true), true))));
         app.MapPost("/notifications/{id}/read", (HttpContext ctx, string id) => Authenticated(ctx, async user =>
         {
             id = id.Trim();

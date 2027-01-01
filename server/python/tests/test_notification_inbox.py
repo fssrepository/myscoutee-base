@@ -137,3 +137,58 @@ class NotificationInboxTests(unittest.IsolatedAsyncioTestCase):
         query.limit.assert_called_with(21)
         self.assertIsNone(rows.find.call_args.args[0]["readAtIso"])
         await self.rejected(503, self.page(""))
+
+    def sync(self, body):
+        return inbox(self.request(body, "POST"))
+
+    async def test_sync_validates_items_and_counts_only_nonblank_ids(self):
+        rows = self.database.userNotifications
+        for body in [b"{", b"{} {}", [], 4, {"bucket": 1}, {"workspace": False}, {"limit": "1"},
+                     {"loadedTail": []}, {"loadedTail": {"id": True}}, {"knownItems": {}}, {"knownItems": [1]},
+                     {"knownItems": [{"id": 1}]}, {"knownItems": [{"revision": "2"}]},
+                     {"knownItems": [{"revision": 2**63}]}, {"knownItems": [{"id": "n"}] * 501}]:
+            await self.rejected(400, self.sync(body))
+        rows.count_documents.assert_not_called()
+        rows.find.assert_not_called()
+        rows.count_documents = AsyncMock(return_value=0)
+        limit = rows.find.return_value.sort.return_value.limit
+        limit.return_value.to_list = AsyncMock(return_value=[])
+        result = await self.sync({"knownItems": [None, {"id": " "}] + [{"id": "0"}] * 500})
+        self.assertEqual(json.loads(result.body)["removedIds"], ["0"])
+        limit.assert_called_with(500)
+        await self.sync(None)
+        limit.assert_called_with(20)
+
+    async def test_sync_preserves_order_removes_moved_and_refreshes_revisions(self):
+        rows = self.database.userNotifications
+        rows.count_documents = AsyncMock(return_value=3)
+        date = "2026-03-01T10:00:00Z"
+
+        def row(uid, revision, group="g"):
+            return {"_id": uid, "revision": revision, "payload": {"workspaceGroupId": group}}
+
+        cached = rows.find.return_value
+        cached.__aiter__.return_value = [row("later", 3), row("same", 4000000000), row("other", 2, "h"),
+                                         {**row("read", 1), "readAtIso": date}, row("edited", 2)]
+        limit = cached.sort.return_value.limit
+        limit.return_value.to_list = AsyncMock(return_value=[row("new", 1), row("edited", 4)])
+        known = [{"id": uid} for uid in [" edited ", "later", "0", "other", "read", "edited", " "]]
+        known.append({"id": "same", "revision": 4000000000})
+        result = await self.sync({"workspace": "g", "knownItems": known, "loadedTail": {"id": "0", "createdAtIso": date}})
+        data = json.loads(result.body)
+        self.assertEqual(data["removedIds"], ["0", "other", "read"])
+        self.assertEqual([(r["id"], r["revision"]) for r in data["upserts"]], [("edited", 4), ("later", 3), ("new", 1)])
+        self.assertEqual(rows.find.call_args_list[0].args[0], {
+            "recipientUserId": "owner", "hiddenByBlock": {"$ne": True},
+            "_id": {"$in": ["edited", "later", "0", "other", "read", "same"]},
+        })
+        self.assertEqual(rows.find.call_args.args[0]["$or"], [
+            {"createdDate": {"$gt": date}}, {"createdDate": date, "_id": {"$gte": "0"}},
+        ])
+        limit.assert_called_with(27)
+        limit.return_value.to_list.return_value = []
+        cached.__aiter__.return_value = [{**row("read", 2, ""), "readAtIso": date}, row("moved", 2)]
+        result = await self.sync({"bucket": "all", "workspace": "main", "knownItems": [{"id": "read"}, {"id": "moved"}]})
+        data = json.loads(result.body)
+        self.assertEqual(data["removedIds"], ["moved"])
+        self.assertEqual(data["upserts"][0]["id"], "read")

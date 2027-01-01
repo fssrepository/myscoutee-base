@@ -70,7 +70,7 @@ def authenticated(handle):
 
 @authenticated
 async def inbox(req, u):
-    return await page(db(req), u, await body(req) if req.method == "POST" else req.query_params, req.method == "POST")
+    return await page(db(req), u, await body(req, allow_null=True) if req.method == "POST" else req.query_params, req.method == "POST")
 
 
 def notification_bucket(value):
@@ -78,6 +78,36 @@ def notification_bucket(value):
     if bucket not in ("new", "all"):
         raise HTTPException(400)
     return bucket
+
+
+def sync_window(q):
+    def check_strings(obj, fields):
+        if not isinstance(obj, dict) or any(obj.get(k) is not None and not isinstance(obj[k], str) for k in fields):
+            raise HTTPException(400)
+
+    check_strings(q, ("workspace", "bucket"))
+    if q.get("loadedTail") is not None:
+        check_strings(q["loadedTail"], ("id", "createdAtIso"))
+    if q.get("limit") is not None and type(q["limit"]) is not int:
+        raise HTTPException(400)
+    items = q.get("knownItems")
+    if items is not None and not isinstance(items, list):
+        raise HTTPException(400)
+    revisions = {}
+    size = 0
+    for item in items or []:
+        if item is None:
+            continue
+        check_strings(item, ("id",))
+        revision = item.get("revision")
+        if revision is not None and (type(revision) is not int or not -(2**63) <= revision < 2**63):
+            raise HTTPException(400)
+        if uid := text(item, "id"):
+            size += 1
+            if size > 500:
+                raise HTTPException(400)
+            revisions[uid] = max(1, revision or 1)
+    return size, revisions
 
 
 async def page(database, user, q, sync=False):
@@ -91,9 +121,11 @@ async def page(database, user, q, sync=False):
     if workspace and workspace != "all":
         query["payload.workspaceGroupId"] = None if workspace == "main" else workspace
     tail = q.get("loadedTail") or {} if sync else {}
-    known = q.get("knownItems") or [] if sync else []
-    if not isinstance(known, list) or len(known) > 500 or not isinstance(tail, dict):
-        raise HTTPException(400)
+    known_count, revisions = sync_window(q) if sync else (0, {})
+    cached = {}
+    if revisions:
+        visible = {"recipientUserId": uid, "hiddenByBlock": {"$ne": True}, "_id": {"$in": [key(i) for i in revisions]}}
+        cached = {str(r["_id"]): r async for r in rows.find(visible)}
     cursor = "" if sync else text(q, "cursor")
     if cursor:
         if not re.fullmatch(r"[a-zA-Z0-9_-]+=*", cursor):
@@ -119,20 +151,29 @@ async def page(database, user, q, sync=False):
             {"createdDate": {"$gt" if sync else "$lt": date}},
             {"createdDate": date, "_id": {"$gte" if sync else "$lt": key(last)}},
         ]
-    size = min(500, len(known) + limit) if sync else limit + 1
+    size = min(500, known_count + limit) if sync else limit + 1
     loaded = await rows.find(match).sort([("createdDate", -1), ("_id", -1)]).limit(size).to_list()
     if sync:
-        revisions = {
-            text(k, "id"): max(1, k.get("revision") or 1) for k in known if isinstance(k, dict) and text(k, "id")
-        }
-        cached = {}
-        if revisions:
-            cached = {str(r["_id"]): r async for r in rows.find({**query, "_id": {"$in": [key(i) for i in revisions]}})}
-        result["removedIds"] = [i for i in revisions if i not in cached]
-        cached.update((str(r["_id"]), r) for r in loaded)
-        result["upserts"] = await records(
-            database, [r for i, r in cached.items() if revisions.get(i) != max(1, r.get("revision") or 1)]
-        )
+        removed = []
+        changed = {}
+
+        def add(row):
+            rid = str(row["_id"])
+            if revisions.get(rid) != max(1, row.get("revision") or 1):
+                changed[rid] = row
+
+        for rid in revisions:
+            row = cached.get(rid)
+            group = text((row or {}).get("payload") or {}, "workspaceGroupId")
+            moved = workspace not in ("", "all") and group != ("" if workspace == "main" else workspace)
+            if not row or moved or (bucket == "new" and text(row, "readAtIso")):
+                removed.append(rid)
+            else:
+                add(row)
+        for row in loaded:
+            add(row)
+        result["removedIds"] = removed
+        result["upserts"] = await records(database, changed.values())
     else:
         cursor = None
         if len(loaded) > limit:

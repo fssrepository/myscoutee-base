@@ -25,6 +25,9 @@ import org.springframework.web.server.ResponseStatusException;
 import com.raxim.myscoutee.domain.notifications.document.NotificationOutboxItem;
 import com.raxim.myscoutee.domain.notifications.document.UserNotification;
 import com.raxim.myscoutee.domain.notifications.dto.NotificationDtos.UserNotificationDto;
+import com.raxim.myscoutee.domain.notifications.dto.NotificationDtos.UserNotificationsSyncRequestDto;
+import com.raxim.myscoutee.domain.notifications.dto.NotificationDtos.UserNotificationSyncBoundaryDto;
+import com.raxim.myscoutee.domain.notifications.dto.NotificationDtos.UserNotificationSyncKnownItemDto;
 import com.raxim.myscoutee.domain.notifications.repository.UserNotificationPageRepository;
 import com.raxim.myscoutee.domain.notifications.repository.UserNotificationPageRepository.UserNotificationCursor;
 import com.raxim.myscoutee.domain.notifications.repository.UserNotificationPageRepository.UserNotificationSlice;
@@ -212,6 +215,73 @@ class UserNotificationServiceTest {
         assertThat(page.nextCursor()).isNull();
         assertThat(page.total()).isZero();
         verify(userNotificationPageRepository).findPage("owner", false, 50, edge, "main");
+    }
+
+    private static UserNotification stored(String id, long revision, String workspace) {
+        UserNotification row = new UserNotification();
+        row.setId(id);
+        row.setRevision(revision);
+        row.setPayload(Map.of("workspaceGroupId", workspace));
+        return row;
+    }
+
+    @Test
+    void syncPreservesOrderAndReplacesChangedRecordsWhileRemovingMissingItems() {
+        var known = new java.util.ArrayList<UserNotificationSyncKnownItemDto>();
+        for (String id : List.of(" edited ", "later", "0", "other", "read", "edited", " ")) {
+            known.add(new UserNotificationSyncKnownItemDto(id, null));
+        }
+        known.add(null);
+        known.add(new UserNotificationSyncKnownItemDto("same", 4000000000L));
+        var later = stored("later", 3, "g");
+        var read = stored("read", 1, "g");
+        read.setReadAtIso("date");
+        var updated = stored("edited", 4, "g");
+        var fresh = stored("new", 1, "g");
+        when(userNotificationPageRepository.findByRecipientAndIds("owner",
+                List.of("edited", "later", "0", "other", "read", "same"))).thenReturn(List.of(
+                        later, stored("same", 4000000000L, "g"), stored("other", 2, "h"), read, stored("edited", 2, "g")));
+        when(userNotificationPageRepository.findLoadedWindow("owner", true, "date", "0", 27, "g"))
+                .thenReturn(List.of(fresh, updated, stored("same", 4000000000L, "g")));
+        when(userNotificationPageRepository.findPage("owner", true, 1, null, "g"))
+                .thenReturn(new UserNotificationSlice(List.of(), 3L, false));
+        var request = new UserNotificationsSyncRequestDto("new", null, known,
+                new UserNotificationSyncBoundaryDto("0", "date"), "g");
+        assertThat(service.sync("owner", request).removedIds()).containsExactly("0", "other", "read");
+        verify(userNotificationMapper).toDtos(List.of(updated, later, fresh));
+    }
+
+    @Test
+    void syncRejectsTooManyNonblankIdsButSkipsEmptySlots() {
+        var known = new java.util.ArrayList<>(java.util.Collections.nCopies(501, new UserNotificationSyncKnownItemDto("0", 0L)));
+        var request = new UserNotificationsSyncRequestDto("all", 20, known, null, "main");
+        assertThatThrownBy(() -> service.sync("owner", request)).isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("400 BAD_REQUEST");
+        org.mockito.Mockito.verifyNoInteractions(userNotificationPageRepository);
+        known.set(500, null);
+        var moved = stored("0", 2, "g");
+        when(userNotificationPageRepository.findByRecipientAndIds("owner", List.of("0"))).thenReturn(List.of(moved));
+        when(userNotificationPageRepository.findPage("owner", false, 1, null, "main"))
+                .thenReturn(new UserNotificationSlice(List.of(), 0L, false));
+        assertThat(service.sync("owner", request).removedIds()).containsExactly("0");
+        verify(userNotificationPageRepository).findLoadedWindow("owner", false, null, null, 500, "main");
+    }
+
+    @Test
+    void syncKeepsReadRowsInTheMainWorkspaceAndDefaultsToNewWhenNoWindowIsSupplied() {
+        var read = stored("read", 2, "");
+        read.setReadAtIso("date");
+        when(userNotificationPageRepository.findByRecipientAndIds("owner", List.of("read"))).thenReturn(List.of(read));
+        when(userNotificationPageRepository.findPage("owner", false, 1, null, "main"))
+                .thenReturn(new UserNotificationSlice(List.of(), 1L, false));
+        var request = new UserNotificationsSyncRequestDto("all", null,
+                List.of(new UserNotificationSyncKnownItemDto("read", 1L)), null, "main");
+        assertThat(service.sync("owner", request).removedIds()).isEmpty();
+        verify(userNotificationMapper).toDtos(List.of(read));
+        when(userNotificationPageRepository.findPage("owner", true, 1, null, null))
+                .thenReturn(new UserNotificationSlice(List.of(), 0L, false));
+        assertThat(service.sync("owner", null).removedIds()).isEmpty();
+        verify(userNotificationPageRepository).findLoadedWindow("owner", true, null, null, 20, null);
     }
 
     @Test

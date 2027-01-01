@@ -67,6 +67,34 @@ function notificationBucket(string $name): string
         default => reject(400),
     };
 }
+function notificationWindow(Context $ctx): array
+{
+    $input = json_decode($ctx->request->rawBody());
+    if (json_last_error() !== JSON_ERROR_NONE) reject(400);
+    $check = function (mixed $value, array $fields): void {
+        if ($value === null) return;
+        if (!is_object($value)) reject(400);
+        foreach ($fields as $field) {
+            if (isset($value->$field) && !is_string($value->$field)) reject(400);
+        }
+    };
+    $check($input, ["bucket", "workspace"]);
+    $check($input->loadedTail ?? null, ["id", "createdAtIso"]);
+    if (isset($input->limit) && !is_int($input->limit)) reject(400);
+    $items = $input->knownItems ?? [];
+    if (!is_array($items)) reject(400);
+    $window = (array) $input;
+    $window["loadedTail"] = (array) ($input->loadedTail ?? null);
+    $window["knownItems"] = [];
+    foreach ($items as $item) {
+        $check($item, ["id"]);
+        if (isset($item->revision) && !is_int($item->revision)) reject(400);
+        if (trim($item->id ?? "") === "") continue;
+        if (count($window["knownItems"]) >= 500) reject(400);
+        $window["knownItems"][] = (array) $item;
+    }
+    return $window;
+}
 function notificationPage(Database $db, array $user, array $q, bool $sync = false): array
 {
     $uid = $user["userId"];
@@ -83,8 +111,16 @@ function notificationPage(Database $db, array $user, array $q, bool $sync = fals
     }
     $tail = $sync ? $q["loadedTail"] ?? [] : [];
     $known = $sync ? $q["knownItems"] ?? [] : [];
-    if (!is_array($tail) || !is_array($known) || count($known) > 500) {
-        reject(400);
+    $revisions = $cache = [];
+    foreach ($known as $item) {
+        $revisions[trim($item["id"])] = max(1, $item["revision"] ?? 1);
+    }
+    if ($revisions) {
+        $ids = array_map(fn($id) => mongoId((string) $id), array_keys($revisions));
+        $visible = ["recipientUserId" => $uid, "hiddenByBlock" => ['$ne' => true], "_id" => ['$in' => $ids]];
+        foreach ($rows->find($visible) as $row) {
+            $cache[(string) $row["_id"]] = $row;
+        }
     }
     $cursor = $sync ? "" : text($q, "cursor");
     if ($cursor !== "") {
@@ -119,26 +155,22 @@ function notificationPage(Database $db, array $user, array $q, bool $sync = fals
         ])
         ->toArray();
     if ($sync) {
-        $revisions = $cache = [];
-        foreach ($known as $k) {
-            if ($id = text($k, "id")) {
-                $revisions[$id] = max(1, $k["revision"] ?? 1);
+        $removed = $changed = [];
+        $add = function (array $row) use ($revisions, &$changed): void {
+            $id = (string) $row["_id"];
+            if (($revisions[$id] ?? 0) !== max(1, $row["revision"] ?? 1)) $changed[$id] = $row;
+        };
+        foreach (array_keys($revisions) as $id) {
+            $row = $cache[$id] ?? null;
+            $group = text($row["payload"] ?? [], "workspaceGroupId");
+            $moved = $workspace !== "" && $workspace !== "all" && $group !== ($workspace === "main" ? "" : $workspace);
+            if ($row === null || $moved || ($bucket === "new" && text($row, "readAtIso") !== "")) {
+                $removed[] = (string) $id;
+            } else {
+                $add($row);
             }
         }
-        if ($revisions) {
-            $ids = array_map(mongoId(...), array_keys($revisions));
-            foreach ($rows->find($query + ["_id" => ['$in' => $ids]]) as $r) {
-                $cache[(string) $r["_id"]] = $r;
-            }
-        }
-        $removed = array_keys(array_diff_key($revisions, $cache));
-        foreach ($loaded as $r) {
-            $cache[(string) $r["_id"]] = $r;
-        }
-        $changed = array_filter(
-            $cache,
-            fn($r) => ($revisions[(string) $r["_id"]] ?? 0) !== max(1, $r["revision"] ?? 1),
-        );
+        foreach ($loaded as $row) $add($row);
         return $result + ["removedIds" => $removed, "upserts" => notificationViews($db, $changed)];
     }
     $cursor = null;
@@ -166,7 +198,7 @@ function inbox(Server $app): void
         });
     };
     $bind("GET", "/notifications", fn(Context $ctx, array $user) => notificationPage($ctx->db, $user, $ctx->query));
-    $bind("POST", "/notifications/sync", fn(Context $ctx, array $user) => notificationPage($ctx->db, $user, $ctx->body(), true));
+    $bind("POST", "/notifications/sync", fn(Context $ctx, array $user) => notificationPage($ctx->db, $user, notificationWindow($ctx), true));
     $bind("POST", "/notifications/{id}/read", function (Context $ctx, array $user, string $id) {
         $uid = $user["userId"];
         $id = trim($id);

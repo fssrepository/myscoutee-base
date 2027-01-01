@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -198,5 +199,63 @@ public sealed class NotificationInboxTest
         Assert.IsTrue(rows.Filter["readAtIso"].IsBsonNull);
         rows.Failure = "find";
         Assert.AreEqual(503, (await Assert.ThrowsAsync<BadHttpRequestException>(() => Page(app, ""))).StatusCode);
+    }
+
+    Task<JsonElement> Sync(WebApplication app, object input) =>
+        Request(app, input as string ?? JsonSerializer.Serialize(input), "POST", "/notifications/sync");
+
+    [TestMethod]
+    public async Task SyncValidatesItemsBeforeStorageAndCountsOnlyNonblankIds()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapInbox();
+        var rows = users.Related = new MongoRead.Script("userNotifications") { Total = 0 };
+        foreach (var input in new object[] { "{", "{} {}", "[]", "4", new { bucket = 1 }, new { workspace = false },
+            new { limit = "1" }, new { loadedTail = Array.Empty<int>() }, new { loadedTail = new { id = true } },
+            new { knownItems = new { } }, new { knownItems = new[] { 1 } }, new { knownItems = new[] { new { id = 1 } } },
+            new { knownItems = new[] { new { revision = "2" } } }, new { knownItems = Enumerable.Repeat(new { id = "n" }, 501) } })
+            Assert.AreEqual(400, (await Assert.ThrowsAsync<BadHttpRequestException>(() => Sync(app, input))).StatusCode);
+        Assert.AreEqual(0, rows.Counts);
+        Assert.AreEqual(0, rows.Finds);
+        object[] known = [null, new { id = " " }, .. Enumerable.Repeat(new { id = "0" }, 500)];
+        var valid = await Sync(app, new { knownItems = known });
+        Assert.AreEqual("0", valid.GetProperty("removedIds")[0].GetString());
+        Assert.AreEqual(500, rows.Options.Limit);
+        await Sync(app, "null");
+        Assert.AreEqual(20, rows.Options.Limit);
+    }
+
+    [TestMethod]
+    public async Task SyncKeepsRequestedOrderAndRemovesReadAndMovedItems()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapInbox();
+        var rows = users.Related = new MongoRead.Script("userNotifications") { Total = 3 };
+        static Doc Row(string id, long revision, string group = "g") =>
+            new Doc("_id", id).Add("revision", revision).Add("payload", new Doc("workspaceGroupId", group));
+        Doc visible = null;
+        rows.SelectRows = filter =>
+        {
+            if (!filter.Contains("_id")) return [Row("new", 1), Row("edited", 4)];
+            visible = filter;
+            return [Row("later", 3), Row("same", 4000000000), Row("other", 2, "h"),
+                Row("read", 1).Add("readAtIso", Date), Row("edited", 2)];
+        };
+        object[] known = [.. new[] { " edited ", "later", "0", "other", "read", "edited", " " }.Select(id => new { id }),
+            new { id = "same", revision = 4000000000L }];
+        var result = await Sync(app, new { workspace = "g", knownItems = known, loadedTail = new { id = "0", createdAtIso = Date } });
+        CollectionAssert.AreEqual(new[] { "0", "other", "read" },
+            result.GetProperty("removedIds").EnumerateArray().Select(i => i.GetString()).ToArray());
+        var changed = result.GetProperty("upserts").EnumerateArray().ToArray();
+        CollectionAssert.AreEqual(new[] { "edited", "later", "new" }, changed.Select(i => i.GetProperty("id").GetString()).ToArray());
+        CollectionAssert.AreEqual(new[] { 4, 3, 1 }, changed.Select(i => i.GetProperty("revision").GetInt32()).ToArray());
+        Assert.AreEqual(27, rows.Options.Limit);
+        Assert.AreEqual(new Doc("recipientUserId", "owner").Add("hiddenByBlock", new Doc("$ne", true))
+            .Add("_id", new Doc("$in", new BsonArray { "edited", "later", "0", "other", "read", "same" })), visible);
+        Assert.AreEqual(new Doc("createdDate", Date).Add("_id", new Doc("$gte", "0")), rows.Filter["$or"][1]);
+        rows.SelectRows = filter => filter.Contains("_id") ? [Row("read", 2, "").Add("readAtIso", Date), Row("moved", 2)] : [];
+        var main = await Sync(app, new { workspace = "main", bucket = "all", knownItems = new[] { new { id = "read" }, new { id = "moved" } } });
+        Assert.AreEqual("moved", main.GetProperty("removedIds")[0].GetString());
+        Assert.AreEqual("read", main.GetProperty("upserts")[0].GetProperty("id").GetString());
     }
 }
