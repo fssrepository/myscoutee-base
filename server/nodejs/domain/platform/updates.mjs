@@ -134,11 +134,7 @@ async function approve(redis, actor, announcement, prior) {
     fail(409);
   const id = 'upd_' + hex(16);
   if (!(await redis.set(lock, id, { NX: true, EX: 3600 }))) fail(409);
-  const release = () =>
-    redis.eval("if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0", {
-      keys: [lock],
-      arguments: [id],
-    });
+  const release = () => redis.delEx(lock, { condition: 'IFEQ', matchValue: id });
   try {
     for (const area of ['', 'jobs', 'staging', 'requests']) {
       const dir = join(root, area);
