@@ -1,5 +1,5 @@
 import { MongoError } from 'mongodb';
-import { leave, accessFields, available, blockedIds, card, changeAccess, invitationId, requestRoomId, pairId } from './access.mjs';
+import { leave, accessFields, available, blockedIds, profileStrings, card, changeAccess, invitationId, requestRoomId, pairId } from './access.mjs';
 import { nameUUID, integer, text, strings, fail } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { menu } from '../accounts/profile.mjs';
@@ -116,7 +116,13 @@ export async function profiles(db, ids, extra = {}) {
   return people;
 }
 export const avatar = (u) => ({ id: u.userId, ...strings(u, 'initials gender') });
-const member = (u) => ({ ...avatar(u), name: text(u, 'name'), imageUrl: u.images?.[0] || null, status: 'accepted' });
+function member(user) {
+  const id = text(user, 'userId');
+  const name = text(user, 'name') || id;
+  const initials = text(user, 'initials') || name.split(/\s+/, 2).map(word => [...word][0]).join('').toUpperCase();
+  const gender = text(user, 'gender').toLowerCase() === 'woman' ? 'woman' : 'man';
+  return { id, name, initials, gender, imageUrl: profileStrings(user.images)[0] ?? null, status: 'accepted' };
+}
 function chat(row, people, extended = false) {
   const memberIds = row.memberIds || [];
   return {
@@ -415,26 +421,27 @@ export function chats(app) {
   }));
   app.post(root + '/contact', accessRead(contact));
   app.post(root + '/:id/leave', async (req) => leave(req.db, await identify(req), req.params.id));
-  app.get(root, async (req) => (await listing(req.db, await actor(req), req.query, true)).items);
-  app.get(root + '/page', async (req) => listing(req.db, await actor(req), req.query));
-  app.get(root + '/by-id/:id', async (req) => byId(req.db, await actor(req), req.params.id));
-  app.get(root + '/:id/members/page', async (req) => {
+  app.get(root, accessRead(async (req) => (await listing(req.db, await actor(req), req.query, true)).items));
+  app.get(root + '/page', accessRead(async (req) => listing(req.db, await actor(req), req.query)));
+  app.get(root + '/by-id/:id', accessRead(async (req) => byId(req.db, await actor(req), req.params.id)));
+  app.get(root + '/:id/members/page', accessRead(async (req) => {
     const user = await actor(req);
     const { viewer } = await requireChat(req.db, user, req.params.id);
     const [offset, size] = bounds(req.query);
-    if (req.query.pendingOnly === 'true') return page([], offset, 0);
+    const ids = [...new Set(profileStrings(viewer.memberIds))];
+    if (!ids.length || req.query.pendingOnly === 'true') return page([], offset, 0);
     const { items, total, nextCursor } = await fetch(
       req.db.collection('users'),
-      { userId: { $in: viewer.memberIds || [], $nin: blockedIds(user) }, blockedUserIds: { $ne: user.userId } },
+      { userId: { $in: ids, $nin: blockedIds(user) }, blockedUserIds: { $ne: user.userId } },
       { userId: 1 },
       offset,
       size,
       readCursor(req.query.cursor),
       projection,
     );
-    return { items: items.map(member), total, nextCursor };
-  });
-  app.get(root + '/:id/header-sync', async (req) => {
+    return { items: items.map(member), total: Math.min(total, 2147483647), nextCursor };
+  }));
+  app.get(root + '/:id/header-sync', accessRead(async (req) => {
     const user = await actor(req),
       { viewer } = await requireChat(req.db, user, req.params.id),
       counts = menu(user);
@@ -453,5 +460,5 @@ export function chats(app) {
       chats: counts.chats,
       chatCounters: counts.chat,
     };
-  });
+  }));
 }

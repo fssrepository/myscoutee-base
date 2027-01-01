@@ -5,6 +5,7 @@ namespace MyScoutee;
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
 require __DIR__ . "/support/ChatDatabase.php";
+require __DIR__ . "/support/ChatRooms.php";
 
 final class PageCursor extends \ArrayIterator implements \MongoDB\Driver\CursorInterface
 {
@@ -21,16 +22,21 @@ final class PageRows extends \MongoDB\Collection
 {
     public array $filter, $options;
     public ?int $total = null;
+    public bool $failed = false;
+    public array $countFilter = ["ownerUserId" => "me", "archivedAtIso" => null];
     public function __construct(public array $items) {}
     public function find(array|object $filter = [], array $options = []): PageCursor
     {
+        if ($this->failed) {
+            throw new \MongoDB\Driver\Exception\RuntimeException("offline");
+        }
         $this->filter = $filter;
         $this->options = $options;
         return new PageCursor($this->items);
     }
     public function countDocuments(array|object $filter = [], array $options = []): int
     {
-        if ($filter !== ["ownerUserId" => "me", "archivedAtIso" => null]) {
+        if ($filter !== $this->countFilter) {
             throw new \RuntimeException("Count must use the original filter");
         }
         return $this->total ?? throw new \RuntimeException("Unexpected count");
@@ -116,3 +122,49 @@ foreach (["asc" => '$gt', "desc" => '$lt'] as $direction => $op) {
     }
 }
 echo "PASS continuation handles ties and missing unread values\n";
+
+$owner["blockedUserIds"] = [" z "];
+$rows->items = [["id" => "r", "ownerUserId" => "me", "memberIds" => [" me ", "b", "b", "", "c", "z"]]];
+$db->users = $users = new PageRows([
+    ["userId" => "b", "name" => " 🌍 Bob Jones ", "gender" => " WOMAN ", "images" => [null, " ", " image "]], ["userId" => "c"],
+]);
+$users->countFilter = [
+    "userId" => ['$in' => ["me", "b", "c", "z"], '$nin' => ["z"]], "blockedUserIds" => ['$ne' => "me"],
+];
+$users->total = 3;
+$read = static function (string $suffix, string $query = "?userId=me") use ($owner, $db): array {
+    $path = "/activities/chats" . $suffix;
+    $ctx = snapshotContext($owner, $path . $query, database: $db);
+    chats($ctx->server);
+    return readRoom($ctx, $path);
+};
+$path = "/r/members/page";
+$result = $read($path, "?userId=me&limit=1&cursor=" . urlencode('{"id":"a"}'));
+if ($result !== ["items" => [[
+    "id" => "b", "name" => "🌍 Bob Jones", "initials" => "🌍B", "gender" => "woman", "imageUrl" => "image", "status" => "accepted",
+]], "total" => 3, "nextCursor" => '{"id":"b"}']
+    || $users->filter !== ['$and' => [$users->countFilter, ["userId" => ['$gt' => "a"]]]] || $users->options["limit"] !== 2) {
+    throw new \RuntimeException("Unexpected roster continuation");
+}
+$users->items = [["userId" => "c"], ["userId" => "d", "initials" => "DD"]];
+$last = $read($path);
+if (array_column($last["items"], "initials") !== ["C", "DD"] || $last["nextCursor"] !== null) {
+    throw new \RuntimeException("Unexpected final members");
+}
+$users->failed = true;
+expectRoomStatus(503, fn() => $read($path));
+if ($read($path, "?userId=me&pendingOnly=true")["total"] !== 0) {
+    throw new \RuntimeException("Unexpected pending members");
+}
+unset($rows->items[0]["memberIds"]);
+if ($read($path)["total"] !== 0) {
+    throw new \RuntimeException("Unexpected empty roster");
+}
+echo "PASS cursor keeps roster filters, skips pending and empty rosters\n";
+
+$rows->failed = true;
+foreach (["", "/page", "/by-id/r", "/r/members/page", "/r/header-sync"] as $path) {
+    expectRoomStatus(400, fn() => $read($path, ""));
+    expectRoomStatus(503, fn() => $read($path));
+}
+echo "PASS room read failures return service unavailable\n";

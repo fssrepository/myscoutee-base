@@ -1,46 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import Fastify from 'fastify';
+import { fixture } from './support/chat-rooms.mjs';
 import { MongoServerError } from 'mongodb';
-import { chats, requireChat } from '../domain/chat/chats.mjs';
+import { requireChat } from '../domain/chat/chats.mjs';
 
 const path = '/navigator/chat-access';
 const blocked = '/navigator/contacts/blocked';
-function fixture(t) {
-  const app = Fastify();
-  t.after(() => app.close());
-  const owner = { userId: 'b', contactRequestsPending: 1, blockedUserIds: [' z ', null, ''] };
-  const rows = { chatAccess: [], users: [], writes: [] };
-  const reads = [];
-  const db = {
-    client: { withSession: run => run({ withTransaction: write => write({}) }) },
-    collection: name => ({
-      find(query, options) {
-        reads.push([name, query]);
-        if (rows[name] instanceof Error) throw rows[name];
-        if (options?.session) return { toArray: async () => [owner, { userId: 'a' }] };
-        if (name === 'chats') return { toArray: async () => query.id ? rows.latest ?? rows.chats : rows.chats };
-        if (name === 'users' && rows.writes.length && rows.updated) return rows.updated;
-        return rows[name];
-      },
-      async updateOne(key, change, options) {
-        rows.writes.push({ key, change, options });
-        if (rows.failWrite === rows.writes.length) throw new MongoServerError({ message: 'write' });
-      },
-      async findOne(query) {
-        reads.push([name, query]);
-        if (rows[name] instanceof Error) throw rows[name];
-        if (name === 'chatAccess') return rows.current;
-        if (rows.chats instanceof Error) throw rows.chats;
-        return rows.chats.find(r => r.id === query.id);
-      },
-    }),
-  };
-  app.addHook('onRequest', async req => { req.db = db; req.delegated = owner; });
-  chats(app);
-  return { app, owner, rows, reads };
-}
-
 test('snapshot filters invisible requests and peers before returning sorted contact cards', async t => {
   const { app, rows, reads } = fixture(t);
   const event = { leftUserId: 'a', rightUserId: 'b', requestedBy: 'a', status: 'pending', eventId: 'e' };

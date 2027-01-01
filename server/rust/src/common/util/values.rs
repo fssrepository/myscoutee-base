@@ -29,14 +29,14 @@ pub fn iso(now: time::OffsetDateTime) -> String {
     }
     text
 }
-pub fn sortable_date(text: &str) -> i64 {
+pub(crate) fn sortable_instant(text: &str) -> Option<time::OffsetDateTime> {
     let s = text.trim();
-    for suffix in ["", "Z", ":00Z", "T00:00:00Z"] {
-        if let Some(t) = parse_exact_instant(&format!("{s}{suffix}")) {
-            return t.unix_timestamp_nanos().div_euclid(1_000_000) as i64;
-        }
-    }
-    0
+    ["", "Z", ":00Z", "T00:00:00Z"].into_iter()
+        .find_map(|suffix| parse_exact_instant(&format!("{s}{suffix}")))
+}
+
+pub fn sortable_date(text: &str) -> i64 {
+    sortable_instant(text).map_or(0, |t| t.unix_timestamp_nanos().div_euclid(1_000_000) as i64)
 }
 
 pub fn trimmed_strings<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {

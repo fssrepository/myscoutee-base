@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { MongoServerError } from 'mongodb';
+import { fixture as roomFixture } from './support/chat-rooms.mjs';
 import { bounds, listing, page, readCursor } from '../domain/chat/chats.mjs';
 
 const owner = { userId: 'me', activities: { chats: 7 } };
@@ -87,5 +89,41 @@ test('continuations handle ascending dates, ties and null unread values', async 
       await listing(db, owner, { cursor, sortDirection });
       assert.deepEqual(traces[1].query.$and[1].$or[0], { dateIso: { [op]: 'd' } });
     }
+  }
+});
+
+test('members use the whole visible roster for the count, including after a cursor', async t => {
+  const { app, owner, rows, reads } = roomFixture(t);
+  rows.chats = [{ id: 'r', ownerUserId: owner.userId, memberIds: [' a ', 'b', 'b', '', 'c', 'z'] }];
+  rows.users = [{ userId: 'b', name: ' 🌍 Bob Jones ', gender: ' WOMAN ', images: [null, ' ', ' image '] }, { userId: 'c' }];
+  rows.total = 3;
+  const path = '/activities/chats/r/members/page?userId=b';
+  const page = await app.inject(path + '&limit=1&cursor=' + encodeURIComponent('{"id":"a"}'));
+  assert.equal(page.statusCode, 200);
+  assert.deepEqual(page.json(), { total: 3, nextCursor: '{"id":"b"}', items: [
+    { id: 'b', name: '🌍 Bob Jones', gender: 'woman', initials: '🌍B', imageUrl: 'image', status: 'accepted' },
+  ] });
+  const match = { userId: { $in: ['a', 'b', 'c', 'z'], $nin: ['z'] }, blockedUserIds: { $ne: 'b' } };
+  assert.deepEqual(rows.counted, match);
+  assert.deepEqual(reads[1], ['users', { $and: [match, { userId: { $gt: 'a' } }] }]);
+  assert.equal(rows.options[0].limit, 2);
+  rows.users = [{ userId: 'c' }, { userId: 'd', initials: 'DD' }];
+  const last = (await app.inject(path)).json();
+  assert.deepEqual(last.items.map(u => u.initials), ['C', 'DD']);
+  assert.equal(last.nextCursor, null);
+  rows.users = new MongoServerError({ message: 'users' });
+  assert.equal((await app.inject(path)).statusCode, 503);
+  assert.equal((await app.inject(path + '&pendingOnly=true')).json().total, 0);
+  delete rows.chats[0].memberIds;
+  assert.equal((await app.inject(path)).json().total, 0);
+});
+
+test('room read routes return 503 for Mongo failures and preserve validation errors', async t => {
+  const { app, rows } = roomFixture(t);
+  rows.chats = new MongoServerError({ message: 'chats' });
+  for (const suffix of ['', '/page', '/by-id/r', '/r/members/page', '/r/header-sync']) {
+    const path = '/activities/chats' + suffix;
+    assert.equal((await app.inject(path)).statusCode, 400);
+    assert.equal((await app.inject(path + '?userId=b')).statusCode, 503);
   }
 });

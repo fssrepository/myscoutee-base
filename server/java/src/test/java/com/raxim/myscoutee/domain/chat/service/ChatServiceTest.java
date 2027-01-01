@@ -660,6 +660,56 @@ class ChatServiceTest {
     }
 
     @Test
+    void queryMembersPageKeepsVisibilityOnTheWholeRosterAcrossContinuations() {
+        var room = chat("r", "viewer", 0);
+        room.setMemberIds(List.of(" viewer ", "b", "b", "", "c", "incoming", "outgoing"));
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(chatsRepository.findByChatId("r")).thenReturn(List.of(room));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of(
+                new Document("userId", "viewer").append("blockedUserIds", List.of(" outgoing ")),
+                new Document("userId", "incoming")));
+        var b = user("b", " 🌍 Bob Jones ", "");
+        b.setGender(" WOMAN ");
+        b.setImages(List.of(" ", " image "));
+        when(mongoTemplate.find(any(Query.class), eq(Users.class))).thenReturn(List.of(b, user("c", "", "")));
+        when(mongoTemplate.count(any(Query.class), eq(Users.class))).thenReturn(3L);
+        var page = new ChatsController(service).queryMembersPage("r", "viewer", new ChatCursor("a", null, null).encode(), 1, false);
+        assertThat(page.total()).isEqualTo(3);
+        assertThat(page.nextCursor()).isEqualTo(new ChatCursor("b", null, null).encode());
+        assertThat(page.items()).hasSize(1);
+        var item = page.items().getFirst();
+        assertThat(item.initials()).isEqualTo("🌍B");
+        assertThat(item.gender()).isEqualTo("woman");
+        assertThat(item.imageUrl()).isEqualTo("image");
+        var query = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).find(query.capture(), eq(Users.class));
+        assertThat(query.getValue().getLimit()).isEqualTo(2);
+        verify(mongoTemplate).count(query.capture(), eq(Users.class));
+        assertThat(query.getValue().getQueryObject()).isEqualTo(new Document("userId",
+                new Document("$in", List.of("viewer", "b", "c"))));
+    }
+
+    @Test
+    void queryMembersPageSkipsEmptyAndPendingRosters() {
+        var room = chat("r", "viewer", 0);
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(chatsRepository.findByChatId("r")).thenReturn(List.of(room));
+        assertThat(service.queryMembersPage("r", "viewer", 1, null, true).items()).isEmpty();
+        room.setMemberIds(List.of(" "));
+        assertThat(service.queryMembersPage("r", "viewer", 1, null, false).items()).isEmpty();
+        verify(mongoTemplate, never()).find(any(Query.class), eq(Users.class));
+    }
+
+    @Test
+    void queryChatPageReportsUnavailableReadsAcrossRoomRoutes() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(new ChatsController(service)).build();
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenThrow(new DataAccessResourceFailureException("offline"));
+        for (String path : List.of("", "/page", "/by-id/r", "/r/members/page", "/r/header-sync")) {
+            mvc.perform(get("/activities/chats" + path).param("userId", "viewer")).andExpect(status().isServiceUnavailable());
+        }
+    }
+
+    @Test
     void queryMembersPageUsesLogicalChatIdAndPaginatesTheMongoUsersQuery() {
         when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users")))
                 .thenReturn(List.of(new Document("userId", "viewer").append("blockedUserIds", List.of())));

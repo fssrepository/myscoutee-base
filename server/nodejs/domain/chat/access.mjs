@@ -4,10 +4,12 @@ import { menu } from '../accounts/profile.mjs';
 import { fail, strings, text, nameUUID } from '../../common/bootstrap.mjs';
 
 export const accessFields = { deletedAtIso: 1, workspaceGroupId: 1, blockedUserIds: 1, city: 1 };
-export function blockedIds(user) {
-  if (!Array.isArray(user.blockedUserIds)) return [];
-  return user.blockedUserIds.flatMap((id) => (typeof id === 'string' && id.trim() ? [id.trim()] : []));
+export function profileStrings(values) {
+  if (!Array.isArray(values)) return [];
+  return values.flatMap((id) => (typeof id === 'string' && id.trim() ? [id.trim()] : []));
 }
+
+export const blockedIds = user => profileStrings(user.blockedUserIds);
 
 export function available(owner, peer, hidden) {
   return (

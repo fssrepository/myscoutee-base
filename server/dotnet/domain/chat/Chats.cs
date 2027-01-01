@@ -123,8 +123,15 @@ public static class Chats
     public static View Member(Doc user)
     {
         var v = user.Strings("name initials gender");
-        v["id"] = user.Text("userId");
-        v["imageUrl"] = user.List("images").OfType<BsonString>().FirstOrDefault()?.Value;
+        var id = user.Text("userId");
+        var name = user.Text("name") is { Length: > 0 } label ? label : id;
+        v["id"] = id;
+        v["name"] = name;
+        if (user.Text("initials").Length == 0)
+            v["initials"] = string.Concat(name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Take(2)
+                .Select(word => Rune.ToUpperInvariant(Rune.GetRuneAt(word, 0)).ToString()));
+        v["gender"] = user.Text("gender").Equals("woman", StringComparison.OrdinalIgnoreCase) ? "woman" : "man";
+        v["imageUrl"] = ChatAccess.ProfileStrings(user, "images").FirstOrDefault();
         v["status"] = "accepted";
         return v;
     }
@@ -319,20 +326,26 @@ public static class Chats
         app.MapGet("/navigator/contacts/blocked", (Func<HttpContext, Task<IResult>>)ChatAccess.BlockedPage);
         app.MapPost(Root + "/{id}/leave", (HttpContext ctx, string id) => ChatAccess.Leave(ctx, id));
         app.MapPost(Root + "/contact", (Func<HttpContext, Task<IResult>>)Contact);
-        app.MapGet(Root, async (HttpContext ctx) => { return Results.Json((await Listing(ctx, await Actor(ctx), true))["items"]); });
-        app.MapGet(Root + "/page", async (HttpContext ctx) => { return Results.Json(await Listing(ctx, await Actor(ctx))); });
-        app.MapGet(Root + "/by-id/{id}", async (HttpContext ctx, string id) => Results.Json(await ById(ctx.Db(), await Actor(ctx), id)));
+        static async ValueTask<object?> Read(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+        {
+            try { return await next(context); }
+            catch (MongoException) { throw Reject(503); }
+        }
+        app.MapGet(Root, async (HttpContext ctx) => { return Results.Json((await Listing(ctx, await Actor(ctx), true))["items"]); }).AddEndpointFilter(Read);
+        app.MapGet(Root + "/page", async (HttpContext ctx) => { return Results.Json(await Listing(ctx, await Actor(ctx))); }).AddEndpointFilter(Read);
+        app.MapGet(Root + "/by-id/{id}", async (HttpContext ctx, string id) => Results.Json(await ById(ctx.Db(), await Actor(ctx), id))).AddEndpointFilter(Read);
         app.MapGet(Root + "/{id}/members/page", async (HttpContext ctx, string id) =>
         {
             var user = await Actor(ctx);
             var (row, _) = await Require(ctx.Db(), user, id);
             var (start, size) = Bounds(ctx);
-            if (ctx.Param("pendingOnly") == "true") return Results.Json(Page([], start, 0));
-            var allowed = new Doc("$in", row.List("memberIds")).Add("$nin", new BsonArray(ChatAccess.BlockedIds(user)));
+            var ids = ChatAccess.ProfileStrings(row, "memberIds").Distinct().ToArray();
+            if (ids.Length == 0 || ctx.Param("pendingOnly") == "true") return Results.Json(Page([], start, 0));
+            var allowed = new Doc("$in", new BsonArray(ids)).Add("$nin", new BsonArray(ChatAccess.BlockedIds(user)));
             var query = new Doc { { "userId", allowed }, { "blockedUserIds", new Doc("$ne", user.Text("userId")) } };
             var (items, total, next) = await Fetch(ctx.Db().Table("users"), query, new Doc("userId", 1), start, size, ReadCursor(ctx.Param("cursor")), Fields);
-            return Results.Json(new { items = items.Select(Member), total, nextCursor = next });
-        });
+            return Results.Json(new { items = items.Select(Member), total = Math.Min(total, int.MaxValue), nextCursor = next });
+        }).AddEndpointFilter(Read);
         app.MapGet(Root + "/{id}/header-sync", async (HttpContext ctx, string id) =>
         {
             var user = await Actor(ctx);
@@ -345,6 +358,6 @@ public static class Chats
             result["chats"] = counters["chats"];
             result["chatCounters"] = counters["chat"];
             return Results.Json(result);
-        });
+        }).AddEndpointFilter(Read);
     }
 }

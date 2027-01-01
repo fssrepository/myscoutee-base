@@ -7,6 +7,8 @@ import org.springframework.web.server.ResponseStatusException;
 
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -37,6 +39,10 @@ public class ChatsController {
     public ChatsController(ChatService chatService) {
         this.chatService = chatService;
     }
+
+    @ExceptionHandler(DataAccessException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public void unavailable() {}
 
     @GetMapping
     public List<ChatDto> queryChats(@RequestParam("userId") String userId) {

@@ -179,7 +179,22 @@ function avatar(array $user): array
 }
 function member(array $u): array
 {
-    return avatar($u) + ["name" => text($u, "name"), "imageUrl" => $u["images"][0] ?? null, "status" => "accepted"];
+    $id = text($u, "userId");
+    $name = text($u, "name");
+    if ($name === "") {
+        $name = $id;
+    }
+    $initials = text($u, "initials");
+    if ($initials === "") {
+        foreach (array_slice(preg_split("/\s+/u", $name), 0, 2) as $word) {
+            $initials .= mb_strtoupper(mb_substr($word, 0, 1));
+        }
+    }
+    return compact("id", "name", "initials") + [
+        "gender" => strtolower(text($u, "gender")) === "woman" ? "woman" : "man",
+        "imageUrl" => profileStrings($u["images"] ?? null)[0] ?? null,
+        "status" => "accepted",
+    ];
 }
 function chatView(array $r, array $people, bool $extended = false): array
 {
@@ -466,30 +481,40 @@ function chats(Server $app): void
     $path = "/activities/chats";
     $app->route("POST", $path . "/{id}/leave", leaveChat(...));
     $app->route("POST", $path . "/contact", contactChat(...));
-    $app->route("GET", $path, fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query, true)["items"]);
-    $app->route("GET", $path . "/page", fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query));
-    $app->route("GET", $path . "/by-id/{id}", function (Context $ctx, string $id) {
+    $read = static function (string $route, callable $handler) use ($app): void {
+        $app->route("GET", $route, static function (Context $ctx, ...$args) use ($handler) {
+            try {
+                return $handler($ctx, ...$args);
+            } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+                reject(503);
+            }
+        });
+    };
+    $read($path, fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query, true)["items"]);
+    $read($path . "/page", fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query));
+    $read($path . "/by-id/{id}", function (Context $ctx, string $id) {
         return chatById($ctx->db, chatActor($ctx), $id);
     });
-    $app->route("GET", $path . "/{id}/members/page", function (Context $ctx, string $id) {
+    $read($path . "/{id}/members/page", function (Context $ctx, string $id) {
         $user = chatActor($ctx);
         [$r] = requireChat($ctx->db, $user, $id);
         [$offset, $size] = bounds($ctx->query);
-        if (($ctx->query["pendingOnly"] ?? "") === "true") {
+        $ids = array_values(array_unique(profileStrings($r["memberIds"] ?? null)));
+        if (!$ids || ($ctx->query["pendingOnly"] ?? "") === "true") {
             return page([], $offset, 0);
         }
         [$items, $total, $cursor] = fetchPage(
             $ctx->db->users,
-            ["userId" => ['$in' => $r["memberIds"], '$nin' => blockedIds($user)], "blockedUserIds" => ['$ne' => $user["userId"]]],
+            ["userId" => ['$in' => $ids, '$nin' => blockedIds($user)], "blockedUserIds" => ['$ne' => $user["userId"]]],
             ["userId" => 1],
             $offset,
             $size,
             chatCursor(text($ctx->query, "cursor")),
             PROFILE_FIELDS,
         );
-        return ["items" => array_map(member(...), $items), "total" => $total, "nextCursor" => $cursor];
+        return ["items" => array_map(member(...), $items), "total" => min($total, 2147483647), "nextCursor" => $cursor];
     });
-    $app->route("GET", $path . "/{id}/header-sync", function (Context $ctx, string $id) {
+    $read($path . "/{id}/header-sync", function (Context $ctx, string $id) {
         $user = chatActor($ctx);
         [$r] = requireChat($ctx->db, $user, $id);
         $counts = menu($user);

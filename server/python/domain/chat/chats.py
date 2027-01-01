@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from base.common.bootstrap import db, integer, name_uuid, strings, text
 from base.domain.accounts.profile import menu
-from base.domain.chat.access import access_fields, available, blocked_ids, change_access, invitation_id, leave, ordered_pair, request_room_id
+from base.domain.chat.access import access_fields, available, blocked_ids, change_access, invitation_id, leave, ordered_pair, profile_strings, request_room_id
 from base.domain.accounts.session import body, identify, now
 from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException
@@ -164,10 +164,14 @@ def avatar(user):
 
 
 def member(u):
+    uid = text(u, "userId")
+    name = text(u, "name") or uid
     return {
-        **avatar(u),
-        "name": text(u, "name"),
-        "imageUrl": next(iter(u.get("images") or []), None),
+        "id": uid,
+        "name": name,
+        "initials": text(u, "initials") or "".join(word[0].upper() for word in name.split()[:2]),
+        "gender": "woman" if text(u, "gender").lower() == "woman" else "man",
+        "imageUrl": next(iter(profile_strings(u.get("images"))), None),
         "status": "accepted",
     }
 
@@ -282,6 +286,13 @@ async def listing(database, user, q, simple=False):
 
 
 async def view(req):
+    try:
+        return await read_chat(req)
+    except PyMongoError as error:
+        raise HTTPException(503) from error
+
+
+async def read_chat(req):
     user, database, q = await identify(req), db(req), req.query_params
     if "userId" not in q:
         raise HTTPException(400)
@@ -295,18 +306,19 @@ async def view(req):
     row, _ = await require(database, user, chat_id)
     if req.url.path.endswith("/members/page"):
         start, size = bounds(q)
-        if q.get("pendingOnly") == "true":
+        ids = list(dict.fromkeys(profile_strings(row.get("memberIds"))))
+        if not ids or q.get("pendingOnly") == "true":
             return JSONResponse(page([], start, 0))
         rows, total, cursor = await fetch(
             database.users,
-            {"userId": {"$in": row.get("memberIds") or [], "$nin": blocked_ids(user)}, "blockedUserIds": {"$ne": user["userId"]}},
+            {"userId": {"$in": ids, "$nin": blocked_ids(user)}, "blockedUserIds": {"$ne": user["userId"]}},
             [("userId", 1)],
             start,
             size,
             read_cursor(q.get("cursor")),
             profile_fields,
         )
-        return JSONResponse({"items": [member(u) for u in rows], "total": total, "nextCursor": cursor})
+        return JSONResponse({"items": [member(u) for u in rows], "total": min(total, 2147483647), "nextCursor": cursor})
     c, counters = chat(row, {}), menu(user)
     known = integer(q.get("knownRevision"), None)
     keys = "revision ownerStatus unread lastMessage lastSenderId dateIso contextStartAtIso contextEndAtIso".split()

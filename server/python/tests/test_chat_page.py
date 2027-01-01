@@ -1,8 +1,13 @@
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from base.domain.chat.chats import bounds, listing, page, read_cursor
+from pymongo.errors import OperationFailure
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+
+from base.domain.chat.chats import bounds, listing, page, read_cursor, view
 
 
 class ChatPageTests(unittest.IsolatedAsyncioTestCase):
@@ -74,3 +79,51 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
                 self.rows.count_documents.assert_awaited_with(self.match)
                 await listing(self.database, self.owner, q)
                 self.assertEqual(self.rows.find.call_args.args[0]["$and"][1]["$or"][0], {"dateIso": {op: "d"}})
+
+    async def read(self, path, query=b"userId=me"):
+        req = Request({
+            "type": "http", "method": "GET", "path": "/activities/chats" + path, "query_string": query,
+            "headers": [], "state": {"delegated": self.owner}, "path_params": {"chat_id": "r"} if "/r" in path else {},
+            "app": SimpleNamespace(state=SimpleNamespace(real=self.database)),
+        })
+        return json.loads((await view(req)).body)
+
+    async def test_member_cursor_preserves_filters_and_skips_empty_and_pending_pages(self):
+        path = "/r/members/page"
+        self.owner["blockedUserIds"] = [" z "]
+        room = {"id": "r", "ownerUserId": "me", "memberIds": [" me ", "b", "b", "", "c", "z"]}
+        self.window.to_list.return_value = [room]
+        users = self.database.users
+        users.count_documents = AsyncMock(return_value=3)
+        window = users.find.return_value
+        window.sort.return_value = window.skip.return_value = window.limit.return_value = window
+        window.to_list = AsyncMock(return_value=[
+            {"userId": "b", "name": " 🌍 Bob Jones ", "gender": " WOMAN ", "images": [None, " ", " image "]}, {"userId": "c"},
+        ])
+        result = await self.read(path, b'userId=me&limit=1&cursor={"id":"a"}')
+        self.assertEqual(result, {"total": 3, "nextCursor": '{"id":"b"}', "items": [
+            {"id": "b", "name": "🌍 Bob Jones", "gender": "woman", "initials": "🌍B", "imageUrl": "image", "status": "accepted"},
+        ]})
+        match = {"userId": {"$in": ["me", "b", "c", "z"], "$nin": ["z"]}, "blockedUserIds": {"$ne": "me"}}
+        users.count_documents.assert_awaited_once_with(match)
+        self.assertEqual(users.find.call_args.args[0], {"$and": [match, {"userId": {"$gt": "a"}}]})
+        window.limit.assert_called_once_with(2)
+        window.to_list.return_value = [{"userId": "c"}, {"userId": "d", "initials": "DD"}]
+        last = await self.read(path)
+        self.assertEqual([u["initials"] for u in last["items"]], ["C", "DD"])
+        self.assertIsNone(last["nextCursor"])
+        users.find.side_effect = OperationFailure("offline")
+        with self.assertRaises(HTTPException) as error:
+            await self.read(path)
+        self.assertEqual(error.exception.status_code, 503)
+        self.assertEqual((await self.read(path, b"userId=me&pendingOnly=true"))["total"], 0)
+        del room["memberIds"]
+        self.assertEqual((await self.read(path))["total"], 0)
+
+    async def test_room_read_failures_return_unavailable(self):
+        self.rows.find.side_effect = OperationFailure("offline")
+        for path in ("", "/page", "/by-id/r", "/r/members/page", "/r/header-sync"):
+            for query, status in ((b"userId=me", 503), (b"", 400)):
+                with self.assertRaises(HTTPException) as error:
+                    await self.read(path, query)
+                self.assertEqual(error.exception.status_code, status)

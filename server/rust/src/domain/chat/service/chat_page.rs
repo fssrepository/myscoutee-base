@@ -1,6 +1,6 @@
 use super::chat::{Chats, admin};
 use crate::{
-    common::{distinct_ids, iso, page_total, parse_instant, sortable_date},
+    common::{distinct_ids, iso, page_total, parse_instant, sortable_date, sortable_instant},
     domain::chat::{
         Chat,
         mapper::chat::{self as mapper, text},
@@ -15,7 +15,6 @@ use mongodb::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 
 const STORAGE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
@@ -183,14 +182,13 @@ impl PageQuery {
                 continue;
             }
             if admin {
-                let ms = sortable_date(value);
-                if ms == 0 && parse_instant(value).is_none() {
+                let Some(date) = sortable_instant(value) else { continue };
+                if date.unix_timestamp() == 0 && date.millisecond() == 0 && parse_instant(value).is_none() {
                     continue;
                 }
-                if let Ok(date) = OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000)
-                {
-                    range.insert(op, iso(date));
-                }
+                // Support timestamps are stored with millisecond precision.
+                let date = date.replace_millisecond(date.millisecond()).expect("valid millisecond");
+                range.insert(op, iso(date));
             } else {
                 range.insert(op, value);
             }
@@ -398,7 +396,7 @@ impl Chats<'_> {
         let hidden = crate::domain::accounts::profile_strings(&snap.actor, "blockedUserIds");
         let criteria = doc! {"userId":{"$in":ids,"$nin":hidden},"blockedUserIds":{"$ne":text(&snap.actor,"userId")}};
         let after = Cursor::read(&q.cursor).map(|c| doc! {"userId":{"$gt":c.id}});
-        let fields = doc! {"userId":1,"name":1,"initials":1,"gender":1,"images":1};
+        let fields = doc! {"_id":0,"userId":1,"name":1,"initials":1,"gender":1,"images":1};
         let (rows, total, more) = find_page(
             &users,
             criteria,
@@ -436,6 +434,82 @@ mod tests {
 
     fn failure() -> Document {
         doc! {"ok":0, "code":2, "errmsg":"offline"}
+    }
+
+    #[test]
+    fn support_dates_preserve_explicit_epoch_and_truncate_fractions() {
+        let q = PageQuery {
+            range_start_iso: "1970-01-01T00:00:00Z".into(),
+            range_end_iso: "2026-03-01T01:00:00.123456+01:00".into(),
+            ..Default::default()
+        };
+        assert_eq!(q.dates(true), doc! {"$gte":"1970-01-01T00:00:00Z","$lte":"2026-03-01T00:00:00.123Z"});
+        let q = PageQuery { range_start_iso:"1970-01-01T00:00:00.001".into(), ..q };
+        assert_eq!(q.dates(true).get_str("$gte"), Ok("1970-01-01T00:00:00.001Z"));
+        let q = PageQuery { range_start_iso:"1970-01-01".into(), range_end_iso:"invalid".into(), ..q };
+        assert!(q.dates(true).is_empty());
+    }
+
+    fn room() -> Document {
+        cursor("chats", vec![doc! {"id":"r","ownerUserId":"me","memberIds":[" me ", "b","b","", "c","z"]}])
+    }
+
+    #[tokio::test]
+    async fn member_cursor_keeps_visibility_and_total_on_the_full_roster() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me","blockedUserIds":[" z "]};
+        let mongo = Mongo::new(vec![
+            room(), cursor("users", vec![doc! {"userId":"b","name":" 🌍 Bob Jones ","gender":" WOMAN ",
+                "images":[null," ", " image "]}, doc! {"userId":"c"}]),
+            cursor("users", vec![doc! {"n":3}]), room(), cursor("users",vec![doc! {"userId":"c"}]),
+            room(), failure(),
+        ]).await;
+        let service = chats(&mongo, &owner, &redis);
+        let q = query("", r#"{"id":"a"}"#, 1);
+        let result = service.members("r", q).await.unwrap();
+        assert_eq!(result, json!({"items":[{"id":"b","name":"🌍 Bob Jones","gender":"woman","initials":"🌍B",
+            "imageUrl":"image","status":"accepted"}],"total":3,"nextCursor":r#"{"id":"b"}"#}));
+        let result = service.members("r", Default::default()).await.unwrap();
+        assert_eq!(result["items"][0]["initials"], "C");
+        assert!(result["nextCursor"].is_null());
+        assert_eq!(service.members("r",Default::default()).await, Err(STORAGE));
+        let cmds = mongo.commands();
+        let filter = doc! {"userId":{"$in":["me","b","c","z"],"$nin":["z"]},"blockedUserIds":{"$ne":"me"}};
+        assert_eq!(cmds[1].get_document("filter").unwrap(), &doc! {"$and":[&filter,{"userId":{"$gt":"a"}}]});
+        assert_eq!(cmds[1].get_document("projection").unwrap().get_i32("_id"), Ok(0));
+        assert_eq!(cmds[1].get_i64("limit"), Ok(2));
+        assert_eq!(cmds[2].get_array("pipeline").unwrap()[0].as_document().unwrap(), &doc! {"$match":filter});
+    }
+
+    #[tokio::test]
+    async fn member_extensions_resolve_only_selected_profiles_and_propagate_failures() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me"};
+        let empty = cursor("chats", vec![doc! {"id":"r","ownerUserId":"me"}]);
+        let mongo = Mongo::new(vec![
+            empty, room(), room(), room(), cursor("users",vec![doc! {"userId":"b","initials":"B"}]),
+            room(), failure(), room(),
+        ]).await;
+        let mut service = chats(&mongo, &owner, &redis);
+        let pending = || PageQuery { pending_only:true, ..Default::default() };
+        for q in [PageQuery::default(), pending()] {
+            assert_eq!(service.members("r",q).await.unwrap()["total"], 0);
+        }
+        service.presentation.member_page = Some(|_,_,_,_,_| Box::pin(async {Ok(None)}));
+        assert_eq!(service.members("r",pending()).await.unwrap()["total"], 0);
+        service.presentation.member_page = Some(|_,_,state,offset,limit| Box::pin(async move {
+            assert_eq!((state,offset,limit), ("pending",0,10));
+            Ok(Some(MemberPage {ids:vec!["b".into(),"missing".into()],total:2}))
+        }));
+        let result = service.members("r",pending()).await.unwrap();
+        assert_eq!(result["items"][0]["status"], "pending");
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["nextCursor"], "1");
+        assert_eq!(service.members("r",pending()).await, Err(STORAGE));
+        service.presentation.member_page = Some(|_,_,_,_,_| Box::pin(async {Err(error::Error::custom("read"))}));
+        assert_eq!(service.members("r",pending()).await, Err(STORAGE));
+        let commands = mongo.commands();
+        assert_eq!(commands[4].get_document("filter").unwrap(), &doc! {"userId":{"$in":["b","missing"]}});
     }
 
     #[tokio::test]

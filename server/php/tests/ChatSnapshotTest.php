@@ -5,67 +5,7 @@ namespace MyScoutee;
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
 
-final class SnapshotRows
-{
-    public array $queries = [];
-    public array $writes = [];
-    public ?array $latest = null;
-    public int $failWrite = 0;
-    public function updateOne(array $key, array $update, array $options): void
-    {
-        $this->writes[] = [$key, $update, $options];
-        if (count($this->writes) === $this->failWrite) {
-            throw new \MongoDB\Driver\Exception\RuntimeException("write");
-        }
-    }
-    public array $rows = [];
-    public bool $failed = false;
-    public bool $libraryFailure = false;
-    public function findOne(array $query): ?array
-    {
-        return $this->find($query)[0] ?? null;
-    }
-    public function find(array $query, array $options = []): \ArrayObject
-    {
-        $this->queries[] = $query;
-        if ($this->libraryFailure) {
-            throw new \MongoDB\Exception\InvalidArgumentException("read");
-        }
-        if ($this->failed) {
-            throw new \MongoDB\Driver\Exception\RuntimeException("read");
-        }
-        $rows = $this->latest !== null && (isset($query["id"]) || count($this->queries) > 1) ? $this->latest : $this->rows;
-        return new class($rows) extends \ArrayObject {
-            public function toArray(): array { return $this->getArrayCopy(); }
-        };
-    }
-}
-
-function snapshotContext(array $owner, string $path = "/navigator/chat-access", ?array $payload = null): Context
-{
-    $app = new Server();
-    $app->real = $app->demo = new class extends \MongoDB\Database {
-        public SnapshotRows $users, $chatAccess, $chats;
-        public function __construct()
-        {
-            $this->users = new SnapshotRows();
-            $this->chatAccess = new SnapshotRows();
-            $this->chats = new SnapshotRows();
-        }
-    };
-    $connection = new class extends \Workerman\Connection\TcpConnection {
-        public function __construct() {}
-        public function __destruct() {}
-    };
-    $method = $payload === null ? "GET" : "POST";
-    $body = $payload === null ? "" : json_encode($payload, JSON_THROW_ON_ERROR);
-    $request = new \Workerman\Protocols\Http\Request(
-        "$method $path HTTP/1.1\r\nHost: local\r\nContent-Length: " . strlen($body) . "\r\n\r\n" . $body
-    );
-    $ctx = new Context($app, $request, $connection);
-    $ctx->delegated = $owner;
-    return $ctx;
-}
+require __DIR__ . "/support/ChatRooms.php";
 
 function rejectedSnapshot(int $status, Context $ctx, bool $blocked = false): void
 {
@@ -193,29 +133,6 @@ foreach ([["", [], 404], ["b", [], 404], ["a", ["action" => 1], 400], ["a", ["me
     }
 }
 echo "PASS invalid targets and commands before transaction\n";
-
-function readRoom(Context $ctx, string $path): array
-{
-    $patterns = (new \ReflectionProperty(Server::class, "patterns"))->getValue($ctx->server);
-    foreach ($patterns["GET"] as $pattern => $handler) {
-        if (preg_match($pattern, $path, $match)) {
-            return $handler($ctx, $match[1]);
-        }
-    }
-    throw new \RuntimeException("Missing route $path");
-}
-
-function expectRoomStatus(int $status, callable $call): void
-{
-    try {
-        $call();
-        throw new \RuntimeException("Expected $status from room lookup");
-    } catch (Rejected $error) {
-        if ($error->getCode() !== $status) {
-            throw $error;
-        }
-    }
-}
 
 $ctx = snapshotContext(["userId" => "b"], "/activities/chats/by-id/room?userId=b");
 chats($ctx->server);

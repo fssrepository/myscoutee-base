@@ -3,8 +3,10 @@ namespace MyScoutee;
 
 public static partial class ChatAccess
 {
-    internal static string[] BlockedIds(Doc user) => user.List("blockedUserIds").OfType<BsonString>()
-        .Select(id => id.Value.Trim()).Where(id => id != "").ToArray();
+    internal static IEnumerable<string> ProfileStrings(Doc user, string key) => user.List(key).OfType<BsonString>()
+        .Select(id => id.Value.Trim()).Where(id => id != "");
+
+    internal static string[] BlockedIds(Doc user) => ProfileStrings(user, "blockedUserIds").ToArray();
 
     public static bool Available(Doc owner, Doc peer, HashSet<string>? excluded = null) =>
         peer.Text("deletedAtIso") == "" && !peer.Text("profileStatus").Equals("deleted", StringComparison.OrdinalIgnoreCase)

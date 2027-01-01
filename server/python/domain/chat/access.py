@@ -14,9 +14,12 @@ from starlette.exceptions import HTTPException
 access_fields = {"accountUserId": 1, "userId": 1, "profileStatus": 1, "name": 1, "initials": 1, "images": 1, "gender": 1, "deletedAtIso": 1, "workspaceGroupId": 1, "blockedUserIds": 1, "city": 1}
 
 
-def blocked_ids(user):
-    values = user.get("blockedUserIds")
+def profile_strings(values):
     return [v.strip() for v in values if isinstance(v, str) and v.strip()] if isinstance(values, list) else []
+
+
+def blocked_ids(user):
+    return profile_strings(user.get("blockedUserIds"))
 
 
 def available(owner, peer, excluded=None):

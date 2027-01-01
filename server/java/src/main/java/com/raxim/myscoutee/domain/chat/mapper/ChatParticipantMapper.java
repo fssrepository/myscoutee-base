@@ -149,13 +149,9 @@ public abstract class ChatParticipantMapper<T extends OwnedChat> {
             return "";
         }
         StringBuilder builder = new StringBuilder();
-        for (String part : text.split("\\s+")) {
-            if (StringUtils.hasText(part)) {
-                builder.append(Character.toUpperCase(part.charAt(0)));
-            }
-            if (builder.length() >= 2) {
-                break;
-            }
+        for (String part : text.split("\\s+", 3)) {
+            builder.appendCodePoint(Character.toUpperCase(part.codePointAt(0)));
+            if (builder.codePointCount(0, builder.length()) == 2) break;
         }
         return builder.toString();
     }

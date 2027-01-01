@@ -8,18 +8,23 @@ use function MongoDB\with_transaction;
 
 const ACCESS_FIELDS = PROFILE_FIELDS + ["accountUserId" => 1, "workspaceGroupId" => 1, "deletedAtIso" => 1, "blockedUserIds" => 1, "city" => 1];
 
-function blockedIds(array $user): array
+function profileStrings(mixed $values): array
 {
     $ids = [];
-    if (!is_array($user["blockedUserIds"] ?? null)) {
+    if (!is_array($values)) {
         return [];
     }
-    foreach ($user["blockedUserIds"] as $id) {
+    foreach ($values as $id) {
         if (is_string($id) && trim($id) !== "") {
             $ids[] = trim($id);
         }
     }
     return $ids;
+}
+
+function blockedIds(array $user): array
+{
+    return profileStrings($user["blockedUserIds"] ?? null);
 }
 
 function availablePeer(?array $owner, ?array $peer, ?array $excluded = null): bool

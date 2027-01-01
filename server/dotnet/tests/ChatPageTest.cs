@@ -17,6 +17,69 @@ public sealed class ChatPageTest
     static Doc Owner() => new Doc("userId", "me").Add("activities", new Doc("chats", 7));
 
     [TestMethod]
+    public async Task MemberCursorKeepsFullRosterFiltersAndSkipsMissingOrPendingMembers()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var owner = Owner().Add("blockedUserIds", new BsonArray { " z " });
+        var room = new Doc("ownerUserId", "me").Add("id", "r").Add("memberIds", new BsonArray { " me ", "b", "b", "", "c", "z" });
+        var users = new MongoRead.Script("users") {
+            Total = 3,
+            Rows = [new Doc("userId", "b").Add("name", " 🌍 Bob Jones ").Add("gender", " WOMAN ")
+                .Add("images", new BsonArray { BsonNull.Value, " ", " image " }), new Doc("userId", "c")]
+        };
+        var rooms = new MongoRead.Script("chats") { Rows = [room], Related = users };
+        async Task<JsonElement> Read(string query)
+        {
+            var ctx = await rooms.Get(app, Chats.Root + "/{id}/members/page", "?userId=me" + query, owner,
+                req => req.Request.RouteValues["id"] = "r");
+            return await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+        }
+        var result = await Read("&limit=1&cursor=" + Uri.EscapeDataString("""{"id":"a"}"""));
+        Assert.AreEqual(3, result.GetProperty("total").GetInt32());
+        Assert.AreEqual("""{"id":"b"}""", result.GetProperty("nextCursor").GetString());
+        var item = result.GetProperty("items")[0];
+        Assert.AreEqual("🌍B", item.GetProperty("initials").GetString());
+        Assert.AreEqual("woman", item.GetProperty("gender").GetString());
+        Assert.AreEqual("image", item.GetProperty("imageUrl").GetString());
+        var match = users.Filter["$and"][0];
+        Assert.AreEqual(new BsonArray { "me", "b", "c", "z" }, match["userId"]["$in"]);
+        Assert.AreEqual(new BsonArray { "z" }, match["userId"]["$nin"]);
+        Assert.AreEqual("me", match["blockedUserIds"]["$ne"].AsString);
+        Assert.AreEqual("a", users.Filter["$and"][1]["userId"]["$gt"].AsString);
+        Assert.AreEqual(2, users.Options.Limit);
+        Assert.AreEqual(1, users.Counts);
+        users.Rows = [new Doc("userId", "c"), new Doc("userId", "d").Add("initials", "DD")];
+        result = await Read("");
+        Assert.AreEqual("C", result.GetProperty("items")[0].GetProperty("initials").GetString());
+        Assert.AreEqual("DD", result.GetProperty("items")[1].GetProperty("initials").GetString());
+        users.Failure = "find";
+        try { await Read(""); Assert.Fail("Unexpected room access"); }
+        catch (BadHttpRequestException error) { Assert.AreEqual(503, error.StatusCode); }
+        Assert.AreEqual(0, (await Read("&pendingOnly=true")).GetProperty("total").GetInt32());
+        room.Remove("memberIds");
+        Assert.AreEqual(0, (await Read("")).GetProperty("total").GetInt32());
+        Assert.AreEqual(3, users.Finds);
+    }
+
+    [TestMethod]
+    public async Task RoomReadFailuresReturnServiceUnavailable()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var rows = new MongoRead.Script("chats") { Failure = "find" };
+        foreach (var route in new[] { "", "/page", "/by-id/{id}", "/{id}/members/page", "/{id}/header-sync" })
+        {
+            try
+            {
+                await rows.Get(app, Chats.Root + route, "?userId=me", Owner(), req => req.Request.RouteValues["id"] = "r");
+                Assert.Fail("Unexpected successful read");
+            }
+            catch (BadHttpRequestException error) { Assert.AreEqual(503, error.StatusCode); }
+        }
+    }
+
+    [TestMethod]
     public async Task CombinedContextsKeepOwnerDatesAndStableOrdering()
     {
         await using var app = WebApplication.CreateSlimBuilder().Build();
