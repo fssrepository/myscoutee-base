@@ -236,20 +236,59 @@ mod tests {
         }
     }
 
+    use crate::mongo_test::{Mongo, cursor};
+
+    fn databases(mongo: &Mongo) -> Databases {
+        Databases {
+            real: mongo.db.clone(), demo: mongo.db.clone(), shared: true,
+            changes: Default::default(), demo_changes: Default::default(),
+            redis: crate::common::redis::Client::new("127.0.0.1:0").unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn deployment_uses_demo_provider_only_for_demo() {
+        let mut row = deployment();
+        row.insert("payment", doc! {"providerId": "real"});
+        let mongo = Mongo::new(vec![cursor("deploymentConfigurations", vec![row]); 4]).await;
+        let db = databases(&mongo);
+        let demo: DemoProvider = || Box::pin(async { Ok(Some("sandbox".into())) });
+        let failed: DemoProvider = || Box::pin(async { Err(UNAVAILABLE) });
+        assert!(routes(&db, Some(demo)).has_routes());
+        for (session, provider, expected) in [
+            ("", Some(failed), Some("real")),
+            ("demo", Some(demo), Some("sandbox")),
+            ("demo", None, None),
+            ("demo", Some(failed), None),
+        ] {
+            let response = configuration(
+                State((db.clone(), provider)),
+                OriginalUri("/deployment/configuration".parse().unwrap()),
+                HeaderMap::new(),
+                Query(Session { session_kind: session.into() }),
+            ).await;
+            if expected.is_none() && provider.is_some() {
+                assert_eq!(response.status(), UNAVAILABLE);
+                continue;
+            }
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["vary"], "User-Agent");
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            let data: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(data.get("paymentProviderId").map(Value::as_str), expected.map(Some));
+        }
+        assert_eq!(mongo.commands().len(), 4);
+    }
+
     #[tokio::test]
     async fn deployment_firebase_never_caches_failures_or_demo() {
-        use crate::mongo_test::{Mongo, cursor};
         let row = deployment();
         let mongo = Mongo::new(vec![
             cursor("deploymentConfigurations", vec![row]),
             cursor("deploymentConfigurations", vec![]),
             doc! {"ok": 0, "code": 2, "errmsg": "find failed"},
         ]).await;
-        let db = Databases {
-            real: mongo.db.clone(), demo: mongo.db.clone(), shared: true,
-            changes: Default::default(), demo_changes: Default::default(),
-            redis: crate::common::redis::Client::new("127.0.0.1:0").unwrap(),
-        };
+        let db = databases(&mongo);
         for (session, status) in [
             ("demo", StatusCode::NO_CONTENT), ("", StatusCode::NO_CONTENT),
             ("", UNAVAILABLE), ("", UNAVAILABLE),
@@ -304,8 +343,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn public_schema_and_firebase() {
+    fn active_deployment() -> Document {
         let mut row = deployment();
         row.insert("firebase", doc! {
             "active": true, "projectId": "test", "revision": 1,
@@ -316,6 +354,68 @@ mod tests {
                 "appId": "test", "vapidKey": "test"
             }
         });
+        row
+    }
+
+    #[tokio::test]
+    async fn deployment_firebase_requires_both_verified_credentials() {
+        use crate::domain::platform::{SecretEncryption, service::DeploymentSecrets};
+        use mongodb::bson::to_document;
+        // A private child process keeps the fixture key out of concurrent tests.
+        if std::env::var_os("MSC_TEST_FIREBASE_KEY").is_none() {
+            let key = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(key.path(), "a".repeat(64)).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("MSC_TEST_FIREBASE_KEY", "1")
+                .env("OPERATOR_CONFIGURATION_MASTER_KEY_PATH", key.path())
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let mut row = active_deployment();
+        for kind in ["authentication", "messaging"] {
+            let purpose = format!("firebase-{kind}-credential");
+            let envelope = DeploymentSecrets.encrypt(&purpose, "mock credential").unwrap();
+            row.get_document_mut("firebase").unwrap()
+                .insert(format!("{kind}CredentialEnvelope"), to_document(&envelope).unwrap());
+        }
+        let mut invalid = row.clone();
+        let firebase = invalid.get_document_mut("firebase").unwrap();
+        let auth = firebase.get_document("authenticationCredentialEnvelope").unwrap().clone();
+        firebase.insert("messagingCredentialEnvelope", auth);
+        let mongo = Mongo::new(vec![
+            cursor("deploymentConfigurations", vec![invalid]),
+            cursor("deploymentConfigurations", vec![row]),
+        ]).await;
+        let db = databases(&mongo);
+        for status in [UNAVAILABLE, StatusCode::OK] {
+            let response = configuration(
+                State((db.clone(), None)),
+                OriginalUri("/deployment/configuration/firebase-config".parse().unwrap()),
+                HeaderMap::new(), Query(Session::default()),
+            ).await;
+            assert_eq!(response.status(), status);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(response.headers()["pragma"], "no-cache");
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            if status == UNAVAILABLE {
+                assert!(body.is_empty());
+            } else {
+                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({
+                    "apiKey": "test", "authDomain": "test.invalid", "messagingSenderId": "test",
+                    "appId": "test", "vapidKey": "test", "revision": 1, "projectId": "test",
+                    "storageBucket": "", "measurementId": ""
+                }));
+            }
+        }
+        assert_eq!(mongo.commands().len(), 2);
+    }
+
+    #[test]
+    fn public_schema_and_firebase() {
+        let mut row = active_deployment();
         for schema in ["1.6.0", "1.6.1", "1.6.2", "1.6.10", "1.10.0"] {
             row.insert("schemaVersion", schema);
             assert_eq!(public(&row, false).unwrap()["firebaseMessagingConfigured"], true);
