@@ -292,6 +292,17 @@ test('failed presence closes only the affected socket', async t => {
   assert.equal(reader.isOpen, false);
 });
 
+test('a successfully relayed call needs no chat acknowledgement or error', async t => {
+  const { connect, ws, sent } = setup(t);
+  const relay = t.mock.method(Call.prototype, 'receive', async () => true);
+  await connect();
+  ws.emit('message', Buffer.from('{"type":"call","call":{"kind":"join"}}'));
+  await setImmediate();
+  assert.equal(relay.mock.callCount(), 1);
+  assert.deepEqual(relay.mock.calls[0].arguments, [{ kind: 'join' }]);
+  assert.deepEqual(sent, []);
+});
+
 test('socket errors retain only request identifiers and never reuse stale data', async t => {
   const { connect, ws, req, rows, sent, closed } = setup(t);
   rows.accessPolicyDefinitions = [{ permission: 'chat.message', resourceType: 'chat', grants: [] }];

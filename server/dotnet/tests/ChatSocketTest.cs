@@ -351,6 +351,20 @@ public sealed class ChatSocketTest
     }
 
     [TestMethod]
+    public async Task UnexpectedReceiveErrorsPropagateAfterReleasingPresence()
+    {
+        var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
+        var presence = new List<string[]>();
+        using var services = ChatStreamTest.RecordingRedis([], presence: presence);
+        using var handler = new ChatRooms(services.GetRequiredService<Bootstrap.Store>());
+        var error = new InvalidOperationException("receive failed");
+        var ws = new Socket { Pending = Task.FromException<WebSocketReceiveResult>(error) };
+        Assert.AreSame(error, await Assert.ThrowsAsync<InvalidOperationException>(() => handler.Connect(Context(ws, rooms, services))));
+        Assert.AreEqual(2, presence.Count);
+        CollectionAssert.AreEqual(new[] { "leave", "viewer", presence[0][2] }, presence[1]);
+    }
+
+    [TestMethod]
     public async Task CancelledReplyAbortsTheSocketAndReleasesPresence()
     {
         var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
