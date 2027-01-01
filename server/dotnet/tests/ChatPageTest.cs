@@ -80,6 +80,59 @@ public sealed class ChatPageTest
     }
 
     [TestMethod]
+    public async Task SupportPagesSelectWorkspaceAndViewerCopyBeforeStatusAndDate()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var admin = Owner().Add("workspaceGroupId", "team").Add("hostTier", " Admin ");
+        var rows = new MongoRead.Script("chats") {
+            Rows = [new Doc("metadata", new BsonArray { new Doc("total", 5) })
+                .Add("items", new BsonArray { new Doc("id", "case") })]
+        };
+        const string query = "&contextFilter=service&adminServiceOnly=TRUE&limit=1";
+        async Task<JsonElement> Read(Doc owner, string parameters)
+        {
+            var ctx = await rows.Get(app, Path, "?userId=me" + parameters, owner);
+            return await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+        }
+        foreach (var prefix in new[] { "", query })
+        {
+            var empty = await Read(Owner(), prefix + "&rangeStartIso=2026-04-02&rangeEndIso=2026-04-01T10:00");
+            Assert.AreEqual(0, empty.GetProperty("total").GetInt32());
+            Assert.AreEqual(7, empty.GetProperty("chats").GetInt32());
+        }
+        Assert.AreEqual(0, (await Read(new Doc(), "")).GetProperty("total").GetInt32());
+        try { await Read(Owner(), query); Assert.Fail("Unexpected support access"); }
+        catch (BadHttpRequestException error) { Assert.AreEqual(403, error.StatusCode); }
+        Assert.AreEqual(0, rows.Finds);
+        Assert.IsNull(rows.Pipeline);
+        var result = await Read(admin, query + "&rangeStartIso=2026-03-01&rangeEndIso=2026-04-01T01:00:00.123456%2B01:00" +
+            "&secondaryFilter=relevant&sortDirection=ASC&supportCaseFilter=+Solved+");
+        Assert.AreEqual(5, result.GetProperty("total").GetInt32());
+        Assert.AreEqual("1", result.GetProperty("nextCursor").GetString());
+        Assert.AreEqual("case", result.GetProperty("items")[0].GetProperty("id").GetString());
+        var stages = rows.Pipeline;
+        Assert.AreEqual("team", stages[0]["$match"]["supportBaseGroupId"].AsString);
+        Assert.AreEqual("$id", stages[3]["$group"]["_id"].AsString);
+        Assert.AreEqual("solved", stages[5]["$match"]["supportCase.status"].AsString);
+        Assert.AreEqual(new Doc("$gte", "2026-03-01T00:00:00Z").Add("$lte", "2026-04-01T00:00:00.123Z"),
+            stages[5]["$match"]["dateIso"].AsBsonDocument);
+        Assert.AreEqual(1, stages[6]["$facet"]["items"][0]["$sort"]["unread"].AsInt32);
+        rows.Rows = [];
+        var demo = new Doc("userId", "admin-demo-ava");
+        Assert.AreEqual(0, (await Read(demo, query + "&rangeStartIso=2026-02-30&rangeEndIso=invalid")).GetProperty("total").GetInt32());
+        Assert.AreEqual(6, rows.Pipeline.Count);
+        rows.Rows = [new Doc("metadata", new BsonArray()).Add("items", new BsonArray())];
+        result = await Read(Owner().Add("statusText", "ADMIN WORKSPACE"),
+            query + "&rangeStartIso=1970-01-01T00:00:00Z&rangeEndIso=1970-01-01");
+        Assert.AreEqual(0, result.GetProperty("total").GetInt32());
+        Assert.AreEqual(new Doc("$gte", "1970-01-01T00:00:00Z"), rows.Pipeline[5]["$match"]["dateIso"]);
+        rows.Failure = "aggregate";
+        try { await Read(admin, query); Assert.Fail("Unexpected support result"); }
+        catch (BadHttpRequestException error) { Assert.AreEqual(503, error.StatusCode); }
+    }
+
+    [TestMethod]
     public async Task CombinedContextsKeepOwnerDatesAndStableOrdering()
     {
         await using var app = WebApplication.CreateSlimBuilder().Build();
@@ -102,8 +155,12 @@ public sealed class ChatPageTest
         Assert.AreEqual(new Doc("unread", 1).Add("dateIso", -1).Add("id", 1), rows.Options.Sort.Render(rows.Render));
         await rows.Get(app, Path, "?userId=me&contextFilter=contacts", Owner());
         Assert.AreEqual("contact", rows.Filter["channelType"].AsString);
-        await rows.Get(app, Chats.Root, "?userId=me&contextFilter=service&limit=1", Owner());
+        await rows.Get(app, Path, "?userId=me&contextFilter=service", Owner());
         Assert.AreEqual(new BsonArray { "appSupport", "supportCase" }, rows.Filter["channelType"]["$in"]);
+        await rows.Get(app, Chats.Root, "?userId=me&contextFilter=service&limit=1&cursor=5&sort=relevance", Owner());
+        Assert.IsFalse(rows.Filter.Contains("channelType"));
+        Assert.AreEqual(new Doc("dateIso", -1).Add("id", 1), rows.Options.Sort.Render(rows.Render));
+        Assert.AreEqual(0, rows.Options.Skip);
         Assert.AreEqual(100, rows.Options.Limit);
         Assert.AreEqual(0, rows.Counts);
     }

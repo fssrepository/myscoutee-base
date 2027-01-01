@@ -161,17 +161,24 @@ public static class Chats
         user.Text("statusText").Equals("admin workspace", StringComparison.OrdinalIgnoreCase) ||
         user.Text("userId") is "admin-demo-ava" or "admin-demo-noel";
 
-    static async Task<(List<Doc> items, long total, string? next)> SupportCases(IMongoCollection<Doc> rows, Doc user, string status, Doc dates, Doc sort, int start, int size)
+    static Doc PageInstants(Doc dates)
     {
         var bounds = new Doc();
         foreach (var date in dates)
         {
             var raw = date.Value.AsString;
-            if (raw.Length >= 20 && raw[10] == 'T' && (raw.EndsWith('Z') || raw[^6] is '+' or '-') &&
-                DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var instant))
+            var match = System.Text.RegularExpressions.Regex.Match(raw,
+                @"^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$");
+            if (!match.Success || !DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var instant))
+                continue;
+            if (instant.ToUnixTimeMilliseconds() != 0 || match.Groups[1].Success)
                 bounds[date.Name] = instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
         }
-        if (bounds.ElementCount == 2 && string.CompareOrdinal(bounds.Text("$gte"), bounds.Text("$lte")) > 0) return ([], 0, null);
+        return bounds;
+    }
+
+    static async Task<(List<Doc> items, long total, string? next)> SupportCases(IMongoCollection<Doc> rows, Doc user, string status, Doc bounds, Doc sort, int start, int size)
+    {
         if (!IsChatAdmin(user)) throw Reject(403);
         var match = new Doc {
             { "channelType", new Doc("$in", new BsonArray { "appSupport", "supportCase" }) },
@@ -196,8 +203,10 @@ public static class Chats
             { "metadata", new BsonArray { new Doc("$count", "total") } },
             { "items", new BsonArray { new Doc("$sort", sort), new Doc("$skip", start), new Doc("$limit", size) } }
         }));
-        var result = await rows.Aggregate<Doc>(pipeline.ToArray()).SingleAsync();
-        var total = result.List("metadata").OfType<Doc>().FirstOrDefault().CountOf("total");
+        using var cursor = await rows.AggregateAsync<Doc>(pipeline.ToArray());
+        var result = await cursor.FirstOrDefaultAsync();
+        if (result == null) return ([], 0, null);
+        var total = result.List("metadata").OfType<Doc>().FirstOrDefault()?.GetValue("total", 0).ToInt64() ?? 0;
         var items = result.List("items").OfType<Doc>().ToList();
         var end = (long)start + items.Count;
         return (items, total, items.Count > 0 && end < total ? end.ToString() : null);
@@ -206,8 +215,9 @@ public static class Chats
     public static async Task<View> Listing(HttpContext ctx, Doc user, bool simple = false, string? context = null)
     {
         var (start, size) = simple ? (0, 100) : Bounds(ctx);
-        var query = new Doc { { "ownerUserId", user["userId"] }, { "archivedAtIso", BsonNull.Value } };
-        var filter = context ?? ctx.Param("contextFilter");
+        string Param(string key) => simple ? "" : ctx.Param(key);
+        var query = new Doc { { "ownerUserId", user.Text("userId") }, { "archivedAtIso", BsonNull.Value } };
+        var filter = context ?? Param("contextFilter");
         var channels = new BsonArray();
         foreach (var key in filter.Split(','))
         {
@@ -216,19 +226,24 @@ public static class Chats
         }
         if (channels.Count > 0) query["channelType"] = channels.Count == 1 ? channels[0] : new Doc("$in", channels);
         var date = new Doc();
-        if (ctx.Param("rangeStartIso") is { Length: > 0 } from) date["$gte"] = from;
-        if (ctx.Param("rangeEndIso") is { Length: > 0 } to) date["$lte"] = to;
+        if (Param("rangeStartIso") is { Length: > 0 } from) date["$gte"] = from;
+        if (Param("rangeEndIso") is { Length: > 0 } to) date["$lte"] = to;
         if (date.ElementCount > 0) query["dateIso"] = date;
-        var dir = ctx.Param("sortDirection").Equals("asc", StringComparison.OrdinalIgnoreCase) ? 1 : -1;
-        var sort = ctx.Param("sort").Equals("relevance", StringComparison.OrdinalIgnoreCase)
-            || ctx.Param("secondaryFilter").Equals("relevant", StringComparison.OrdinalIgnoreCase) ?
+        var counters = Profile.Menu(user);
+        var bounds = PageInstants(date);
+        if (query.Text("ownerUserId") == "" || bounds.ElementCount == 2 &&
+            !bounds.ContainsValue("1970-01-01T00:00:00.000Z") && string.CompareOrdinal(bounds.Text("$gte"), bounds.Text("$lte")) > 0)
+            return new View { { "items", Array.Empty<View>() }, { "total", 0 }, { "nextCursor", null },
+                { "chats", counters["chats"] }, { "chatCounters", counters["chat"] } };
+        var dir = Param("sortDirection").Equals("asc", StringComparison.OrdinalIgnoreCase) ? 1 : -1;
+        var sort = Param("sort").Equals("relevance", StringComparison.OrdinalIgnoreCase)
+            || Param("secondaryFilter").Equals("relevant", StringComparison.OrdinalIgnoreCase) ?
             new Doc { { "unread", dir }, { "dateIso", -1 }, { "id", 1 } } : new Doc { { "dateIso", dir }, { "id", 1 } };
         var rows = ctx.Db().Table("chats");
         var (items, total, next) = !simple && context == null && filter == "service" && ctx.Param("adminServiceOnly").Equals("true", StringComparison.OrdinalIgnoreCase)
-            ? await SupportCases(rows, user, ctx.Param("supportCaseFilter").ToLowerInvariant(), date, sort, start, size)
+            ? await SupportCases(rows, user, ctx.Param("supportCaseFilter").ToLowerInvariant(), bounds, sort, start, size)
             : await Fetch(rows, query, sort, start, size, simple ? null : ReadCursor(ctx.Param("cursor")));
         var people = await Profiles(ctx.Db(), items.SelectMany(Ids));
-        var counters = Profile.Menu(user);
         var result = new View { { "items", items.Select(r => Chat(r, people)).ToList() }, { "total", Math.Min(total, int.MaxValue) }, { "nextCursor", next } };
         result["chats"] = counters["chats"];
         result["chatCounters"] = counters["chat"];

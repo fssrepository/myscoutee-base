@@ -20,7 +20,15 @@ final class PageCursor extends \ArrayIterator implements \MongoDB\Driver\CursorI
 
 final class PageRows extends \MongoDB\Collection
 {
-    public array $filter, $options;
+    public array $filter, $options, $pipeline;
+    public function aggregate(mixed $pipeline, array $options = []): PageCursor
+    {
+        $this->pipeline = $pipeline;
+        if ($this->failed) {
+            throw new \MongoDB\Driver\Exception\RuntimeException("offline");
+        }
+        return new PageCursor($this->items);
+    }
     public ?int $total = null;
     public bool $failed = false;
     public array $countFilter = ["ownerUserId" => "me", "archivedAtIso" => null];
@@ -61,8 +69,12 @@ chatList($db, $owner, ["contextFilter" => "contacts"]);
 if ($rows->filter["channelType"] !== "contact") {
     throw new \RuntimeException("Contact filter");
 }
-chatList($db, $owner, ["contextFilter" => "service", "limit" => "1"], true);
-if ($rows->filter["channelType"] !== ['$in' => ["appSupport", "supportCase"]] || $rows->options["limit"] !== 100) {
+chatList($db, $owner, ["contextFilter" => "service"]);
+if ($rows->filter["channelType"] !== ['$in' => ["appSupport", "supportCase"]]) {
+    throw new \RuntimeException("Support filter");
+}
+chatList($db, $owner, ["contextFilter" => "service", "limit" => "1", "cursor" => "5", "sort" => "relevance"], true);
+if ($rows->filter !== $rows->countFilter || $rows->options !== ["sort" => ["dateIso" => -1, "id" => 1], "skip" => 0, "limit" => 100]) {
     throw new \RuntimeException("Simple support list");
 }
 echo "PASS combined contexts keep owner, dates and stable order\n";
@@ -168,3 +180,44 @@ foreach (["", "/page", "/by-id/r", "/r/members/page", "/r/header-sync"] as $path
     expectRoomStatus(503, fn() => $read($path));
 }
 echo "PASS room read failures return service unavailable\n";
+
+$admin = $owner + ["hostTier" => " Admin ", "workspaceGroupId" => "team"];
+$query = ["contextFilter" => "service", "adminServiceOnly" => "TRUE", "limit" => "1"];
+$reverse = ["rangeStartIso" => "2026-04-02", "rangeEndIso" => "2026-04-01T10:00"];
+foreach ([$reverse, $query + $reverse] as $q) {
+    $empty = chatList($db, $owner, $q);
+    if ($empty["total"] !== 0 || $empty["nextCursor"] !== null || $empty["chats"] !== 7) {
+        throw new \RuntimeException("Reversed dates should not query storage");
+    }
+}
+if (chatList($db, [], [])["total"] !== 0) {
+    throw new \RuntimeException("Missing owner");
+}
+expectRoomStatus(403, fn() => chatList($db, $owner, $query));
+$rows->failed = false;
+$rows->items = [["metadata" => [["total" => 5]], "items" => [["id" => "case"]]]];
+$result = chatList($db, $admin, $query + [
+    "rangeStartIso" => "2026-03-01", "rangeEndIso" => "2026-04-01T01:00:00.123456+01:00",
+    "secondaryFilter" => "relevant", "sortDirection" => "ASC", "supportCaseFilter" => " Solved ",
+]);
+$stages = $rows->pipeline;
+if ($result["total"] !== 5 || $result["nextCursor"] !== "1" || $result["items"][0]["id"] !== "case"
+    || $stages[0]['$match']["supportBaseGroupId"] !== "team" || $stages[3]['$group']["_id"] !== '$id'
+    || $stages[5]['$match'] !== [
+        "dateIso" => ['$gte' => "2026-03-01T00:00:00Z", '$lte' => "2026-04-01T00:00:00.123Z"], "supportCase.status" => "solved",
+    ] || $stages[6]['$facet']["items"] !== [['$sort' => ["unread" => 1, "dateIso" => -1, "id" => 1]], ['$skip' => 0], ['$limit' => 1]]) {
+    throw new \RuntimeException("Support page must filter after selecting the viewer copy");
+}
+$rows->items = [];
+$empty = chatList($db, ["userId" => "admin-demo-ava"], $query + ["rangeStartIso" => "2026-02-30", "rangeEndIso" => "invalid"]);
+if ($empty["total"] !== 0 || count($rows->pipeline) !== 6) {
+    throw new \RuntimeException("Invalid dates must not constrain the query");
+}
+$rows->items = [["metadata" => [], "items" => []]];
+$result = chatList($db, ["userId" => "a", "statusText" => "ADMIN WORKSPACE"], $query + [
+    "rangeStartIso" => "1970-01-01T00:00:00Z", "rangeEndIso" => "1970-01-01",
+]);
+if ($result["total"] !== 0 || $rows->pipeline[5]['$match'] !== ["dateIso" => ['$gte' => "1970-01-01T00:00:00Z"]]) {
+    throw new \RuntimeException("Explicit epoch timestamp is valid");
+}
+echo "PASS support pages pick viewer copy before filtering status and dates\n";

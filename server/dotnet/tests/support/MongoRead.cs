@@ -58,6 +58,7 @@ public class MongoRead : DispatchProxy
         public Func<BsonDocument, BsonDocument, ReplaceOneResult> Replace;
         public Action<IEnumerable<WriteModel<BsonDocument>>> Bulk;
         public Func<BsonDocument, List<BsonDocument>> SelectRows;
+        public IList<BsonDocument> Pipeline;
         public int Finds;
         public int Counts;
         public BsonDocument Filter;
@@ -88,6 +89,10 @@ public class MongoRead : DispatchProxy
                     if (method.Name != "FindOneAndUpdateAsync") return Task.FromResult(Update(filter, change.AsBsonDocument));
                     return Task.FromResult(FindAndUpdate(filter, change,
                         (FindOneAndUpdateOptions<BsonDocument, BsonDocument>)args[2]));
+                case "AggregateAsync":
+                    Pipeline = ((PipelineDefinition<BsonDocument, BsonDocument>)args[0]).Render(Render).Documents;
+                    if (Failure == "aggregate") throw new MongoException("aggregate");
+                    return Task.FromResult<IAsyncCursor<BsonDocument>>(new Cursor(Rows));
                 case "FindAsync":
                     Finds++;
                     if (Failure == "find") throw new MongoException("find");

@@ -125,7 +125,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         boolean sortAscending = resolveChatSortAscending(sort, sortDirectionValue);
         long rangeStartMs = parseIsoMillis(rangeStartIso, Long.MIN_VALUE);
         long rangeEndMs = parseIsoMillis(rangeEndIso, Long.MAX_VALUE);
-        if (rangeStartMs > rangeEndMs) {
+        if (rangeStartMs != 0 && rangeEndMs != 0 && rangeStartMs > rangeEndMs) {
             return chatPageResponse(userId, List.of(), 0, null);
         }
         if (Boolean.TRUE.equals(adminServiceOnly) && "service".equals(contextFilter)) {
@@ -287,20 +287,16 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
         Document aggregationResult = aggregationResults.getUniqueMappedResult();
         List<Document> metadata = aggregationDocuments(
                 aggregationResult == null ? null : aggregationResult.get("metadata"));
-        int total = metadata.isEmpty()
-                ? 0
-                : safePageTotal(aggregationNumber(metadata.get(0).get("total")));
+        long total = metadata.isEmpty() ? 0 : aggregationNumber(metadata.getFirst().get("total"));
         List<Chat> pageRecords = aggregationDocuments(
                 aggregationResult == null ? null : aggregationResult.get("items")).stream()
                 .map(document -> mongoTemplate.getConverter().read(Chat.class, document))
                 .filter(Objects::nonNull)
                 .toList();
         List<ChatDto> items = chatDtos(pageRecords);
-        int endOffset = offset + items.size();
-        String nextCursor = endOffset < total && !items.isEmpty()
-                ? Integer.toString(endOffset)
-                : null;
-        return chatPageResponse(userId, items, total, nextCursor);
+        long endOffset = (long) offset + items.size();
+        String nextCursor = endOffset < total && !items.isEmpty() ? Long.toString(endOffset) : null;
+        return chatPageResponse(userId, items, safePageTotal(total), nextCursor);
     }
 
     private ChatPageResponseDto chatPageResponse(

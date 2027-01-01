@@ -247,25 +247,30 @@ function isChatAdmin(array $u): bool
         strtolower(text($u, "statusText")) === "admin workspace" ||
         in_array($u["userId"], ["admin-demo-ava", "admin-demo-noel"], true);
 }
-function supportCases(Collection $rows, array $u, array $q, array $dates, array $sort, int $offset, int $size): array
+function pageInstants(array $dates): array
 {
     $instants = [];
+    $utc = new \DateTimeZone("UTC");
     foreach ($dates as $op => $value) {
-        if (!preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/iD', $value)) {
+        if (!preg_match('/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$/D', $value, $parts)) {
             continue;
         }
         try {
-            $date = new \DateTimeImmutable($value);
+            $date = new \DateTimeImmutable($value, $utc);
             if (!\DateTimeImmutable::getLastErrors()) {
-                $instants[$op] = $date->setTimezone(new \DateTimeZone("UTC"))->format("Y-m-d\TH:i:s.v\Z");
+                $iso = $date->setTimezone($utc)->format("Y-m-d\TH:i:s.v\Z");
+                if (isset($parts[1]) || $iso !== "1970-01-01T00:00:00.000Z") {
+                    $instants[$op] = $iso;
+                }
             }
         } catch (\DateMalformedStringException) {
             continue;
         }
     }
-    if (isset($instants['$gte'], $instants['$lte']) && $instants['$gte'] > $instants['$lte']) {
-        return [[], 0];
-    }
+    return $instants;
+}
+function supportCases(Collection $rows, array $u, array $q, array $instants, array $sort, int $offset, int $size): array
+{
     if (!isChatAdmin($u)) {
         reject(403);
     }
@@ -300,13 +305,16 @@ function supportCases(Collection $rows, array $u, array $q, array $dates, array 
             "items" => [['$sort' => $sort], ['$skip' => $offset], ['$limit' => $size]],
         ],
     ];
-    $result = $rows->aggregate($pipeline)->toArray()[0];
-    return [$result["items"], $result["metadata"][0]["total"] ?? 0];
+    $result = $rows->aggregate($pipeline)->toArray()[0] ?? [];
+    return [$result["items"] ?? [], $result["metadata"][0]["total"] ?? 0];
 }
 function chatList(Database $db, array $u, array $q, bool $simple = false): array
 {
-    [$offset, $size] = $simple ? [0, 100] : bounds($q);
-    $match = ["ownerUserId" => $u["userId"], "archivedAtIso" => null];
+    if ($simple) {
+        $q = ["limit" => "100"];
+    }
+    [$offset, $size] = bounds($q);
+    $match = ["ownerUserId" => text($u, "userId"), "archivedAtIso" => null];
     $context = text($q, "contextFilter");
     $channels = [];
     foreach (explode(",", $context) as $key) {
@@ -330,15 +338,20 @@ function chatList(Database $db, array $u, array $q, bool $simple = false): array
         strtolower(text($q, "sort")) === "relevance" || strtolower(text($q, "secondaryFilter")) === "relevant"
             ? ["unread" => $dir, "dateIso" => -1, "id" => 1]
             : ["dateIso" => $dir, "id" => 1];
-    if (!$simple && $context === "service" && strtolower(text($q, "adminServiceOnly")) === "true") {
-        [$items, $total] = supportCases($db->chats, $u, $q, $match["dateIso"] ?? [], $sort, $offset, $size);
+    $counts = menu($u);
+    $instants = pageInstants($match["dateIso"] ?? []);
+    if ($match["ownerUserId"] === "" || (count($instants) === 2 && !in_array("1970-01-01T00:00:00.000Z", $instants, true)
+        && $instants['$gte'] > $instants['$lte'])) {
+        return page([], $offset, 0) + ["chats" => $counts["chats"], "chatCounters" => $counts["chat"]];
+    }
+    if ($context === "service" && strtolower(text($q, "adminServiceOnly")) === "true") {
+        [$items, $total] = supportCases($db->chats, $u, $q, $instants, $sort, $offset, $size);
         $cursor = page($items, $offset, $total)["nextCursor"];
     } else {
-        $anchor = $simple ? [] : chatCursor(text($q, "cursor"));
+        $anchor = chatCursor(text($q, "cursor"));
         [$items, $total, $cursor] = fetchPage($db->chats, $match, $sort, $offset, $size, $anchor);
     }
     $people = profiles($db, array_merge(...array_column($items, "memberIds")));
-    $counts = menu($u);
     return [
         "items" => array_map(fn($r) => chatView($r, $people), $items),
         "total" => min($total, 2147483647),

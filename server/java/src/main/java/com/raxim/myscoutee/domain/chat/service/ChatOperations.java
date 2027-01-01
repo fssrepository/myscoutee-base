@@ -1361,8 +1361,10 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         }
         try {
             return Instant.parse(value.trim()).toEpochMilli();
-        } catch (Exception exception) {
-            return fallback;
+        } catch (java.time.DateTimeException | ArithmeticException exception) {
+            String local = value.trim();
+            long millis = sortableDate(local.length() == 10 ? local + "T00:00" : local);
+            return millis == 0 ? fallback : millis;
         }
     }
 

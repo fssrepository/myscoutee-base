@@ -43,9 +43,10 @@ test('combined contexts retain the owner filter, dates, counters and stable rele
   assert.deepEqual(traces[0].options, { skip: 2, limit: 100, sort: { unread: 1, dateIso: -1, id: 1 }, projection: undefined });
   await listing(db, owner, { contextFilter: 'contacts' });
   assert.equal(traces[1].query.channelType, 'contact');
-  await listing(db, owner, { contextFilter: 'service', limit: '1' }, true);
+  await listing(db, owner, { contextFilter: 'service' });
   assert.deepEqual(traces[2].query.channelType, { $in: ['appSupport', 'supportCase'] });
-  assert.equal(traces[2].options.limit, 100);
+  await listing(db, owner, { contextFilter: 'service', sort: 'relevance', limit: '1', cursor: '5' }, true);
+  assert.deepEqual(traces[3], { query: filter, options: { limit: 100, skip: 0, sort: { dateIso: -1, id: 1 }, projection: undefined } });
 });
 
 test('reject invalid offsets and cursor fields, clamp totals independently of continuation', () => {
@@ -126,4 +127,39 @@ test('room read routes return 503 for Mongo failures and preserve validation err
     assert.equal((await app.inject(path)).statusCode, 400);
     assert.equal((await app.inject(path + '?userId=b')).statusCode, 503);
   }
+});
+
+test('support pages select the workspace and viewer copy before status and date', async () => {
+  const traces = [];
+  let result = { metadata: [{ total: 5 }], items: [{ id: 'case' }] };
+  const db = { collection: () => ({ aggregate(pipeline) {
+    traces.push(pipeline);
+    return { next: async () => result };
+  } }) };
+  const q = { contextFilter: 'service', adminServiceOnly: 'TRUE', limit: '1' };
+  const admin = { ...owner, workspaceGroupId: 'team', hostTier: ' Admin ' };
+  const reversed = { rangeStartIso: '2026-04-02', rangeEndIso: '2026-04-01T10:00' };
+  for (const query of [reversed, { ...q, ...reversed }]) {
+    const empty = await listing(db, owner, query);
+    assert.deepEqual([empty.total, empty.chats, empty.nextCursor], [0, 7, null]);
+  }
+  assert.equal((await listing(db, {}, {})).total, 0);
+  await assert.rejects(listing(db, owner, q), { statusCode: 403 });
+  assert.equal(traces.length, 0);
+  const page = await listing(db, admin, { ...q, rangeStartIso: '2026-03-01', rangeEndIso: '2026-04-01T01:00:00.123456+01:00',
+    secondaryFilter: 'relevant', sortDirection: 'ASC', supportCaseFilter: ' Solved ' });
+  assert.deepEqual([page.total, page.nextCursor, page.items[0].id], [5, '1', 'case']);
+  assert.equal(traces[0][0].$match.supportBaseGroupId, 'team');
+  assert.equal(traces[0][3].$group._id, '$id');
+  assert.deepEqual(traces[0][5].$match, { 'supportCase.status': 'solved',
+    dateIso: { $gte: '2026-03-01T00:00:00Z', $lte: '2026-04-01T00:00:00.123Z' } });
+  assert.deepEqual(traces[0][6].$facet.items, [{ $sort: { unread: 1, dateIso: -1, id: 1 } }, { $skip: 0 }, { $limit: 1 }]);
+  result = null;
+  assert.equal((await listing(db, { userId: 'admin-demo-ava' }, {
+    ...q, rangeStartIso: '2026-02-30', rangeEndIso: 'invalid' })).total, 0);
+  assert.equal(traces[1].length, 6);
+  result = { metadata: [], items: [] };
+  assert.equal((await listing(db, { userId: 'a', statusText: 'ADMIN WORKSPACE' },
+    { ...q, rangeStartIso: '1970-01-01T00:00:00Z', rangeEndIso: '2026-03-02T00:00:00+99:99' })).total, 0);
+  assert.deepEqual(traces[2][5].$match, { dateIso: { $gte: '1970-01-01T00:00:00Z' } });
 });

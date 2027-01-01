@@ -207,17 +207,23 @@ def is_chat_admin(user):
     )
 
 
-async def support_cases(rows, user, q, dates, order, start, size):
+def page_instants(dates):
     instants = {}
     for op, value in dates.items():
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)?)?)?", value):
+            continue
         try:
             dt = datetime.fromisoformat(value)
-            if dt.tzinfo is not None:
-                instants[op] = dt.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+            utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+            iso = utc.isoformat(timespec="milliseconds")
+            if dt.tzinfo is not None or iso != "1970-01-01T00:00:00.000+00:00":
+                instants[op] = iso
         except (ValueError, OverflowError):
             continue
-    if "$gte" in instants and "$lte" in instants and instants["$gte"] > instants["$lte"]:
-        return [], 0
+    return instants
+
+
+async def support_cases(rows, user, q, instants, order, start, size):
     if not is_chat_admin(user):
         raise HTTPException(403)
     match = {
@@ -249,14 +255,18 @@ async def support_cases(rows, user, q, dates, order, start, size):
             }
         }
     )
-    result = await (await rows.aggregate(pipeline)).next()
+    result = await anext(await rows.aggregate(pipeline), None)
+    if result is None:
+        return [], 0
     return result["items"], result["metadata"][0]["total"] if result["metadata"] else 0
 
 
 async def listing(database, user, q, simple=False):
-    start, size = (0, 100) if simple else bounds(q)
+    if simple:
+        q = {"limit": "100"}
+    start, size = bounds(q)
     context = text(q, "contextFilter")
-    query = {"ownerUserId": user["userId"], "archivedAtIso": None}
+    query = {"ownerUserId": text(user, "userId"), "archivedAtIso": None}
     channels = []
     for key in context.split(","):
         if key == "contacts":
@@ -272,16 +282,20 @@ async def listing(database, user, q, simple=False):
     relevance = text(q, "sort").lower() == "relevance" or text(q, "secondaryFilter").lower() == "relevant"
     order = [("unread", direction), ("dateIso", -1)] if relevance else [("dateIso", direction)]
     order.append(("id", 1))
-    admin_page = not simple and context == "service" and text(q, "adminServiceOnly").lower() == "true"
+    counters = menu(user)
+    instants = page_instants(date)
+    epoch = "1970-01-01T00:00:00.000+00:00"
+    if not query["ownerUserId"] or (len(instants) == 2 and epoch not in instants.values() and instants["$gte"] > instants["$lte"]):
+        return {**page([], start, 0), "chats": counters["chats"], "chatCounters": counters["chat"]}
+    admin_page = context == "service" and text(q, "adminServiceOnly").lower() == "true"
     if admin_page:
-        rows, total = await support_cases(database.chats, user, q, date, order, start, size)
+        rows, total = await support_cases(database.chats, user, q, instants, order, start, size)
     else:
-        rows, total, cursor = await fetch(database.chats, query, order, start, size, read_cursor(q.get("cursor")) if not simple else {})
+        rows, total, cursor = await fetch(database.chats, query, order, start, size, read_cursor(q.get("cursor")))
     people = await profiles(database, {k for r in rows for k in r.get("memberIds") or []})
     result = page([chat(r, people) for r in rows], start, total)
     if not admin_page:
         result["nextCursor"] = cursor
-    counters = menu(user)
     return {**result, "chats": counters["chats"], "chatCounters": counters["chat"]}
 
 

@@ -37,8 +37,12 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
         self.window.sort.assert_called_once_with([("unread", 1), ("dateIso", -1), ("id", 1)])
         await listing(self.database, self.owner, {"contextFilter": "contacts"})
         self.rows.find.assert_called_with({**self.match, "channelType": "contact"}, None)
-        await listing(self.database, self.owner, {"contextFilter": "service", "limit": "1"}, True)
+        await listing(self.database, self.owner, {"contextFilter": "service"})
         self.rows.find.assert_called_with({**self.match, "channelType": {"$in": ["appSupport", "supportCase"]}}, None)
+        await listing(self.database, self.owner, {"contextFilter": "service", "limit": "1", "cursor": "5", "sort": "relevance"}, True)
+        self.rows.find.assert_called_with(self.match, None)
+        self.window.sort.assert_called_with([("dateIso", -1), ("id", 1)])
+        self.window.skip.assert_called_with(0)
         self.window.limit.assert_called_with(100)
         self.rows.count_documents.assert_not_called()
 
@@ -127,3 +131,41 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(HTTPException) as error:
                     await self.read(path, query)
                 self.assertEqual(error.exception.status_code, status)
+
+    async def test_support_selects_workspace_and_viewer_copy_before_status_and_date(self):
+        admin = dict(self.owner, workspaceGroupId="team", hostTier=" Admin ")
+        q = {"contextFilter": "service", "adminServiceOnly": "TRUE", "limit": "1"}
+        reverse = {"rangeStartIso": "2026-04-02", "rangeEndIso": "2026-04-01T10:00"}
+        for query in (reverse, {**q, **reverse}):
+            empty = await listing(self.database, self.owner, query)
+            self.assertEqual((empty["total"], empty["chats"], empty["nextCursor"]), (0, 7, None))
+        self.assertEqual((await listing(self.database, {}, {}))["total"], 0)
+        with self.assertRaises(HTTPException) as error:
+            await listing(self.database, self.owner, q)
+        self.assertEqual(error.exception.status_code, 403)
+        self.rows.find.assert_not_called()
+        self.rows.aggregate.assert_not_called()
+        self.rows.aggregate = AsyncMock()
+        self.rows.aggregate.return_value.__anext__.side_effect = [
+            {"metadata": [{"total": 5}], "items": [{"id": "case"}]}, StopAsyncIteration(), {"metadata": [], "items": []},
+        ]
+        result = await listing(self.database, admin, {
+            **q, "rangeStartIso": "2026-03-01", "rangeEndIso": "2026-04-01T01:00:00.123456+01:00",
+            "secondaryFilter": "relevant", "sortDirection": "ASC", "supportCaseFilter": " Solved ",
+        })
+        self.assertEqual((result["total"], result["nextCursor"], result["items"][0]["id"]), (5, "1", "case"))
+        stages = self.rows.aggregate.call_args.args[0]
+        self.assertEqual(stages[0]["$match"]["supportBaseGroupId"], "team")
+        self.assertEqual(stages[3]["$group"]["_id"], "$id")
+        self.assertEqual(stages[5]["$match"], {"supportCase.status": "solved",
+            "dateIso": {"$gte": "2026-03-01T00:00:00Z", "$lte": "2026-04-01T00:00:00.123Z"}})
+        self.assertEqual(stages[6]["$facet"]["items"], [
+            {"$sort": {"unread": 1, "dateIso": -1, "id": 1}}, {"$skip": 0}, {"$limit": 1}])
+        empty = await listing(self.database, {"userId": "admin-demo-ava"}, {
+            **q, "rangeStartIso": "2026-02-30", "rangeEndIso": "invalid"})
+        self.assertEqual(empty["total"], 0)
+        self.assertEqual(len(self.rows.aggregate.call_args.args[0]), 6)
+        result = await listing(self.database, {"userId": "a", "statusText": "ADMIN WORKSPACE"}, {
+            **q, "rangeStartIso": "1970-01-01T00:00:00Z", "rangeEndIso": "1970-01-01"})
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(self.rows.aggregate.call_args.args[0][5]["$match"], {"dateIso": {"$gte": "1970-01-01T00:00:00Z"}})

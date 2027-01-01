@@ -45,6 +45,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.AggregationResults;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import com.mongodb.client.FindIterable;
@@ -751,6 +753,105 @@ class ChatServiceTest {
         verify(chatsRepository, never()).findByChatId(anyString());
         verify(chatsRepository, never()).findByOwnerUserIdAndChatId(anyString(), anyString());
         verify(chatsRepository, never()).saveAll(anyList());
+    }
+
+    @Test
+    void queryChatPageContinuesDatedTiesAndCountsEmptyOffsetPages() {
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(selectedProfile.resolveSelectedUserId("missing")).thenReturn("");
+        stubEmptyMenuCounters("");
+        stubEmptyMenuCounters("viewer");
+        var first = chat("a", "viewer", 3, "2026-03-01");
+        var last = chat("b", "viewer", 3, "2026-03-01");
+        when(mongoTemplate.find(any(Query.class), eq(Chat.class)))
+                .thenReturn(List.of(first)).thenReturn(List.of(last)).thenReturn(List.of()).thenReturn(List.of());
+        when(mongoTemplate.count(any(Query.class), eq(Chat.class))).thenReturn(2L);
+        assertThat(service.queryChatPage("missing", null, null, null, null, null, null, null, null, null, null).total()).isZero();
+        var page = service.queryChatPage("viewer", "contacts", "relevance", null, null,
+                new ChatCursor("z", null, null).encode(), 1, "2026-03-01", null, true, null);
+        assertThat(page.nextCursor()).isEqualTo(new ChatCursor("a", "2026-03-01", 3).encode());
+        var next = service.queryChatPage("viewer", "contacts", "relevance", null, null, page.nextCursor(), 1,
+                null, "2026-04-01", false, null);
+        assertThat(next.nextCursor()).isNull();
+        assertThat(next.items().getFirst().id()).isEqualTo("b");
+        var empty = service.queryChatPage("viewer", "contacts", null, null, null, "7", 10,
+                null, "1970-01-01T00:00:00Z", false, null);
+        assertThat(empty.total()).isEqualTo(2);
+        assertThat(empty.nextCursor()).isNull();
+        assertThat(service.queryChats("viewer")).isEmpty();
+        var calls = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate, times(4)).find(calls.capture(), eq(Chat.class));
+        assertThat(calls.getAllValues().get(1).getLimit()).isEqualTo(2);
+        assertThat(calls.getAllValues().get(2).getSkip()).isEqualTo(7);
+        assertThat(calls.getValue().getLimit()).isEqualTo(100);
+        verify(mongoTemplate, times(3)).count(any(Query.class), eq(Chat.class));
+    }
+
+    @Test
+    void queryMembersPageUsesVisibleMemberCopyAndCountsBeyondTheEnd() {
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        var room = chat("r", "sender", 0);
+        when(chatsRepository.findByChatId("r")).thenReturn(List.of(room));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of());
+        var member = user("viewer", "", "");
+        when(mongoTemplate.find(any(Query.class), eq(Users.class)))
+                .thenReturn(List.of(member)).thenReturn(List.of(member)).thenReturn(List.of())
+                .thenReturn(List.of(member)).thenReturn(List.of());
+        when(mongoTemplate.count(any(Query.class), eq(Users.class))).thenReturn(2L, 2L, 9L);
+        var page = service.queryMembersPage("r", "viewer", 3, null, false);
+        assertThat(page.total()).isEqualTo(1);
+        assertThat(page.items().getFirst().initials()).isEqualTo("V");
+        assertThat(service.queryMembersPage("r", "viewer", 3, "1", false).total()).isEqualTo(2);
+        assertThat(service.queryMembersPage("r", "viewer", 3, "8", false).total()).isEqualTo(2);
+        var cursor = new ChatCursor("sender", null, null).encode();
+        var tail = service.queryMembersPage("r", "viewer", 1, cursor, false);
+        assertThat(tail.total()).isEqualTo(2);
+        assertThat(tail.nextCursor()).isNull();
+        var empty = service.queryMembersPage("r", "viewer", 2, "3", false);
+        assertThat(empty.total()).isEqualTo(9);
+        assertThat(empty.nextCursor()).isNull();
+        verify(mongoTemplate, times(3)).count(any(Query.class), eq(Users.class));
+    }
+
+    @Test
+    void queryChatPageSelectsTheWorkspaceAndViewerCopyBeforeStatusAndDate() {
+        var admin = user("viewer", "Admin", "A");
+        admin.setWorkspaceGroupId("team");
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(admin));
+        when(adminMenuCounterService.isAdminUser(admin)).thenReturn(false, true);
+        stubEmptyMenuCounters("viewer");
+        var controller = new ChatsController(service);
+        assertThat(controller.queryChatPage("viewer", "service", null, null, null, null, 1,
+                "2026-04-02", "2026-04-01T10:00", true, null).total()).isZero();
+        assertThatThrownBy(() -> controller.queryChatPage("viewer", "service", null, null, null,
+                null, 1, null, null, true, null)).hasMessageContaining("403");
+        var row = new Document("id", "case");
+        var facet = new Document("metadata", List.of(new Document("total", 5L))).append("items", List.of(row));
+        var converter = mock(org.springframework.data.mongodb.core.convert.MongoConverter.class);
+        when(mongoTemplate.getConverter()).thenReturn(converter);
+        when(converter.read(Chat.class, row)).thenReturn(chat("case", "viewer", 0));
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq("chats"), eq(Document.class)))
+                .thenReturn(new AggregationResults<>(List.of(facet), new Document()))
+                .thenReturn(new AggregationResults<>(List.of(), new Document()))
+                .thenReturn(new AggregationResults<>(List.of(new Document("metadata", List.of(new Document("total", 3)))), new Document()));
+        var page = controller.queryChatPage("viewer", "service", null, "ASC", "relevant", "0", 1,
+                "2026-03-01", "2026-04-01T01:00:00.123456+01:00", true, " Solved ");
+        assertThat(page.nextCursor()).isEqualTo("1");
+        assertThat(page.items().getFirst().id()).isEqualTo("case");
+        assertThat(page.total()).isEqualTo(5);
+        var capture = ArgumentCaptor.forClass(Aggregation.class);
+        verify(mongoTemplate).aggregate(capture.capture(), eq("chats"), eq(Document.class));
+        var stages = capture.getValue().toPipeline(Aggregation.DEFAULT_CONTEXT);
+        assertThat(stages.get(1)).isEqualTo(new Document("$match", new Document("supportBaseGroupId", "team")));
+        assertThat(stages.get(4).get("$group", Document.class).getString("_id")).isEqualTo("$id");
+        assertThat(stages.get(6).get("$match", Document.class).getList("$and", Document.class)).containsExactly(
+                new Document("supportCase.status", "solved"),
+                new Document("dateIso", new Document("$gte", "2026-03-01T00:00:00Z").append("$lte", "2026-04-01T00:00:00.123Z")));
+        assertThat(controller.queryChatPage("viewer", "service", null, null, null, null, 1,
+                "bad", null, true, "bad").total()).isZero();
+        assertThat(controller.queryChatPage("viewer", "service", null, null, null, null, 1,
+                "1970-01-01T00:00:00Z", null, true, null).nextCursor()).isNull();
     }
 
     @Test

@@ -164,14 +164,19 @@ export function isChatAdmin(user) {
   );
 }
 
-async function supportCases(rows, user, q, date, order, skip, limit) {
+function pageInstants(date) {
   const instants = {};
   for (const [op, value] of Object.entries(date)) {
-    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/i.test(value)) continue;
-    const time = Date.parse(value);
-    if (Number.isFinite(time)) instants[op] = time;
+    const match = /^(\d{4}-\d\d-\d\d)(?:T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$/.exec(value);
+    if (!match) continue;
+    const time = Date.parse(match[3] || !match[2] ? value : value + 'Z');
+    if (!Number.isFinite(time) || (!time && !match[3])) continue;
+    if (new Date(match[1]).toISOString().slice(0, 10) === match[1]) instants[op] = time;
   }
-  if (instants.$gte > instants.$lte) return { items: [], total: 0 };
+  return instants;
+}
+
+async function supportCases(rows, user, q, instants, order, skip, limit) {
   if (!isChatAdmin(user)) fail(403);
   const selected = {};
   for (const [op, time] of Object.entries(instants)) {
@@ -202,12 +207,13 @@ async function supportCases(rows, user, q, date, order, skip, limit) {
       items: [{ $sort: order }, { $skip: skip }, { $limit: limit }],
     },
   });
-  const { items, metadata } = await rows.aggregate(pipeline).next();
-  return { items, total: metadata[0]?.total ?? 0 };
+  const result = await rows.aggregate(pipeline).next();
+  return { items: result?.items ?? [], total: result?.metadata[0]?.total ?? 0 };
 }
 
 export async function listing(db, user, q, simple = false) {
-  const [skip, limit] = simple ? [0, 100] : bounds(q);
+  if (simple) q = { limit: 100 };
+  const [skip, limit] = bounds(q);
   const filter = text(q, 'contextFilter');
   const match = { ownerUserId: user.userId, archivedAtIso: null };
   const channels = [];
@@ -225,16 +231,16 @@ export async function listing(db, user, q, simple = false) {
     text(q, 'sort').toLowerCase() === 'relevance' || text(q, 'secondaryFilter').toLowerCase() === 'relevant'
       ? { unread: dir, dateIso: -1, id: 1 }
       : { dateIso: dir, id: 1 };
+  const counts = menu(user);
+  const instants = pageInstants(date);
+  if (!text(user, 'userId') || (instants.$gte && instants.$lte && instants.$gte > instants.$lte))
+    return { ...page([], skip, 0), chats: counts.chats, chatCounters: counts.chat };
   const rows = db.collection('chats');
   const { items, total, nextCursor } =
-    !simple && filter === 'service' && text(q, 'adminServiceOnly').toLowerCase() === 'true'
-      ? await supportCases(rows, user, q, date, order, skip, limit)
-      : await fetch(rows, match, order, skip, limit, simple ? null : readCursor(q.cursor));
-  const people = await profiles(
-      db,
-      items.flatMap((r) => r.memberIds || []),
-    ),
-    counts = menu(user);
+    filter === 'service' && text(q, 'adminServiceOnly').toLowerCase() === 'true'
+      ? await supportCases(rows, user, q, instants, order, skip, limit)
+      : await fetch(rows, match, order, skip, limit, readCursor(q.cursor));
+  const people = await profiles(db, items.flatMap((r) => r.memberIds || []));
   return {
     ...page(
       items.map((r) => chat(r, people)),
