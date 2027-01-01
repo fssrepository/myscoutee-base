@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
-from base.domain.notifications.chat import devices, notify
+from base.domain.notifications.chat import devices, notify, notify_access
 
 
 class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
@@ -41,6 +41,35 @@ class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
         db.userNotifications.bulk_write = AsyncMock()
         self.event = dict(senderId="me", senderName=" Ada ", id="m 1", sentAtIso="2026-01-01T01:00:00+01:00")
         self.rooms = [dict(ownerUserId="me", memberIds=[" offline ", "offline", "online", "other", "blocked", None, ""])]
+
+    async def test_workspace_links_follow_child_profile_before_resolving_parent(self):
+        profiles = self.db.users.find.return_value.__aiter__.return_value
+        child = next(u for u in profiles if u["userId"] == "offline")
+        child["workspaceGroupId"] = " team + "
+        await notify(self.req, "room", self.rooms, self.event)
+        target = "/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B"
+
+        def inbox():
+            return self.db.userNotifications.bulk_write.await_args.args[0][0]._doc["$setOnInsert"]
+
+        self.assertEqual(self.insert.await_args.args[0]["clickUrl"], target)
+        self.assertEqual(inbox()["actionPath"], target)
+        self.assertEqual(inbox()["payload"]["workspaceGroupId"], "team +")
+        self.assertEqual(inbox()["recipientUserId"], "parent")
+        profiles.append(dict(userId="sibling", accountUserId="parent", workspaceGroupId="another"))
+        await notify(self.req, "room", [dict(ownerUserId="sibling", memberIds=["offline"])], self.event)
+        self.assertEqual(self.insert.await_args.args[0]["recipientUserIds"], ["parent"])
+        self.assertNotIn("workspaceGroupId", inbox()["payload"])
+        self.assertEqual(inbox()["actionPath"], "/game?chatId=room&messageId=m+1")
+        row = dict(_id="pair", version=0, status="pending", requestedAtIso="request")
+        await notify_access(self.req, object(), row, "me", child)
+        self.assertEqual(inbox()["actionPath"], "/game?workspaceGroupId=team+%2B")
+        self.assertEqual(inbox()["kind"], "contact-chat-requested")
+        row.update(version=1, status="approved", decidedAtIso="decision")
+        await notify_access(self.req, object(), row, "me", dict(userId="parent"))
+        self.assertEqual(inbox()["kind"], "contact-chat-approved")
+        self.assertEqual(inbox()["createdDate"], "decision")
+        self.assertEqual(inbox()["actionPath"], "/game")
 
     async def test_previews_and_offline_account_delivery(self):
         for text, preview in [

@@ -53,6 +53,7 @@ export async function notify(req, cid, copies, v) {
   const payload = {
     chatId: cid,
     messageId: mid,
+    ...(settings.space ? { workspaceGroupId: settings.space } : {}),
     senderId: sender,
     senderName: name,
     chatTitle: title,
@@ -75,7 +76,7 @@ export async function notify(req, cid, copies, v) {
 }
 
 export async function deliveryUsers(db, ids, sender, withDevices = true, session) {
-  const projection = { userId: 1, accountUserId: 1, blockedUserIds: 1 };
+  const projection = { userId: 1, accountUserId: 1, workspaceGroupId: 1, blockedUserIds: 1 };
   if (withDevices) Object.assign(projection, { devices: 1, locationCoordinates: 1 });
   const users = await db
     .collection('users')
@@ -99,6 +100,7 @@ async function delivery(req, ids, session, sender) {
   const enabled = firebase || huawei;
   const profiles =
     sender || enabled ? await deliveryUsers(db, ids, sender, enabled, session) : ids.map((userId) => ({ userId }));
+  const spaces = new Set(profiles.map(u => text(u, 'workspaceGroupId')).filter(Boolean));
   const accounts = new Set(profiles.map((u) => text(u, 'accountUserId') || u.userId));
   const snapshot = Object.fromEntries([...accounts].map((id) => [id, {}]));
   if (enabled) {
@@ -114,7 +116,7 @@ async function delivery(req, ids, session, sender) {
     profiles.forEach(add);
     if (missing.size) (await deliveryUsers(db, [...missing], sender, true, session)).forEach(add);
   }
-  return { brand, snapshot, firebase, huawei };
+  return { brand, snapshot, firebase, huawei, space: spaces.size === 1 ? [...spaces][0] : '' };
 }
 
 export async function notifyAccess(req, session, row, actor, peer) {
@@ -163,6 +165,10 @@ export async function notifyAccess(req, session, row, actor, peer) {
 }
 
 async function store(db, { snapshot, firebase, huawei }, ids, sender, cid, ts, payload, session, operation) {
+  if (payload.workspaceGroupId) {
+    const query = new URLSearchParams({ workspaceGroupId: payload.workspaceGroupId });
+    payload.url += (payload.url.includes('?') ? '&' : '?') + query;
+  }
   const { title, body, url, icon, badge: logo, entityType = 'chat' } = payload;
   const hash = digest(
     Object.keys(payload)

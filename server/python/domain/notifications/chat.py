@@ -84,7 +84,7 @@ async def notify(req, cid, copies, v):
     ids = list(settings[1])
     if not ids:
         return
-    brand = settings[0]
+    brand, _, _, space = settings
     name, content, mid, ts = (text(v, field) for field in ("senderName", "text", "id", "sentAtIso"))
     title = text(copies[0], "title") or name or "Chat"
     raw = content.encode("utf-16-le")
@@ -116,6 +116,8 @@ async def notify(req, cid, copies, v):
         "icon": icon,
         "badge": logo,
     }
+    if space:
+        data["workspaceGroupId"] = space
     if parsed := chat_date(ts, require_zone=True):
         delta = parsed[0] - datetime(1970, 1, 1, tzinfo=timezone.utc)
         millis = (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
@@ -125,7 +127,7 @@ async def notify(req, cid, copies, v):
 
 
 async def delivery_users(database, ids, sender, devices=True, session=None):
-    fields = {"userId": 1, "blockedUserIds": 1, "accountUserId": 1}
+    fields = {"userId": 1, "blockedUserIds": 1, "accountUserId": 1, "workspaceGroupId": 1}
     if devices:
         fields.update(devices=1, locationCoordinates=1)
     lookup = [*ids, sender] if sender else ids
@@ -157,6 +159,7 @@ async def delivery_settings(req, ids, session=None, sender=None):
     )
     enabled = firebase or huawei
     profiles = await delivery_users(database, ids, sender, enabled, session) if sender or enabled else [{"userId": uid} for uid in ids]
+    spaces = {space for u in profiles if (space := text(u, "workspaceGroupId"))}
     snapshot = {text(u, "accountUserId") or u["userId"]: {} for u in profiles}
     if enabled:
         missing = set(snapshot) - {u["userId"] for u in profiles}
@@ -167,7 +170,7 @@ async def delivery_settings(req, ids, session=None, sender=None):
                 snapshot[u["userId"]] = {
                     k: digest(token) for k, token in devices(u) if (huawei if token.startswith("hms:") else firebase)
                 }
-    return brand, snapshot, firebase or huawei
+    return brand, snapshot, firebase or huawei, spaces.pop() if len(spaces) == 1 else ""
 
 
 async def notify_access(req, session, row, actor, peer):
@@ -197,7 +200,10 @@ async def notify_access(req, session, row, actor, peer):
 
 
 async def store_alert(database, settings, ids, sender, cid, ts, data, session=None, operation=None):
-    _, snapshot, enabled = settings
+    _, snapshot, enabled, _ = settings
+    if space := data.get("workspaceGroupId"):
+        separator = "&" if "?" in data["url"] else "?"
+        data["url"] += separator + "workspaceGroupId=" + quote_plus(space)
     title, body, url = data["title"], data["body"], data["url"]
     entity, icon, logo = data.get("entityType", "chat"), data["icon"], data["badge"]
     hashed = digest("\n".join(k + "=" + v for k, v in sorted(data.items())))

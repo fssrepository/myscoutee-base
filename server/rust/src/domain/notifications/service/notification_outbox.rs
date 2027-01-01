@@ -331,9 +331,8 @@ impl Outbox<'_> {
                 }
             }
         }
-        if groups.len() == 1
-            && let Some(group) = groups.into_iter().next()
-        {
+        if groups.len() == 1 {
+            let group = groups.into_iter().next().unwrap();
             payload.insert("workspaceGroupId".into(), group.clone());
             if let Some(space) = spaces.get(&group)
                 && !space.name.is_empty()
@@ -341,7 +340,8 @@ impl Outbox<'_> {
                 payload.insert("workspaceGroupName".into(), space.name.clone());
             }
             let raw = value(&payload, "url");
-            let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
+            let (link, fragment) = raw.split_at(raw.find('#').unwrap_or(raw.len()));
+            let (path, query) = link.split_once('?').unwrap_or((link, ""));
             let mut pairs = url::form_urlencoded::parse(query.as_bytes())
                 .filter(|(k, _)| k != "workspaceGroupId")
                 .collect::<Vec<_>>();
@@ -350,10 +350,11 @@ impl Outbox<'_> {
             let q = url::form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(pairs)
                 .finish();
-            payload.insert("url".into(), format!("{path}?{q}"));
+            payload.insert("url".into(), format!("{path}?{q}{fragment}"));
         }
         ids = distinct_ids(ids.iter().map(String::as_str));
         if !missing.is_empty() {
+            let missing = distinct_ids(missing.iter().map(String::as_str));
             profiles.extend(account.recipients(self.db, &missing).await?)
         }
         let scope = first_non_blank([i.recipient_scope.as_str(), "users"]).unwrap_or("users");
@@ -561,6 +562,97 @@ mod tests {
         for command in commands {
             assert_eq!(command.get_document("filter").unwrap(), &doc!{"userId":{"$in":["b","c","a"]}});
         }
+    }
+
+    fn branding() -> Document {
+        cursor("deploymentConfigurations", vec![doc!{"branding":{"productName":" Demo ","logoUrl":" /logo ","revision":3}}])
+    }
+
+    fn queued(id: &str) -> Document {
+        doc!{"ok":1, "value":{"_id":id,"syncKey":"sync"}}
+    }
+
+    fn pending() -> [Document; 2] {
+        [cursor("notificationOutbox", vec![doc!{"n":1}]), doc!{"ok":1,"n":1,"nModified":1}]
+    }
+
+    fn inserted(command: &Document) -> &Document {
+        command.get_document("update").unwrap().get_document("$setOnInsert").unwrap()
+    }
+
+    #[tokio::test]
+    async fn workspace_is_selected_before_resolving_the_parent_and_device_snapshot() {
+        let profiles = cursor("users", vec![doc!{"userId":"child","workspaceGroupId":"team +","accountUserId":"parent"}]);
+        let parent = cursor("users", vec![doc!{"userId":"parent","locationCoordinates":{"latitude":1,"longitude":2},
+            "devices":[{"deviceId":"phone","firebaseToken":"valid","notificationsEnabled":true}]}]);
+        let mut replies = vec![profiles, branding(), parent, queued("saved")];
+        replies.extend(pending());
+        let mongo = Mongo::new(replies).await;
+        let routing = Routing {
+            workspaces: Some(|_, keys| {
+                assert_eq!(keys, ["team +"]);
+                Box::pin(async { Ok(HashMap::from([("team +".into(), Workspace {
+                    base_id: Some("base".into()), name: "Team".into()
+                })])) })
+            }),
+            parameters: Some(|_, group| {
+                assert_eq!(group, Some("base"));
+                Box::pin(async { Ok(doc!{"multicastThreshold":5i64}) })
+            }),
+        };
+        let queue = Outbox { db: &mongo.db, routing, firebase: true, demo: false, group: None };
+        let intent = NotificationIntent {
+            r#type: "chat-message".into(), recipient_user_ids: vec!["child".into(), "child".into()],
+            click_url: "/game?chatId=room%2B&workspaceGroupId=old#message".into(),
+            icon_url: "/assets/logo/heart.png".into(), payload: BTreeMap::from([
+                ("multicastThreshold".into(), "1".into()), ("notification_title_key".into(),"custom".into())
+            ]), ..Default::default()
+        };
+        let receipt = queue.enqueue_once("op", &intent).await.unwrap().unwrap();
+        assert_eq!(receipt.id, "saved");
+        assert_eq!(receipt.sync_key, "sync");
+        let commands = mongo.commands();
+        let write = &commands[3];
+        let op = format!("operation:{}", hash("base:op"));
+        assert_eq!(write.get_document("query").unwrap(), &doc!{"_id":&op});
+        let row = inserted(write);
+        assert_eq!(row.get_str("syncKey").unwrap(), op);
+        assert_eq!(row.get_str("baseGroupId").unwrap(), "base");
+        assert_eq!(row.get_str("deliveryStrategy").unwrap(), "multicast");
+        assert_eq!(row.get_array("recipientUserIds").unwrap(), &vec![Bson::String("parent".into())]);
+        assert_eq!(row.get_document("firebaseDevices").unwrap(), &doc!{"parent":{"phone":hash("valid")}});
+        let payload = row.get_document("payload").unwrap();
+        for (key, value) in [("workspaceGroupId","team +"), ("workspaceGroupName","Team"), ("productName","Demo"),
+            ("notification_title_key","custom"), ("notification_message_key","notification.kind.chat-message.message"),
+            ("icon","/logo"), ("url","/game?chatId=room%2B&workspaceGroupId=team+%2B#message")] {
+            assert_eq!(payload.get_str(key).unwrap(), value, "{key}");
+        }
+        assert_eq!(row.get_str("clickUrl"), payload.get_str("url"));
+        assert!(!intent.payload.contains_key("workspaceGroupId"));
+        assert_eq!(intent.recipient_user_ids, ["child", "child"]);
+    }
+
+    #[tokio::test]
+    async fn multiple_workspaces_keep_a_single_parent_without_choosing_one_workspace() {
+        let profiles = cursor("users", vec![
+            doc!{"userId":"child","workspaceGroupId":"first","accountUserId":"parent"},
+            doc!{"userId":"sibling","workspaceGroupId":"second","accountUserId":"parent"},
+        ]);
+        let mut replies = vec![profiles, branding(), cursor("users", vec![]), queued("saved")];
+        replies.extend(pending());
+        let mongo = Mongo::new(replies).await;
+        let queue = Outbox { db: &mongo.db, routing: Default::default(), firebase: false, demo: false, group: None };
+        let intent = NotificationIntent {
+            r#type: "contact-chat-requested".into(), recipient_user_ids: vec!["child".into(), "sibling".into()],
+            ..Default::default()
+        };
+        queue.enqueue_once("op", &intent).await.unwrap().unwrap();
+        let commands = mongo.commands();
+        assert_eq!(commands[2].get_document("filter").unwrap(), &doc!{"userId":{"$in":["parent"]}});
+        let row = inserted(&commands[3]);
+        assert_eq!(row.get_array("recipientUserIds").unwrap(), &vec![Bson::String("parent".into())]);
+        assert!(!row.get_document("payload").unwrap().contains_key("workspaceGroupId"));
+        assert_eq!(row.get_str("clickUrl").unwrap(), "/game");
     }
 
     #[test]

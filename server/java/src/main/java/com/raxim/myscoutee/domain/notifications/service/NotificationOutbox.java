@@ -518,7 +518,8 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
             addWorkspaceName(payload, groupId);
             String url = payload.get("url");
             if (StringUtils.hasText(url)) payload.put("url", org.springframework.web.util.UriComponentsBuilder.fromUriString(url)
-                    .replaceQueryParam("workspaceGroupId", groupId).build().toUriString());
+                    .replaceQueryParam("workspaceGroupId", java.net.URLEncoder.encode(groupId, StandardCharsets.UTF_8))
+                    .build().toUriString());
         }
         return new RecipientResolution(recipients.stream().map(id -> accountIds.getOrDefault(id, id)).distinct().toList(), snapshots);
     }

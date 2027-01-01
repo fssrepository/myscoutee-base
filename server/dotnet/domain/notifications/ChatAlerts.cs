@@ -91,6 +91,7 @@ public static class ChatAlerts
         var url = "/game?chatId=" + WebUtility.UrlEncode(cid) + "&messageId=" + WebUtility.UrlEncode(mid);
         var logo = brand.Text("logoUrl"); var icon = Field("senderImageUrl") == "" ? logo : Field("senderImageUrl");
         var payload = new Doc { { "chatId", cid }, { "messageId", mid }, { "senderId", sender }, { "senderName", name }, { "chatTitle", title }, { "text", content }, { "notification_title_key", "notification.kind.chat-message.title" }, { "notification_message_key", "notification.kind.chat-message.message" }, { "productName", brand.Text("productName") }, { "productLogoUrl", logo }, { "productBrandingRevision", brand.CountOf("revision").ToString() }, { "type", "chat-message" }, { "title", title }, { "body", body }, { "url", url }, { "tag", "chat-" + cid }, { "icon", icon }, { "badge", logo } };
+        if (settings.space != "") payload["workspaceGroupId"] = settings.space;
         if (Chats.ChatInstant(ts) is string instant)
         {
             var millis = DateTimeOffset.Parse(instant[..23] + "Z", System.Globalization.CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
@@ -101,7 +102,7 @@ public static class ChatAlerts
 
     internal static async Task<Dictionary<string, Doc>> DeliveryUsers(IMongoDatabase db, string[] ids, string sender, bool devices = true)
     {
-        var fields = new Doc { { "userId", 1 }, { "accountUserId", 1 }, { "blockedUserIds", 1 } };
+        var fields = new Doc { { "userId", 1 }, { "accountUserId", 1 }, { "workspaceGroupId", 1 }, { "blockedUserIds", 1 } };
         if (devices) fields.Add("devices", 1).Add("locationCoordinates", 1);
         var lookup = new BsonArray(ids);
         if (sender != "") lookup.Add(sender);
@@ -112,7 +113,7 @@ public static class ChatAlerts
             .Distinct().ToDictionary(id => id, id => users[id]);
     }
 
-    static async Task<(Doc brand, Doc snapshot, bool enabled)> Settings(HttpContext ctx, string[] ids, string sender = "")
+    static async Task<(Doc brand, Doc snapshot, bool enabled, string space)> Settings(HttpContext ctx, string[] ids, string sender = "")
     {
         var db = ctx.Db();
         var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc { { "branding", 1 }, { "firebase.active", 1 } }).FirstOrDefaultAsync();
@@ -122,6 +123,7 @@ public static class ChatAlerts
         var enabled = firebase || huawei;
         Dictionary<string, Doc> profiles = sender != "" || enabled ? await DeliveryUsers(db, ids, sender, enabled) : [];
         if (sender != "") ids = profiles.Values.Select(u => u.Text("accountUserId") is { Length: > 0 } a ? a : u.Text("userId")).Distinct().ToArray();
+        var spaces = profiles.Values.Select(u => u.Text("workspaceGroupId")).Where(id => id != "").Distinct().ToArray();
         var snapshot = new Doc();
         foreach (var id in ids) snapshot[id] = new Doc();
         if (enabled)
@@ -135,7 +137,7 @@ public static class ChatAlerts
                 foreach (var (id, token) in Devices(u)) if (token.StartsWith("hms:") ? huawei : firebase) snapshot.Object(u.Text("userId"))[id] = Digest(token);
             }
         }
-        return (brand, snapshot, firebase || huawei);
+        return (brand, snapshot, firebase || huawei, spaces.Length == 1 ? spaces[0] : "");
     }
 
     internal static async Task NotifyAccess(HttpContext ctx, IClientSessionHandle tx, Doc row, string actor, Doc peer)
@@ -164,7 +166,7 @@ public static class ChatAlerts
         await Store(ctx.Db(), settings, ids, actor, pair, ts, payload, tx, operation);
     }
 
-    static async Task Store(IMongoDatabase db, (Doc brand, Doc snapshot, bool enabled) settings,
+    static async Task Store(IMongoDatabase db, (Doc brand, Doc snapshot, bool enabled, string space) settings,
         string[] ids, string sender, string cid, string ts, Doc payload, IClientSessionHandle? tx = null, string? operation = null)
     {
         var kind = payload.Text("type");
@@ -173,6 +175,11 @@ public static class ChatAlerts
         var title = payload.Text("title");
         var body = payload.Text("body");
         var url = payload.Text("url");
+        if (payload.Text("workspaceGroupId") is { Length: > 0 } space)
+        {
+            url += (url.Contains('?') ? "&" : "?") + "workspaceGroupId=" + WebUtility.UrlEncode(space);
+            payload["url"] = url;
+        }
         var hash = Digest(string.Join("\n", payload.Names.Order(StringComparer.Ordinal).Select(k => k + "=" + payload.Text(k))));
         var common = new Doc { { "payload", payload }, { "title", title }, { "createdDate", ts }, { "updatedDate", ts }, { "createdUser", sender }, { "updatedUser", sender } };
         BsonValue oid = operation == null ? new BsonObjectId(ObjectId.GenerateNewId()) : new BsonString(operation);

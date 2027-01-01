@@ -18,12 +18,15 @@ presence($ctx, "room +", "join", "online", uuid());
 $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox = $db->userNotifications = new class {
     public array $inserted = [];
     public bool $fail = false;
+    public string $space = "";
+    public array $inbox = [];
     public function findOne(array $q): array { return ["branding" => ["logoUrl" => "logo"]]; }
     public function find(array $q): array
     {
         return [
             ["userId" => "me", "blockedUserIds" => ["blocked"]], ["userId" => "blocked"],
-            ["userId" => "other", "blockedUserIds" => ["me"]], ["userId" => "offline", "accountUserId" => "parent"],
+            ["userId" => "other", "blockedUserIds" => ["me"]], ["userId" => "offline", "accountUserId" => "parent", "workspaceGroupId" => $this->space],
+            ["userId" => "sibling", "accountUserId" => "parent", "workspaceGroupId" => "another"],
             ["userId" => "online"],
         ];
     }
@@ -34,6 +37,7 @@ $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox =
     }
     public function bulkWrite(array $ops): void
     {
+        $this->inbox = $ops[0]["updateOne"][1]['$setOnInsert'];
         if (count($ops) !== 1 || $ops[0]["updateOne"][1]['$setOnInsert']["recipientUserId"] !== "parent") {
             throw new \RuntimeException("Invalid notification inbox");
         }
@@ -71,6 +75,28 @@ foreach ([
     }
 }
 if (count($tables->inserted) !== 6) throw new \RuntimeException("Missed or duplicated notification");
+$tables->space = " team + ";
+notifyChat($ctx, "room", $rooms, $frame);
+$target = "/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B";
+if ($tables->inbox["actionPath"] !== $target || end($tables->inserted)["clickUrl"] !== $target
+    || $tables->inbox["payload"]["workspaceGroupId"] !== "team +") {
+    throw new \RuntimeException("Lost recipient workspace");
+}
+notifyChat($ctx, "room", [["ownerUserId" => "sibling", "memberIds" => ["offline"]]], $frame);
+if (isset($tables->inbox["payload"]["workspaceGroupId"]) || $tables->inbox["actionPath"] !== "/game?chatId=room&messageId=m+1") {
+    throw new \RuntimeException("Selected one of multiple workspaces");
+}
+$invite = ["_id" => "pair", "version" => 0, "status" => "pending", "requestedAtIso" => "request"];
+foreach ([" team + " => "team+%2B", "0" => "0"] as $space => $encoded) {
+    notifyAccess($ctx, [], $invite, "me", ["userId" => "offline", "accountUserId" => "parent", "workspaceGroupId" => (string) $space]);
+    if ($tables->inbox["actionPath"] !== "/game?workspaceGroupId=" . $encoded || $tables->inbox["kind"] !== "contact-chat-requested") {
+        throw new \RuntimeException("Missing workspace on invitation");
+    }
+}
+notifyAccess($ctx, [], ["version" => 1, "status" => "approved", "decidedAtIso" => "decision"] + $invite, "me", ["userId" => "parent"]);
+if ($tables->inbox["createdDate"] !== "decision" || $tables->inbox["actionPath"] !== "/game") {
+    throw new \RuntimeException("Unexpected workspace on approval");
+}
 $tables->fail = true;
 try {
     notifyChat($ctx, "room +", $rooms, $frame);

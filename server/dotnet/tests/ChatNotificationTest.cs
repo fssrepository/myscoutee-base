@@ -60,10 +60,12 @@ public sealed class ChatNotificationTest
         };
         var outbox = users.Related = new MongoRead.Script("notificationOutbox") { Insert = inserted.Add };
         var inbox = outbox.Related = new MongoRead.Script("userNotifications");
+        Doc latest = null;
         inbox.Bulk = batch =>
         {
             var change = (UpdateOneModel<Doc>)batch.Single();
             var update = change.Update.Render(inbox.Render);
+            latest = update["$setOnInsert"].AsBsonDocument;
             Assert.AreEqual("parent", update["$setOnInsert"]["recipientUserId"].AsString);
         };
         using var services = ChatStreamTest.RecordingRedis([]);
@@ -105,6 +107,30 @@ public sealed class ChatNotificationTest
             Assert.AreEqual("/game?chatId=room+%2B&messageId=m+1", row.Text("clickUrl"));
         }
         Assert.AreEqual(6, inserted.Count);
+        var child = users.Rows.Single(u => u.Text("userId") == "offline");
+        child["workspaceGroupId"] = " team + ";
+        await ChatAlerts.Notify(ctx, "room", rooms, frame);
+        const string target = "/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B";
+        Assert.AreEqual(target, inserted[^1].Text("clickUrl"));
+        Assert.AreEqual(target, latest.Text("actionPath"));
+        Assert.AreEqual("team +", latest.Object("payload").Text("workspaceGroupId"));
+        users.Rows.Add(new Doc("userId", "sibling").Add("accountUserId", "parent").Add("workspaceGroupId", "another"));
+        await ChatAlerts.Notify(ctx, "room", [new Doc("ownerUserId", "sibling").Add("memberIds", new BsonArray { "offline" })], frame);
+        Assert.IsFalse(latest.Object("payload").Contains("workspaceGroupId"));
+        Assert.AreEqual("/game?chatId=room&messageId=m+1", latest.Text("actionPath"));
+        var notifyAccess = typeof(ChatAlerts).GetMethod("NotifyAccess",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .CreateDelegate<Func<HttpContext, IClientSessionHandle, Doc, string, Doc, Task>>();
+        var invite = new Doc("_id", "pair").Add("version", 0).Add("status", "pending").Add("requestedAtIso", "request");
+        await notifyAccess(ctx, null, invite, "me", child);
+        Assert.AreEqual("/game?workspaceGroupId=team+%2B", latest.Text("actionPath"));
+        Assert.AreEqual("contact-chat-requested", latest.Text("kind"));
+        invite["status"] = "approved";
+        invite["version"] = 1;
+        invite["decidedAtIso"] = "decision";
+        await notifyAccess(ctx, null, invite, "me", new Doc("userId", "parent"));
+        Assert.AreEqual("/game", latest.Text("actionPath"));
+        Assert.AreEqual("decision", latest.Text("createdDate"));
         outbox.Insert = _ => throw new MongoException("offline");
         await Assert.ThrowsAsync<MongoException>(() => ChatAlerts.Notify(ctx, "room", rooms, frame));
     }

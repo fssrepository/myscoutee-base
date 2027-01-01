@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { devices, notify } from '../domain/notifications/chat.mjs';
+import { devices, notify, notifyAccess } from '../domain/notifications/chat.mjs';
 
 function fixture() {
   const inserted = [], inbox = [], updates = [];
@@ -26,7 +26,7 @@ function fixture() {
     exec: async () => [0, ['online:' + 'x'.repeat(36)]],
   };
   const req = { demo: true, server: { redis }, db: { collection: name => tables[name] } };
-  return { req, inserted, inbox, updates, tables };
+  return { req, inserted, inbox, updates, tables, users };
 }
 
 const event = { senderId: 'me', senderName: ' Ada ', id: 'm 1', sentAtIso: '2026-01-01T01:00:00+01:00' };
@@ -72,6 +72,32 @@ test('missing preview fields, invalid timestamps, empty audiences and storage fa
   }
   tables.notificationOutbox.insertOne = async () => { throw new Error('offline'); };
   await assert.rejects(notify(req, 'room', rooms, event), /offline/);
+});
+
+test('workspace links follow the child profile before resolving its inbox account', async () => {
+  const { req, inserted, inbox, users } = fixture();
+  const child = users.find(u => u.userId === 'offline');
+  child.workspaceGroupId = ' team + ';
+  await notify(req, 'room', rooms, event);
+  const target = '/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B';
+  assert.equal(inserted[0].clickUrl, target);
+  assert.equal(inbox[0].actionPath, target);
+  assert.equal(inbox[0].payload.workspaceGroupId, 'team +');
+  assert.equal(inbox[0].recipientUserId, 'parent');
+  users.push({ userId: 'sibling', accountUserId: 'parent', workspaceGroupId: 'another' });
+  await notify(req, 'room', [{ ownerUserId: 'sibling', memberIds: ['offline'] }], event);
+  assert.equal(inserted[1].clickUrl, '/game?chatId=room&messageId=m+1');
+  assert.equal('workspaceGroupId' in inbox[1].payload, false);
+  assert.deepEqual(inserted[1].recipientUserIds, ['parent']);
+  const row = { _id: 'pair', version: 0, status: 'pending', requestedAtIso: 'request' };
+  await notifyAccess(req, {}, row, 'me', child);
+  assert.equal(inserted[2].clickUrl, '/game?workspaceGroupId=team+%2B');
+  assert.equal(inbox[2].actionPath, inserted[2].clickUrl);
+  assert.equal(inbox[2].kind, 'contact-chat-requested');
+  await notifyAccess(req, {}, { ...row, version: 1, status: 'approved', decidedAtIso: 'decision' }, 'me', { userId: 'parent' });
+  assert.equal(inbox[3].kind, 'contact-chat-approved');
+  assert.equal(inbox[3].createdDate, 'decision');
+  assert.equal(inbox[3].actionPath, '/game');
 });
 
 test('only valid destinations with finite coordinates reach delivery', () => {

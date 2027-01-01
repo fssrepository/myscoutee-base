@@ -82,7 +82,7 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
     if (!$ids) {
         return;
     }
-    [$brand] = $settings;
+    [$brand, , , $space] = $settings;
     $name = text($v, "senderName");
     $mid = text($v, "id");
     $ts = text($v, "sentAtIso");
@@ -123,6 +123,7 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
         "icon" => $icon,
         "badge" => $logo,
     ];
+    if ($space !== "") $payload["workspaceGroupId"] = $space;
     $instant = chatInstant($ts);
     if ($instant !== null) {
         $millis = (int) (new \DateTimeImmutable(substr($instant, 0, 23) . "Z"))->format("Uv");
@@ -133,7 +134,7 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
 
 function deliveryUsers(\MongoDB\Database $db, array $ids, string $sender, bool $devices = true, array $opts = []): array
 {
-    $fields = ["userId" => 1, "accountUserId" => 1, "blockedUserIds" => 1];
+    $fields = ["userId" => 1, "accountUserId" => 1, "workspaceGroupId" => 1, "blockedUserIds" => 1];
     if ($devices) {
         $fields += ["devices" => 1, "locationCoordinates" => 1];
     }
@@ -168,7 +169,12 @@ function chatDeliverySettings(Context $ctx, array $ids, array $opts, string $sen
     $enabled = $firebase || $huawei;
     $profiles = $sender !== "" || $enabled ? deliveryUsers($db, $ids, $sender, $enabled, $opts) : [];
     if ($sender !== "") {
-        $ids = array_map(fn($u) => text($u, "accountUserId") ?: $u["userId"], $profiles);
+        $ids = array_map(fn($u) => text($u, "accountUserId") !== "" ? text($u, "accountUserId") : $u["userId"], $profiles);
+    }
+    $spaces = [];
+    foreach ($profiles as $profile) {
+        $space = text($profile, "workspaceGroupId");
+        if ($space !== "") $spaces[$space] = $space;
     }
     $snapshot = array_fill_keys($ids, new \stdClass());
     if ($enabled) {
@@ -189,12 +195,13 @@ function chatDeliverySettings(Context $ctx, array $ids, array $opts, string $sen
             $snapshot[$u["userId"]] = (object) $tokens;
         }
     }
-    return [$brand, $snapshot, $firebase || $huawei];
+    return [$brand, $snapshot, $firebase || $huawei, count($spaces) === 1 ? current($spaces) : ""];
 }
 
 function notifyAccess(Context $ctx, array $opts, array $row, string $actor, array $peer): void
 {
-    $ids = [text($peer, "accountUserId") ?: $peer["userId"]];
+    $account = text($peer, "accountUserId");
+    $ids = [$account !== "" ? $account : $peer["userId"]];
     $settings = chatDeliverySettings($ctx, $ids, $opts);
     [$brand] = $settings;
     $logo = text($brand, "logoUrl");
@@ -203,7 +210,7 @@ function notifyAccess(Context $ctx, array $opts, array $row, string $actor, arra
     $previous = $row["version"] ? (string) ($row["version"] - 1) : "null";
     $token = "contact-access:" . hash("sha256", $row["_id"] . "@" . $previous);
     $space = text($peer, "workspaceGroupId");
-    $operation = "operation:" . hash("sha256", $space ? $space . ":" . $token : $token);
+    $operation = "operation:" . hash("sha256", $space !== "" ? $space . ":" . $token : $token);
     $payload = [
         "type" => $kind, "entityType" => "contact", "entityId" => $row["_id"], "recipientScope" => "users",
         "notification_title_key" => $key . ".title", "notification_message_key" => $key . ".message",
@@ -213,7 +220,7 @@ function notifyAccess(Context $ctx, array $opts, array $row, string $actor, arra
         "title" => text($brand, "productName") ?: "MyScoutee", "body" => $key . ".message",
         "url" => "/game", "icon" => $logo, "badge" => $logo, "tag" => $kind . "-" . $row["_id"],
     ];
-    if ($space) {
+    if ($space !== "") {
         $payload["workspaceGroupId"] = $space;
     }
     $ts = $row["decidedAtIso"] ?? $row["requestedAtIso"];
@@ -226,6 +233,10 @@ function storeChatAlert(
 ): void {
     $db = $ctx->db;
     [, $snapshot, $enabled] = $settings;
+    if (isset($payload["workspaceGroupId"])) {
+        $payload["url"] .= (str_contains($payload["url"], "?") ? "&" : "?")
+            . http_build_query(["workspaceGroupId" => $payload["workspaceGroupId"]]);
+    }
     $entity = $payload["entityType"] ?? "chat";
     ["title" => $title, "body" => $body, "url" => $url, "icon" => $icon, "badge" => $logo] = $payload;
     ksort($payload);

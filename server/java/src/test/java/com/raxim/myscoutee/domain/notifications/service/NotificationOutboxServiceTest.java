@@ -13,6 +13,10 @@ import java.util.Map;
 import java.util.Optional;
 
 import com.raxim.myscoutee.domain.accounts.api.AccountNotifications;
+import com.raxim.myscoutee.domain.accounts.api.AccountNotifications.Device;
+import com.raxim.myscoutee.domain.platform.api.AuthenticationMode;
+import com.raxim.myscoutee.domain.platform.api.JobGroupContext;
+import com.raxim.myscoutee.domain.chat.api.ChatPresence;
 import com.raxim.myscoutee.domain.accounts.api.AccountNotifications.Recipient;
 
 import org.junit.jupiter.api.Test;
@@ -56,6 +60,58 @@ class NotificationOutboxServiceTest {
         assertThat(NotificationOutbox.deliveryProfiles(accounts, List.of(), null, "").users()).isEmpty();
         assertThat(NotificationOutbox.deliveryProfiles(accounts, List.of("b", "c", "a"), Map.of(), "").users())
                 .containsExactly(sender, blocked, blocking);
+    }
+
+    @Test
+    void workspaceLinkUsesTheChildWhileTheSnapshotAndOperationBelongToTheAccountAndBase() {
+        var repository = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        when(repository.insert(any(NotificationOutboxItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        var accounts = org.mockito.Mockito.mock(AccountNotifications.class);
+        var config = org.mockito.Mockito.mock(AuthenticationMode.class);
+        when(config.isFirebaseEnabled()).thenReturn(true);
+        var sockets = org.mockito.Mockito.mock(ChatPresence.class);
+        var service = new NotificationOutboxService(repository);
+        service.configureDelivery(config, accounts, sockets);
+        var child = new Recipient("child", "parent", "team +", false, List.of());
+        var parent = new Recipient("parent", "", "", true, List.of(
+                new Device("phone", "valid", true), new Device("old", "unused", false),
+                new Device("", "no-id", true), new Device("invalid", "", true),
+                new Device("tablet", "hms:other", true)));
+        when(accounts.recipients(List.of("child", "sender"))).thenReturn(List.of(child));
+        when(accounts.recipients(List.of("parent"))).thenReturn(List.of(parent));
+        var request = new NotificationIntent("chat-message", "chat", "room", "users", List.of("child", "child"),
+                "Chat", "Body", "/game?chatId=room%2B&workspaceGroupId=old", null, null, null,
+                Map.of("senderUserId", "sender"), "worker");
+        var saved = JobGroupContext.call("base", () -> service.enqueueOnce("op", request).orElseThrow());
+        assertThat(saved.getBaseGroupId()).isEqualTo("base");
+        assertThat(saved.getId()).isEqualTo("operation:" + NotificationOutbox.sha256("base:op"));
+        assertThat(saved.getSyncKey()).isEqualTo(saved.getId());
+        assertThat(saved.getPayload()).containsEntry("workspaceGroupId", "team +");
+        assertThat(saved.getClickUrl()).isEqualTo("/game?chatId=room%2B&workspaceGroupId=team+%2B");
+        assertThat(saved.getRecipientUserIds()).containsExactly("parent");
+        assertThat(saved.getFirebaseDevices()).isEqualTo(Map.of("parent", Map.of("phone", NotificationOutbox.sha256("valid"))));
+        assertThat(request.payload()).doesNotContainKey("workspaceGroupId");
+        assertThat(request.recipientUserIds()).containsExactly("child", "child");
+        when(sockets.isUserConnected("room", "parent")).thenReturn(true);
+        var connected = service.enqueueOnce("op", request).orElseThrow();
+        assertThat(connected.getId()).isNotEqualTo(saved.getId());
+        assertThat(connected.getFirebaseDevices()).isEqualTo(Map.of("parent", Map.of()));
+    }
+
+    @Test
+    void multipleWorkspacesDoNotChooseOneArbitrarilyOrDuplicateTheParent() {
+        var repository = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        when(repository.save(any(NotificationOutboxItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        var accounts = org.mockito.Mockito.mock(AccountNotifications.class);
+        var service = new NotificationOutboxService(repository);
+        service.configureDelivery(null, accounts, null);
+        when(accounts.recipients(List.of("child","sibling","a"))).thenReturn(List.of(
+                new Recipient("child", "parent", "team", false, List.of()),
+                new Recipient("sibling", "parent", "other", false, List.of())));
+        var saved = service.enqueue(topicIntent("news", "", List.of("child","sibling"), null)).orElseThrow();
+        assertThat(saved.getRecipientUserIds()).containsExactly("parent");
+        assertThat(saved.getPayload()).doesNotContainKey("workspaceGroupId");
+        assertThat(saved.getClickUrl()).isEqualTo("/game");
     }
 
     @Test
