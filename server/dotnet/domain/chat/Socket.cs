@@ -138,22 +138,20 @@ public sealed class ChatRooms(Store store) : BackgroundService
                 var rows = await ctx.Db().Table("chatMessages").Find(new Doc { { "chatId", id }, { "id", new Doc("$in", ids) } }).ToListAsync();
                 await Messages.Mark(ctx, user, chat, rows, false, copies: copies);
             }
+            return null;
         }
-        else if (action is "" or "message" or "edit" or "delete" or "reaction" or "attachments" or "pin")
+        if (action is "" or "message")
         {
-            if (action is "" or "message")
-            {
-                if (data.Text("text") == "" && data.List("attachments").Count == 0) return null;
-                action = "send";
-            }
-            var saved = await Messages.Write(ctx, user, id, data, action, data.Text("messageId"), data.Text("clientId"));
-            var ack = SocketFrame("ack", id);
-            ack["message"] = saved;
-            ack["messageId"] = saved["id"];
-            ack["clientId"] = saved["clientId"];
-            return ack;
+            if (data.Text("text") == "" && data.List("attachments").Count == 0) return null;
+            action = "send";
         }
-        return null;
+        else if (action == "send" || !Policy.ChatActions.ContainsKey(action)) return null;
+        var saved = await Messages.Write(ctx, user, id, data, action, data.Text("messageId"), data.Text("clientId"));
+        var ack = SocketFrame("ack", id);
+        ack["message"] = saved;
+        ack["messageId"] = saved["id"];
+        ack["clientId"] = saved["clientId"];
+        return ack;
     }
     public async Task Connect(HttpContext ctx)
     {
@@ -214,14 +212,22 @@ public sealed class ChatRooms(Store store) : BackgroundService
                 {
                     var error = SocketFrame("error", id);
                     error["error"] = await Catalog.Message(ctx, "chat.send.failed");
-                    if (data.Text("messageId") is { Length: > 0 } key) error["messageId"] = key;
-                    if (data.Text("clientId") is { Length: > 0 } clientId) error["clientId"] = clientId;
+                    var key = data.Text("messageId");
+                    var clientId = data.Text("clientId");
+                    if (key.Length > 0) error["messageId"] = key;
+                    if (clientId.Length > 0) error["clientId"] = clientId;
                     await client.Send(JsonSerializer.SerializeToUtf8Bytes(error));
                 }
             }
         }
         catch (WebSocketException) { }
-        finally { lifetime.Cancel(); await presence; clients.TryRemove(ws, out _); try { await call.Close(); } catch (RedisException) { } }
+        finally
+        {
+            lifetime.Cancel();
+            clients.TryRemove(ws, out _);
+            try { await call.Close(); } catch (RedisException) { }
+            await presence;
+        }
     }
 }
 public static class Sockets

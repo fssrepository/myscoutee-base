@@ -103,6 +103,12 @@ test('presence keeps a user online while another socket is open and isolates dem
 test('handshake normalizes the room and rejects missing or inaccessible rooms before joining', async t => {
   const { req, authorize, rows, presence } = setup(t);
   await assert.rejects(authorize({ ...req, headers: { origin: 'https://other.invalid' } }), { statusCode: 403 });
+  if (!process.env.WEBSOCKET_ALLOWED_ORIGIN_PATTERNS) {
+    const prod = process.env.SPRING_PROFILES_ACTIVE === 'prod';
+    const local = port => ({ ...req, headers: { origin: 'http://localhost:' + port } });
+    await authorize(local(prod ? 8080 : 4200));
+    await assert.rejects(authorize(local(prod ? 4200 : 8080)), { statusCode: 403 });
+  }
   for (const url of ['/ws', '/ws?chatId=%20', '/ws?chatId=%zz', '/ws?chatId=room&bad=%', '/ws?chatId=x;y']) {
     await assert.rejects(authorize({ ...req, raw: { url }, query: {} }), { statusCode: 400 });
   }

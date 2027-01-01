@@ -154,6 +154,53 @@ public sealed class ChatSocketTest
     }
 
     [TestMethod]
+    public async Task CancellationDuringReadFinishesTheBatchWithoutAnotherRead()
+    {
+        var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var stopping = new CancellationTokenSource();
+        var pending = new TaskCompletionSource<WebSocketReceiveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var socket = new Socket { Pending = pending.Task };
+        var reads = 0;
+        RedisStream[] Read(StreamPosition[] positions)
+        {
+            reads++;
+            stopping.Cancel();
+            return [Batch(Messages.Stream, [Entry("1-0", """{"type":"message","chatId":"room"}""")])];
+        }
+        using var services = ChatStreamTest.RecordingRedis([], presence: [], read: Read);
+        using var handler = new ChatRooms(services.GetRequiredService<Bootstrap.Store>());
+        var active = handler.Connect(Context(socket, rooms, services));
+        try
+        {
+            await handler.StartAsync(stopping.Token);
+            await handler.ExecuteTask.WaitAsync(limit.Token);
+            Assert.AreEqual(1, reads);
+            Assert.AreEqual(1, socket.Sent.Count);
+        }
+        finally
+        {
+            pending.SetResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
+            await active;
+        }
+    }
+
+    [TestMethod]
+    public async Task SocketChangesRequireAMessageIdAndRawSendIsIgnored()
+    {
+        var ctx = Context(new Socket(), new MongoRead.Script("chats"), null);
+        var user = new Doc("userId", "viewer");
+        foreach (var action in new[] { "edit", "delete", "pin", "reaction", "attachments" })
+        {
+            var error = await Assert.ThrowsAsync<BadHttpRequestException>(() =>
+                ChatRooms.Receive(ctx, user, "room", new Doc("type", action)));
+            Assert.AreEqual(400, error.StatusCode);
+        }
+        foreach (var action in new[] { "send", "unknown" })
+            Assert.IsNull(await ChatRooms.Receive(ctx, user, "room", new Doc("type", action).Add("text", "raw")));
+    }
+
+    [TestMethod]
     public async Task StreamContinuesAfterASocketFailsToSend()
     {
         var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
@@ -230,6 +277,14 @@ public sealed class ChatSocketTest
         }
         ctx.Request.Headers.Origin = "https://other.invalid";
         await Reject(403);
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS")))
+        {
+            var prod = Environment.GetEnvironmentVariable("SPRING_PROFILES_ACTIVE") == "prod";
+            ctx.Request.Headers.Origin = "http://localhost:" + (prod ? "4200" : "8080");
+            await Reject(403);
+            ctx.Request.Headers.Origin = "http://localhost:" + (prod ? "8080" : "4200");
+            await Reject(404);
+        }
         ctx.Request.Headers.Remove("Origin");
         ws.IsWebSocketRequest = false;
         await Reject(400);
