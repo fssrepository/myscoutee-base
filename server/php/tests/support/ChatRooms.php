@@ -10,6 +10,15 @@ final class SnapshotRows
         return $this->find($pipeline);
     }
     public array $writes = [];
+    public array $batches = [], $updates = [];
+    public function bulkWrite(array $operations, array $options): void
+    {
+        $this->batches[] = $operations;
+    }
+    public function updateMany(array $query, array $change): void
+    {
+        $this->updates[] = [$query, $change];
+    }
     public ?array $latest = null;
     public ?array $archive = null;
     public int $failWrite = 0;

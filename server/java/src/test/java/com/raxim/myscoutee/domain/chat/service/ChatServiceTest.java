@@ -607,6 +607,49 @@ class ChatServiceTest {
     }
 
     @Test
+    void messageSearchFieldsAreDistinctAndNeverKeepRemovedReferences() {
+        assertThat(ChatMessage.buildMongoId(" room ", " msg ")).isEqualTo("chat-message:room:msg");
+        assertThat(ChatMessage.buildMongoId(" room ", " ")).startsWith("chat-message:room:")
+                .isNotEqualTo(ChatMessage.buildMongoId("room", null));
+        assertThat(ChatMessage.messageAttachmentKey(" ", "id")).isEmpty();
+        assertThat(ChatMessage.messageAttachmentKey("image", " ")).isEmpty();
+        var msg = message("msg", " owner ", " reader ", "2026-01-01T12:00:00Z");
+        var other = new ChatMessage.ChatMessageReactionRecord();
+        other.setUserId(" other ");
+        msg.setReactions(java.util.Arrays.asList(other, null, other));
+        msg.setReadBy(java.util.Arrays.asList(readAvatar(" reader ", "R"), null, readAvatar("reader", "R")));
+        var image = new ChatMessage.ChatMessageAttachmentRecord();
+        image.setType(" IMAGE ");
+        image.setEntityId(" file ");
+        var malformed = new ChatMessage.ChatMessageAttachmentRecord();
+        malformed.setType("poll");
+        malformed.setDescription("{");
+        var poll = new ChatMessage.ChatMessageAttachmentRecord();
+        poll.setType(" Poll ");
+        poll.setEntityId(" vote ");
+        poll.setDescription("""
+                {"options":[null,{},{"votes":[null,{},{"userId":"voter"},{"userId":" voter "},{"userId":1}]}]}
+                """);
+        msg.setAttachments(java.util.Arrays.asList(image, null, image, malformed, poll));
+        msg.refreshMessageSearchFields();
+        assertThat(msg.getMessageSenderUserIds()).containsExactly("owner");
+        assertThat(msg.getMessageReadByUserIds()).containsExactly("reader");
+        assertThat(msg.getMessageReactionUserIds()).containsExactly("other");
+        assertThat(msg.getMessageAttachmentKeys()).containsExactly("image:file", "poll:vote");
+        assertThat(msg.getPollVoterUserIds()).containsExactly("voter", "1");
+        msg.setSenderAvatar(null);
+        msg.setReadBy(null);
+        msg.setReactions(null);
+        msg.setAttachments(null);
+        msg.refreshMessageSearchFields();
+        assertThat(msg.getMessageSenderUserIds()).isEmpty();
+        assertThat(msg.getMessageReadByUserIds()).isEmpty();
+        assertThat(msg.getMessageReactionUserIds()).isEmpty();
+        assertThat(msg.getMessageAttachmentKeys()).isEmpty();
+        assertThat(msg.getPollVoterUserIds()).isEmpty();
+    }
+
+    @Test
     void messageChangeSkipsAnUnchangedEditOnlyForTheCurrentOwner() {
         var viewer = user("viewer", "Viewer", "V");
         var stored = message("m", "viewer", "viewer", "2026-02-01T10:00:00Z");

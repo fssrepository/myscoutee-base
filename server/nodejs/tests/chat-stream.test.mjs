@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './support/chat-rooms.mjs';
 import { MongoServerError } from 'mongodb';
-import { activityRecipients, mark, messageDelivery, publish } from '../domain/chat/messages.mjs';
+import { activityRecipients, mark, messageDelivery, publish, write } from '../domain/chat/messages.mjs';
 import { frame } from '../domain/chat/socket.mjs';
 
 test('private views stay separate from cached sender and recipient frames', () => {
@@ -135,4 +135,79 @@ test('read receipts count only modified rows and use the persisted channel and p
   assert.equal(matches.at(-1)[1][0].$set.unread, 0);
   await mark(req, { userId: 'v' }, { ...chat, ownerUserId: 'other' }, [{ id: 'm' }], false);
   assert.equal(matches.length, 3);
+});
+
+test('send and changes refresh the preview, reaction ids and attachment keys without debiting twice', async t => {
+  const { db, rows } = fixture(t);
+  const viewer = { userId: 'v', name: 'Viewer Alex', gender: 'Female' };
+  const room = { _id: 'mine', id: 'room', ownerUserId: 'v', unread: 2, channelType: 'contact' };
+  rows.users = [viewer, { userId: 'p' }];
+  rows.chats = [room];
+  rows.accessPolicyDefinitions = [{ permission: 'chat.message', resourceType: 'chat', grants: [] }];
+  let stored, latest = true;
+  const events = [], summaries = [], counters = [], hidden = [];
+  const messages = {
+    insertOne(message) { stored = structuredClone(message); },
+    findOne(filter) { return filter.id || latest ? structuredClone(stored) : null; },
+    updateOne(filter, { $set }) {
+      assert.equal(filter._id, stored._id);
+      Object.assign(stored, structuredClone($set));
+      return { matchedCount: 1 };
+    },
+    updateMany(filter) { hidden.push(filter); },
+  };
+  const collection = db.collection;
+  db.collection = name => name === 'chatMessages' ? messages : {
+    ...collection(name),
+    bulkWrite(updates) { (name === 'users' ? counters : summaries).push(updates[0].updateOne); },
+    updateMany(filter) { hidden.push(filter); },
+  };
+  const req = { db, query: {}, server: { redis: { sendCommand: args => events.push(JSON.parse(args[7])) } } };
+  const apply = (action, data) => write(req, viewer, 'room', data, action, stored?.id, ' client ');
+  const attachments = [{ type: ' IMAGE ', entityId: ' file ' }, { type: 'image', entityId: 'file' },
+    { type: 'voice' }, { entityId: 'missing' }];
+  const sent = await apply('send', { attachments });
+  assert.equal(sent.senderInitials, 'VA');
+  assert.equal(sent.senderGender, 'woman');
+  assert.equal(stored.clientId, 'client');
+  assert.deepEqual(stored.messageAttachmentKeys, ['image:file']);
+  assert.deepEqual(stored.messageReactionUserIds, []);
+  assert.equal(summaries[0].update.$set.unread, 0);
+  assert.equal(counters[0].update.$inc['activities.chat.contacts'], -2);
+  assert.equal((await apply('edit', { text: ' first ' })).text, 'first');
+  assert.deepEqual(stored.previousText, [{ text: '', editedAtIso: '' }]);
+  const edited = stored.editedAtIso;
+  await apply('edit', { text: 'second' });
+  assert.deepEqual(stored.previousText[1], { text: 'first', editedAtIso: edited });
+  for (const pinned of [true, false]) {
+    await apply('pin', { pinned });
+    assert.equal(stored.pinnedByUserId, pinned ? 'v' : '');
+    assert.equal(Boolean(stored.pinnedAtIso), pinned);
+  }
+  stored.reactions = [{ userId: ' p ', emoji: 'p' }, { userId: 'v', emoji: 'old' }];
+  await apply('reaction', { emoji: ' yes ' });
+  assert.deepEqual(stored.messageReactionUserIds, ['p', 'v']);
+  assert.equal(stored.reactions[1].userInitials, 'VA');
+  assert.equal(stored.reactions[1].userGender, 'woman');
+  assert.equal(stored.reactions[1].emoji, 'yes');
+  await apply('reaction', { emoji: '' });
+  assert.deepEqual(stored.messageReactionUserIds, ['p']);
+  await apply('attachments', { attachments: [{ type: 'event', entityId: 'e' }] });
+  assert.deepEqual(stored.messageAttachmentKeys, ['event:e']);
+  assert.equal(summaries.length, 8);
+  for (const change of summaries.slice(1)) {
+    assert.deepEqual(change.update.$inc, { revision: 1 });
+    assert.equal(change.update.$set.unread, undefined);
+    assert.deepEqual(change.filter, { _id: 'mine', archivedAtIso: null });
+  }
+  latest = false;
+  await apply('delete', {});
+  assert.equal(summaries.length, 8);
+  assert.equal(counters.length, 1);
+  assert.equal(hidden.length, 2);
+  for (const field of ['messageAttachmentKeys', 'pollVoterUserIds', 'messageReactionUserIds', 'previousText'])
+    assert.deepEqual(stored[field], []);
+  assert.equal(events.length, 9);
+  assert.equal(events.at(-1).text, '');
+  assert.equal(events.at(-1).messageAttachmentKeys, undefined);
 });

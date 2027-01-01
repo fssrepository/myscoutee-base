@@ -475,6 +475,19 @@ function messagePreview(array $latest): array
     ];
 }
 
+function messageAttachmentFields(array $attachments): array
+{
+    $keys = [];
+    foreach ($attachments as $item) {
+        if (!is_array($item)) continue;
+        $type = strtolower(text($item, "type"));
+        $id = text($item, "entityId");
+        if ($type !== "" && $id !== "") $keys[] = $type . ":" . $id;
+    }
+    return ["attachments" => $attachments, "messageAttachmentKeys" => array_values(array_unique($keys)),
+        "pollVoterUserIds" => pollVoters($attachments)];
+}
+
 function writeMessage(
     Context $ctx,
     array $u,
@@ -507,6 +520,9 @@ function writeMessage(
         $attachments = preparePolls($db, $attachments);
     }
     $rows = $db->chatMessages;
+    $name = text($u, "name") ?: $uid;
+    $author = icon(["initials" => chatInitials($u, $name)] + avatar($u), [$uid => $u]);
+    unset($author["imageUrl"]);
     if ($action === "send") {
         $members = $viewer["memberIds"] ?? [];
         if ($viewer["channelType"] === "contact" && !($viewer["contactGroup"] ?? false) && count($members) === 2) {
@@ -518,16 +534,16 @@ function writeMessage(
             "chatId" => $cid,
             "id" => $id,
             "clientId" => $client,
-            "sender" => $u["name"],
-            "senderAvatar" => avatar($u),
+            "sender" => $name,
+            "senderAvatar" => $author,
             "text" => $content,
             "sentAtIso" => $ts,
             "mine" => false,
             "replyTo" => pendingReply($data["replyTo"] ?? null),
             "reactions" => [],
             "readBy" => [],
-            "attachments" => $attachments,
-            "pollVoterUserIds" => pollVoters($attachments),
+            ...messageAttachmentFields($attachments),
+            "messageReactionUserIds" => [],
             "messageSenderUserIds" => [$uid],
             "messageReadByUserIds" => [],
         ];
@@ -570,9 +586,8 @@ function writeMessage(
                     "deletedAtIso" => $ts,
                     "previousText" => [],
                     "deletedByUserId" => $uid,
-                    "deletedByName" => $u["name"],
-                    "attachments" => [],
-                    "pollVoterUserIds" => [],
+                    "deletedByName" => $name,
+                    ...messageAttachmentFields([]),
                     "replyTo" => null,
                     "editedAtIso" => "",
                     "pinnedAtIso" => "",
@@ -587,21 +602,23 @@ function writeMessage(
                 break;
             case "attachments":
                 $merged = mergePollVotes($msg["attachments"] ?? [], $attachments, $uid);
-                $change = ["attachments" => $merged, "pollVoterUserIds" => pollVoters($merged)];
+                $change = messageAttachmentFields($merged);
                 break;
             case "reaction":
-                $reactions = array_values(array_filter($msg["reactions"] ?? [], fn($r) => $r["userId"] !== $uid));
-                if ($emoji = text($data, "emoji")) {
+                $reactions = array_values(array_filter($msg["reactions"] ?? [], fn($r) => text($r, "userId") !== $uid));
+                $emoji = text($data, "emoji");
+                if ($emoji !== "") {
                     $reactions[] = [
                         "userId" => $uid,
-                        "userName" => $u["name"],
-                        "userInitials" => text($u, "initials"),
-                        "userGender" => text($u, "gender"),
+                        "userName" => $name,
+                        "userInitials" => $author["initials"],
+                        "userGender" => $author["gender"],
                         "emoji" => $emoji,
                         "reactedAtIso" => $ts,
                     ];
                 }
-                $change = ["reactions" => $reactions];
+                $ids = profileStrings(array_column($reactions, "userId"));
+                $change = ["reactions" => $reactions, "messageReactionUserIds" => array_values(array_unique($ids))];
                 break;
             default:
                 reject(404);
@@ -609,9 +626,9 @@ function writeMessage(
         $msg = saveMessageChange($db, $msg, $change);
     }
     $latest = $action === "send" ? $msg : $rows->findOne(["chatId" => $cid], ["sort" => MESSAGE_ORDER]);
-    $summary = messagePreview($latest);
+    $summary = $latest ? messagePreview($latest) : null;
     $updates = $counts = [];
-    foreach ($copies as $copy) {
+    foreach ($summary ? $copies : [] as $copy) {
         $sender = $copy["ownerUserId"] === $uid;
         $update = ['$set' => $summary, '$inc' => ["revision" => 1]];
         if ($action === "send") {

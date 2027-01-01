@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 from pymongo.errors import OperationFailure
-from base.domain.chat.messages import activity_recipients, mark, message_delivery, publish
+from base.domain.chat.messages import activity_recipients, mark, message_delivery, publish, write
 
 from base.domain.chat.socket import frame
 
@@ -91,6 +91,82 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         write.assert_awaited_once()
         await publish(req, dict(type="message"))
         self.assertEqual(write.await_count, 2)
+
+    async def test_send_changes_refresh_preview_and_indexes_without_debiting_twice(self):
+        import json
+        from copy import deepcopy
+        viewer = dict(userId="v", name="Viewer Alex", gender="Female")
+        room = dict(_id="mine", id="room", ownerUserId="v", channelType="contact", unread=2)
+        req = MagicMock(headers={}, query_params={})
+        req.app.state.redis.xadd = AsyncMock()
+        database = req.app.state.real
+        database.chats.find.return_value.to_list = AsyncMock(return_value=[room])
+        database.users.find.return_value.__aiter__.return_value = [viewer, dict(userId="p")]
+        policies = database.accessPolicyDefinitions.aggregate = AsyncMock()
+        policies.return_value.to_list.return_value = [dict(permission="chat.message", resourceType="chat", grants=[])]
+        stored = {}
+        rows = database.chatMessages
+        latest = True
+
+        def update(match, change):
+            self.assertEqual(match["_id"], stored["_id"])
+            stored.update(deepcopy(change["$set"]))
+            return MagicMock(matched_count=1)
+
+        rows.insert_one = AsyncMock(side_effect=lambda msg: stored.update(deepcopy(msg)))
+        rows.find_one = AsyncMock(side_effect=lambda match, **kw: deepcopy(stored) if "id" in match or latest else None)
+        rows.update_one = AsyncMock(side_effect=update)
+        rows.update_many = AsyncMock()
+        database.chats.update_many = AsyncMock()
+        summaries = database.chats.bulk_write = AsyncMock()
+        counters = database.users.bulk_write = AsyncMock()
+
+        async def apply(action, **data):
+            return await write(req, viewer, "room", data, action, stored.get("id", ""), " client ")
+
+        sent = await apply("send", attachments=[dict(type=" IMAGE ", entityId=" file "), dict(type="image", entityId="file"),
+                                               dict(type="voice"), dict(entityId="missing")])
+        self.assertEqual((sent["senderInitials"], sent["senderGender"], stored["clientId"]), ("VA", "woman", "client"))
+        self.assertEqual(stored["messageAttachmentKeys"], ["image:file"])
+        self.assertEqual(stored["messageReactionUserIds"], [])
+        self.assertEqual(summaries.await_args.args[0][0]._doc["$set"]["unread"], 0)
+        self.assertEqual(counters.await_args.args[0][0]._doc["$inc"]["activities.chat.contacts"], -2)
+        self.assertEqual((await apply("edit", text=" first "))["text"], "first")
+        self.assertEqual(stored["previousText"], [dict(text="", editedAtIso="")])
+        edited = stored["editedAtIso"]
+        await apply("edit", text="second")
+        self.assertEqual(stored["previousText"][1], dict(text="first", editedAtIso=edited))
+        for pinned in [True, False]:
+            await apply("pin", pinned=pinned)
+            self.assertEqual(stored["pinnedByUserId"], "v" if pinned else "")
+            self.assertEqual(bool(stored["pinnedAtIso"]), pinned)
+        stored["reactions"] = [dict(userId=" p ", emoji="p"), dict(userId="v", emoji="old")]
+        await apply("reaction", emoji=" yes ")
+        self.assertEqual(stored["messageReactionUserIds"], ["p", "v"])
+        reaction = stored["reactions"][1]
+        self.assertEqual((reaction["userInitials"], reaction["userGender"], reaction["emoji"]), ("VA", "woman", "yes"))
+        await apply("reaction", emoji="")
+        self.assertEqual(stored["messageReactionUserIds"], ["p"])
+        await apply("attachments", attachments=[dict(type="event", entityId="e")])
+        self.assertEqual(stored["messageAttachmentKeys"], ["event:e"])
+        self.assertEqual(summaries.await_count, 8)
+        for call in summaries.await_args_list[1:]:
+            change = call.args[0][0]
+            self.assertEqual(change._doc["$inc"], dict(revision=1))
+            self.assertNotIn("unread", change._doc["$set"])
+            self.assertEqual(change._filter, dict(_id="mine", archivedAtIso=None))
+        latest = False
+        await apply("delete")
+        self.assertEqual(summaries.await_count, 8)
+        counters.assert_awaited_once()
+        rows.update_many.assert_awaited_once()
+        database.chats.update_many.assert_awaited_once()
+        for field in ("messageAttachmentKeys", "pollVoterUserIds", "messageReactionUserIds", "previousText"):
+            self.assertEqual(stored[field], [])
+        self.assertEqual(req.app.state.redis.xadd.await_count, 9)
+        event = json.loads(req.app.state.redis.xadd.await_args.args[1]["payload"])
+        self.assertEqual(event["text"], "")
+        self.assertNotIn("messageAttachmentKeys", event)
 
     async def test_mark_only_counts_modified_messages_and_uses_account_inbox(self):
         import json

@@ -9,6 +9,7 @@ using StackExchange.Redis;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
+using UpdateModel = MongoDB.Driver.UpdateOneModel<MongoDB.Bson.BsonDocument>;
 using Doc = MongoDB.Bson.BsonDocument;
 
 namespace MyScoutee.Tests;
@@ -117,6 +118,91 @@ public sealed class ChatStreamTest
         typeof(Bootstrap.Store).GetField("<Redis>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance)
             .SetValue(store, connection);
         return new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+    }
+
+    [TestMethod]
+    public async Task SendAndChangesRebuildSearchFieldsAndOnlyDebitOnce()
+    {
+        var viewer = new Doc("userId", "v").Add("name", "Viewer Alex").Add("gender", "Female");
+        var room = new Doc("_id", "mine").Add("id", "room").Add("ownerUserId", "v").Add("channelType", "contact").Add("unread", 2);
+        var policies = new MongoRead.Script("accessPolicyDefinitions") {
+            Rows = [new Doc("permission", "message").Add("resourceType", "chat").Add("grants", new BsonArray())]
+        };
+        var users = new MongoRead.Script("users") { Rows = [viewer, new Doc("userId", "p")], Related = policies };
+        var rooms = new MongoRead.Script("chats") { Rows = [room], Related = users };
+        var messages = new MongoRead.Script("chatMessages") { Related = rooms };
+        var writes = new List<object[]>();
+        using var services = RecordingRedis(writes);
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        ctx.Items[typeof(Clients)] = messages.Database();
+        var stored = new Doc();
+        bool latest = true;
+        var summaries = new List<Doc>();
+        var counters = new List<Doc>();
+        var hidden = new List<Doc>();
+        rooms.Bulk = batch => {
+            var op = (UpdateModel)batch.Single();
+            Assert.AreEqual(new Doc("_id", "mine").Add("archivedAtIso", BsonNull.Value), op.Filter.Render(rooms.Render));
+            summaries.Add(op.Update.Render(rooms.Render).AsBsonDocument);
+        };
+        users.Bulk = batch => counters.Add(((UpdateModel)batch.Single()).Update.Render(users.Render).AsBsonDocument);
+        messages.Insert = item => stored = item.DeepClone().AsBsonDocument;
+        messages.SelectRows = filter => latest || filter.Contains("id") ? [stored.DeepClone().AsBsonDocument] : [];
+        rooms.Update = messages.Update = (filter, update) => {
+            if (filter.Contains("_id")) {
+                Assert.AreEqual(stored["_id"], filter["_id"]);
+                stored.Merge(update["$set"].AsBsonDocument, true);
+            } else hidden.Add(filter);
+            return new MongoDB.Driver.UpdateResult.Acknowledged(1, 1, null);
+        };
+        async Task<JsonElement> Apply(string action, Doc data) => JsonSerializer.SerializeToElement(
+            await Messages.Write(ctx, viewer, "room", data, action, stored.Text("id"), " client "));
+        var files = new BsonArray {
+            new Doc("type", " IMAGE ").Add("entityId", " file "), new Doc("type", "image").Add("entityId", "file"),
+            new Doc("type", "voice"), new Doc("entityId", "missing")
+        };
+        var sent = await Apply("send", new Doc("attachments", files));
+        Assert.AreEqual("VA", sent.GetProperty("senderInitials").GetString());
+        Assert.AreEqual("woman", sent.GetProperty("senderGender").GetString());
+        Assert.AreEqual("client", stored.Text("clientId"));
+        Assert.AreEqual(new BsonArray { "image:file" }, stored.List("messageAttachmentKeys"));
+        Assert.AreEqual(0, summaries[0]["$set"]["unread"].AsInt32);
+        Assert.AreEqual(-2, counters[0]["$inc"]["activities.chat.contacts"].AsInt32);
+        var first = await Apply("edit", new Doc("text", " first "));
+        Assert.AreEqual("first", first.GetProperty("text").GetString());
+        var edited = stored.Text("editedAtIso");
+        await Apply("edit", new Doc("text", "second"));
+        Assert.AreEqual(new Doc("text", "first").Add("editedAtIso", edited), stored["previousText"][1]);
+        foreach (bool pinned in new[] { true, false }) {
+            await Apply("pin", new Doc("pinned", pinned));
+            Assert.AreEqual(pinned ? "v" : "", stored.Text("pinnedByUserId"));
+            Assert.AreEqual(pinned, stored.Text("pinnedAtIso") != "");
+        }
+        stored["reactions"] = new BsonArray { new Doc("userId", " p ").Add("emoji", "p"), new Doc("userId", "v").Add("emoji", "old") };
+        await Apply("reaction", new Doc("emoji", " yes "));
+        Assert.AreEqual(new BsonArray { "p", "v" }, stored.List("messageReactionUserIds"));
+        Assert.AreEqual("VA", stored["reactions"][1]["userInitials"].AsString);
+        Assert.AreEqual("woman", stored["reactions"][1]["userGender"].AsString);
+        Assert.AreEqual("yes", stored["reactions"][1]["emoji"].AsString);
+        await Apply("reaction", new Doc());
+        Assert.AreEqual(new BsonArray { "p" }, stored.List("messageReactionUserIds"));
+        await Apply("attachments", new Doc("attachments", new BsonArray { new Doc("type", "event").Add("entityId", "e") }));
+        Assert.AreEqual(new BsonArray { "event:e" }, stored.List("messageAttachmentKeys"));
+        latest = false;
+        await Apply("delete", new Doc());
+        Assert.AreEqual(8, summaries.Count);
+        foreach (var update in summaries.Skip(1)) {
+            Assert.AreEqual(new Doc("revision", 1), update["$inc"]);
+            Assert.IsFalse(update["$set"].AsBsonDocument.Contains("unread"));
+        }
+        Assert.AreEqual(1, counters.Count);
+        Assert.AreEqual(2, hidden.Count);
+        foreach (var field in new[] { "messageAttachmentKeys", "pollVoterUserIds", "messageReactionUserIds", "previousText" })
+            Assert.AreEqual(new BsonArray(), stored[field]);
+        Assert.AreEqual(9, writes.Count);
+        var payload = Doc.Parse((string)writes.Last()[6]);
+        Assert.AreEqual("", payload.Text("text"));
+        Assert.IsFalse(payload.Contains("messageAttachmentKeys"));
     }
 
     [TestMethod]

@@ -378,6 +378,16 @@ async def save_change(database, message, change):
     message.update(change)
 
 
+def attachment_fields(attachments):
+    keys = {}
+    for item in attachments:
+        if isinstance(item, dict):
+            kind, entity = text(item, "type").lower(), text(item, "entityId")
+            if kind and entity:
+                keys[kind + ":" + entity] = None
+    return dict(attachments=attachments, messageAttachmentKeys=list(keys), pollVoterUserIds=voters(attachments))
+
+
 async def write(req, user, cid, data, action="send", key="", client=""):
     if action not in chat_actions:
         raise HTTPException(404)
@@ -401,6 +411,8 @@ async def write(req, user, cid, data, action="send", key="", client=""):
     if action in ("send", "attachments"):
         attachments = await prepare_polls(database, attachments)
     rows = database.chatMessages
+    name = text(user, "name") or uid
+    author = icon(dict(avatar(user), initials=chat_initials(user, name)), {uid: user})
     if action == "send":
         members = chat.get("memberIds") or []
         if chat.get("channelType") == "contact" and not chat.get("contactGroup") and len(members) == 2:
@@ -414,16 +426,16 @@ async def write(req, user, cid, data, action="send", key="", client=""):
             "chatId": cid,
             "id": key,
             "clientId": client,
-            "sender": user["name"],
-            "senderAvatar": avatar(user),
+            "sender": name,
+            "senderAvatar": {k: author[k] for k in ("id", "initials", "gender")},
             "text": content,
             "sentAtIso": ts,
             "mine": False,
             "replyTo": pending_reply(data.get("replyTo")),
             "reactions": [],
             "readBy": [],
-            "attachments": attachments,
-            "pollVoterUserIds": voters(attachments),
+            **attachment_fields(attachments),
+            "messageReactionUserIds": [],
             "messageSenderUserIds": [uid],
             "messageReadByUserIds": [],
         }
@@ -456,9 +468,8 @@ async def write(req, user, cid, data, action="send", key="", client=""):
                 "deletedAtIso": ts,
                 "previousText": [],
                 "deletedByUserId": uid,
-                "deletedByName": user["name"],
-                "attachments": [],
-                "pollVoterUserIds": [],
+                "deletedByName": name,
+                **attachment_fields([]),
                 "replyTo": None,
                 "editedAtIso": "",
                 "pinnedAtIso": "",
@@ -471,28 +482,29 @@ async def write(req, user, cid, data, action="send", key="", client=""):
             }
         elif action == "attachments":
             merged = merge_votes(msg.get("attachments") or [], attachments, uid)
-            change = {"attachments": merged, "pollVoterUserIds": voters(merged)}
+            change = attachment_fields(merged)
         elif action == "reaction":
-            reactions = [r for r in msg.get("reactions") or [] if r.get("userId") != uid]
+            reactions = [r for r in msg.get("reactions") or [] if text(r, "userId") != uid]
             if text(data, "emoji"):
                 reactions.append(
                     {
                         "userId": uid,
-                        "userName": user["name"],
-                        "userInitials": text(user, "initials"),
-                        "userGender": text(user, "gender"),
+                        "userName": name,
+                        "userInitials": author["initials"],
+                        "userGender": author["gender"],
                         "emoji": text(data, "emoji"),
                         "reactedAtIso": ts,
                     }
                 )
-            change = {"reactions": reactions}
+            ids = dict.fromkeys(text(row, "userId") for row in reactions)
+            change = {"reactions": reactions, "messageReactionUserIds": [key for key in ids if key]}
         else:
             raise HTTPException(404)
         await save_change(database, msg, change)
     latest = msg if action == "send" else await rows.find_one({"chatId": cid}, sort=order)
-    summary = message_preview(latest)
+    summary = message_preview(latest) if latest else None
     changes, updates = [], []
-    for copy in copies:
+    for copy in copies if summary else ():
         sender = copy["ownerUserId"] == uid
         update = {"$set": summary.copy(), "$inc": {"revision": 1}}
         if action == "send":

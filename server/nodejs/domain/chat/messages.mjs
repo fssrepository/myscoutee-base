@@ -365,6 +365,15 @@ export async function saveChange(db, message, change) {
   Object.assign(message, change);
 }
 
+function attachmentFields(attachments) {
+  const keys = new Set();
+  for (const item of attachments) {
+    const kind = text(item, 'type').toLowerCase(), id = text(item, 'entityId');
+    if (kind && id) keys.add(kind + ':' + id);
+  }
+  return { attachments, messageAttachmentKeys: [...keys], pollVoterUserIds: voters(attachments) };
+}
+
 export async function write(req, profile, chatId, data, action = 'send', id = '', clientId = '') {
   const db = req.db;
   if (!Object.hasOwn(chatActions, action)) fail(404);
@@ -384,6 +393,8 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
     fail(400);
   if (action === 'send' || action === 'attachments') attachments = await preparePolls(db, attachments);
   const rows = db.collection('chatMessages');
+  const name = text(user, 'name') || uid;
+  const initials = chatInitials(user, name), kind = gender(text(user, 'gender'));
   let msg;
   if (action === 'send') {
     if (viewer.channelType === 'contact' && !viewer.contactGroup && viewer.memberIds?.length === 2) {
@@ -395,16 +406,16 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
       chatId,
       id,
       clientId,
-      sender: user.name,
-      senderAvatar: avatar(user),
+      sender: name,
+      senderAvatar: { id: uid, initials, gender: kind },
       text: content,
       sentAtIso: ts,
       mine: false,
       replyTo: pendingReply(data.replyTo),
       reactions: [],
       readBy: [],
-      attachments,
-      pollVoterUserIds: voters(attachments),
+      ...attachmentFields(attachments),
+      messageReactionUserIds: [],
       messageSenderUserIds: [uid],
       messageReadByUserIds: [],
     };
@@ -438,9 +449,8 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
           deletedAtIso: ts,
           previousText: [],
           deletedByUserId: uid,
-          deletedByName: user.name,
-          attachments: [],
-          pollVoterUserIds: [],
+          deletedByName: name,
+          ...attachmentFields([]),
           replyTo: null,
           editedAtIso: '',
           pinnedAtIso: '',
@@ -451,21 +461,21 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
         change = { pinnedAtIso: data?.pinned ? ts : '', pinnedByUserId: data?.pinned ? uid : '' };
         break;
       case 'attachments':
-        change = { attachments: mergeVotes(msg.attachments || [], attachments, uid) };
-        change.pollVoterUserIds = voters(change.attachments);
+        change = attachmentFields(mergeVotes(msg.attachments || [], attachments, uid));
         break;
       case 'reaction': {
-        const reactions = (msg.reactions || []).filter((r) => r.userId !== uid);
+        const reactions = (msg.reactions || []).filter((r) => text(r, 'userId') !== uid);
         if (text(data, 'emoji'))
           reactions.push({
             userId: uid,
-            userName: user.name,
-            userInitials: user.initials,
-            userGender: user.gender,
+            userName: name,
+            userInitials: initials,
+            userGender: kind,
             emoji: text(data, 'emoji'),
             reactedAtIso: ts,
           });
-        change = { reactions };
+        const ids = reactions.map(r => text(r, 'userId')).filter(Boolean);
+        change = { reactions, messageReactionUserIds: [...new Set(ids)] };
         break;
       }
       default:
@@ -474,10 +484,10 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
     await saveChange(db, msg, change);
   }
   const latest = action === 'send' ? msg : await rows.findOne({ chatId }, { sort: order });
-  const summary = messagePreview(latest);
+  const summary = latest && messagePreview(latest);
   const updates = [],
     counters = [];
-  for (const copy of copies) {
+  for (const copy of summary ? copies : []) {
     const sender = copy.ownerUserId === uid;
     const update = { $set: { ...summary }, $inc: { revision: 1 } };
     if (action === 'send') {

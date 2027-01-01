@@ -172,3 +172,84 @@ if (mark($ctx, $reader, $chat, $one, true)["unread"] !== 0
 }
 mark($ctx, ["userId" => "v"], ["ownerUserId" => "other"] + $chat, $one, false);
 if (count($tables->matches) !== 3) throw new \RuntimeException("Foreign counter modified");
+
+$viewer = ["userId" => "v", "name" => "Viewer Alex", "gender" => "Female"];
+$room = ["_id" => "mine", "id" => "room", "ownerUserId" => "v", "channelType" => "contact", "unread" => 2];
+$db->chats = $rooms = new SnapshotRows();
+$db->users = $people = new SnapshotRows();
+$db->accessPolicyDefinitions = new SnapshotRows();
+$db->accessPolicyDefinitions->rows = [["permission" => "message", "resourceType" => "chat", "grants" => []]];
+$rooms->rows = [$room];
+$people->rows = [$viewer, ["userId" => "p"]];
+$ctx->server->redis->commands = [];
+$stored = $db->chatMessages = new class {
+    public array $msg = [], $hidden = [];
+    public bool $latest = true;
+    public function insertOne(array $message): void { $this->msg = $message; }
+    public function findOne(array $filter, array $options = []): ?array
+    {
+        return isset($filter["id"]) || $this->latest ? $this->msg : null;
+    }
+    public function updateOne(array $filter, array $change): self
+    {
+        if ($filter["_id"] !== $this->msg["_id"]) throw new \RuntimeException("Wrong message");
+        $this->msg = $change['$set'] + $this->msg;
+        return $this;
+    }
+    public function getMatchedCount(): int { return 1; }
+    public function updateMany(array $filter, array $change): void { $this->hidden[] = $filter; }
+};
+$apply = fn($action, $data) => writeMessage($ctx, $viewer, "room", $data, $action, $stored->msg["id"] ?? "", " client ");
+$sent = $apply("send", ["attachments" => [
+    ["type" => " IMAGE ", "entityId" => " file "], ["type" => "image", "entityId" => "file"],
+    ["type" => "voice"], ["entityId" => "missing"],
+]]);
+if ($sent["senderInitials"] !== "VA" || $sent["senderGender"] !== "woman" || $stored->msg["clientId"] !== "client"
+    || $stored->msg["messageAttachmentKeys"] !== ["image:file"] || $stored->msg["messageReactionUserIds"] !== []
+    || $rooms->batches[0][0]["updateOne"][1]['$set']["unread"] !== 0
+    || $people->batches[0][0]["updateOne"][1]['$inc']["activities.chat.contacts"] !== -2) {
+    throw new \RuntimeException("Wrong initial message indexes or counters");
+}
+$first = $apply("edit", ["text" => " first "]);
+$edited = $stored->msg["editedAtIso"];
+$apply("edit", ["text" => "second"]);
+if ($first["text"] !== "first" || $stored->msg["previousText"] !== [
+    ["text" => "", "editedAtIso" => ""], ["text" => "first", "editedAtIso" => $edited],
+]) throw new \RuntimeException("Previous text lost");
+foreach ([true, false] as $pin) {
+    $apply("pin", ["pinned" => $pin]);
+    if ($stored->msg["pinnedByUserId"] !== ($pin ? "v" : "") || !!$stored->msg["pinnedAtIso"] !== $pin) {
+        throw new \RuntimeException("Incorrect pin owner");
+    }
+}
+$stored->msg["reactions"] = [["userId" => " p ", "emoji" => "p"], ["userId" => "v", "emoji" => "old"]];
+$apply("reaction", ["emoji" => " yes "]);
+$reaction = $stored->msg["reactions"][1];
+if ($stored->msg["messageReactionUserIds"] !== ["p", "v"] || $reaction["emoji"] !== "yes"
+    || $reaction["userInitials"] !== "VA" || $reaction["userGender"] !== "woman") {
+    throw new \RuntimeException("Wrong stored reaction");
+}
+$apply("reaction", []);
+$apply("attachments", ["attachments" => [["type" => "event", "entityId" => "e"]]]);
+if ($stored->msg["messageReactionUserIds"] !== ["p"] || $stored->msg["messageAttachmentKeys"] !== ["event:e"]) {
+    throw new \RuntimeException("Stale search fields");
+}
+$stored->latest = false;
+$apply("delete", []);
+if (count($rooms->batches) !== 8 || count($people->batches) !== 1 || count($stored->hidden) !== 1 || count($rooms->updates) !== 1) {
+    throw new \RuntimeException("Unexpected counter or preview change");
+}
+foreach (array_slice($rooms->batches, 1) as $batch) {
+    [$filter, $update] = $batch[0]["updateOne"];
+    if ($filter !== ["_id" => "mine", "archivedAtIso" => null] || $update['$inc'] !== ["revision" => 1]
+        || isset($update['$set']["unread"])) throw new \RuntimeException("Changed unread while editing");
+}
+foreach (["messageAttachmentKeys", "pollVoterUserIds", "messageReactionUserIds", "previousText"] as $field) {
+    if ($stored->msg[$field] !== []) throw new \RuntimeException("Stale $field");
+}
+$events = $ctx->server->redis->commands;
+$payload = json_decode(end($events)[7], true);
+if (count($events) !== 9 || $payload["text"] !== "" || isset($payload["messageAttachmentKeys"])) {
+    throw new \RuntimeException("Unexpected stream payload");
+}
+echo "PASS message changes and search fields\n";

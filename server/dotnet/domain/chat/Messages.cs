@@ -375,6 +375,16 @@ public static class Messages
         message.Merge(change, true);
     }
 
+    static Doc AttachmentFields(BsonArray attachments)
+    {
+        var keys = attachments.OfType<Doc>()
+            .Select(item => (Kind: item.Text("type").ToLowerInvariant(), Id: item.Text("entityId")))
+            .Where(item => item.Kind != "" && item.Id != "")
+            .Select(item => item.Kind + ":" + item.Id).Distinct();
+        return new Doc("attachments", attachments).Add("messageAttachmentKeys", new BsonArray(keys))
+            .Add("pollVoterUserIds", Polls.Voters(attachments));
+    }
+
     public static async Task<View> Write(HttpContext ctx, Doc user, string id, Doc data, string action = "send", string key = "", string client = "")
     {
         var db = ctx.Db();
@@ -394,6 +404,9 @@ public static class Messages
         if (content == "" && (action == "edit" || action == "send" && attachments.Count == 0)) throw Reject(400);
         if (action is "send" or "attachments") attachments = await PreparePolls(db, attachments);
         var rows = db.Table("chatMessages");
+        var name = user.Text("name") is { Length: > 0 } display ? display : uid;
+        var initials = ChatInitials(user, name);
+        var gender = Gender(user.Text("gender"));
         Doc msg;
         if (action == "send")
         {
@@ -403,9 +416,14 @@ public static class Messages
                 await ApprovedPair(db, members);
             }
             key = client == "" ? Guid.NewGuid().ToString() : NameUuid(uid + "\n" + client);
-            msg = new Doc{{"_id",$"chat-message:{id}:{key}"},{"chatId",id},{"id",key},{"clientId",client},{"sender",user.Text("name")},{"senderAvatar",Avatar(user)},
-                {"text",content},{"sentAtIso",ts},{"mine",false},{"replyTo",PendingReply(data.Object("replyTo"))},{"reactions",new BsonArray()},{"readBy",new BsonArray()},
-                {"attachments",attachments},{"pollVoterUserIds",Polls.Voters(attachments)},{"messageSenderUserIds",new BsonArray{uid}},{"messageReadByUserIds",new BsonArray()}};
+            msg = AttachmentFields(attachments);
+            msg.AddRange(new Doc {
+                { "_id", $"chat-message:{id}:{key}" }, { "chatId", id }, { "id", key }, { "clientId", client },
+                { "sender", name }, { "senderAvatar", new Doc("id", uid).Add("initials", initials).Add("gender", gender) },
+                { "text", content }, { "sentAtIso", ts }, { "mine", false }, { "replyTo", PendingReply(data.Object("replyTo")) },
+                { "reactions", new BsonArray() }, { "readBy", new BsonArray() }, { "messageReactionUserIds", new BsonArray() },
+                { "messageSenderUserIds", new BsonArray { uid } }, { "messageReadByUserIds", new BsonArray() }
+            }.Elements);
             try { await rows.InsertOneAsync(msg); }
             catch (MongoWriteException e) when (e.WriteError.Category == ServerErrorCategory.DuplicateKey)
             {
@@ -429,27 +447,37 @@ public static class Messages
                     change = new Doc { { "text", content }, { "editedAtIso", ts }, { "previousText", previous } };
                     break;
                 case "delete":
-                    change = new Doc{{"text",""},{"deletedAtIso",ts},{"previousText",new BsonArray()},{"deletedByUserId",uid},{"deletedByName",user.Text("name")},{"attachments",new BsonArray()},{"pollVoterUserIds",new BsonArray()},
-                    {"replyTo",BsonNull.Value},{"editedAtIso",""},{"pinnedAtIso",""},{"pinnedByUserId",""}}; break;
+                    change = AttachmentFields(new BsonArray());
+                    change.AddRange(new Doc {
+                        { "text", "" }, { "deletedAtIso", ts }, { "previousText", new BsonArray() },
+                        { "deletedByUserId", uid }, { "deletedByName", name }, { "replyTo", BsonNull.Value },
+                        { "editedAtIso", "" }, { "pinnedAtIso", "" }, { "pinnedByUserId", "" }
+                    }.Elements);
+                    break;
                 case "pin": change = new Doc { { "pinnedAtIso", data.Flag("pinned") ? ts : "" }, { "pinnedByUserId", data.Flag("pinned") ? uid : "" } }; break;
                 case "attachments":
                     var merged = Polls.MergeVotes(msg.List("attachments"), attachments, uid);
-                    change = new Doc("attachments", merged).Add("pollVoterUserIds", Polls.Voters(merged));
+                    change = AttachmentFields(merged);
                     break;
                 case "reaction":
                     var reactions = new BsonArray(msg.List("reactions").OfType<Doc>().Where(r => r.Text("userId") != uid));
-                    if (data.Text("emoji") is { Length: > 0 } emoji) reactions.Add(new Doc{{"userId",uid},{"userName",user.Text("name")},{"userInitials",user.Text("initials")},
-                        {"userGender",user.Text("gender")},{"emoji",emoji},{"reactedAtIso",ts}});
-                    change = new Doc("reactions", reactions); break;
+                    if (data.Text("emoji") is { Length: > 0 } emoji) reactions.Add(new Doc {
+                        { "userId", uid }, { "userName", name }, { "userInitials", initials },
+                        { "userGender", gender }, { "emoji", emoji }, { "reactedAtIso", ts }
+                    });
+                    var ids = reactions.OfType<Doc>().Select(r => r.Text("userId")).Where(id => id != "").Distinct();
+                    change = new Doc("reactions", reactions).Add("messageReactionUserIds", new BsonArray(ids));
+                    break;
                 default: throw Reject(404);
             }
             await SaveChange(rows, msg, change);
         }
-        var latest = action == "send" ? msg : await rows.Find(new Doc("chatId", id)).Sort(Order).FirstAsync();
-        var summary = MessagePreview(latest);
+        var latest = action == "send" ? msg : await rows.Find(new Doc("chatId", id)).Sort(Order).FirstOrDefaultAsync();
+        var summary = latest == null ? null : MessagePreview(latest);
         List<WriteModel<Doc>> updates = [], counts = [];
         foreach (var copy in copies)
         {
+            if (summary == null) break;
             var sender = copy.Text("ownerUserId") == uid;
             var set = new Doc(summary.Elements);
             var increment = new Doc("revision", 1);
@@ -463,7 +491,7 @@ public static class Messages
             }
             updates.Add(new UpdateOneModel<Doc>(new Doc("_id", copy["_id"]).Add("archivedAtIso", BsonNull.Value), new Doc { { "$set", set }, { "$inc", increment } }));
         }
-        await db.Table("chats").BulkWriteAsync(updates, new BulkWriteOptions { IsOrdered = false });
+        if (updates.Count > 0) await db.Table("chats").BulkWriteAsync(updates, new BulkWriteOptions { IsOrdered = false });
         if (counts.Count > 0) await db.Table("users").BulkWriteAsync(counts, new BulkWriteOptions { IsOrdered = false });
         var (result, chatEvent) = await MessageDelivery(db, msg, user, copies);
         if (action == "send") await ChatAlerts.Notify(ctx, id, copies, chatEvent);

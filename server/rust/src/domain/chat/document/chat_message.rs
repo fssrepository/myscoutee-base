@@ -203,3 +203,46 @@ impl ChatMessage {
         self.poll_voter_user_ids = distinct_ids(voters.iter().map(String::as_str));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mongodb::bson::{doc, from_document};
+
+    #[test]
+    fn search_fields_are_distinct_and_never_keep_removed_references() {
+        assert_eq!(message_id(" room ", " msg "), "chat-message:room:msg");
+        let generated = message_id(" room ", " ");
+        assert!(generated.starts_with("chat-message:room:"));
+        assert_ne!(generated, message_id("room", ""));
+        assert_eq!(attachment_key(" ", "id"), "");
+        assert_eq!(attachment_key("image", " "), "");
+        let mut msg: ChatMessage = from_document(doc! {
+            "senderAvatar":{"id":" owner "},
+            "readBy":[{"id":" reader "},{"id":"reader"}],
+            "reactions":[{"userId":" other "},{"userId":"other"}],
+            "attachments":[
+                {"type":" IMAGE ","entityId":" file "},{"type":"image","entityId":"file"},
+                {"type":"poll","description":"{"},
+                {"type":" Poll ","entityId":" vote ","description":
+                    r#"{"options":[{},{"votes":[null,{},{"userId":"voter"},{"userId":" voter "},{"userId":1}]}]}"#}
+            ]
+        }).unwrap();
+        msg.refresh_message_search_fields();
+        assert_eq!(msg.message_sender_user_ids, ["owner"]);
+        assert_eq!(msg.message_read_by_user_ids, ["reader"]);
+        assert_eq!(msg.message_reaction_user_ids, ["other"]);
+        assert_eq!(msg.message_attachment_keys, ["image:file", "poll:vote"]);
+        assert_eq!(msg.poll_voter_user_ids, ["voter","1"]);
+        msg.sender_avatar = None;
+        msg.read_by.clear();
+        msg.reactions.clear();
+        msg.attachments.clear();
+        msg.refresh_message_search_fields();
+        assert!(msg.message_sender_user_ids.is_empty());
+        assert!(msg.message_read_by_user_ids.is_empty());
+        assert!(msg.message_reaction_user_ids.is_empty());
+        assert!(msg.message_attachment_keys.is_empty());
+        assert!(msg.poll_voter_user_ids.is_empty());
+    }
+}
