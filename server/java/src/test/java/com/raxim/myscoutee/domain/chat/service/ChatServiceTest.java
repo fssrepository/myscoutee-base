@@ -69,6 +69,8 @@ import com.raxim.myscoutee.domain.access.security.AccessControlService;
 import com.raxim.myscoutee.domain.access.api.AccessPolicyKeys;
 import com.raxim.myscoutee.domain.chat.mapper.ChatMapper;
 import com.raxim.myscoutee.domain.chat.mapper.ChatMessageMapper;
+import com.raxim.myscoutee.domain.chat.controller.ChatsController;
+import com.raxim.myscoutee.domain.chat.controller.ChatsController.ContactChatRequest;
 import com.raxim.myscoutee.domain.notifications.service.UserNotificationService;
 
 @ExtendWith(MockitoExtension.class)
@@ -806,6 +808,70 @@ class ChatServiceTest {
         verify(usersRepository).findByUserId("viewer");
         verify(mongoTemplate).findById(ContactChatAccess.pairId("viewer", "sender"), ContactChatAccess.class);
         org.mockito.Mockito.verifyNoInteractions(chatMessagesRepository);
+    }
+
+    @Test
+    void directRoomReopensMatchingOwnerCopiesWithCurrentCounters() {
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        var viewer = user("viewer", "Viewer", "V");
+        var sender = user("sender", "Sender", "S");
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(viewer));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(viewer, sender));
+        var pair = ContactChatAccess.pairId("viewer", "sender");
+        when(mongoTemplate.findById(pair, ContactChatAccess.class)).thenReturn(
+                new ContactChatAccess(pair, "sender", "viewer", "viewer", "approved", "earlier", "later", 3L));
+        var mine = chat("existing", "viewer", 1, "earlier", "contact");
+        var other = chat("existing", "sender", 0, "earlier", "contact");
+        when(mongoTemplate.find(any(Query.class), eq(Chat.class))).thenReturn(
+                List.of(other, chat("stale", "viewer", 0), mine));
+        when(chatsRepository.findByChatId("existing")).thenReturn(List.of(chat("existing", "viewer", 7, "now", "contact")));
+        var controller = new ChatsController(service);
+        assertThat(controller.ensureContactChat(new ContactChatRequest(" sender "), "viewer").unread()).isEqualTo(7);
+        verify(mongoTemplate, never()).upsert(any(Query.class), any(Update.class), eq(Chat.class));
+    }
+
+    @Test
+    void directRoomRequiresVisibleProfilesBeforeAnyWrite() {
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        var viewer = user("viewer", "Viewer", "V");
+        var sender = user("sender", "Sender", "S");
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(viewer));
+        var pair = ContactChatAccess.pairId("viewer", "sender");
+        when(mongoTemplate.findById(pair, ContactChatAccess.class)).thenReturn(
+                new ContactChatAccess(pair, "sender", "viewer", "viewer", "approved", "earlier", "later", 3L));
+        var deleted = user("sender", "Removed", "R");
+        deleted.setDeletedAtIso("2026-01-03T08:00:00Z");
+        var inactive = user("sender", "Deleted", "D");
+        inactive.setProfileStatus("DELETED");
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(sender))
+                .thenReturn(List.of(viewer, deleted)).thenReturn(List.of(viewer, inactive)).thenReturn(List.of(viewer, sender));
+        when(mongoTemplate.exists(any(Query.class), eq("users"))).thenReturn(false, false, false, true);
+        for (int i = 0; i < 4; i++) {
+            assertThatThrownBy(() -> service.ensureContactChat("viewer", "sender")).hasMessageContaining("404");
+        }
+        verify(mongoTemplate, never()).upsert(any(Query.class), any(Update.class), eq(Chat.class));
+    }
+
+    @Test
+    void directRoomInvalidTargetAndUnavailableStorage() {
+        var controller = new ChatsController(service);
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(user("viewer", "Viewer", "V")));
+        assertThatThrownBy(() -> controller.ensureContactChat(null, "viewer")).hasMessageContaining("400");
+        assertThatThrownBy(() -> controller.ensureContactChat(new ContactChatRequest(" viewer "), "viewer"))
+                .hasMessageContaining("400");
+        when(mongoTemplate.findById(anyString(), eq(ContactChatAccess.class)))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("permission"));
+        assertThatThrownBy(() -> controller.ensureContactChat(new ContactChatRequest("sender"), "viewer"))
+                .hasMessageContaining("503");
+    }
+
+    @Test
+    void directRoomInitialsPreserveUnicodeCodePoints() {
+        assertThat(ChatMessageMapper.buildInitials("🌍b")).isEqualTo("🌍B");
+        assertThat(ChatMessageMapper.buildInitials("🌍anna Test")).isEqualTo("🌍T");
+        assertThat(ChatMessageMapper.buildInitials(" á ")).isEqualTo("Á");
+        assertThat(ChatMessageMapper.buildInitials(" ")).isEqualTo("CH");
     }
 
     @Test

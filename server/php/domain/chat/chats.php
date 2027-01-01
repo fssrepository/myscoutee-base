@@ -381,12 +381,23 @@ function requestRoomId(array $ids, ?int $version, bool $pending = false): string
 function contactChat(Context $ctx): array
 {
     $user = identify($ctx);
-    $actor = text($user, "accountUserId") ?: $user["userId"];
+    $actor = text($user, "accountUserId") ?: text($user, "userId");
+    if ($actor === "") {
+        reject(401);
+    }
     $target = text($ctx->body(), "targetUserId");
     if ($target === "" || $target === $actor) {
         reject(400);
     }
-    $db = $ctx->db;
+    try {
+        return openContactChat($ctx->db, $actor, $target);
+    } catch (\MongoDB\Driver\Exception\Exception | \MongoDB\Exception\Exception) {
+        reject(503);
+    }
+}
+
+function openContactChat(Database $db, string $actor, string $target): array
+{
     [$ids, $version] = approvedContactPair($db, [$actor, $target]);
     $users = profiles($db, $ids, ACCESS_FIELDS);
     if (!availablePeer($users[$actor] ?? null, $users[$target] ?? null) || !availablePeer($users[$target], $users[$actor])) {
@@ -394,12 +405,13 @@ function contactChat(Context $ctx): array
     }
     $current = directChat($db, $actor, $target);
     if ($current) {
-        return chatView($current, $users);
+        return chatById($db, ["userId" => $actor], $current["id"]);
     }
     $id = requestRoomId($ids, $version);
     $ts = now();
     // Use insert-only values for both owners, including when a chat is reopened.
-    foreach ([[$target, $actor], [$actor, $target]] as [$owner, $peer]) {
+    foreach ($ids as $index => $owner) {
+        $peer = $ids[1 - $index];
         $person = $users[$peer];
         $name = text($person, "name");
         $words = preg_split("/\s+/u", $name ?: $peer);
@@ -426,16 +438,17 @@ function contactChat(Context $ctx): array
                 "dateIso" => $ts,
             ],
         ];
-        if ($owner === $actor) {
-            $row = $db->chats->findOneAndUpdate($key, $update, [
-                "upsert" => true,
-                "returnDocument" => \MongoDB\Operation\FindOneAndUpdate::RETURN_DOCUMENT_AFTER,
-            ]);
-            return chatView($row, $users);
-        }
         $db->chats->updateOne($key, $update, ["upsert" => true]);
     }
+    return chatById($db, ["userId" => $actor], $id);
 }
+
+function chatById(Database $db, array $user, string $id): array
+{
+    [$row, , $peers] = requireChat($db, $user, $id);
+    return chatView($row, $peers ?? profiles($db, $row["memberIds"]));
+}
+
 function chats(Server $app): void
 {
     $app->route("GET", "/navigator/chat-access", accessSnapshot(...));
@@ -447,8 +460,7 @@ function chats(Server $app): void
     $app->route("GET", $path, fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query, true)["items"]);
     $app->route("GET", $path . "/page", fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query));
     $app->route("GET", $path . "/by-id/{id}", function (Context $ctx, string $id) {
-        [$r, , $peers] = requireChat($ctx->db, chatActor($ctx), $id);
-        return chatView($r, $peers ?? profiles($ctx->db, $r["memberIds"]));
+        return chatById($ctx->db, chatActor($ctx), $id);
     });
     $app->route("GET", $path . "/{id}/members/page", function (Context $ctx, string $id) {
         $user = chatActor($ctx);

@@ -446,4 +446,104 @@ public sealed class ChatSnapshotTest
         Assert.AreSame(mine, archived.viewer);
         Assert.AreEqual(0, archived.copies.Count);
     }
+
+    static async Task<JsonElement> OpenContact(MongoRead.Script db, WebApplication app, Doc owner, string target)
+    {
+        var ctx = await db.Request(app, "POST", "/activities/chats/contact", actor: owner, prepare: request => {
+            request.Request.Body = new System.IO.MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new { targetUserId = target }));
+        });
+        return await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+    }
+
+    [TestMethod]
+    public async Task ReopenUsesCurrentContactRoomAndNeverOverwritesMessagesOrCounters()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var owner = new Doc("userId", "child").Add("accountUserId", "b");
+        var a = new Doc("userId", "a").Add("name", "🌍anna Test");
+        var b = new Doc("userId", "b").Add("name", "🌍b");
+        var room = new Doc("id", "room").Add("ownerUserId", "b").Add("memberIds", new BsonArray { "a", "b" })
+            .Add("channelType", "contact").Add("unread", 1);
+        var other = new Doc(room.Elements).Set("ownerUserId", "a");
+        var latest = new Doc(room.Elements).Set("unread", 7);
+        var writes = new System.Collections.Generic.List<Doc>();
+        var rooms = new MongoRead.Script("chats") {
+            SelectRows = filter => filter.Contains("id") ? [latest] : [room, other],
+            Update = (_, update) => {
+                Assert.AreEqual(1, update.ElementCount);
+                writes.Add(update["$setOnInsert"].AsBsonDocument);
+                return new UpdateResult.Acknowledged(1, 0, null);
+            }
+        };
+        var users = new MongoRead.Script("users") { Rows = [a, b], Related = rooms };
+        var access = new MongoRead.Script("chatAccess") { Rows = [new Doc("version", 3)], Related = users };
+        var first = await OpenContact(access, app, owner, " a ");
+        Assert.AreEqual(7, first.GetProperty("unread").GetInt32());
+        Assert.AreEqual(new Doc("_id", "1:ab").Add("status", "approved"), access.Filter);
+        Assert.AreEqual(0, writes.Count);
+        other["id"] = "other";
+        latest["id"] = "c-contact-YQpi.3";
+        latest["lastMessage"] = "latest";
+        var reopened = await OpenContact(access, app, owner, "a");
+        Assert.AreEqual("latest", reopened.GetProperty("lastMessage").GetString());
+        Assert.AreEqual(latest["id"], rooms.Filter["id"]);
+        Assert.AreEqual(2, writes.Count);
+        Assert.AreEqual("a", writes[0]["ownerUserId"].AsString);
+        Assert.AreEqual("b", writes[1]["ownerUserId"].AsString);
+        Assert.AreEqual("🌍B", writes[0]["avatar"].AsString);
+        Assert.AreEqual("🌍T", writes[1]["avatar"].AsString);
+        Assert.IsTrue(writes.All(w => w["id"] == latest["id"] && w["memberIds"] == room["memberIds"]));
+        int calls = 0;
+        users.SelectRows = _ => ++calls == 1 ? [a, b] : [new Doc(a.Elements).Add("blockedUserIds", new BsonArray { "b" }), b];
+        try { await OpenContact(access, app, owner, "a"); Assert.Fail("Unexpected room after block"); }
+        catch (BadHttpRequestException error) { Assert.AreEqual(404, error.StatusCode); }
+    }
+
+    [TestMethod]
+    public async Task ContactRequiresAnApprovedVisibleTargetAndSuccessfulStorage()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var rooms = new MongoRead.Script("chats");
+        var users = new MongoRead.Script("users") { Related = rooms };
+        var access = new MongoRead.Script("chatAccess") { Related = users };
+        async Task Denied(int status, string target = "a", string actor = "b")
+        {
+            try { await OpenContact(access, app, new Doc("userId", actor), target); Assert.Fail("Unexpected room"); }
+            catch (BadHttpRequestException error) { Assert.AreEqual(status, error.StatusCode); }
+        }
+        await Denied(401, actor: "");
+        await Denied(400, "b");
+        await Denied(400, "");
+        await Denied(403);
+        access.Rows = [new Doc("status", "approved")];
+        await Denied(404);
+        var a = new Doc("userId", "a").Add("initials", "A");
+        var b = new Doc("userId", "b");
+        users.Rows = [a, b];
+        foreach (var u in users.Rows)
+        {
+            u.Add("deletedAtIso", "old");
+            await Denied(404);
+            u.Remove("deletedAtIso");
+        }
+        foreach (var collection in new[] { access, users, rooms })
+        {
+            collection.Failure = "find";
+            await Denied(503);
+            collection.Failure = null;
+        }
+        foreach (int step in new[] { 1, 2 })
+        {
+            int writes = 0;
+            rooms.Update = (_, change) => {
+                Assert.AreEqual("c-contact-YQpi", change["$setOnInsert"]["id"].AsString);
+                if (++writes == step) throw new MongoException("write");
+                return new UpdateResult.Acknowledged(1, 0, null);
+            };
+            await Denied(503);
+            Assert.AreEqual(step, writes);
+        }
+    }
 }

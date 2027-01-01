@@ -360,9 +360,11 @@ public class ChatMessageMapper {
         }
         String[] parts = normalized.split("\\s+");
         if (parts.length == 1) {
-            return parts[0].substring(0, Math.min(2, parts[0].length())).toUpperCase(Locale.US);
+            int end = parts[0].offsetByCodePoints(0, Math.min(2, parts[0].codePointCount(0, parts[0].length())));
+            return parts[0].substring(0, end).toUpperCase(Locale.US);
         }
-        return (parts[0].substring(0, 1) + parts[parts.length - 1].substring(0, 1)).toUpperCase(Locale.US);
+        return new StringBuilder().appendCodePoint(parts[0].codePointAt(0))
+                .appendCodePoint(parts[parts.length - 1].codePointAt(0)).toString().toUpperCase(Locale.US);
     }
 
     private String normalizeGender(String value) {

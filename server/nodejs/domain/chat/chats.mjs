@@ -268,29 +268,28 @@ async function directChat(db, actor, target) {
 
 async function contact(req) {
   const user = await identify(req);
-  const actor = text(user, 'accountUserId') || user.userId,
+  const actor = text(user, 'accountUserId') || text(user, 'userId'),
     target = text(req.body, 'targetUserId');
+  if (!actor) fail(401);
   if (!target || target === actor) fail(400);
   const db = req.db,
     { ids, version } = await approvedPair(db, [actor, target]);
   const users = await profiles(db, ids, accessFields);
   if (!available(users.get(actor), users.get(target)) || !available(users.get(target), users.get(actor))) fail(404);
   const current = await directChat(db, actor, target);
-  if (current) return chat(current, users);
+  if (current) return byId(db, { userId: actor }, current.id);
   const id = requestRoomId(ids, version),
     dateIso = new Date().toISOString();
   const rows = db.collection('chats');
   // Reopening never overwrites the last message or either owner's unread count.
-  for (const [ownerUserId, peer] of [
-    [target, actor],
-    [actor, target],
-  ]) {
+  for (const [index, ownerUserId] of ids.entries()) {
+    const peer = ids[1 - index];
     const person = users.get(peer),
       title = text(person, 'name'),
-      parts = (title || peer).split(/\s+/);
+      parts = (title || peer).split(/\s+/).map(part => [...part]);
     const avatar =
       text(person, 'initials') ||
-      (parts.length === 1 ? parts[0].slice(0, 2) : parts[0][0] + parts.at(-1)[0]).toUpperCase();
+      (parts.length === 1 ? parts[0].slice(0, 2).join('') : parts[0][0] + parts.at(-1)[0]).toUpperCase();
     const key = { _id: 'chat-owner-copy:' + nameUUID(ownerUserId + '|' + id) };
     const update = {
       $setOnInsert: {
@@ -307,10 +306,9 @@ async function contact(req) {
         dateIso,
       },
     };
-    if (ownerUserId === actor)
-      return chat(await rows.findOneAndUpdate(key, update, { upsert: true, returnDocument: 'after' }), users);
     await rows.updateOne(key, update, { upsert: true });
   }
+  return byId(db, { userId: actor }, id);
 }
 async function snapshot(db, owner, target, group) {
   let room;
@@ -410,7 +408,7 @@ export function chats(app) {
       ids.length,
     );
   }));
-  app.post(root + '/contact', contact);
+  app.post(root + '/contact', accessRead(contact));
   app.post(root + '/:id/leave', async (req) => leave(req.db, await identify(req), req.params.id));
   app.get(root, async (req) => (await listing(req.db, await actor(req), req.query, true)).items);
   app.get(root + '/page', async (req) => listing(req.db, await actor(req), req.query));

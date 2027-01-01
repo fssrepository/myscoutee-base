@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from base.domain.chat.chats import access_snapshot, blocked_page, require, view
+from base.domain.chat.chats import access_snapshot, blocked_page, contact, require, view
 
 
 async def cursor(rows):
@@ -211,3 +211,69 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
         rooms.find_one.return_value["archivedAtIso"] = "2026-01-03T08:00:00Z"
         await missing(self.owner)
         self.assertEqual(await require(self.database, self.owner, "room", True), (rooms.find_one.return_value, []))
+
+    async def open_contact(self, target=" a "):
+        req = self.request()
+        req.scope.update(method="POST", path="/activities/chats/contact")
+        receive = AsyncMock(return_value={"type": "http.request", "body": json.dumps({"targetUserId": target}).encode()})
+        return json.loads((await contact(Request(req.scope, receive))).body)
+
+    async def test_contact_reopens_latest_shared_room_and_only_inserts_missing_copies(self):
+        self.owner.update(userId="child", accountUserId="b")
+        db = self.database
+        db.chatAccess.find_one = AsyncMock(return_value={"version": 3})
+        people = [dict(userId="a", name="🌍anna Test"), dict(userId="b", name="🌍b")]
+        db.users.find.return_value.__aiter__.return_value = people
+        mine = dict(id="existing", ownerUserId="b", memberIds=["a", "b"], channelType="contact", unread=2)
+        peer = dict(mine, ownerUserId="a")
+        saved = dict(mine, id="c-contact-YQpi.3", lastMessage="latest")
+        db.chats.find.return_value.to_list = AsyncMock(side_effect=[
+            [mine, peer], [dict(mine, unread=7)], [mine, dict(peer, id="other")], [saved], [mine, peer], [mine],
+        ])
+        db.chats.update_one = AsyncMock()
+        self.assertEqual((await self.open_contact())["unread"], 7)
+        db.chatAccess.find_one.assert_awaited_once_with({"_id": "1:ab", "status": "approved"}, {"version": 1})
+        db.chats.update_one.assert_not_awaited()
+        result = await self.open_contact()
+        self.assertEqual(result["lastMessage"], "latest")
+        calls = db.chats.update_one.await_args_list
+        self.assertEqual([c.args[1]["$setOnInsert"]["ownerUserId"] for c in calls], ["a", "b"])
+        self.assertEqual([c.args[1]["$setOnInsert"]["avatar"] for c in calls], ["🌍B", "🌍T"])
+        for call in calls:
+            self.assertTrue(call.kwargs["upsert"])
+            self.assertEqual(list(call.args[1]), ["$setOnInsert"])
+            self.assertEqual(call.args[1]["$setOnInsert"]["id"], result["id"])
+        db.users.find.side_effect = [cursor(people), cursor([dict(people[0], blockedUserIds=["b"]), people[1]])]
+        with self.assertRaises(HTTPException) as error:
+            await self.open_contact()
+        self.assertEqual(error.exception.status_code, 404)
+
+    async def test_contact_permission_guards_and_storage_errors(self):
+        async def reject(status, target="a"):
+            with self.assertRaises(HTTPException) as error:
+                await self.open_contact(target)
+            self.assertEqual(error.exception.status_code, status)
+
+        db = self.database
+        await reject(400, "b")
+        await reject(400, " ")
+        self.owner["userId"] = ""
+        await reject(401)
+        self.owner["userId"] = "b"
+        db.chatAccess.find_one = AsyncMock(return_value=None)
+        await reject(403)
+        db.chatAccess.find_one.return_value = {"version": 3}
+        db.users.find.return_value.__aiter__.return_value = []
+        await reject(404)
+        db.users.find.return_value.__aiter__.return_value = [dict(userId="a"), dict(userId="b", deletedAtIso="old")]
+        await reject(404)
+        db.users.find.return_value.__aiter__.return_value = [dict(userId="a", initials="A"), dict(userId="b")]
+        db.chats.find.return_value.to_list = AsyncMock(return_value=[])
+        for operation in (db.chatAccess.find_one, db.users.find, db.chats.find):
+            operation.side_effect = OperationFailure("read")
+            await reject(503)
+            operation.side_effect = None
+        for step in (1, 2):
+            db.chats.update_one = AsyncMock(side_effect=[None] * (step - 1) + [OperationFailure("write")])
+            await reject(503)
+            self.assertEqual(db.chats.update_one.await_count, step)

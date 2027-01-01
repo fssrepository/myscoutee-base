@@ -5,7 +5,6 @@ from base.common.bootstrap import db, integer, name_uuid, strings, text
 from base.domain.accounts.profile import menu
 from base.domain.chat.access import access_fields, available, blocked_ids, change_access, invitation_id, leave, ordered_pair, request_room_id
 from base.domain.accounts.session import body, identify, now
-from pymongo import ReturnDocument
 from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
@@ -284,7 +283,9 @@ async def view(req):
         simple = req.url.path.endswith("/chats")
         result = await listing(database, user, q, simple)
         return JSONResponse(result["items"] if simple else result)
-    row, _, peers = await resolve_room(database, user, chat_id)
+    if not req.url.path.endswith(("/members/page", "/header-sync")):
+        return await chat_by_id(database, user, chat_id)
+    row, _ = await require(database, user, chat_id)
     if req.url.path.endswith("/members/page"):
         start, size = bounds(q)
         if q.get("pendingOnly") == "true":
@@ -299,18 +300,21 @@ async def view(req):
             profile_fields,
         )
         return JSONResponse({"items": [member(u) for u in rows], "total": total, "nextCursor": cursor})
-    if req.url.path.endswith("/header-sync"):
-        c, counters = chat(row, {}), menu(user)
-        known = integer(q.get("knownRevision"), None)
-        keys = "revision ownerStatus unread lastMessage lastSenderId dateIso contextStartAtIso contextEndAtIso".split()
-        return JSONResponse(
-            {
-                **{k: c[k] for k in keys},
-                "changed": known != c["revision"],
-                "chats": counters["chats"],
-                "chatCounters": counters["chat"],
-            }
-        )
+    c, counters = chat(row, {}), menu(user)
+    known = integer(q.get("knownRevision"), None)
+    keys = "revision ownerStatus unread lastMessage lastSenderId dateIso contextStartAtIso contextEndAtIso".split()
+    return JSONResponse(
+        {
+            **{k: c[k] for k in keys},
+            "changed": known != c["revision"],
+            "chats": counters["chats"],
+            "chatCounters": counters["chat"],
+        }
+    )
+
+
+async def chat_by_id(database, user, chat_id):
+    row, _, peers = await resolve_room(database, user, chat_id)
     if peers is None:
         peers = await profiles(database, row.get("memberIds"))
     return JSONResponse(chat(row, peers))
@@ -430,22 +434,31 @@ async def direct_chat(database, actor, target):
 
 async def contact(req):
     user = await identify(req)
-    actor = text(user, "accountUserId") or user["userId"]
+    actor = text(user, "accountUserId") or text(user, "userId")
+    if not actor:
+        raise HTTPException(401)
     target = text(await body(req), "targetUserId")
     if not target or target == actor:
         raise HTTPException(400)
-    database = db(req)
+    try:
+        return await open_contact(db(req), actor, target)
+    except PyMongoError as error:
+        raise HTTPException(503) from error
+
+
+async def open_contact(database, actor, target):
     ids, version = await approved_pair(database, [actor, target])
     users = await profiles(database, ids, access_fields)
     if not available(users.get(actor), users.get(target)) or not available(users[target], users[actor]):
         raise HTTPException(404)
     current = await direct_chat(database, actor, target)
     if current:
-        return JSONResponse(chat(current, users))
+        return await chat_by_id(database, {"userId": actor}, current["id"])
     cid = request_room_id(ids, version)
     ts = now()
     # Initialize missing copies only. Reopening must preserve both unread counts.
-    for owner, peer in ((target, actor), (actor, target)):
+    for index, owner in enumerate(ids):
+        peer = ids[1 - index]
         person = users[peer]
         name = text(person, "name")
         words = (name or peer).split()
@@ -466,12 +479,8 @@ async def contact(req):
                 dateIso=ts,
             )
         }
-        if owner == actor:
-            row = await database.chats.find_one_and_update(
-                key, update, upsert=True, return_document=ReturnDocument.AFTER
-            )
-            return JSONResponse(chat(row, users))
         await database.chats.update_one(key, update, upsert=True)
+    return await chat_by_id(database, {"userId": actor}, cid)
 
 
 async def leave_chat(req):

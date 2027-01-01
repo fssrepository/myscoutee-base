@@ -1,6 +1,9 @@
 package com.raxim.myscoutee.domain.chat.controller;
 
 import java.util.List;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -87,7 +90,11 @@ public class ChatsController {
     @PostMapping("/contact")
     public ChatDto ensureContactChat(@RequestBody ContactChatRequest request,
             @RequestParam(value = "userId", required = false) String userId) {
-        return chatService.ensureContactChat(userId, request == null ? null : request.targetUserId());
+        try {
+            return chatService.ensureContactChat(userId, request == null ? null : request.targetUserId());
+        } catch (DataAccessException failure) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, null, failure);
+        }
     }
 
     @GetMapping("/{chatId}/messages")

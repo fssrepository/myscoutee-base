@@ -8,6 +8,16 @@ require __DIR__ . "/../common/modules.php";
 final class SnapshotRows
 {
     public array $queries = [];
+    public array $writes = [];
+    public ?array $latest = null;
+    public int $failWrite = 0;
+    public function updateOne(array $key, array $update, array $options): void
+    {
+        $this->writes[] = [$key, $update, $options];
+        if (count($this->writes) === $this->failWrite) {
+            throw new \MongoDB\Driver\Exception\RuntimeException("write");
+        }
+    }
     public array $rows = [];
     public bool $failed = false;
     public bool $libraryFailure = false;
@@ -24,13 +34,14 @@ final class SnapshotRows
         if ($this->failed) {
             throw new \MongoDB\Driver\Exception\RuntimeException("read");
         }
-        return new class($this->rows) extends \ArrayObject {
+        $rows = $this->latest !== null && (isset($query["id"]) || count($this->queries) > 1) ? $this->latest : $this->rows;
+        return new class($rows) extends \ArrayObject {
             public function toArray(): array { return $this->getArrayCopy(); }
         };
     }
 }
 
-function snapshotContext(array $owner, string $path = "/navigator/chat-access"): Context
+function snapshotContext(array $owner, string $path = "/navigator/chat-access", ?array $payload = null): Context
 {
     $app = new Server();
     $app->real = $app->demo = new class extends \MongoDB\Database {
@@ -46,7 +57,11 @@ function snapshotContext(array $owner, string $path = "/navigator/chat-access"):
         public function __construct() {}
         public function __destruct() {}
     };
-    $request = new \Workerman\Protocols\Http\Request("GET $path HTTP/1.1\r\nHost: local\r\n\r\n");
+    $method = $payload === null ? "GET" : "POST";
+    $body = $payload === null ? "" : json_encode($payload, JSON_THROW_ON_ERROR);
+    $request = new \Workerman\Protocols\Http\Request(
+        "$method $path HTTP/1.1\r\nHost: local\r\nContent-Length: " . strlen($body) . "\r\n\r\n" . $body
+    );
     $ctx = new Context($app, $request, $connection);
     $ctx->delegated = $owner;
     return $ctx;
@@ -255,3 +270,71 @@ expectRoomStatus(404, fn() => requireChat($db, $me, " "));
 $db->chats->rows = [];
 expectRoomStatus(404, fn() => requireChat($db, $me, "room", true));
 echo "PASS owner copy and workspace scope\n";
+
+function openContext(string $target = " a "): Context
+{
+    $ctx = snapshotContext(["userId" => "child", "accountUserId" => "b"], "/activities/chats/contact",
+        ["targetUserId" => $target]);
+    $ctx->db->chatAccess->rows = [["version" => 3]];
+    $ctx->db->users->rows = [["userId" => "a", "name" => "🌍anna Test"], ["userId" => "b", "name" => "🌍b"]];
+    return $ctx;
+}
+
+foreach ([true, false] as $shared) {
+    $ctx = openContext();
+    $db = $ctx->db;
+    $peer = ["ownerUserId" => "a", "id" => $shared ? "room" : "other"] + $room;
+    $db->chats->rows = [$room, $peer];
+    $id = $shared ? "room" : "c-contact-YQpi.3";
+    $db->chats->latest = [["id" => $id, "lastMessage" => "latest", "unread" => 9] + $room];
+    $result = contactChat($ctx);
+    if ($result["id"] !== $id || $result["unread"] !== 9 || $result["lastMessage"] !== "latest"
+        || $db->chatAccess->queries !== [["_id" => "1:ab", "status" => "approved"]]
+        || $db->chats->queries[1] !== ["id" => $id, "archivedAtIso" => null]
+        || count($db->chats->writes) !== ($shared ? 0 : 2)) {
+        throw new \RuntimeException("Unexpected contact reopen");
+    }
+    foreach ($db->chats->writes as $i => [$key, $change, $options]) {
+        $fields = $change['$setOnInsert'];
+        if (array_keys($change) !== ['$setOnInsert'] || $fields["id"] !== $id || !$options["upsert"]
+            || $fields["ownerUserId"] !== ["a", "b"][$i] || $fields["memberIds"] !== ["a", "b"]
+            || $fields["avatar"] !== ["🌍B", "🌍T"][$i]) {
+            throw new \RuntimeException("Unexpected overwrite or avatar");
+        }
+    }
+}
+$ctx = openContext();
+$ctx->db->users->latest = [["userId" => "a", "blockedUserIds" => ["b"]], ["userId" => "b"]];
+$ctx->db->chats->latest = [$room];
+expectRoomStatus(404, fn() => contactChat($ctx));
+echo "PASS fresh contact snapshot, split rooms and blocks during reopen\n";
+
+foreach (["", "b"] as $invalid) {
+    expectRoomStatus(400, fn() => contactChat(openContext($invalid)));
+}
+$ctx = openContext();
+$ctx->delegated = ["userId" => ""];
+expectRoomStatus(401, fn() => contactChat($ctx));
+$ctx = openContext();
+$ctx->db->chatAccess->rows = [];
+expectRoomStatus(403, fn() => contactChat($ctx));
+$ctx = openContext();
+$ctx->db->users->rows[1]["deletedAtIso"] = "old";
+expectRoomStatus(404, fn() => contactChat($ctx));
+$ctx->db->users->rows = [];
+expectRoomStatus(404, fn() => contactChat($ctx));
+foreach (["chatAccess", "users", "chats"] as $name) {
+    $ctx = openContext();
+    $ctx->db->$name->failed = true;
+    expectRoomStatus(503, fn() => contactChat($ctx));
+}
+foreach ([1, 2] as $step) {
+    $ctx = openContext();
+    $ctx->db->users->rows = [["userId" => "a", "initials" => "A"], ["userId" => "b"]];
+    $ctx->db->chats->failWrite = $step;
+    expectRoomStatus(503, fn() => contactChat($ctx));
+    if (count($ctx->db->chats->writes) !== $step) {
+        throw new \RuntimeException("Unexpected write after failure");
+    }
+}
+echo "PASS contact guards and lookup or write failure\n";

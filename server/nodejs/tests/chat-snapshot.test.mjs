@@ -10,7 +10,7 @@ function fixture(t) {
   const app = Fastify();
   t.after(() => app.close());
   const owner = { userId: 'b', contactRequestsPending: 1, blockedUserIds: [' z ', null, ''] };
-  const rows = { chatAccess: [], users: [] };
+  const rows = { chatAccess: [], users: [], writes: [] };
   const reads = [];
   const db = {
     client: { withSession: run => run({ withTransaction: write => write({}) }) },
@@ -19,11 +19,17 @@ function fixture(t) {
         reads.push([name, query]);
         if (rows[name] instanceof Error) throw rows[name];
         if (options?.session) return { toArray: async () => [owner, { userId: 'a' }] };
-        if (name === 'chats') return { toArray: async () => rows.chats };
+        if (name === 'chats') return { toArray: async () => query.id ? rows.latest ?? rows.chats : rows.chats };
+        if (name === 'users' && rows.writes.length && rows.updated) return rows.updated;
         return rows[name];
+      },
+      async updateOne(key, change, options) {
+        rows.writes.push({ key, change, options });
+        if (rows.failWrite === rows.writes.length) throw new MongoServerError({ message: 'write' });
       },
       async findOne(query) {
         reads.push([name, query]);
+        if (rows[name] instanceof Error) throw rows[name];
         if (name === 'chatAccess') return rows.current;
         if (rows.chats instanceof Error) throw rows.chats;
         return rows.chats.find(r => r.id === query.id);
@@ -207,4 +213,65 @@ test('room selection prefers owner, honors scoped support and limits archives to
   archive.archivedAtIso = '2026-01-03T08:00:00Z';
   await assert.rejects(read(), { statusCode: 404 });
   assert.deepEqual(await read(me, true), { viewer: archive, copies: [] });
+});
+
+test('contact opens only a shared room and returns fresh counters without overwriting messages', async t => {
+  const { app, owner, rows, reads } = fixture(t);
+  const post = () => app.inject({ method: 'POST', url: '/activities/chats/contact', payload: { targetUserId: ' a ' } });
+  owner.accountUserId = 'b';
+  owner.userId = 'child';
+  rows.current = { version: 3 };
+  rows.users = [{ userId: 'a', name: '🌍anna Test' }, { userId: 'b', name: '🌍b' }];
+  const room = { id: 'existing', ownerUserId: 'b', channelType: 'contact', memberIds: ['a', 'b'], unread: 2 };
+  rows.chats = [room, { ...room, ownerUserId: 'a' }];
+  rows.latest = [{ ...room, unread: 7 }];
+  assert.equal((await post()).json().unread, 7);
+  assert.deepEqual(reads[0], ['chatAccess', { _id: '1:ab', status: 'approved' }]);
+  assert.equal(rows.writes.length, 0);
+  rows.chats[1].id = 'other';
+  rows.latest = [{ ...room, id: 'c-contact-YQpi.3', lastMessage: 'latest' }];
+  const result = (await post()).json();
+  assert.equal(result.lastMessage, 'latest');
+  assert.equal(result.id, 'c-contact-YQpi.3');
+  assert.deepEqual(rows.writes.map(w => w.change.$setOnInsert.ownerUserId), ['a', 'b']);
+  assert.deepEqual(rows.writes.map(w => w.change.$setOnInsert.avatar), ['🌍B', '🌍T']);
+  for (const { change, options } of rows.writes) {
+    assert.deepEqual(Object.keys(change), ['$setOnInsert']);
+    assert.equal(change.$setOnInsert.id, result.id);
+    assert.deepEqual(change.$setOnInsert.memberIds, ['a', 'b']);
+    assert.equal(options.upsert, true);
+  }
+  rows.updated = [{ userId: 'a', blockedUserIds: ['b'] }, { userId: 'b' }];
+  assert.equal((await post()).statusCode, 404);
+});
+
+test('missing permissions, unavailable users, and storage errors stop contact creation', async t => {
+  const { app, owner, rows } = fixture(t);
+  const post = (targetUserId = 'a') => app.inject({ method: 'POST', url: '/activities/chats/contact', payload: { targetUserId } });
+  assert.equal((await post('b')).statusCode, 400);
+  assert.equal((await post('')).statusCode, 400);
+  owner.userId = '';
+  assert.equal((await post()).statusCode, 401);
+  owner.userId = 'b';
+  assert.equal((await post()).statusCode, 403);
+  rows.current = {};
+  assert.equal((await post()).statusCode, 404);
+  rows.users = [{ userId: 'a' }, { userId: 'b', deletedAtIso: 'deleted' }];
+  assert.equal((await post()).statusCode, 404);
+  rows.users = [{ userId: 'a', initials: 'A' }, { userId: 'b' }];
+  rows.chats = [];
+  for (const name of ['chatAccess', 'users', 'chats']) {
+    const saved = rows[name];
+    rows[name] = new MongoServerError({ message: name });
+    assert.equal((await post()).statusCode, 503);
+    rows[name] = saved;
+  }
+  for (const step of [1, 2]) {
+    rows.writes.length = 0;
+    rows.failWrite = step;
+    assert.equal((await post()).statusCode, 503);
+    assert.equal(rows.writes.length, step);
+  }
+  assert.equal(rows.writes[1].change.$setOnInsert.avatar, 'A');
+  assert.equal(rows.writes[1].change.$setOnInsert.id, 'c-contact-YQpi');
 });

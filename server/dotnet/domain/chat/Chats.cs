@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Globalization;
 namespace MyScoutee;
@@ -264,13 +265,20 @@ public static class Chats
         var user = await Session.Identify(ctx);
         var actor = user.Text("accountUserId") is { Length: > 0 } account ? account : user.Text("userId");
         var target = (await ctx.Body()).Text("targetUserId");
+        if (actor == "") throw Reject(401);
         if (target == "" || target == actor) throw Reject(400);
-        var db = ctx.Db();
+        try { return await OpenContact(ctx.Db(), actor, target); }
+        catch (MongoException) { throw Reject(503); }
+    }
+
+    static async Task<IResult> OpenContact(IMongoDatabase db, string actor, string target)
+    {
         var (ids, version) = await ApprovedPair(db, [actor, target]);
         var users = await Profiles(db, ids, access: true);
         if (users.Count != 2 || !ChatAccess.Available(users[actor], users[target]) || !ChatAccess.Available(users[target], users[actor])) throw Reject(404);
         var current = await DirectChat(db, actor, target);
-        if (current != null) return Results.Json(Chat(current, users));
+        var owner = new Doc("userId", actor);
+        if (current != null) return Results.Json(await ById(db, owner, current.Text("id")));
         var id = RequestRoomId(ids, version);
         var rows = db.Table("chats");
         var ts = Iso();
@@ -281,7 +289,8 @@ public static class Chats
             if (avatar == "")
             {
                 var parts = (name == "" ? peer : name).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                avatar = (parts.Length == 1 ? parts[0][..Math.Min(2, parts[0].Length)] : $"{parts[0][0]}{parts[^1][0]}").ToUpperInvariant();
+                avatar = (parts.Length == 1 ? string.Concat(parts[0].EnumerateRunes().Take(2))
+                    : $"{parts[0].EnumerateRunes().First()}{parts[^1].EnumerateRunes().First()}").ToUpperInvariant();
             }
             return new Doc("$setOnInsert", new Doc {
                 { "id",id }, { "ownerUserId",owner }, { "channelType","contact" }, { "memberIds", new BsonArray(ids) },
@@ -290,10 +299,9 @@ public static class Chats
             });
         }
         Doc Key(string owner) => new("_id", "chat-owner-copy:" + NameUuid(owner + "|" + id));
-        await rows.UpdateOneAsync(Key(target), Insert(target, actor), new UpdateOptions { IsUpsert = true });
-        var row = await rows.FindOneAndUpdateAsync(Key(actor), Insert(actor, target),
-            new FindOneAndUpdateOptions<Doc> { IsUpsert = true, ReturnDocument = ReturnDocument.After });
-        return Results.Json(Chat(row, users));
+        for (int i = 0; i < ids.Length; i++)
+            await rows.UpdateOneAsync(Key(ids[i]), Insert(ids[i], ids[1 - i]), new UpdateOptions { IsUpsert = true });
+        return Results.Json(await ById(db, owner, id));
     }
 
     public static void MapChats(this WebApplication app)
