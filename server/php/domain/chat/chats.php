@@ -123,11 +123,11 @@ function canViewChatCopy(array $row, array $user): bool
     return in_array($user["userId"], profileStrings($row["memberIds"] ?? null), true);
 }
 
-function requireChat(Database $db, array $u, string $id, bool $history = false): array
+function requireChat(Database $db, array $u, string $id, bool $history = false, int $missingStatus = 404): array
 {
     $id = trim($id);
     if ($id === "") {
-        reject(404);
+        reject($missingStatus);
     }
     $parent = text($u, "accountUserId");
     if ($parent !== "" && $parent !== ($u["userId"] ?? "")) {
@@ -162,7 +162,7 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
         }
     }
     if (!$viewer) {
-        reject(404);
+        reject($missingStatus);
     }
     $peers = null;
     $ids = $viewer["memberIds"] ?? [];
@@ -174,7 +174,7 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
         }
         [$a, $b] = $ids;
         if (in_array($b, blockedIds($peers[$a] ?? []), true) || in_array($a, blockedIds($peers[$b] ?? []), true)) {
-            reject(404);
+            reject($missingStatus);
         }
     }
     return [$viewer, $copies, $peers, $u];
@@ -558,6 +558,17 @@ function chatById(Database $db, array $user, string $id): array
     return chatView($row, $peers ?? profiles($db, roomProfiles($row), ACCESS_FIELDS), $user);
 }
 
+function chatReadRoute(Server $app, string $route, callable $handler): void
+{
+    $app->route("GET", $route, static function (Context $ctx, ...$args) use ($handler) {
+        try {
+            return $handler($ctx, ...$args);
+        } catch (\MongoDB\Driver\Exception\Exception) {
+            reject(503);
+        }
+    });
+}
+
 function chats(Server $app): void
 {
     $app->route("GET", "/navigator/chat-access", accessSnapshot(...));
@@ -566,21 +577,12 @@ function chats(Server $app): void
     $path = "/activities/chats";
     $app->route("POST", $path . "/{id}/leave", leaveChat(...));
     $app->route("POST", $path . "/contact", contactChat(...));
-    $read = static function (string $route, callable $handler) use ($app): void {
-        $app->route("GET", $route, static function (Context $ctx, ...$args) use ($handler) {
-            try {
-                return $handler($ctx, ...$args);
-            } catch (\MongoDB\Driver\Exception\Exception) {
-                reject(503);
-            }
-        });
-    };
-    $read($path, fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query, true)["items"]);
-    $read($path . "/page", fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query));
-    $read($path . "/by-id/{id}", function (Context $ctx, string $id) {
+    chatReadRoute($app, $path, fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query, true)["items"]);
+    chatReadRoute($app, $path . "/page", fn(Context $ctx) => chatList($ctx->db, chatActor($ctx), $ctx->query));
+    chatReadRoute($app, $path . "/by-id/{id}", function (Context $ctx, string $id) {
         return chatById($ctx->db, chatActor($ctx), $id);
     });
-    $read($path . "/{id}/members/page", function (Context $ctx, string $id) {
+    chatReadRoute($app, $path . "/{id}/members/page", function (Context $ctx, string $id) {
         [$r, , , $user] = requireChat($ctx->db, chatActor($ctx), $id);
         [$offset, $size] = bounds($ctx->query);
         $ids = array_values(array_unique(profileStrings($r["memberIds"] ?? null)));
@@ -598,7 +600,7 @@ function chats(Server $app): void
         );
         return ["items" => array_map(member(...), $items), "total" => min($total, 2147483647), "nextCursor" => $cursor];
     });
-    $read($path . "/{id}/header-sync", function (Context $ctx, string $id) {
+    chatReadRoute($app, $path . "/{id}/header-sync", function (Context $ctx, string $id) {
         [$r, , $peers, $user] = requireChat($ctx->db, chatActor($ctx), $id);
         if ($r["ownerUserId"] !== $user["userId"]) {
             reject(404);

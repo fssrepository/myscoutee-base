@@ -396,16 +396,16 @@ public static class Messages
         var db = ctx.Db();
         if (!Policy.ChatActions.TryGetValue(action, out var policy)) throw Reject(404);
         if (action != "send" && key == "") throw Reject(400);
+        var content = data.Text("text");
+        var attachments = data.List("attachments");
+        if (content == "" && (action == "edit" || action == "send" && attachments.Count == 0)) throw Reject(400);
         var profileId = user.Text("userId");
-        (var viewer, var copies, _, user) = await ResolveRoom(db, user, id, false);
+        (var viewer, var copies, _, user) = await ResolveRoom(db, user, id, false, missingStatus: 403);
         var uid = user.Text("userId");
         id = viewer.Text("id");
         await Policy.Authorize(db, policy, uid, uid, id, "actorCanAccessChat");
         if (ctx.Param("userId") is { Length: > 0 } subject && subject != uid && subject != profileId) throw Reject(403);
         var ts = Iso();
-        var content = data.Text("text");
-        var attachments = data.List("attachments");
-        if (content == "" && (action == "edit" || action == "send" && attachments.Count == 0)) throw Reject(400);
         if (action is "send" or "attachments") attachments = await PreparePolls(db, attachments);
         var rows = db.Table("chatMessages");
         var name = user.Text("name") is { Length: > 0 } display ? display : uid;
@@ -505,9 +505,13 @@ public static class Messages
     public static void MapMessages(this WebApplication app)
     {
         const string path = Root + "/{id}/messages";
-        app.MapGet(path, async (HttpContext ctx, string id) => Results.Json(await History(ctx, await Actor(ctx), id, true)));
+        app.MapGet(path, async (HttpContext ctx, string id) => Results.Json(await History(ctx, await Actor(ctx), id, true))).AddEndpointFilter(ReadChat);
         app.MapPost(path, async (HttpContext ctx, string id) => Results.Json(await Write(ctx, await Session.Identify(ctx), id, await ctx.Body())));
         app.MapPost(path + "/{key}/{action}", async (HttpContext ctx, string id, string key, string action) =>
-            Results.Json(await Write(ctx, await Session.Identify(ctx), id, action == "delete" ? new Doc() : await ctx.Body(), action, key)));
+        {
+            var actor = await Session.Identify(ctx);
+            if (action == "send") throw Reject(404);
+            return Results.Json(await Write(ctx, actor, id, action == "delete" ? new Doc() : await ctx.Body(), action, key));
+        });
     }
 }

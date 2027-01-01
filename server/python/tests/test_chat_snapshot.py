@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from base.domain.chat.messages import write
+from base.domain.chat.messages import handle, write
 from base.domain.chat.chats import access_snapshot, blocked_page, contact, leave_chat, require, view
 
 
@@ -228,10 +228,11 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
         users.return_value = {"userId": "b"}
         self.assertEqual(json.loads((await view(req)).body)["unread"], 7)
         policies = self.database.accessPolicyDefinitions.aggregate = AsyncMock()
-        policies.return_value.to_list.return_value = [dict(permission="chat.message.create", resourceType="chat", grants=[])]
-        for subject, status in [(b"child", 400), (b"b", 400), (b"other", 403)]:
+        policies.return_value.to_list.return_value = [dict(permission="chat.message.delete", resourceType="chat", grants=[])]
+        self.database.chatMessages.find_one = AsyncMock(return_value=None)
+        for subject, status in [(b"child", 404), (b"b", 404), (b"other", 403)]:
             with self.assertRaises(HTTPException) as error:
-                await write(self.request(b"userId=" + subject), self.owner, "room", {})
+                await write(self.request(b"userId=" + subject), self.owner, "room", {}, "delete", "missing")
             self.assertEqual(error.exception.status_code, status)
             match = policies.await_args.args[0][2]["$lookup"]["pipeline"][0]["$match"]
             self.assertEqual(match["subjectUserId"], "b")
@@ -350,3 +351,29 @@ class ChatSnapshotTests(unittest.IsolatedAsyncioTestCase):
             db.chats.update_one = AsyncMock(side_effect=[None] * (step - 1) + [OperationFailure("write")])
             await reject(503)
             self.assertEqual(db.chats.update_one.await_count, step)
+
+
+    async def test_message_routes_check_action_and_body_before_access(self):
+        async def reject(method, status, action="", payload=b"{", query=b"userId=b"):
+            req = self.request(query)
+            req.scope.update(method=method, path_params={"chat_id": "room"})
+            if action:
+                req.path_params.update(action=action, id="m")
+            req._receive = AsyncMock(return_value={"type": "http.request", "body": payload})
+            with self.assertRaises(HTTPException) as error:
+                await handle(req)
+            self.assertEqual(error.exception.status_code, status)
+
+        await reject("GET", 400, query=b"")
+        await reject("POST", 404, "send")
+        await reject("POST", 400, "edit", b'{"text":" "}')
+        await reject("POST", 400, payload=b"{}")
+        self.database.chats.find.assert_not_called()
+        self.database.chats.find.return_value.to_list = AsyncMock(return_value=[])
+        self.database.chats.find_one = AsyncMock(return_value=None)
+        await reject("POST", 403, payload=b'{"text":"hello"}')
+        await reject("POST", 403, "delete")
+        await reject("GET", 404)
+        self.database.chats.find.side_effect = OperationFailure("read")
+        await reject("GET", 503)
+        self.database.chatMessages.insert_one.assert_not_called()

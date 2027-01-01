@@ -235,10 +235,10 @@ $db->users->rows = [["userId" => "b"]];
 if (readRoom($ctx, $header)["unread"] !== 7) {
     throw new \RuntimeException("Missing parent header");
 }
-$db->accessPolicyDefinitions->rows = [["permission" => "chat.message.create", "resourceType" => "chat", "grants" => []]];
-foreach (["child" => 400, "b" => 400, "other" => 403] as $subject => $status) {
+$db->accessPolicyDefinitions->rows = [["permission" => "chat.message.delete", "resourceType" => "chat", "grants" => []]];
+foreach (["child" => 404, "b" => 404, "other" => 403] as $subject => $status) {
     $request = snapshotContext($child, "/activities/chats/room/messages?userId=$subject", [], $db);
-    expectRoomStatus($status, fn() => writeMessage($request, $child, "room", []));
+    expectRoomStatus($status, fn() => writeMessage($request, $child, "room", [], "delete", "missing"));
     $pipeline = array_pop($db->accessPolicyDefinitions->queries);
     if ($pipeline[2]['$lookup']["pipeline"][0]['$match']["subjectUserId"] !== "b") {
         throw new \RuntimeException("Wrong permission subject");
@@ -317,3 +317,23 @@ foreach ([1, 2] as $step) {
     }
 }
 echo "PASS contact guards and lookup or write failure\n";
+
+$messagePath = "/activities/chats/room/messages";
+$roomRequest = function (int $status, string $suffix, ?array $payload, bool $fail = false, string $query = "?userId=b") use ($messagePath) {
+    $path = $messagePath . $suffix;
+    $ctx = snapshotContext(["userId" => "b"], $path . $query, $payload);
+    messages($ctx->server);
+    $ctx->db->chats->failed = $fail;
+    expectRoomStatus($status, fn() => readRoom($ctx, $path, $payload === null ? "GET" : "POST"));
+    if ($ctx->db->chatMessages->queries || ($status === 400 && $ctx->db->chats->queries)) {
+        throw new \RuntimeException("Unexpected message lookup");
+    }
+};
+$roomRequest(400, "", null, false, "");
+$roomRequest(404, "/m/send", ["text" => "hello"]);
+$roomRequest(400, "/m/edit", ["text" => " "]);
+$roomRequest(400, "", ["text" => ""]);
+$roomRequest(403, "", ["text" => "hello"]);
+$roomRequest(403, "/m/delete", []);
+$roomRequest(404, "", null);
+$roomRequest(503, "", null, true);

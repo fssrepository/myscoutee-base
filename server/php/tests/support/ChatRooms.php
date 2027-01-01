@@ -82,16 +82,16 @@ function snapshotContext(array $owner, string $path = "/navigator/chat-access", 
     return $ctx;
 }
 
-function readRoom(Context $ctx, string $path): array
+function readRoom(Context $ctx, string $path, string $method = "GET"): array
 {
     $routes = (new \ReflectionProperty(Server::class, "routes"))->getValue($ctx->server);
-    if (isset($routes["GET " . $path])) {
-        return $routes["GET " . $path]($ctx);
+    if (isset($routes[$method . " " . $path])) {
+        return $routes[$method . " " . $path]($ctx);
     }
     $patterns = (new \ReflectionProperty(Server::class, "patterns"))->getValue($ctx->server);
-    foreach ($patterns["GET"] as $pattern => $handler) {
+    foreach ($patterns[$method] as $pattern => $handler) {
         if (preg_match($pattern, $path, $match)) {
-            return $handler($ctx, $match[1]);
+            return $handler($ctx, ...array_slice($match, 1));
         }
     }
     throw new \RuntimeException("Missing route $path");

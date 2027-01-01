@@ -16,6 +16,39 @@ public sealed class ChatSnapshotTest
     const string Path = "/navigator/chat-access";
     const string Blocked = "/navigator/contacts/blocked";
 
+    [TestMethod]
+    public async Task MessageRoutesValidateBeforeReadingAndDistinguishMissingRoomsFromFailedReads()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapMessages();
+        var rooms = new MongoRead.Script("chats");
+        async Task Check(int status, string method, string action = "", string body = "{", string query = "?userId=b")
+        {
+            var path = "/activities/chats/{id}/messages" + (action == "" ? "" : "/{key}/{action}");
+            try
+            {
+                await rooms.Request(app, method, path, query, Owner(), ctx => {
+                    ctx.Request.RouteValues["id"] = "room";
+                    ctx.Request.RouteValues["key"] = "m";
+                    ctx.Request.RouteValues["action"] = action;
+                    ctx.Request.Body = new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(body));
+                });
+                Assert.Fail("Unexpected message response");
+            }
+            catch (BadHttpRequestException error) { Assert.AreEqual(status, error.StatusCode); }
+        }
+        await Check(400, "GET", query: "");
+        await Check(404, "POST", "send");
+        await Check(400, "POST", "edit", "{}");
+        await Check(400, "POST", body: "{}");
+        Assert.AreEqual(0, rooms.Finds);
+        await Check(403, "POST", body: """{"text":"hello"}""");
+        await Check(403, "POST", "delete");
+        await Check(404, "GET");
+        rooms.Failure = "find";
+        await Check(503, "GET");
+    }
+
     static Doc Event(string id, string peer, string status = "pending") => new()
     {
         { "_id", id }, { "eventId", "e" }, { "leftUserId", peer }, { "rightUserId", "b" },
@@ -420,7 +453,8 @@ public sealed class ChatSnapshotTest
         var profile = new Doc("userId", "child").Add("accountUserId", " b ");
         var room = new Doc("id", "room").Add("ownerUserId", "b").Add("channelType", "contact").Add("unread", 7);
         var policies = new MongoRead.Script("accessPolicyDefinitions") {
-            Rows = [new Doc("permission", "chat.message.create").Add("resourceType", "chat").Add("grants", new BsonArray())]
+            Related = new MongoRead.Script("chatMessages"),
+            Rows = [new Doc("permission", "chat.message.delete").Add("resourceType", "chat").Add("grants", new BsonArray())]
         };
         var users = new MongoRead.Script("users") { Related = policies };
         var rooms = new MongoRead.Script("chats") { Rows = [room], Related = users };
@@ -441,13 +475,14 @@ public sealed class ChatSnapshotTest
         users.Failure = null;
         users.Rows = [Owner()];
         Assert.AreEqual(7, await Header());
-        foreach (var (subject, status) in new[] { ("child", 400), ("b", 400), ("other", 403) })
+        foreach (var (subject, status) in new[] { ("child", 404), ("b", 404), ("other", 403) })
         {
             try
             {
-                await rooms.Request(app, "POST", "/activities/chats/{id}/messages", "?userId=" + subject, profile, ctx => {
+                await rooms.Request(app, "POST", "/activities/chats/{id}/messages/{key}/{action}", "?userId=" + subject, profile, ctx => {
                     ctx.Request.RouteValues["id"] = "room";
-                    ctx.Request.Body = new System.IO.MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new { }));
+                    ctx.Request.RouteValues["key"] = "missing";
+                    ctx.Request.RouteValues["action"] = "delete";
                 });
                 Assert.Fail("Unexpected write");
             }

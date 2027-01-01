@@ -509,8 +509,13 @@ function persistMessage(
     $db = $ctx->db;
     if (!isset(CHAT_ACTIONS[$action])) reject(404);
     if ($action !== "send" && $id === "") reject(400);
+    $content = text($data, "text");
+    $attachments = $data["attachments"] ?? [];
+    if (!is_array($attachments) || ($content === "" && ($action === "edit" || ($action === "send" && !$attachments)))) {
+        reject(400);
+    }
     $profileId = $u["userId"];
-    [$viewer, $copies, , $u] = requireChat($db, $u, $cid);
+    [$viewer, $copies, , $u] = requireChat($db, $u, $cid, missingStatus: 403);
     $uid = $u["userId"];
     $cid = $viewer["id"];
     requirePermission($db, CHAT_ACTIONS[$action], $uid, $uid, $cid, ["actorCanAccessChat" => true]);
@@ -518,11 +523,6 @@ function persistMessage(
         reject(403);
     }
     $ts = now();
-    $content = text($data, "text");
-    $attachments = $data["attachments"] ?? [];
-    if (!is_array($attachments) || ($content === "" && ($action === "edit" || ($action === "send" && !$attachments)))) {
-        reject(400);
-    }
     if ($action === "send" || $action === "attachments") {
         $attachments = preparePolls($db, $attachments);
     }
@@ -670,18 +670,15 @@ function persistMessage(
 function messages(Server $app): void
 {
     $path = "/activities/chats/{id}/messages";
-    $app->route("GET", $path, fn(Context $ctx, string $id) => history($ctx, chatActor($ctx), $id, $ctx->query, true));
+    chatReadRoute($app, $path, fn(Context $ctx, string $id) => history($ctx, chatActor($ctx), $id, $ctx->query, true));
     $app->route("POST", $path, fn(Context $ctx, string $id) => writeMessage($ctx, identify($ctx), $id, $ctx->body()));
     $app->route(
         "POST",
         $path . "/{message}/{action}",
-        fn(Context $ctx, string $id, string $key, string $action) => writeMessage(
-            $ctx,
-            identify($ctx),
-            $id,
-            $action === "delete" ? [] : $ctx->body(),
-            $action,
-            $key,
-        ),
+        function (Context $ctx, string $id, string $key, string $action) {
+            $actor = identify($ctx);
+            if ($action === "send") reject(404);
+            return writeMessage($ctx, $actor, $id, $action === "delete" ? [] : $ctx->body(), $action, $key);
+        },
     );
 }

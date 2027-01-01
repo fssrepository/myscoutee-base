@@ -3,7 +3,7 @@ import test from 'node:test';
 import { chatDatabase } from './support/chat-database.mjs';
 import { fixture } from './support/chat-rooms.mjs';
 import { MongoServerError } from 'mongodb';
-import { write } from '../domain/chat/messages.mjs';
+import { messages, write } from '../domain/chat/messages.mjs';
 import { requireChat } from '../domain/chat/chats.mjs';
 
 const path = '/navigator/chat-access';
@@ -190,10 +190,10 @@ test('account owns contact headers and message grants while event rooms keep the
   assert.equal((await app.inject(header)).statusCode, 503);
   rows.users = [{ userId: 'b' }];
   assert.equal((await app.inject(header)).json().unread, 7);
-  rows.accessPolicyDefinitions = [{ permission: 'chat.message.create', resourceType: 'chat', grants: [] }];
-  for (const [userId, statusCode] of [['child', 400], ['b', 400], ['other', 403]]) {
-    await assert.rejects(write({ db, query: { userId } }, owner, 'room', {}), { statusCode });
-    assert.equal(reads.at(-1)[1][2].$lookup.pipeline[0].$match.subjectUserId, 'b');
+  rows.accessPolicyDefinitions = [{ permission: 'chat.message.delete', resourceType: 'chat', grants: [] }];
+  for (const [userId, statusCode] of [['child', 404], ['b', 404], ['other', 403]]) {
+    await assert.rejects(write({ db, query: { userId } }, owner, 'room', {}, 'delete', 'missing'), { statusCode });
+    assert.equal(reads.findLast(([name]) => name === 'accessPolicyDefinitions')[1][2].$lookup.pipeline[0].$match.subjectUserId, 'b');
   }
   rows.chats = [{ ...room, channelType: 'event', ownerUserId: 'child', unread: 3 }];
   assert.equal((await app.inject(header)).json().unread, 3);
@@ -311,4 +311,24 @@ test('missing permissions, unavailable users, and storage errors stop contact cr
   }
   assert.equal(rows.writes[1].change.$setOnInsert.avatar, 'A');
   assert.equal(rows.writes[1].change.$setOnInsert.id, 'c-contact-YQpi');
+});
+
+test('message routes separate new sends, edits, missing rooms and failed reads', async t => {
+  const { app, rows, reads } = fixture(t);
+  messages(app);
+  const url = '/activities/chats/room/messages';
+  const post = (suffix, payload) => app.inject({ method: 'POST', url: url + suffix, payload });
+  assert.equal((await app.inject(url)).statusCode, 400);
+  assert.equal((await app.inject({ method: 'POST', url: url + '/m/send',
+    headers: { 'content-type': 'application/json' }, payload: '{' })).statusCode, 404);
+  assert.equal((await post('/m/edit', { text: ' ' })).statusCode, 400);
+  assert.equal((await post('', {})).statusCode, 400);
+  assert.deepEqual(reads, []);
+  rows.chats = [];
+  assert.equal((await post('', { text: 'hello' })).statusCode, 403);
+  assert.equal((await post('/m/delete')).statusCode, 403);
+  assert.equal((await app.inject(url + '?userId=b')).statusCode, 404);
+  rows.chats = new MongoServerError({ message: 'read' });
+  assert.equal((await app.inject(url + '?userId=b')).statusCode, 503);
+  assert.deepEqual(rows.writes, []);
 });

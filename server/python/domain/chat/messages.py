@@ -400,13 +400,7 @@ async def _write(req, user, cid, data, action, key, client):
         raise HTTPException(404)
     if action != "send" and not key:
         raise HTTPException(400)
-    database, profile_id = db(req), user["userId"]
-    chat, copies, _, user = await resolve_room(database, user, cid)
-    uid, cid = user["userId"], chat["id"]
-    await authorize(database, chat_actions[action], uid, uid, cid, actorCanAccessChat=True)
-    if text(req.query_params, "userId") not in ("", uid, profile_id):
-        raise HTTPException(403)
-    ts, content = now(), text(data, "text")
+    content = text(data, "text")
     attachments = data.get("attachments") or []
     if (
         not isinstance(attachments, list)
@@ -414,6 +408,13 @@ async def _write(req, user, cid, data, action, key, client):
         and (action == "edit" or (action == "send" and not attachments))
     ):
         raise HTTPException(400)
+    database, profile_id = db(req), user["userId"]
+    chat, copies, _, user = await resolve_room(database, user, cid, missing_status=403)
+    uid, cid = user["userId"], chat["id"]
+    await authorize(database, chat_actions[action], uid, uid, cid, actorCanAccessChat=True)
+    if text(req.query_params, "userId") not in ("", uid, profile_id):
+        raise HTTPException(403)
+    ts = now()
     if action in ("send", "attachments"):
         attachments = await prepare_polls(database, attachments)
     rows = database.chatMessages
@@ -541,7 +542,12 @@ async def handle(req):
     if req.method == "GET":
         if "userId" not in req.query_params:
             raise HTTPException(400)
-        return JSONResponse(await messages(req, user, cid, req.query_params, True))
+        try:
+            return JSONResponse(await messages(req, user, cid, req.query_params, True))
+        except PyMongoError as error:
+            raise HTTPException(503) from error
+    if req.path_params.get("action") == "send":
+        raise HTTPException(404)
     action = req.path_params.get("action", "send")
     data = {} if action == "delete" else await body(req)
     return JSONResponse(await write(req, user, cid, data, action, req.path_params.get("id", "")))

@@ -116,10 +116,10 @@ def can_view_copy(row, user):
     return user["userId"] in profile_strings(row.get("memberIds"))
 
 
-async def resolve_room(database, user, chat_id, history=False):
+async def resolve_room(database, user, chat_id, history=False, missing_status=404):
     chat_id = chat_id.strip()
     if not chat_id:
-        raise HTTPException(404)
+        raise HTTPException(missing_status)
     parent = text(user, "accountUserId")
     if parent and parent != user.get("userId"):
         room = await database.chats.find_one({"ownerUserId": parent, "id": chat_id, "channelType": "contact"})
@@ -139,7 +139,7 @@ async def resolve_room(database, user, chat_id, history=False):
         if archived and archived.get("ownerUserId") == uid and message_instant(text(archived, "archivedAtIso")):
             return dict(archived, memberIds=[]), [], None, user
     if not viewer:
-        raise HTTPException(404)
+        raise HTTPException(missing_status)
     peers = None
     ids = viewer.get("memberIds") or []
     if viewer.get("channelType") == "contact" and not viewer.get("contactGroup") and len(ids) == 2:
@@ -149,7 +149,7 @@ async def resolve_room(database, user, chat_id, history=False):
             raise HTTPException(503)
         a, b = ids
         if b in blocked_ids(peers.get(a, {})) or a in blocked_ids(peers.get(b, {})):
-            raise HTTPException(404)
+            raise HTTPException(missing_status)
     return viewer, records, peers, user
 
 

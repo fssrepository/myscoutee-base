@@ -10,7 +10,7 @@ import { fail, text, strings } from '../../common/bootstrap.mjs';
 import { redactReplies } from '../accounts/purge.mjs';
 import { identify } from '../accounts/session.mjs';
 import { unread } from '../notifications/inbox.mjs';
-import { approvedPair, avatar, bounds, chatInitials, fetch, messageInstant, readCursor, profiles, requireChat, visibility } from './chats.mjs';
+import { accessRead, approvedPair, avatar, bounds, chatInitials, fetch, messageInstant, readCursor, profiles, requireChat, visibility } from './chats.mjs';
 
 export { messagePreview };
 export const stream = 'activities:chat:messages';
@@ -387,17 +387,17 @@ async function writeMessage(req, profile, chatId, data, action, id, clientId) {
   const db = req.db;
   if (!Object.hasOwn(chatActions, action)) fail(404);
   if (action !== 'send' && !id) fail(400);
-  const { viewer, copies, actor: user } = await requireChat(db, profile, chatId);
+  const content = text(data, 'text');
+  let attachments = data?.attachments || [];
+  if (!Array.isArray(attachments) || (!content && (action === 'edit' || (action === 'send' && !attachments.length))))
+    fail(400);
+  const { viewer, copies, actor: user } = await requireChat(db, profile, chatId, false, 403);
   chatId = viewer.id;
   const uid = user.userId;
   await authorize(db, chatActions[action], uid, uid, chatId, { actorCanAccessChat: true });
   const subject = text(req.query, 'userId');
   if (subject && subject !== uid && subject !== profile.userId) fail(403);
-  const ts = new Date().toISOString(),
-    content = text(data, 'text');
-  let attachments = data?.attachments || [];
-  if (!Array.isArray(attachments) || (!content && (action === 'edit' || (action === 'send' && !attachments.length))))
-    fail(400);
+  const ts = new Date().toISOString();
   if (action === 'send' || action === 'attachments') attachments = await preparePolls(db, attachments);
   const rows = db.collection('chatMessages');
   const name = text(user, 'name') || uid;
@@ -518,13 +518,18 @@ async function writeMessage(req, profile, chatId, data, action, id, clientId) {
 }
 export function messages(app) {
   const path = '/activities/chats/:id/messages';
-  app.get(path, async (req) => {
+  app.get(path, accessRead(async (req) => {
     const user = await identify(req);
     if (!('userId' in req.query)) fail(400);
     return history(req, user, req.params.id, req.query, true);
-  });
+  }));
   app.post(path, async (req) => write(req, await identify(req), req.params.id, req.body));
-  app.post(path + '/:message/:action', async (req) =>
-    write(req, await identify(req), req.params.id, req.body, req.params.action, req.params.message),
-  );
+  app.post(path + '/:message/:action', {
+    onRequest: async req => {
+      if (req.params.action === 'send') {
+        await identify(req);
+        fail(404);
+      }
+    },
+  }, async req => write(req, await identify(req), req.params.id, req.body, req.params.action, req.params.message));
 }

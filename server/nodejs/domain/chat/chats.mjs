@@ -79,9 +79,9 @@ function canViewCopy(row, user) {
   return profileStrings(row.memberIds).includes(user.userId);
 }
 
-export async function requireChat(db, user, id, history = false) {
+export async function requireChat(db, user, id, history = false, missingStatus = 404) {
   id = id.trim();
-  if (!id) fail(404);
+  if (!id) fail(missingStatus);
   const parent = text(user, 'accountUserId');
   if (parent && parent !== user.userId) {
     const room = await db.collection('chats').findOne({ ownerUserId: parent, id, channelType: 'contact' });
@@ -103,7 +103,7 @@ export async function requireChat(db, user, id, history = false) {
         messageInstant(archived.archivedAtIso))
       return { viewer: { ...archived, memberIds: [] }, copies: [], actor: user };
   }
-  if (!viewer) fail(404);
+  if (!viewer) fail(missingStatus);
   if (viewer.channelType !== 'contact' || viewer.contactGroup || viewer.memberIds?.length !== 2)
     return { viewer, copies, actor: user };
   const [a, b] = viewer.memberIds;
@@ -114,7 +114,7 @@ export async function requireChat(db, user, id, history = false) {
     if (error instanceof MongoError) fail(503);
     throw error;
   }
-  if (blockedIds(peers.get(a) || {}).includes(b) || blockedIds(peers.get(b) || {}).includes(a)) fail(404);
+  if (blockedIds(peers.get(a) || {}).includes(b) || blockedIds(peers.get(b) || {}).includes(a)) fail(missingStatus);
   return { viewer, copies, peers, actor: user };
 }
 
@@ -439,7 +439,7 @@ async function snapshot(db, owner, target, group) {
   };
 }
 
-function accessRead(handler) {
+export function accessRead(handler) {
   return async (req) => {
     try {
       return await handler(req);

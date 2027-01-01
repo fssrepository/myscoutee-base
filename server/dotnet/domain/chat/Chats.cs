@@ -100,10 +100,10 @@ public static class Chats
     }
 
     internal static async Task<(Doc viewer, List<Doc> copies, Dictionary<string, Doc>? peers, Doc actor)> ResolveRoom(
-        IMongoDatabase db, Doc user, string id, bool history)
+        IMongoDatabase db, Doc user, string id, bool history, int missingStatus = 404)
     {
         id = id.Trim();
-        if (id == "") throw Reject(404);
+        if (id == "") throw Reject(missingStatus);
         var parent = user.Text("accountUserId");
         if (parent != "" && parent != user.Text("userId"))
         {
@@ -126,14 +126,14 @@ public static class Chats
                 ChatInstant(archived.Text("archivedAtIso")) != null)
                 return (new Doc(archived) { ["memberIds"] = new BsonArray() }, [], null, user);
         }
-        if (viewer == null) throw Reject(404);
+        if (viewer == null) throw Reject(missingStatus);
         if (viewer.Text("channelType") != "contact" || viewer.Flag("contactGroup") ||
             Ids(viewer).ToArray() is not [var a, var b]) return (viewer, copies, null, user);
         Dictionary<string, Doc> peers;
         try { peers = await Profiles(db, [a, b], access: true); }
         catch (MongoException) { throw Reject(503); }
         if (peers.TryGetValue(a, out var first) && ChatAccess.BlockedIds(first).Contains(b) ||
-            peers.TryGetValue(b, out var second) && ChatAccess.BlockedIds(second).Contains(a)) throw Reject(404);
+            peers.TryGetValue(b, out var second) && ChatAccess.BlockedIds(second).Contains(a)) throw Reject(missingStatus);
         return (viewer, copies, peers, user);
     }
     internal static string ChatInitials(Doc person, string name)
@@ -401,6 +401,12 @@ public static class Chats
         return Results.Json(await ById(db, owner, id));
     }
 
+    internal static async ValueTask<object?> ReadChat(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        try { return await next(context); }
+        catch (MongoException) { throw Reject(503); }
+    }
+
     public static void MapChats(this WebApplication app)
     {
         Func<HttpContext, Task<IResult>> snapshot = ChatAccess.Snapshot;
@@ -409,12 +415,7 @@ public static class Chats
         app.MapGet("/navigator/contacts/blocked", (Func<HttpContext, Task<IResult>>)ChatAccess.BlockedPage);
         app.MapPost(Root + "/{id}/leave", (HttpContext ctx, string id) => ChatAccess.Leave(ctx, id));
         app.MapPost(Root + "/contact", (Func<HttpContext, Task<IResult>>)Contact);
-        static async ValueTask<object?> Read(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
-        {
-            try { return await next(context); }
-            catch (MongoException) { throw Reject(503); }
-        }
-        var readFilter = Read;
+        var readFilter = ReadChat;
         app.MapGet(Root, async (HttpContext ctx) => { return Results.Json((await Listing(ctx, await Actor(ctx), true))["items"]); }).AddEndpointFilter(readFilter);
         app.MapGet(Root + "/page", async (HttpContext ctx) => { return Results.Json(await Listing(ctx, await Actor(ctx))); }).AddEndpointFilter(readFilter);
         app.MapGet(Root + "/by-id/{id}", async (HttpContext ctx, string id) => Results.Json(await ById(ctx.Db(), await Actor(ctx), id))).AddEndpointFilter(readFilter);
