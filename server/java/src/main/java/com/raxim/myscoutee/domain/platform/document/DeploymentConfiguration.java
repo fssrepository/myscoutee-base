@@ -8,4 +8,5 @@ import org.springframework.data.mongodb.core.mapping.Document;
 public class DeploymentConfiguration extends DeploymentDocument {
     @Id
     private String id;
+    private Boolean interfaceModeSwitchEnabled;
 }

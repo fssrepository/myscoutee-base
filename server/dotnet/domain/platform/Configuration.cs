@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 namespace MyScoutee;
@@ -72,6 +73,38 @@ public static class Deployment
         }
         brand["privacyContact"] = contact;
         brand["firebaseMessagingConfigured"] = firebase["messagingCredentialConfigured"];
+        return PublicResponse(ctx, doc, brand);
+    }
+
+    public static IResult PublicResponse(HttpContext ctx, Doc doc, View brand)
+    {
+        ctx.Response.Headers.CacheControl = "no-store";
+        ctx.Response.Headers.Append("Vary", "User-Agent");
+        if (doc.GetValue("interfaceModeSwitchEnabled", BsonNull.Value) is BsonBoolean enabled)
+            brand["interfaceModeSwitchEnabled"] = enabled.Value;
+        var raw = ctx.Header("X-MyScoutee-Landing");
+        if (raw.Length == 0) return Results.Json(brand);
+        try
+        {
+            using var json = JsonDocument.Parse(raw);
+            var entry = json.RootElement;
+            if (entry.ValueKind == JsonValueKind.Object &&
+                entry.TryGetProperty("defaultWorkspaceType", out var selected) && selected.ValueKind == JsonValueKind.String &&
+                entry.TryGetProperty("availableWorkspaceTypes", out var available) && available.ValueKind == JsonValueKind.Array &&
+                available.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String))
+            {
+                var types = available.EnumerateArray().Select(item => item.GetString()).ToArray();
+                if (types.Contains(selected.GetString()))
+                {
+                    brand["defaultWorkspaceType"] = selected.GetString();
+                    brand["availableWorkspaceTypes"] = types;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Invalid presentation hints do not invalidate the persisted configuration.
+        }
         return Results.Json(brand);
     }
     public static void MapConfiguration(this WebApplication app)

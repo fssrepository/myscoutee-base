@@ -1,3 +1,4 @@
+import json
 import re
 
 from base.common.bootstrap import db, is_demo, strings, text
@@ -57,6 +58,22 @@ def views(doc):
     return branding, contact, fb
 
 
+def landing(raw):
+    if not raw:
+        return {}
+    try:
+        entry = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(entry, dict):
+        return {}
+    selected = entry.get("defaultWorkspaceType")
+    available = entry.get("availableWorkspaceTypes")
+    if not isinstance(available, list) or not all(isinstance(item, str) for item in available) or selected not in available:
+        return {}
+    return {"defaultWorkspaceType": selected, "availableWorkspaceTypes": available}
+
+
 async def configuration(req):
     operator = req.url.path.startswith("/operator/")
     if operator and not (await identify(req))["operator"]:
@@ -97,8 +114,16 @@ async def configuration(req):
                 "updatedAt": doc.get("updatedAt") or None,
             }
         )
+    if isinstance(doc.get("interfaceModeSwitchEnabled"), bool):
+        brand["interfaceModeSwitchEnabled"] = doc["interfaceModeSwitchEnabled"]
     return JSONResponse(
-        {**brand, "privacyContact": contact, "firebaseMessagingConfigured": fb["messagingCredentialConfigured"]}
+        {
+            **brand,
+            "privacyContact": contact,
+            "firebaseMessagingConfigured": fb["messagingCredentialConfigured"],
+            **landing(req.headers.get("x-myscoutee-landing")),
+        },
+        headers={"Cache-Control": "no-store", "Vary": "User-Agent"},
     )
 
 

@@ -35,6 +35,21 @@ function firebaseView(array $f): array
     }
     return $view + ["readyToActivate" => $ready];
 }
+function publicDeploymentResponse(array $view, array $doc, string $raw): Response
+{
+    if (is_bool($doc["interfaceModeSwitchEnabled"] ?? null)) {
+        $view["interfaceModeSwitchEnabled"] = $doc["interfaceModeSwitchEnabled"];
+    }
+    $entry = json_decode($raw);
+    $selected = $entry->defaultWorkspaceType ?? null;
+    $available = $entry->availableWorkspaceTypes ?? null;
+    if (is_array($available) && array_all($available, static fn($type) => is_string($type)) && in_array($selected, $available, true)) {
+        $view["defaultWorkspaceType"] = $selected;
+        $view["availableWorkspaceTypes"] = $available;
+    }
+    return json($view, 200, ["Cache-Control" => "no-store", "Vary" => "User-Agent"]);
+}
+
 function deploymentConfiguration(Context $ctx): array|Response
 {
     $path = $ctx->request->path();
@@ -102,10 +117,9 @@ function deploymentConfiguration(Context $ctx): array|Response
             "updatedAt" => $d["updatedAt"] ?? null,
         ];
     }
-    return $branding + [
-        "privacyContact" => $privacyContact,
-        "firebaseMessagingConfigured" => $firebase["messagingCredentialConfigured"],
-    ];
+    $branding["privacyContact"] = $privacyContact;
+    $branding["firebaseMessagingConfigured"] = $firebase["messagingCredentialConfigured"];
+    return publicDeploymentResponse($branding, $d, $ctx->request->header("x-myscoutee-landing", ""));
 }
 function configuration(Server $app): void
 {

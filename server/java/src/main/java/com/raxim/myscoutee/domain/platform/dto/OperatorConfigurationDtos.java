@@ -30,7 +30,8 @@ public final class OperatorConfigurationDtos {
             long revision,
             boolean firebaseMessagingConfigured,
             List<DeploymentSocialLinkDto> socialLinks,
-            DeploymentPrivacyContactDto privacyContact) {
+            DeploymentPrivacyContactDto privacyContact,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean interfaceModeSwitchEnabled) {
     }
 
     @JsonInclude(JsonInclude.Include.ALWAYS)

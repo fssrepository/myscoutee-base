@@ -125,6 +125,9 @@ pub(super) fn public(row: &Document, payments: bool) -> Option<Value> {
     let mut result = json!({"productName":name,"homeLabel":home,"logoCharacterIndex":index,"revision":revision,
         "logoUrl":text(brand,"logoUrl"),"firebaseMessagingConfigured":present(f,"messagingCredentialEnvelope"),
         "socialLinks":links(row)?,"privacyContact":{"configured":!owner.is_empty(),"dataControllerName":owner,"privacyContactEmail":mail}});
+    if let Ok(enabled) = row.get_bool("interfaceModeSwitchEnabled") {
+        result["interfaceModeSwitchEnabled"] = json!(enabled);
+    }
     if payments {
         let p = row.get_document("payment").ok()?;
         let id = text(p, "providerId");
@@ -177,7 +180,26 @@ async fn configuration(
     if let Some(load) = provider.filter(|_| demo) {
         result["paymentProviderId"] = json!(load().await?);
     }
-    Ok(Json(result).into_response())
+    Ok(public_response(result, &headers))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Landing {
+    default_workspace_type: String,
+    available_workspace_types: Vec<String>,
+}
+
+fn public_response(mut result: Value, headers: &HeaderMap) -> Response {
+    if let Some(raw) = headers.get("x-myscoutee-landing")
+        && let Ok(entry) = serde_json::from_slice::<Landing>(raw.as_bytes())
+        && entry.available_workspace_types.contains(&entry.default_workspace_type)
+    {
+        result["defaultWorkspaceType"] = json!(entry.default_workspace_type);
+        result["availableWorkspaceTypes"] = json!(entry.available_workspace_types);
+    }
+    let headers = [("cache-control", "no-store"), ("vary", "User-Agent")];
+    (headers, Json(result)).into_response()
 }
 
 pub fn routes(db: &Databases, provider: Option<DemoProvider>) -> Router {
@@ -188,4 +210,45 @@ pub fn routes(db: &Databases, provider: Option<DemoProvider>) -> Router {
             get(configuration),
         )
         .with_state((db.clone(), provider))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn deployment_landing_entry() {
+        let mut row = doc! {
+            "schemaVersion": "1.6.2", "version": 1, "integration": {},
+            "branding": {"productName": "Sample", "homeLabel": "Home", "revision": 0, "logoUrl": ""},
+            "firebase": {"projectId": ""}, "socialLinks": [], "privacyContact": {}
+        };
+        let mut expected = public(&row, false).unwrap();
+        assert!(expected.get("interfaceModeSwitchEnabled").is_none());
+        row.insert("interfaceModeSwitchEnabled", false);
+        expected["interfaceModeSwitchEnabled"] = json!(false);
+        for raw in [
+            None, Some("{"),
+            Some(r#"{"defaultWorkspaceType":"work","availableWorkspaceTypes":["dating"]}"#),
+            Some(r#"{"defaultWorkspaceType":"work","availableWorkspaceTypes":["work",1]}"#),
+            Some(r#"{"defaultWorkspaceType":"work","availableWorkspaceTypes":["work","dating"],"apps":{"private":{}}}"#),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(value) = raw {
+                headers.insert("x-myscoutee-landing", value.parse().unwrap());
+            }
+            let response = public_response(public(&row, false).unwrap(), &headers);
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(response.headers()["vary"], "User-Agent");
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            let mut want = expected.clone();
+            if raw.is_some_and(|s| s.contains("private")) {
+                want["defaultWorkspaceType"] = json!("work");
+                want["availableWorkspaceTypes"] = json!(["work","dating"]);
+            }
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), want);
+        }
+    }
 }

@@ -30,6 +30,23 @@ export function firebaseView(f) {
   }
   return view;
 }
+function landing(raw) {
+  if (!raw) return {};
+  let entry;
+  try {
+    entry = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  const { defaultWorkspaceType, availableWorkspaceTypes } = entry ?? {};
+  if (
+    !Array.isArray(availableWorkspaceTypes) ||
+    !availableWorkspaceTypes.every((type) => typeof type === 'string') ||
+    !availableWorkspaceTypes.includes(defaultWorkspaceType)
+  ) return {};
+  return { defaultWorkspaceType, availableWorkspaceTypes };
+}
+
 async function read(req, reply) {
   const path = req.routeOptions.url,
     operator = path.startsWith('/operator/'),
@@ -73,7 +90,14 @@ async function read(req, reply) {
       firebase,
       updatedAt: doc.updatedAt || null,
     };
-  return { ...branding, privacyContact, firebaseMessagingConfigured: firebase.messagingCredentialConfigured };
+  reply.header('cache-control', 'no-store').header('vary', 'User-Agent');
+  if (typeof doc.interfaceModeSwitchEnabled === 'boolean') branding.interfaceModeSwitchEnabled = doc.interfaceModeSwitchEnabled;
+  return {
+    ...branding,
+    privacyContact,
+    firebaseMessagingConfigured: firebase.messagingCredentialConfigured,
+    ...landing(req.headers['x-myscoutee-landing']),
+  };
 }
 export function configuration(app) {
   app.post('/operator/configuration/tests', { bodyLimit: 2 << 20 }, read);

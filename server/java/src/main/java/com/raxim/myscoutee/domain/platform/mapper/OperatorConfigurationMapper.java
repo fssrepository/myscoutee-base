@@ -21,7 +21,8 @@ public class OperatorConfigurationMapper extends DeploymentMapper {
                 branding.getRevision(),
                 configuration.getFirebase().getMessagingCredentialEnvelope() != null,
                 toSocialLinks(configuration),
-                toPrivacyContact(configuration));
+                toPrivacyContact(configuration),
+                configuration.getInterfaceModeSwitchEnabled());
     }
 
     public OperatorConfigurationDto toOperatorConfiguration(
