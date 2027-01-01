@@ -299,3 +299,45 @@ impl Chats<'_> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::test_support::chats;
+    use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
+
+    #[tokio::test]
+    async fn archive_keeps_nanosecond_cutoff_and_never_marks_read() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"me"};
+        let sent = "2026-01-03T08:00:00Z";
+        let first = "2026-01-03T08:00:01.100000001Z";
+        let last = "2026-01-03T08:00:01.100000002Z";
+        let item = doc! {
+            "id":"m","chatId":"room","senderAvatar":{"id":"me"},"sentAtIso":sent,
+            "text":"last","editedAtIso":last,"previousText":[
+                {"text":"original"},{"text":"first","editedAtIso":first},{"text":"invalid","editedAtIso":"bad"},
+            ],
+        };
+        for (cutoff, expected) in [
+            (sent, "original"), ("2026-01-03T10:00:01.1+02:00", "original"), (first, "first"), (last, "last"),
+        ] {
+            let room = doc! {"id":"room","ownerUserId":"me","archivedAtIso":cutoff};
+            let mongo = Mongo::new(vec![
+                cursor("chats", vec![]), cursor("chats", vec![room]),
+                cursor("chatMessages", vec![doc! {"n":2}]), cursor("chatMessages", vec![item.clone()]),
+                cursor("users", vec![owner.clone()]), cursor("userNotifications", vec![doc! {"n":2}]),
+            ]).await;
+            let page = chats(&mongo, &owner, &redis).messages("room", r#"{"id":"ignored"}"#, "", 1, true).await.unwrap();
+            assert_eq!(page["items"][0]["text"], expected);
+            assert_eq!(page["items"][0]["mine"], true);
+            assert_eq!(page["read"], Value::Null);
+            assert_eq!(page["notificationUnread"], 2);
+            let anchor: Value = serde_json::from_str(page["nextCursor"].as_str().unwrap()).unwrap();
+            assert_eq!(anchor, json!({"id":"m","at":sent}));
+            let commands = mongo.commands();
+            assert_eq!(commands[3].get_document("filter").unwrap(),
+                &doc! {"chatId":"room","sentAtIso":{"$lte":cutoff}});
+        }
+    }
+}

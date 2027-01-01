@@ -150,7 +150,7 @@ function requireChat(Database $db, array $u, string $id, bool $history = false):
     if (!$viewer && $history) {
         $archived = $db->chats->findOne(["id" => $id, "ownerUserId" => $u["userId"], "archivedAtIso" => ['$ne' => null]]);
         if ($archived && text($archived, "ownerUserId") === $u["userId"]
-            && pageInstants(["cutoff" => text($archived, "archivedAtIso")], true)) {
+            && chatInstant(text($archived, "archivedAtIso")) !== null) {
             $archived["memberIds"] = [];
             return [$archived, [], null, $u];
         }
@@ -280,25 +280,33 @@ function isChatAdmin(array $u): bool
         strtolower(text($u, "statusText")) === "admin workspace" ||
         in_array($u["userId"], ["admin-demo-ava", "admin-demo-noel"], true);
 }
-function pageInstants(array $dates, bool $requireZone = false): array
+function chatInstant(string $value, bool $requireZone = true): ?string
+{
+    if (!preg_match('/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)?)?)?$/D', $value, $parts)
+        || ($requireZone && !isset($parts[2]))) {
+        return null;
+    }
+    try {
+        $utc = new \DateTimeZone("UTC");
+        $date = new \DateTimeImmutable($value, $utc);
+        if (\DateTimeImmutable::getLastErrors()) {
+            return null;
+        }
+        // Keep all nine digits even though DateTimeImmutable stores only microseconds.
+        $iso = $date->setTimezone($utc)->format("Y-m-d\TH:i:s.") . str_pad($parts[1] ?? "", 9, "0");
+        return !isset($parts[2]) && substr($iso, 0, 23) === "1970-01-01T00:00:00.000" ? null : $iso;
+    } catch (\DateMalformedStringException) {
+        return null;
+    }
+}
+
+function pageInstants(array $dates): array
 {
     $instants = [];
-    $utc = new \DateTimeZone("UTC");
     foreach ($dates as $op => $value) {
-        if (!preg_match('/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$/D', $value, $parts)
-            || ($requireZone && !isset($parts[1]))) {
-            continue;
-        }
-        try {
-            $date = new \DateTimeImmutable($value, $utc);
-            if (!\DateTimeImmutable::getLastErrors()) {
-                $iso = $date->setTimezone($utc)->format("Y-m-d\TH:i:s.v\Z");
-                if (isset($parts[1]) || $iso !== "1970-01-01T00:00:00.000Z") {
-                    $instants[$op] = $iso;
-                }
-            }
-        } catch (\DateMalformedStringException) {
-            continue;
+        $iso = chatInstant($value, false);
+        if ($iso !== null) {
+            $instants[$op] = substr($iso, 0, 23) . "Z";
         }
     }
     return $instants;

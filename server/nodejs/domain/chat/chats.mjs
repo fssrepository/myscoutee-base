@@ -97,7 +97,7 @@ export async function requireChat(db, user, id, history = false) {
       .collection('chats')
       .findOne({ id, ownerUserId: user.userId, archivedAtIso: { $ne: null } });
     if (archived?.ownerUserId === user.userId &&
-        pageInstants({ cutoff: archived.archivedAtIso }, true).cutoff !== undefined)
+        messageInstant(archived.archivedAtIso))
       return { viewer: { ...archived, memberIds: [] }, copies: [], actor: user };
   }
   if (!viewer) fail(404);
@@ -184,14 +184,26 @@ export function isChatAdmin(user) {
   );
 }
 
-function pageInstants(date, requireZone = false) {
+function chatDate(value, requireZone) {
+  const match = /^(\d{4}-\d\d-\d\d)(?:T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)?)?)?$/.exec(value);
+  if (!match || (requireZone && !match[4])) return null;
+  const time = Date.parse(match[4] || !match[2] ? value : value + 'Z');
+  if (!Number.isFinite(time) || (!time && !match[4]) || new Date(match[1]).toISOString().slice(0, 10) !== match[1])
+    return null;
+  return { time, fraction: match[3] || '' };
+}
+
+export function messageInstant(value) {
+  const parsed = chatDate(value, true);
+  // Date alone would treat a later edit within the same millisecond as visible.
+  return parsed && new Date(parsed.time).toISOString().slice(0, 19) + '.' + parsed.fraction.padEnd(9, '0');
+}
+
+function pageInstants(date) {
   const instants = {};
   for (const [op, value] of Object.entries(date)) {
-    const match = /^(\d{4}-\d\d-\d\d)(?:T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$/.exec(value);
-    if (!match || (requireZone && !match[3])) continue;
-    const time = Date.parse(match[3] || !match[2] ? value : value + 'Z');
-    if (!Number.isFinite(time) || (!time && !match[3])) continue;
-    if (new Date(match[1]).toISOString().slice(0, 10) === match[1]) instants[op] = time;
+    const parsed = chatDate(value, false);
+    if (parsed) instants[op] = parsed.time;
   }
   return instants;
 }

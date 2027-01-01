@@ -7,6 +7,7 @@ from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
+from base.domain.chat.messages import messages
 from base.domain.chat.chats import bounds, listing, page, read_cursor, view
 
 
@@ -20,6 +21,41 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
         self.window.to_list = AsyncMock(return_value=[{"id": "a", "title": " Ada "}])
         self.rows.count_documents = AsyncMock(return_value=3_000_000_000)
         self.match = {"ownerUserId": "me", "archivedAtIso": None}
+
+    async def test_archived_history_retains_nanos_and_never_marks_read(self):
+        sent, first, last = "2026-01-03T08:00:00Z", "2026-01-03T08:00:01.100000001Z", "2026-01-03T08:00:01.100000002Z"
+        archive = dict(id="room", ownerUserId="me")
+        self.rows.find_one = AsyncMock(return_value=archive)
+        self.rows.find.return_value.to_list = AsyncMock(return_value=[])
+        self.database.users.find.return_value.__aiter__.return_value = [self.owner]
+        inbox = self.database.userNotifications.count_documents = AsyncMock(return_value=2)
+        rows = self.database.chatMessages
+        window = rows.find.return_value
+        window.sort.return_value = window.skip.return_value = window.limit.return_value = window
+        rows.count_documents = AsyncMock(return_value=2)
+        item = dict(id="m", sentAtIso=sent, senderAvatar={"id": "me"}, text="last", editedAtIso=last,
+                    previousText=[dict(text="original"), dict(text="first", editedAtIso=first), dict(text="invalid", editedAtIso="bad"),
+                                  dict(text="invalid", editedAtIso=1)])
+        for cutoff, expected in [(sent, "original"), ("2026-01-03T10:00:01.1+02:00", "original"), (first, "first"), (last, "last")]:
+            archive["archivedAtIso"] = cutoff
+            window.to_list = AsyncMock(return_value=[item.copy()])
+            page = await messages(None, self.owner, "room", {"limit": "1", "cursor": '{"id":"ignored"}'}, True, self.database)
+            rows.find.assert_called_with({"chatId": "room", "sentAtIso": {"$lte": cutoff}}, None)
+            self.assertEqual(page["items"][0]["text"], expected)
+            self.assertTrue(page["items"][0]["mine"])
+            self.assertIsNone(page["read"])
+            self.assertEqual(json.loads(page["nextCursor"]), {"id": "m", "at": sent})
+            self.assertEqual(inbox.await_args.args[0]["recipientUserId"], "me")
+        window.to_list = AsyncMock(return_value=[dict(item, editedAtIso="bad", previousText=[], sentAtIso=""), item])
+        page = await messages(None, self.owner, "room", {"cursor": page["nextCursor"], "limit": "1"}, True, self.database)
+        rows.find.assert_called_with({"$and": [
+            {"chatId": "room", "sentAtIso": {"$lte": last}},
+            {"$or": [{"sentAtIso": {"$lt": sent}}, {"sentAtIso": sent, "id": {"$lt": "m"}}]},
+        ]}, None)
+        self.assertEqual(page["items"][0]["text"], "Message unavailable")
+        self.assertEqual(json.loads(page["nextCursor"]), {"id": "m"})
+        self.assertIsNone(page["read"])
+        rows.update_many.assert_not_called()
 
     async def test_combined_contexts_include_owner_dates_and_stable_order(self):
         result = await listing(self.database, self.owner, {

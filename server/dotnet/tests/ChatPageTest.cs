@@ -17,6 +17,59 @@ public sealed class ChatPageTest
     static Doc Owner() => new Doc("userId", "me").Add("activities", new Doc("chats", 7));
 
     [TestMethod]
+    public async Task ArchivedHistoryKeepsNanosecondCutoffAcrossPagesWithoutMarkingRead()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapMessages();
+        const string sent = "2026-01-03T08:00:00Z", first = "2026-01-03T08:00:01.100000001Z", last = "2026-01-03T08:00:01.100000002Z";
+        var archive = new Doc("id", "room").Add("ownerUserId", "me");
+        var inbox = new MongoRead.Script("userNotifications") { Total = 2 };
+        var users = new MongoRead.Script("users") { Rows = [Owner()], Related = inbox };
+        var messages = new MongoRead.Script("chatMessages") { Total = 2, Related = users };
+        var rooms = new MongoRead.Script("chats") {
+            Related = messages, SelectRows = filter => filter["archivedAtIso"].IsBsonNull ? [] : [archive]
+        };
+        async Task<JsonElement> Read(string cursor)
+        {
+            var ctx = await rooms.Get(app, Chats.Root + "/{id}/messages",
+                "?userId=me&limit=1&cursor=" + Uri.EscapeDataString(cursor), Owner(), r => r.Request.RouteValues["id"] = "room");
+            return await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+        }
+        var item = new Doc {
+            { "id", "m" }, { "sentAtIso", sent }, { "senderAvatar", new Doc("id", "me") },
+            { "text", "last" }, { "editedAtIso", last },
+            { "previousText", new BsonArray {
+                new Doc("text", "original"), new Doc("text", "first").Add("editedAtIso", first),
+                new Doc("text", "invalid").Add("editedAtIso", "bad")
+            } }
+        };
+        var anchor = JsonSerializer.Serialize(new { id = "m", at = sent });
+        foreach (var (cutoff, expected) in new[] {
+            (sent, "original"), ("2026-01-03T10:00:01.1+02:00", "original"), (first, "first"), (last, "last")
+        })
+        {
+            archive["archivedAtIso"] = cutoff;
+            messages.Rows = [new Doc(item)];
+            var page = await Read("""{"id":"ignored"}""");
+            Assert.AreEqual(new Doc("chatId", "room").Add("sentAtIso", new Doc("$lte", cutoff)), messages.Filter);
+            Assert.AreEqual(expected, page.GetProperty("items")[0].GetProperty("text").GetString());
+            Assert.IsTrue(page.GetProperty("items")[0].GetProperty("mine").GetBoolean());
+            Assert.IsNull(page.GetProperty("read").GetString());
+            Assert.AreEqual(anchor, page.GetProperty("nextCursor").GetString());
+        }
+        messages.Rows = [new Doc(item) { ["editedAtIso"] = "bad", ["previousText"] = new BsonArray(), ["sentAtIso"] = "" }, item];
+        var next = await Read(anchor);
+        var clauses = messages.Filter["$and"].AsBsonArray;
+        Assert.AreEqual(last, clauses[0]["sentAtIso"]["$lte"].AsString);
+        Assert.AreEqual(sent, clauses[1]["$or"][0]["sentAtIso"]["$lt"].AsString);
+        Assert.AreEqual("m", clauses[1]["$or"][1]["id"]["$lt"].AsString);
+        Assert.AreEqual("Message unavailable", next.GetProperty("items")[0].GetProperty("text").GetString());
+        Assert.AreEqual("""{"id":"m"}""", next.GetProperty("nextCursor").GetString());
+        Assert.IsNull(next.GetProperty("read").GetString());
+        Assert.AreEqual(5, inbox.Counts);
+    }
+
+    [TestMethod]
     public async Task PersonalBlocksHideGroupLabelsMembersAndHeaderSenders()
     {
         await using var app = WebApplication.CreateSlimBuilder().Build();

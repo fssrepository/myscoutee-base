@@ -1,7 +1,6 @@
 import json
 import time
 import uuid
-from datetime import datetime
 
 from base.common.bootstrap import db, is_demo, name_uuid, strings, text
 from base.domain.access.policy import authorize, chat_actions
@@ -15,7 +14,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .access import increments
-from .chats import approved_pair, avatar, bounds, fetch, read_cursor, profiles, resolve_room
+from .chats import approved_pair, avatar, bounds, fetch, message_instant, read_cursor, profiles, resolve_room
 
 stream = "activities:chat:messages"
 order = [("sentAtIso", -1), ("id", -1)]
@@ -161,10 +160,8 @@ async def mark(req, user, chat, rows, whole, target=""):
 
 def archived_text(row, cutoff):
     def visible(at):
-        try:
-            return datetime.fromisoformat(at) <= cutoff
-        except (ValueError, TypeError):
-            return False
+        instant = message_instant(at)
+        return instant is not None and instant <= cutoff
 
     if row.get("deletedAtIso") or not row.get("editedAtIso") or visible(row["editedAtIso"]):
         return
@@ -202,7 +199,7 @@ async def messages(req, user, cid, q, reading, database=None):
                     anchor = {"id": boundary["id"], "at": boundary["sentAtIso"]}
     rows, total, cursor = await fetch(collection, match, order, start, size, anchor)
     if chat.get("archivedAtIso"):
-        cutoff = datetime.fromisoformat(chat["archivedAtIso"])
+        cutoff = message_instant(chat["archivedAtIso"])
         for row in rows:
             archived_text(row, cutoff)
     read = await mark(req, user, chat, rows, start == 0 and not target and not anchor.get("at"), target) if rows and reading and not chat.get("archivedAtIso") else None

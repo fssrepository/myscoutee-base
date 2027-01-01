@@ -2,7 +2,45 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MongoServerError } from 'mongodb';
 import { fixture as roomFixture } from './support/chat-rooms.mjs';
+import { history } from '../domain/chat/messages.mjs';
 import { bounds, listing, page, readCursor } from '../domain/chat/chats.mjs';
+
+test('archived history keeps nanosecond cutoffs across message cursors without marking read', async t => {
+  const { db, rows, reads } = roomFixture(t);
+  const sent = '2026-01-03T08:00:00Z', first = '2026-01-03T08:00:01.100000001Z';
+  const last = '2026-01-03T08:00:01.100000002Z';
+  const archive = { id: 'room', ownerUserId: 'me' };
+  rows.chats = [archive];
+  rows.latest = [];
+  rows.total = 2;
+  rows.users = [owner];
+  const message = {
+    id: 'm', sentAtIso: sent, senderAvatar: { id: 'me' }, text: 'last', editedAtIso: last,
+    previousText: [{ text: 'original' }, { text: 'first', editedAtIso: first }, { text: 'invalid', editedAtIso: 'bad' }],
+  };
+  for (const [cutoff, expected] of [[sent, 'original'], ['2026-01-03T10:00:01.1+02:00', 'original'],
+    [first, 'first'], [last, 'last']]) {
+    archive.archivedAtIso = cutoff;
+    rows.chatMessages = [{ ...message }];
+    const page = await history({ db }, owner, 'room', { cursor: '{"id":"ignored"}', limit: '1' }, true);
+    assert.deepEqual(reads.findLast(([name]) => name === 'chatMessages')[1], { chatId: 'room', sentAtIso: { $lte: cutoff } });
+    assert.equal(page.items[0].text, expected);
+    assert.equal(page.items[0].mine, true);
+    assert.equal(page.read, null);
+    assert.deepEqual(JSON.parse(page.nextCursor), { id: 'm', at: sent });
+    assert.equal(rows.counted.recipientUserId, 'me');
+  }
+  rows.chatMessages = [{ ...message, editedAtIso: 'bad', previousText: [], sentAtIso: '' }, message];
+  const next = await history({ db }, owner, 'room', { limit: '1', cursor: JSON.stringify({ id: 'm', at: sent }) }, true);
+  assert.deepEqual(reads.findLast(([name]) => name === 'chatMessages')[1].$and, [
+    { chatId: 'room', sentAtIso: { $lte: last } },
+    { $or: [{ sentAtIso: { $lt: sent } }, { sentAtIso: sent, id: { $lt: 'm' } }] },
+  ]);
+  assert.equal(next.items[0].text, 'Message unavailable');
+  assert.deepEqual(JSON.parse(next.nextCursor), { id: 'm' });
+  assert.equal(next.read, null);
+  assert.deepEqual(rows.writes, []);
+});
 
 const owner = { userId: 'me', activities: { chats: 7 } };
 const filter = { ownerUserId: 'me', archivedAtIso: null };

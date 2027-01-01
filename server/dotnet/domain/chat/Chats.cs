@@ -111,7 +111,7 @@ public static class Chats
         {
             var archived = await db.Table("chats").Find(new Doc { { "id", id }, { "ownerUserId", uid }, { "archivedAtIso", new Doc("$ne", BsonNull.Value) } }).FirstOrDefaultAsync();
             if (archived?.Text("ownerUserId") == uid &&
-                PageInstants(new Doc("cutoff", archived.Text("archivedAtIso")), requireZone: true).Contains("cutoff"))
+                ChatInstant(archived.Text("archivedAtIso")) != null)
                 return (new Doc(archived) { ["memberIds"] = new BsonArray() }, [], null, user);
         }
         if (viewer == null) throw Reject(404);
@@ -184,19 +184,28 @@ public static class Chats
         user.Text("statusText").Equals("admin workspace", StringComparison.OrdinalIgnoreCase) ||
         user.Text("userId") is "admin-demo-ava" or "admin-demo-noel";
 
-    static Doc PageInstants(Doc dates, bool requireZone = false)
+    internal static string? ChatInstant(string raw, bool requireZone = true)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(raw,
+            @"^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$");
+        if (!match.Success || (requireZone && !match.Groups[2].Success)) return null;
+        // Parse whole seconds separately so DateTimeOffset never rounds a later edit into the cutoff.
+        var fraction = match.Groups[1];
+        var seconds = raw.Remove(fraction.Index, fraction.Length);
+        if (!DateTimeOffset.TryParse(seconds, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var instant))
+            return null;
+        var iso = instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)
+            + "." + fraction.Value.TrimStart('.').PadRight(9, '0');
+        return !match.Groups[2].Success && iso[..23] == "1970-01-01T00:00:00.000" ? null : iso;
+    }
+
+    static Doc PageInstants(Doc dates)
     {
         var bounds = new Doc();
         foreach (var date in dates)
         {
-            var raw = date.Value.AsString;
-            var match = System.Text.RegularExpressions.Regex.Match(raw,
-                @"^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)?)?)?$");
-            if (!match.Success || (requireZone && !match.Groups[1].Success) ||
-                !DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var instant))
-                continue;
-            if (instant.ToUnixTimeMilliseconds() != 0 || match.Groups[1].Success)
-                bounds[date.Name] = instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+            if (ChatInstant(date.Value.AsString, requireZone: false) is string instant)
+                bounds[date.Name] = instant[..23] + "Z";
         }
         return bounds;
     }

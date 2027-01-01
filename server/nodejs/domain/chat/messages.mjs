@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { fail, text, strings } from '../../common/bootstrap.mjs';
 import { identify } from '../accounts/session.mjs';
 import { unread } from '../notifications/inbox.mjs';
-import { approvedPair, avatar, bounds, fetch, readCursor, profiles, requireChat } from './chats.mjs';
+import { approvedPair, avatar, bounds, fetch, messageInstant, readCursor, profiles, requireChat } from './chats.mjs';
 
 export const stream = 'activities:chat:messages';
 const order = { sentAtIso: -1, id: -1 };
@@ -147,8 +147,12 @@ export async function mark(req, user, chat, rows, whole, target = '') {
   };
 }
 function archivedText(row, cutoff) {
-  if (row.deletedAtIso || !row.editedAtIso || Date.parse(row.editedAtIso) <= cutoff) return;
-  const previous = row.previousText?.findLast((v) => Date.parse(v.editedAtIso || row.sentAtIso) <= cutoff);
+  const visible = (value) => {
+    const at = messageInstant(value);
+    return at && at <= cutoff;
+  };
+  if (row.deletedAtIso || !row.editedAtIso || visible(row.editedAtIso)) return;
+  const previous = row.previousText?.findLast((v) => visible(v.editedAtIso || row.sentAtIso));
   row.text = previous?.text ?? 'Message unavailable';
   row.editedAtIso = previous?.editedAtIso || '';
 }
@@ -183,7 +187,7 @@ export async function history(req, profile, chatId, q, reading = false) {
   }
   const { items, total, nextCursor } = await fetch(collection, match, order, start, size, anchor);
   if (viewer.archivedAtIso) {
-    const cutoff = Date.parse(viewer.archivedAtIso);
+    const cutoff = messageInstant(viewer.archivedAtIso);
     for (const row of items) archivedText(row, cutoff);
   }
   const read =

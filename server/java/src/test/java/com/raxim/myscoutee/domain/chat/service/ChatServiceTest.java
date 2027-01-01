@@ -462,8 +462,8 @@ class ChatServiceTest {
         when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
                 new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
         String sent = "2026-01-03T08:00:00Z";
-        String first = "2026-01-03T08:00:01.100Z";
-        String last = "2026-01-03T08:00:02Z";
+        String first = "2026-01-03T08:00:01.100000001Z";
+        String last = "2026-01-03T08:00:01.100000002Z";
         var room = chat("chat-1", "viewer", 7);
         room.setChannelType("contact");
         when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of());
@@ -477,11 +477,11 @@ class ChatServiceTest {
             item.setText("last");
             item.setEditedAtIso(last);
             item.setPreviousText(List.of(new ChatMessage.TextVersion("original", null),
-                    new ChatMessage.TextVersion("first", first)));
+                    new ChatMessage.TextVersion("first", first), new ChatMessage.TextVersion("invalid", "bad")));
             return List.of(item);
         });
         for (var entry : java.util.Map.of(sent, "original", first, "first",
-                "2026-01-03T08:00:01.100000001Z", "first", last, "last").entrySet()) {
+                "2026-01-03T10:00:01.1+02:00", "original", last, "last").entrySet()) {
             room.setArchivedAtIso(entry.getKey());
             var page = service.queryMessagesPage("chat-1", "viewer", 10, null);
             assertThat(page.items().getFirst().text()).isEqualTo(entry.getValue());

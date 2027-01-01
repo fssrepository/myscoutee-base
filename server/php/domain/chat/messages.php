@@ -173,14 +173,11 @@ function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, st
         "userImageUrl" => $image,
     ];
 }
-function archivedText(array $row, \DateTimeImmutable $cutoff): array
+function archivedText(array $row, string $cutoff): array
 {
     $visible = static function ($value) use ($cutoff): bool {
-        try {
-            return $value && new \DateTimeImmutable($value) <= $cutoff;
-        } catch (\Exception) {
-            return false;
-        }
+        $at = is_string($value) ? chatInstant($value) : null;
+        return $at !== null && $at <= $cutoff;
     };
     if (!empty($row["deletedAtIso"]) || empty($row["editedAtIso"]) || $visible($row["editedAtIso"])) {
         return $row;
@@ -230,7 +227,7 @@ function history(Context $ctx, array $u, string $cid, array $q, bool $reading = 
     }
     [$rows, $total, $cursor] = fetchPage($messages, $match, MESSAGE_ORDER, $offset, $size, $anchor);
     if (!empty($chat["archivedAtIso"])) {
-        $cutoff = new \DateTimeImmutable($chat["archivedAtIso"]);
+        $cutoff = chatInstant($chat["archivedAtIso"]);
         $rows = array_map(fn($row) => archivedText($row, $cutoff), $rows);
     }
     $read = $reading && $rows && empty($chat["archivedAtIso"]) ? mark($ctx, $u, $chat, $rows, !$offset && !$target && empty($anchor["at"]), $target) : null;

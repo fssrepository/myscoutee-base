@@ -65,6 +65,49 @@ final class PageRows extends \MongoDB\Collection
     }
 }
 
+function checkArchivedHistory(): void
+{
+    $sent = "2026-01-03T08:00:00Z";
+    $first = "2026-01-03T08:00:01.100000001Z";
+    $last = "2026-01-03T08:00:01.100000002Z";
+    $me = ["userId" => "me"];
+    $db = new ChatDatabase([]);
+    $db->chats = new SnapshotRows();
+    $db->users = new PageRows([$me]);
+    $db->userNotifications = new PageRows([]);
+    $db->userNotifications->countFilter = ["recipientUserId" => "me", "readAtIso" => null, "hiddenByBlock" => ['$ne' => true]];
+    $db->userNotifications->total = 2;
+    $messages = $db->chatMessages = new PageRows([]);
+    $messages->total = 2;
+    $item = [
+        "id" => "m", "senderAvatar" => ["id" => "me"], "sentAtIso" => $sent, "text" => "last", "editedAtIso" => $last,
+        "previousText" => [["text" => "original"], ["text" => "first", "editedAtIso" => $first], ["text" => "invalid", "editedAtIso" => "bad"], ["text" => "invalid", "editedAtIso" => 1]],
+    ];
+    $ctx = snapshotContext($me, "/activities/chats/room/messages?userId=me", null, $db);
+    foreach ([$sent => "original", "2026-01-03T10:00:01.1+02:00" => "original", $first => "first", $last => "last"] as $cutoff => $expected) {
+        $db->chats->archive = ["id" => "room", "ownerUserId" => "me", "archivedAtIso" => $cutoff];
+        $messages->items = [$item];
+        $messages->countFilter = ["chatId" => "room", "sentAtIso" => ['$lte' => $cutoff]];
+        $page = history($ctx, $me, "room", ["limit" => "1", "cursor" => '{"id":"ignored"}'], true);
+        if ($messages->filter !== $messages->countFilter || $page["items"][0]["text"] !== $expected
+            || !$page["items"][0]["mine"] || $page["read"] !== null
+            || chatCursor($page["nextCursor"])["at"] !== $sent) {
+            throw new \RuntimeException("Wrong archive at $cutoff");
+        }
+    }
+    $messages->items = [["sentAtIso" => "", "editedAtIso" => "bad", "previousText" => []] + $item, $item];
+    $next = history($ctx, $me, "room", ["limit" => "1", "cursor" => $page["nextCursor"]], true);
+    $expectedFilter = ['$and' => [$messages->countFilter, ['$or' => [
+        ["sentAtIso" => ['$lt' => $sent]], ["sentAtIso" => $sent, "id" => ['$lt' => "m"]],
+    ]]]];
+    if ($messages->filter !== $expectedFilter || $next["items"][0]["text"] !== "Message unavailable"
+        || $next["nextCursor"] !== '{"id":"m"}' || $next["read"] !== null) {
+        throw new \RuntimeException("Archive boundary lost on continuation");
+    }
+}
+checkArchivedHistory();
+echo "PASS nanosecond archive cutoff across pages without marking read\n";
+
 $db = new ChatDatabase([]);
 $owner = ["userId" => "me", "activities" => ["chats" => 7]];
 $db->chats = $rows = new PageRows([["id" => "a", "title" => " Ada "]]);

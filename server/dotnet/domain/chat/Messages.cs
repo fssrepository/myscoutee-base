@@ -94,12 +94,12 @@ public static class Messages
         if (ids.Count > 0) await Publish(ctx, new View(details) { { "type", "read" }, { "chatId", id }, { "senderId", uid }, { "senderInitials", reader.Text("initials") }, { "senderGender", reader.Text("gender") }, { "senderImageUrl", image } });
         return new View(details) { { "userId", uid }, { "userInitials", reader.Text("initials") }, { "userGender", reader.Text("gender") }, { "userImageUrl", image } };
     }
-    static void ArchivedText(Doc row, DateTimeOffset cutoff)
+    static void ArchivedText(Doc row, string cutoff)
     {
-        if (row.Text("deletedAtIso") != "" || row.Text("editedAtIso") == "" ||
-            DateTimeOffset.TryParse(row.Text("editedAtIso"), out var edit) && edit <= cutoff) return;
+        bool Visible(string value) => ChatInstant(value) is string at && string.CompareOrdinal(at, cutoff) <= 0;
+        if (row.Text("deletedAtIso") != "" || row.Text("editedAtIso") == "" || Visible(row.Text("editedAtIso"))) return;
         var previous = row.List("previousText").OfType<Doc>().LastOrDefault(v =>
-            DateTimeOffset.TryParse(v.Text("editedAtIso") is { Length: > 0 } time ? time : row.Text("sentAtIso"), out var at) && at <= cutoff);
+            Visible(v.Text("editedAtIso") is { Length: > 0 } time ? time : row.Text("sentAtIso")));
         row["text"] = previous == null ? "Message unavailable" : previous.Text("text");
         row["editedAtIso"] = previous.Text("editedAtIso");
     }
@@ -134,7 +134,7 @@ public static class Messages
             }
         }
         var (items, total, next) = await Fetch(rows, match, Order, offset, size, anchor);
-        if (DateTimeOffset.TryParse(cutoff, out var end))
+        if (ChatInstant(cutoff) is string end)
             foreach (var item in items) ArchivedText(item, end);
         var read = cutoff == "" && reading && items.Count > 0 ? await Mark(ctx, user, chat, items, offset == 0 && target == "" && string.IsNullOrEmpty(anchor?.at), target) : null;
         var result = new View { { "items", await Project(db, items, uid) }, { "total", total }, { "nextCursor", next } };
