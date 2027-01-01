@@ -8,7 +8,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
 from base.common.bootstrap import name_uuid
-from base.domain.accounts.devices import devices
+from base.domain.accounts.devices import devices, remove_rejected_device
 
 PHONE = {"deviceId": "phone", "firebaseToken": "one"}
 OTHER = {"deviceId": "second", "huaweiToken": "two"}
@@ -103,3 +103,15 @@ class ChatDeviceTests(unittest.IsolatedAsyncioTestCase):
         self.users.update_one.side_effect = OperationFailure("write")
         self.assertEqual(await self.send(PHONE), 503)
         self.assertEqual(await self.send(PHONE, "DELETE"), 503)
+
+    async def test_late_provider_rejection_is_scoped_to_the_original_delivery_platform(self):
+        absent = {"$in": [None, ""]}
+        for address, match in [
+            ("ios:x", {"firebaseToken": "x", "huaweiToken": absent, "platform": "ios-native"}),
+            ("x", {"firebaseToken": "x", "huaweiToken": absent, "platform": {"$ne": "ios-native"}}),
+            ("hms:x", {"huaweiToken": "x", "firebaseToken": absent}),
+        ]:
+            await remove_rejected_device(self.users, "b", "phone", address)
+            self.users.update_one.assert_awaited_with(
+                {"userId": "b"}, {"$pull": {"devices": {"deviceId": "phone", **match}}}
+            )

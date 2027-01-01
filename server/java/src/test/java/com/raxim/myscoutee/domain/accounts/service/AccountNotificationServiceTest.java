@@ -56,7 +56,8 @@ class AccountNotificationServiceTest {
         registry.register("b", "phone", "two", "ios-native", false);
         var reads = ArgumentCaptor.forClass(Query.class);
         verify(mongo, times(2)).findOne(reads.capture(), eq(Document.class), eq("users"));
-        assertThat(reads.getValue().getQueryObject()).isEqualTo(new Document("userId", "b"));
+        assertThat(reads.getAllValues().getFirst().getQueryObject()).isEqualTo(new Document("userId", "b"));
+        assertThat(reads.getValue().getQueryObject()).isEqualTo(new Document("_id", 42));
         assertThat(reads.getValue().getFieldsObject()).isEqualTo(new Document("devices", 1));
         var match = ArgumentCaptor.forClass(Query.class);
         var update = ArgumentCaptor.forClass(Update.class);
@@ -153,17 +154,37 @@ class AccountNotificationServiceTest {
         assertThat(account.getDevices()).isEmpty();
     }
 
+    private ArgumentCaptor<Update> cleanupRows(Document... rows) {
+        when(mongo.getCollectionName(Users.class)).thenReturn("users");
+        when(mongo.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of(rows));
+        var writes = ArgumentCaptor.forClass(Update.class);
+        when(mongo.updateFirst(any(Query.class), writes.capture(), eq("users")))
+                .thenReturn(UpdateResult.acknowledged(1, 1L, null));
+        return writes;
+    }
+
+    private static Document installations(Users user) {
+        List<Document> devices = user.getDevices().stream().map(d -> new Document("deviceId", d.getDeviceId())
+                .append("firebaseToken", d.getFirebaseToken()).append("huaweiToken", d.getHuaweiToken())
+                .append("platform", d.getPlatform())).toList();
+        return new Document("_id", user.getUserId()).append("devices", devices);
+    }
+
+    private static List<Document> retained(ArgumentCaptor<Update> writes) {
+        return writes.getValue().getUpdateObject().get("$set", Document.class).getList("devices", Document.class);
+    }
+
     @Test
     void invalidAppleTokenCannotRemoveRotatedOrAndroidDevices() {
         var registry = new AccountDeviceService(users);
         Users account = user("account", device("play", "android"));
         when(users.findByUserId("account")).thenReturn(Optional.of(account));
-        when(users.findByUserIdIn(List.of("account"))).thenReturn(List.of(account));
         registry.register("account", "iphone", "before", "ios-native", true);
         registry.register("account", "iphone", "after", "ios-native", true);
+        var writes = cleanupRows(installations(account));
         assertThat(service.removeInvalidPushTokens(List.of("account"), Set.of("ios:before")).removedTokens()).isZero();
         assertThat(service.removeInvalidPushTokens(List.of("account"), Set.of("ios:after")).removedTokens()).isOne();
-        assertThat(account.getDevices()).extracting(Users.UserDeviceRecord::getDeviceId).containsExactly("play");
+        assertThat(retained(writes)).extracting(d -> d.getString("deviceId")).containsExactly("play");
     }
 
     @Test
@@ -180,9 +201,10 @@ class AccountNotificationServiceTest {
         assertThat(huawei.getHuaweiToken()).isEqualTo("same-token");
         assertThat(huawei.getFirebaseToken()).isNull();
         assertThat(service.recipients(List.of("account")).getFirst().devices().getLast().token()).isEqualTo("hms:same-token");
+        var writes = cleanupRows(installations(account));
         assertThat(service.removeInvalidPushTokens(List.of("account"), Set.of("hms:old")).removedTokens()).isZero();
         assertThat(service.removeInvalidPushTokens(List.of("account"), Set.of("hms:same-token")).removedTokens()).isOne();
-        assertThat(account.getDevices().getFirst().getFirebaseToken()).isEqualTo("same-token");
+        assertThat(retained(writes)).singleElement().satisfies(d -> assertThat(d.getString("firebaseToken")).isEqualTo("same-token"));
         registry.register("account", "other", "same-token", "huawei-native", true);
         registry.remove("account", "other", "hms:same-token");
         assertThat(account.getDevices()).hasSize(1);
@@ -213,39 +235,55 @@ class AccountNotificationServiceTest {
         assertThat(service.senders(List.of())).isEmpty();
         assertThat(service.roleRecipients(List.of())).isEmpty();
         assertThat(service.removeInvalidPushTokens(List.of("account"), Set.of()).removedTokens()).isZero();
+        assertThat(service.removeInvalidPushTokens(List.of(), Set.of("old")).changedUsers()).isZero();
         service.incrementUnreadCounter("account", 0);
         verifyNoInteractions(users, mongo);
     }
 
     @Test
     void tokenRotationBeforeCleanupIsNotOverwrittenByTheDeliverySnapshot() {
-        Users current = user("account", device("phone", "rotated-token"));
-        when(users.findByUserIdIn(List.of("account"))).thenReturn(List.of(current));
-
-        var result = service.removeInvalidPushTokens(List.of("account"), Set.of("expired-token"));
-
-        assertThat(result.removedTokens()).isZero();
-        assertThat(current.getDevices().getFirst().getFirebaseToken()).isEqualTo("rotated-token");
-        verify(users, never()).saveAll(any());
-        verify(users).findByUserIdIn(List.of("account"));
-        verifyNoMoreInteractions(users);
+        var old = new Document("firebaseToken", "old").append("platform", "ios-native");
+        var rotated = new Document("firebaseToken", "new").append("platform", "ios-native");
+        var rejected = new Document("huaweiToken", "invalid");
+        var malformed = new Document("firebaseToken", "f").append("huaweiToken", "h");
+        var first = new Document("_id", 1).append("devices", List.of(old));
+        var second = new Document("_id", 2).append("devices", List.of(rejected, rotated, malformed, false));
+        when(mongo.getCollectionName(Users.class)).thenReturn("users");
+        when(mongo.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of(first, second));
+        when(mongo.findOne(any(Query.class), eq(Document.class), eq("users")))
+                .thenReturn(new Document("_id", 1).append("devices", List.of(rotated)));
+        when(mongo.updateFirst(any(Query.class), any(Update.class), eq("users")))
+                .thenReturn(UpdateResult.acknowledged(0, 0L, null), UpdateResult.acknowledged(1, 1L, null));
+        var result = service.removeInvalidPushTokens(List.of("first", "second"), Set.of("ios:old", "hms:invalid"));
+        assertThat(result.removedTokens()).isOne();
+        assertThat(result.changedUsers()).isOne();
+        var match = ArgumentCaptor.forClass(Query.class);
+        var change = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).updateFirst(match.capture(), change.capture(), eq("users"));
+        assertThat(match.getAllValues().getFirst().getQueryObject()).isEqualTo(first);
+        assertThat(match.getValue().getQueryObject()).isEqualTo(second);
+        assertThat(change.getValue().getUpdateObject()).isEqualTo(
+                new Document("$set", new Document("devices", List.of(rotated, malformed, false))));
+        verifyNoInteractions(users);
     }
 
     @Test
     void cleanupRemovesOnlyRejectedTokensFromTheRequestedAccountsInOneBatch() {
         Users current = user("account", device("old", " expired-token "), device("current", "current-token"));
         current.setName("Updated profile name");
-        when(users.findByUserIdIn(List.of("account"))).thenReturn(List.of(current));
-
-        var result = service.removeInvalidPushTokens(List.of("account"), Set.of("expired-token"));
-
-        assertThat(result.removedTokens()).isEqualTo(1);
-        assertThat(result.changedUsers()).isEqualTo(1);
-        assertThat(current.getDevices()).extracting(Users.UserDeviceRecord::getFirebaseToken).containsExactly("current-token");
+        var writes = cleanupRows(installations(current), new Document("_id", 3));
+        var result = service.removeInvalidPushTokens(List.of("account", "empty"), Set.of("expired-token"));
+        assertThat(result.removedTokens()).isOne();
+        assertThat(result.changedUsers()).isOne();
+        assertThat(retained(writes)).extracting(d -> d.getString("firebaseToken")).containsExactly("current-token");
         assertThat(current.getName()).isEqualTo("Updated profile name");
-        verify(users).findByUserIdIn(List.of("account"));
-        verify(users).saveAll(List.of(current));
-        verifyNoMoreInteractions(users);
+        var query = ArgumentCaptor.forClass(Query.class);
+        verify(mongo).find(query.capture(), eq(Document.class), eq("users"));
+        assertThat(query.getValue().getQueryObject()).isEqualTo(
+                new Document("userId", new Document("$in", List.of("account", "empty"))));
+        assertThat(query.getValue().getFieldsObject()).isEqualTo(new Document("devices", 1));
+        assertThat(writes.getAllValues()).hasSize(1);
+        verifyNoInteractions(users);
     }
 
     @Test

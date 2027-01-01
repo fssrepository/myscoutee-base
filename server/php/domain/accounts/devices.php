@@ -115,6 +115,21 @@ function updateDevice(Context $ctx): Response
     }
     return new Response(200, HEADERS);
 }
+function removeRejectedDevice(\MongoDB\Database $db, string $userId, string $deviceId, string $address): void
+{
+    $match = ["deviceId" => $deviceId];
+    if (str_starts_with($address, "hms:")) {
+        $match["huaweiToken"] = substr($address, 4);
+        $match["firebaseToken"] = ['$in' => [null, ""]];
+    } else {
+        $ios = str_starts_with($address, "ios:");
+        $match["firebaseToken"] = $ios ? substr($address, 4) : $address;
+        $match["huaweiToken"] = ['$in' => [null, ""]];
+        $match["platform"] = $ios ? "ios-native" : ['$ne' => "ios-native"];
+    }
+    $db->users->updateOne(["userId" => $userId], ['$pull' => ["devices" => $match]]);
+}
+
 function devices(Server $app): void
 {
     foreach (["POST", "DELETE"] as $method) {

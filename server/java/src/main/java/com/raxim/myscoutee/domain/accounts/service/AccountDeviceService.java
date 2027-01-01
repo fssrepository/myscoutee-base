@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 import org.bson.Document;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -101,23 +102,30 @@ public class AccountDeviceService<P extends UserProfile> implements AccountDevic
         String collection = mongo.getCollectionName(AccountProfiles.profileType(users));
         Query lookup = Query.query(Criteria.where("userId").is(userId));
         lookup.fields().include("devices");
-        Document record = null;
-        if (replacement != null) {
-            record = new Document();
+        var record = replacement == null ? null : new Document();
+        if (record != null) {
             mongo.getConverter().write(replacement, record);
             record.remove("_class");
         }
-        while (true) {
-            Document owner = mongo.findOne(lookup, Document.class, collection);
-            if (owner == null) return;
+        updateDevices(mongo, collection, mongo.findOne(lookup, Document.class, collection), rows ->
+                change(rows, item -> item instanceof Document device
+                        ? matches.test(mongo.getConverter().read(UserDeviceRecord.class, device))
+                        : replacement == null, record) ? 1 : 0);
+    }
+
+    static int updateDevices(MongoTemplate mongo, String collection, Document owner, ToIntFunction<List<Object>> change) {
+        while (owner != null) {
             Object before = owner.get("devices");
             var rows = new ArrayList<Object>(before instanceof List<?> list ? list : List.of());
-            if (!change(rows, item -> item instanceof Document device
-                    ? matches.test(mongo.getConverter().read(UserDeviceRecord.class, device))
-                    : replacement == null, record)) return;
+            int count = change.applyAsInt(rows);
+            if (count == 0) return 0;
             Query expected = Query.query(Criteria.where("_id").is(owner.get("_id")).and("devices").is(before));
-            if (mongo.updateFirst(expected, Update.update("devices", rows), collection).getMatchedCount() > 0) return;
+            if (mongo.updateFirst(expected, Update.update("devices", rows), collection).getMatchedCount() > 0) return count;
+            Query latest = Query.query(Criteria.where("_id").is(owner.get("_id")));
+            latest.fields().include("devices");
+            owner = mongo.findOne(latest, Document.class, collection);
         }
+        return 0;
     }
 
     private static String normalize(String value) { return value == null ? "" : value.trim(); }

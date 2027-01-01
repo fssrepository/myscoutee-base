@@ -1,6 +1,6 @@
 package com.raxim.myscoutee.domain.accounts.service;
 
-import java.util.ArrayList;
+import org.bson.Document;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -90,19 +90,35 @@ public abstract class AccountNotificationDelivery<P extends NotificationProfile<
     @Override
     public TokenCleanup removeInvalidPushTokens(Collection<String> accountIds, Set<String> invalidTokens) {
         if (accountIds.isEmpty() || invalidTokens.isEmpty()) return new TokenCleanup(0, 0);
-        List<P> changed = new ArrayList<>();
-        int removed = 0;
-        // Re-read once after provider delivery; the command never accepts or saves a foreign mutable user document.
-        for (P user : users.findByUserIdIn(accountIds)) {
-            if (user.getDevices() == null || user.getDevices().isEmpty()) continue;
-            var retained = user.getDevices().stream().filter(device -> device != null
-                    && !invalidTokens.contains(PushDestination.deliveryAddress(device.getPlatform(), device.pushAddress()))).toList();
-            if (retained.size() == user.getDevices().size()) continue;
-            removed += user.getDevices().size() - retained.size();
-            user.setDevices(retained);
-            changed.add(user);
+        int removed = 0, changed = 0;
+        String collection = mongo.getCollectionName(profileType);
+        Query lookup = Query.query(Criteria.where("userId").in(accountIds));
+        lookup.fields().include("devices");
+        for (Document owner : mongo.find(lookup, Document.class, collection)) {
+            int count = AccountDeviceService.updateDevices(mongo, collection, owner, rows -> {
+                int before = rows.size();
+                rows.removeIf(item -> item instanceof Document device && rejected(device, invalidTokens));
+                return before - rows.size();
+            });
+            if (count > 0) {
+                removed += count;
+                changed++;
+            }
         }
-        if (!changed.isEmpty()) users.saveAll(changed);
-        return new TokenCleanup(removed, changed.size());
+        return new TokenCleanup(removed, changed);
+    }
+
+    private static boolean rejected(Document device, Set<String> invalidTokens) {
+        try {
+            var destination = PushDestination.of(text(device, "firebaseToken"), text(device, "huaweiToken"));
+            return invalidTokens.contains(PushDestination.deliveryAddress(text(device, "platform"), destination.address()));
+        } catch (IllegalArgumentException invalid) {
+            // A malformed registration cannot be attributed to the rejected address.
+            return false;
+        }
+    }
+
+    private static String text(Document device, String field) {
+        return device.get(field) instanceof String value ? value.trim() : "";
     }
 }

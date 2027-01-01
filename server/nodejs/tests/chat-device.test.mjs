@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MongoServerError } from 'mongodb';
 import { nameUUID } from '../common/bootstrap.mjs';
-import { devices } from '../domain/accounts/devices.mjs';
+import { devices, removeRejectedDevice } from '../domain/accounts/devices.mjs';
 import { fixture } from './support/chat-rooms.mjs';
 
 const path = '/activities/chats/devices';
@@ -92,4 +92,19 @@ test('missing accounts skip storage and invalid stored destinations and Mongo ou
   assert.equal(await send(phone, 'DELETE'), 503);
   rows.users = new Error('unexpected');
   assert.equal(await send(phone), 500);
+});
+
+test('late provider rejection matches the device, the original token and the delivery platform', async t => {
+  const { db, rows } = fixture(t);
+  const absent = { $in: [null, ''] };
+  for (const [address, match] of [
+    ['ios:x', { firebaseToken: 'x', huaweiToken: absent, platform: 'ios-native' }],
+    ['x', { firebaseToken: 'x', huaweiToken: absent, platform: { $ne: 'ios-native' } }],
+    ['hms:x', { huaweiToken: 'x', firebaseToken: absent }],
+  ]) {
+    await removeRejectedDevice(db.collection('users'), 'b', 'phone', address);
+    const { key, change } = rows.writes.at(-1);
+    assert.deepEqual(key, { userId: 'b' });
+    assert.deepEqual(change, { $pull: { devices: { deviceId: 'phone', ...match } } });
+  }
 });

@@ -80,4 +80,18 @@ async def devices(req):
         raise HTTPException(503) from error
 
 
+async def remove_rejected_device(users, user_id, device_id, address):
+    # A provider rejection is valid only for the address used during delivery.
+    match = {"deviceId": device_id}
+    if address.startswith("hms:"):
+        match["huaweiToken"] = address[4:]
+        match["firebaseToken"] = {"$in": [None, ""]}
+    else:
+        ios = address.startswith("ios:")
+        match["firebaseToken"] = address[4:] if ios else address
+        match["huaweiToken"] = {"$in": [None, ""]}
+        match["platform"] = "ios-native" if ios else {"$ne": "ios-native"}
+    await users.update_one({"userId": user_id}, {"$pull": {"devices": match}})
+
+
 routes = [Route("/activities/chats/devices", devices, methods=["POST", "DELETE"])]

@@ -66,5 +66,24 @@ public static class Devices
         }
         catch (MongoException) { throw Reject(503); }
     }
+    public static Task RemoveRejectedDevice(IMongoDatabase db, string userId, string deviceId, string address)
+    {
+        var match = new Doc("deviceId", deviceId);
+        var absent = new Doc("$in", new BsonArray { BsonNull.Value, "" });
+        if (address.StartsWith("hms:", StringComparison.Ordinal))
+        {
+            match["huaweiToken"] = address[4..];
+            match["firebaseToken"] = absent;
+        }
+        else
+        {
+            var ios = address.StartsWith("ios:", StringComparison.Ordinal);
+            match["firebaseToken"] = ios ? address[4..] : address;
+            match["huaweiToken"] = absent;
+            match["platform"] = ios ? new BsonString("ios-native") : new Doc("$ne", "ios-native");
+        }
+        return db.Table("users").UpdateOneAsync(new Doc("userId", userId), new Doc("$pull", new Doc("devices", match)));
+    }
+
     public static void MapDevices(this WebApplication app) => app.MapMethods("/activities/chats/devices", ["POST", "DELETE"], (Func<HttpContext, Task<IResult>>)Update);
 }

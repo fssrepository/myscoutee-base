@@ -60,6 +60,21 @@ async function update(req, reply) {
     throw error;
   }
 }
+// Match the delivery address at write time. A late rejection must not remove a replacement registration.
+export async function removeRejectedDevice(users, userId, deviceId, address) {
+  const match = { deviceId };
+  if (address.startsWith('hms:')) {
+    match.huaweiToken = address.slice(4);
+    match.firebaseToken = { $in: [null, ''] };
+  } else {
+    const ios = address.startsWith('ios:');
+    match.firebaseToken = ios ? address.slice(4) : address;
+    match.huaweiToken = { $in: [null, ''] };
+    match.platform = ios ? 'ios-native' : { $ne: 'ios-native' };
+  }
+  await users.updateOne({ userId }, { $pull: { devices: match } });
+}
+
 export function devices(app) {
   app.post('/activities/chats/devices', update);
   app.delete('/activities/chats/devices', update);

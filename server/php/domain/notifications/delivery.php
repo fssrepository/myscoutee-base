@@ -132,11 +132,7 @@ function dispatchPush(Database $db, array $item, array $claim): array
                 $success++;
             } else {
                 $failure++;
-                $field = str_starts_with($addr, "hms:") ? "huaweiToken" : "firebaseToken";
-                $db->users->updateOne(
-                    ["userId" => $u["userId"]],
-                    ['$pull' => ["devices" => ["deviceId" => $device, $field => $token]]],
-                );
+                removeRejectedDevice($db, $u["userId"], (string) $device, $addr);
             }
             $done[$key] = true;
             if (

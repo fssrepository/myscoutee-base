@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Firebase } from '../platform/firebase.mjs';
 import { unseal } from '../platform/credentials.mjs';
 import { prod } from '../../common/bootstrap.mjs';
+import { removeRejectedDevice } from '../accounts/devices.mjs';
 import { devices, deliveryUsers } from './chat.mjs';
 const option = (key, n) => Number(process.env['NOTIFICATIONS_OUTBOX_' + key] ?? n);
 const stamp = (ms) => new Date(ms).toISOString();
@@ -99,14 +100,7 @@ async function dispatch(db, item, claim) {
       if (valid) success++;
       else {
         failure++;
-        await users.updateOne(
-          { userId: u.userId },
-          {
-            $pull: {
-              devices: { deviceId: device, [addr.startsWith('hms:') ? 'huaweiToken' : 'firebaseToken']: token },
-            },
-          },
-        );
+        await removeRejectedDevice(users, u.userId, device, addr);
       }
       done.add(key);
       const result = await db.collection('notificationOutbox').updateOne(claim, {

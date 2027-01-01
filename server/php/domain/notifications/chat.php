@@ -49,12 +49,12 @@ function pushDevices(array $user): \Generator
             continue;
         }
         $token = text($d, "firebaseToken");
-        if (text($d, "huaweiToken")) {
+        if (text($d, "huaweiToken") !== "") {
             $token = "hms:" . text($d, "huaweiToken");
-        } elseif ($token && text($d, "platform") === "ios-native") {
+        } elseif ($token !== "" && text($d, "platform") === "ios-native") {
             $token = "ios:" . $token;
         }
-        if ($token) {
+        if ($token !== "") {
             yield text($d, "deviceId") => $token;
         }
     }

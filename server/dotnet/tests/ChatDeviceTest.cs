@@ -126,6 +126,30 @@ public sealed class ChatDeviceTest
     }
 
     [TestMethod]
+    public async Task LateProviderRejectionOnlyRemovesTheOriginalDeliveryAddress()
+    {
+        var absent = new Doc("$in", new BsonArray { BsonNull.Value, "" });
+        var firebase = new Doc("deviceId", "phone").Add("firebaseToken", "x").Add("huaweiToken", absent);
+        foreach (var (address, match) in new[] {
+            ("ios:x", new Doc(firebase).Add("platform", "ios-native")),
+            ("x", new Doc(firebase).Add("platform", new Doc("$ne", "ios-native"))),
+            ("hms:x", new Doc("deviceId", "phone").Add("huaweiToken", "x").Add("firebaseToken", absent))
+        })
+        {
+            var written = false;
+            users.Update = (filter, change) =>
+            {
+                Assert.AreEqual(new Doc("userId", "b"), filter);
+                Assert.AreEqual(new Doc("$pull", new Doc("devices", match)), change);
+                written = true;
+                return new UpdateResult.Acknowledged(1, 0, null);
+            };
+            await Devices.RemoveRejectedDevice(users.Database(), "b", "phone", address);
+            Assert.IsTrue(written);
+        }
+    }
+
+    [TestMethod]
     public async Task MissingAccountsAndStorageErrors()
     {
         await using var app = WebApplication.CreateSlimBuilder().Build();

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import httpx
 from base.common.bootstrap import prod, text
+from base.domain.accounts.devices import remove_rejected_device
 from base.domain.platform.credentials import unseal
 from base.domain.platform.firebase import Firebase
 from pymongo import ReturnDocument
@@ -123,10 +124,7 @@ async def dispatch(db, item, claim):
                             raise
                         valid = False
                 if not valid:
-                    field = "huaweiToken" if addr.startswith("hms:") else "firebaseToken"
-                    await db.users.update_one(
-                        {"userId": u["userId"]}, {"$pull": {"devices": {"deviceId": device, field: token}}}
-                    )
+                    await remove_rejected_device(db.users, u["userId"], device, addr)
                 success += int(valid)
                 failure += int(not valid)
                 done.add(key)

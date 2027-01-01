@@ -42,7 +42,6 @@ public static class Delivery
         var done = item.List("completedPushHashes").Select(v => v.AsString).ToHashSet();
         var success = item.CountOf("tokenSuccessCount"); var failure = item.CountOf("tokenFailureCount");
         if (success + failure > 0 && done.Count == 0) throw Reject(503);
-        var users = db.Table("users");
         Firebase? fcm = null;
         var sender = data.GetValueOrDefault("senderUserId") ?? data.GetValueOrDefault("actorUserId") ?? item.Text("createdUser");
         var profiles = await ChatAlerts.DeliveryUsers(db, ids.OfType<BsonString>().Select(v => v.Value).ToArray(), sender);
@@ -66,7 +65,7 @@ public static class Delivery
                 else
                 {
                     failure++;
-                    await users.UpdateOneAsync(new Doc("userId", u.Text("userId")), new Doc("$pull", new Doc("devices", new Doc { { "deviceId", device }, { huawei ? "huaweiToken" : "firebaseToken", token } })));
+                    await Devices.RemoveRejectedDevice(db, u.Text("userId"), device, addr);
                 }
                 done.Add(key);
                 var change = await db.Table("notificationOutbox").UpdateOneAsync(claim, new Doc { { "$addToSet", new Doc("completedPushHashes", key) }, { "$set", new Doc { { "tokenSuccessCount", success }, { "tokenFailureCount", failure } } } });

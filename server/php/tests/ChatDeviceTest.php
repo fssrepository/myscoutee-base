@@ -101,3 +101,25 @@ $users->failWrite = 4;
 deviceRequest(503, $phone, database: $db);
 $users->failed = true;
 deviceRequest(503, $phone, "DELETE", "", $db);
+
+$db = snapshotContext([])->db;
+$absent = ['$in' => [null, ""]];
+foreach ([
+    "ios:x" => ["firebaseToken" => "x", "huaweiToken" => $absent, "platform" => "ios-native"],
+    "x" => ["firebaseToken" => "x", "huaweiToken" => $absent, "platform" => ['$ne' => "ios-native"]],
+    "hms:x" => ["huaweiToken" => "x", "firebaseToken" => $absent],
+] as $address => $match) {
+    removeRejectedDevice($db, "b", "phone", $address);
+    [$filter, $change] = array_pop($db->users->writes);
+    if ($filter !== ["userId" => "b"] || $change !== ['$pull' => ["devices" => ["deviceId" => "phone"] + $match]]) {
+        throw new \RuntimeException("Provider rejection lost the original delivery platform");
+    }
+}
+$available = ["locationCoordinates" => ["latitude" => 1, "longitude" => 2], "devices" => [
+    ["deviceId" => "0", "notificationsEnabled" => true, "firebaseToken" => "0", "platform" => "ios-native"],
+    ["deviceId" => "second", "notificationsEnabled" => true, "huaweiToken" => "0"],
+    ["deviceId" => "third", "notificationsEnabled" => true, "firebaseToken" => "0"],
+]];
+if (iterator_to_array(pushDevices($available)) !== ["0" => "ios:0", "second" => "hms:0", "third" => "0"]) {
+    throw new \RuntimeException("Zero device or token was treated as blank");
+}
