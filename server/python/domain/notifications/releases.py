@@ -3,6 +3,7 @@ import os
 import re
 from pathlib import Path
 
+from base.common.bootstrap import text
 from base.domain.integrations import events, settings
 
 from .chat import delivery_devices
@@ -19,14 +20,16 @@ emails = list(
 
 
 async def notify(state, db, tag):
-    if not emails:
+    if not emails or not (tag or "").strip():
         return
     labels = None
     where = {"email": {"$in": emails}, "operator": True, "status": {"$ne": "D"}}
     async for user in db.users.find(
-        where, {"userId": 1, "devices": 1, "locationCoordinates": 1, "integrationAccess": 1}
+        where, {"userId": 1, "workspaceGroupId": 1, "devices": 1, "locationCoordinates": 1, "integrationAccess": 1}
     ):
-        uid = user["userId"]
+        uid = text(user, "userId")
+        if not uid or text(user, "workspaceGroupId"):
+            continue
         key = "role:release-available:" + tag + ":" + uid
         if await db.notificationOutbox.find_one({"_id": key}, {"_id": 1}):
             continue

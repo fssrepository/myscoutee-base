@@ -7,14 +7,16 @@ static class ReleaseAlerts
     static readonly string[] Emails = Regex.Split((Env("OPERATOR_USER") + " " + Env("OPERATOR_BOOTSTRAP_EMAIL")).ToLowerInvariant(), @"[,;\s]+").Where(s => s.Length > 0).ToArray();
     public static async Task Notify(Store store, Catalog catalog, IMongoDatabase db, string tag)
     {
-        if (Emails.Length == 0) return;
+        if (Emails.Length == 0 || string.IsNullOrWhiteSpace(tag)) return;
         var where = new Doc { { "email", new Doc("$in", new BsonArray(Emails)) }, { "operator", true }, { "status", new Doc("$ne", "D") } };
-        var projection = new Doc { { "userId", 1 }, { "devices", 1 }, { "locationCoordinates", 1 }, { "integrationAccess", 1 } };
+        var projection = new Doc { { "userId", 1 }, { "workspaceGroupId", 1 }, { "devices", 1 }, { "locationCoordinates", 1 }, { "integrationAccess", 1 } };
         Dictionary<string, string>? labels = null;
         var rows = db.Table("notificationOutbox");
         foreach (var user in await db.Table("users").Find(where).Project<Doc>(projection).ToListAsync())
         {
-            var uid = user.Text("userId"); var key = "role:release-available:" + tag + ":" + uid;
+            var uid = user.Text("userId");
+            if (uid == "" || user.Text("workspaceGroupId") != "") continue;
+            var key = "role:release-available:" + tag + ":" + uid;
             if (await rows.Find(new Doc("_id", key)).AnyAsync()) continue;
             labels ??= (await catalog.Load(db, "en")).Data!;
             var title = labels[Fields.Text("notification_title_key")]; var body = labels[Fields.Text("notification_message_key")].Replace("{releaseVersion}", tag);

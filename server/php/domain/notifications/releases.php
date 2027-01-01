@@ -10,7 +10,7 @@ function notifyRelease(Server $server, Database $db, string $tag): void
         -1,
         PREG_SPLIT_NO_EMPTY,
     );
-    if (!$emails) {
+    if (!$emails || trim($tag) === "") {
         return;
     }
     static $fields;
@@ -22,11 +22,14 @@ function notifyRelease(Server $server, Database $db, string $tag): void
     $where = ["email" => ['$in' => $emails], "operator" => true, "status" => ['$ne' => "D"]];
     foreach (
         $db->users->find($where, [
-            "projection" => ["userId" => 1, "locationCoordinates" => 1, "devices" => 1, "integrationAccess" => 1],
+            "projection" => ["userId" => 1, "workspaceGroupId" => 1, "locationCoordinates" => 1, "devices" => 1, "integrationAccess" => 1],
         ])
         as $user
     ) {
-        $uid = $user["userId"];
+        $uid = text($user, "userId");
+        if ($uid === "" || text($user, "workspaceGroupId") !== "") {
+            continue;
+        }
         $key = "role:release-available:" . $tag . ":" . $uid;
         if ($db->notificationOutbox->findOne(["_id" => $key], ["projection" => ["_id" => 1]])) {
             continue;

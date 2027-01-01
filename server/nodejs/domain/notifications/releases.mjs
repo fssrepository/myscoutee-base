@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { text } from '../../common/bootstrap.mjs';
 import { deliveryDevices } from './chat.mjs';
 import { load } from '../localization/bundle.mjs';
 import { enqueue } from '../integrations/events.mjs';
@@ -12,14 +13,15 @@ const emails = [process.env.OPERATOR_USER, process.env.OPERATOR_BOOTSTRAP_EMAIL]
   .split(/[,;\s]+/)
   .filter(Boolean);
 export async function notify(app, db, tag) {
-  if (!emails.length) return;
+  if (!emails.length || !tag?.trim()) return;
   const where = { email: { $in: emails }, operator: true, status: { $ne: 'D' } };
   let labels;
   for await (const user of db
     .collection('users')
-    .find(where, { projection: { userId: 1, devices: 1, locationCoordinates: 1, integrationAccess: 1 } })) {
-    const uid = user.userId,
-      key = 'role:release-available:' + tag + ':' + uid,
+    .find(where, { projection: { userId: 1, workspaceGroupId: 1, devices: 1, locationCoordinates: 1, integrationAccess: 1 } })) {
+    const uid = text(user, 'userId');
+    if (!uid || text(user, 'workspaceGroupId')) continue;
+    const key = 'role:release-available:' + tag + ':' + uid,
       rows = db.collection('notificationOutbox');
     if (await rows.findOne({ _id: key }, { projection: { _id: 1 } })) continue;
     labels ??= (await load(db, 'en')).data;
