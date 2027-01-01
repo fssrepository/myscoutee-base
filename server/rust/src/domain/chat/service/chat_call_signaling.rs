@@ -129,19 +129,24 @@ impl SessionRegistry {
                     timeout(Duration::from_millis(800), probe()).await,
                     Ok(Ok(true))
                 );
-                if let Some(registry) = weak.upgrade()
-                    && registry.calls.available.swap(available, Ordering::Relaxed) != available
-                {
-                    for ((_, id), refs) in registry.rooms.read().unwrap().iter() {
-                        for s in refs.values() {
-                            s.send(json!({"type":"call","kind":"availability","chatId":id,"available":available}));
-                        }
-                    }
+                if let Some(registry) = weak.upgrade() {
+                    registry.publish_availability(available);
                 }
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         });
     }
+    fn publish_availability(&self, available: bool) {
+        if self.calls.available.swap(available, Ordering::Relaxed) == available {
+            return;
+        }
+        for ((_, id), refs) in self.rooms.read().unwrap().iter() {
+            for s in refs.values() {
+                s.send(json!({"type":"call","kind":"availability","chatId":id,"available":available}));
+            }
+        }
+    }
+
     pub(super) fn disconnect_call(&self, s: &Session) {
         let mut calls = self.calls.rooms.lock().unwrap();
         let sessions = self.rooms.read().unwrap();
@@ -209,6 +214,7 @@ impl Chats<'_> {
         let mut calls = registry.calls.rooms.lock().unwrap();
         let sessions = registry.rooms.read().unwrap();
         let refs = sessions.get(&s.room)?;
+        refs.get(&s.id)?;
         let available = registry.calls.available.load(Ordering::Relaxed);
         if req.action == "configuration" {
             s.send(json!({"type":"call","chatId":id,"kind":"configuration","nodes":nodes(&s.host)?,"available":available}));
@@ -350,6 +356,145 @@ impl Chats<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use super::super::test_support::chats;
+    use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
+    use mongodb::bson::doc;
+
+    const ID: &str = "11111111-2222-3333-4444-555555555555";
+
+    fn join() -> Value {
+        json!({"action":"join", "callId":ID, "bundle":"AQ==", "nodeId":"owned-0",
+               "clientId":Uuid::new_v4().to_string()})
+    }
+
+    fn next(rx: &mut tokio::sync::mpsc::Receiver<Arc<str>>, kind: &str) -> Value {
+        let event: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(event["kind"], kind);
+        event
+    }
+
+    async fn database(count: usize) -> Mongo {
+        let rows = cursor("chats", vec![doc! {"id":"room", "ownerUserId":"host", "memberIds":["host","peer"]}]);
+        Mongo::new(vec![rows; count]).await
+    }
+
+    #[tokio::test]
+    async fn call_membership_moderation_and_disconnect() {
+        let mongo = database(20).await;
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let host = doc! {"userId":"host", "hostTier":"admin"};
+        let peer = doc! {"userId":"peer"};
+        let a = chats(&mongo, &host, &redis);
+        let mut b = chats(&mongo, &peer, &redis);
+        let registry = &a.sessions;
+        b.sessions = registry.clone();
+        let (mut h, mut first) = registry.register(false, "room", "host");
+        let (mut p, mut second) = registry.register(false, "room", "peer");
+        h.host = "host.example".into();
+        p.host = h.host.clone();
+        let config = json!({"action":"configuration"});
+        a.call(&h, config.clone()).await.unwrap();
+        assert_eq!(next(&mut first, "configuration")["available"], false);
+        let request = join();
+        assert!(a.call(&h, request.clone()).await.is_none());
+        registry.publish_availability(true);
+        registry.publish_availability(true);
+        assert_eq!(next(&mut first, "availability")["available"], true);
+        next(&mut second, "availability");
+        a.call(&h, request.clone()).await.unwrap();
+        assert_eq!(next(&mut first, "roster")["selfSessionId"], h.id);
+        assert_eq!(next(&mut second, "invite")["senderSessionId"], h.id);
+        a.call(&h, request.clone()).await.unwrap();
+        next(&mut first, "roster");
+        assert!(a.call(&h, join()).await.is_none());
+        assert!(b.call(&p, request).await.is_none());
+        b.call(&p, config.clone()).await.unwrap();
+        next(&mut second, "configuration");
+        next(&mut second, "invite");
+        b.call(&p, json!({"action":"decline","callId":ID})).await.unwrap();
+        assert_eq!(next(&mut first, "declined")["senderSessionId"], p.id);
+        b.call(&p, join()).await.unwrap();
+        next(&mut first, "roster");
+        next(&mut second, "roster");
+        let mute = |id: &str, muted: bool| json!({"action":"mute","callId":ID,"targetSessionId":id,"muted":muted});
+        assert!(b.call(&p, mute(&h.id, true)).await.is_none());
+        assert!(a.call(&h, mute(&h.id, true)).await.is_none());
+        for muted in [true, false] {
+            a.call(&h, mute(&p.id, muted)).await.unwrap();
+            let members = next(&mut first, "roster");
+            assert_eq!(members["participants"][0]["moderator"], true);
+            assert_eq!(members["participants"][1]["mutedByAdmin"], muted);
+            next(&mut second, "roster");
+        }
+        let commit = json!({"action":"commit","callId":ID,"epoch":0,"data":"opaque"});
+        assert!(b.call(&p, commit.clone()).await.is_none());
+        a.call(&h, commit.clone()).await.unwrap();
+        assert_eq!(next(&mut first, "committed")["epoch"], 1);
+        assert_eq!(next(&mut second, "mls")["data"], "opaque");
+        assert!(a.call(&h, commit).await.is_none());
+        b.call(&p, json!({"action":"signal","callId":ID,"targetSessionId":h.id,"data":"opaque"})).await.unwrap();
+        assert_eq!(next(&mut first, "signal")["senderSessionId"], p.id);
+        let leave = json!({"action":"leave","callId":ID});
+        b.call(&p, leave.clone()).await.unwrap();
+        assert_eq!(next(&mut first, "roster")["participants"].as_array().unwrap().len(), 1);
+        registry.unregister(&p);
+        assert!(b.call(&p, config).await.is_none());
+        a.call(&h, leave).await.unwrap();
+        next(&mut first, "ended");
+        assert!(registry.calls.rooms.lock().unwrap().is_empty());
+        assert_eq!(mongo.commands().len(), 20);
+    }
+
+    #[tokio::test]
+    async fn invalid_call_inputs_and_moderation_errors_leave_no_membership() {
+        let mongo = database(15).await;
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let profile = doc! {"userId":"host"};
+        let mut service = chats(&mongo, &profile, &redis);
+        let registry = &service.sessions;
+        registry.publish_availability(true);
+        let (mut session, mut rx) = registry.register(false, "room", "host");
+        session.host = "host.example".into();
+        assert!(service.call(&session, Value::Null).await.is_none());
+        assert!(service.call(&session, json!({"action":"join","callId":"bad"})).await.is_none());
+        assert!(service.call(&session, json!({"action":"leave","callId":ID})).await.is_none());
+        for (key, value) in [
+            ("bundle", json!("a".repeat(8193))),
+            ("bundle", json!("%%")),
+            ("clientId", json!("invalid")),
+            ("nodeId", json!("unknown")),
+        ] {
+            let mut request = join();
+            request[key] = value;
+            assert!(service.call(&session, request).await.is_none());
+        }
+        service.presentation.moderate = Some(|_, _, _| Box::pin(async { Err(mongodb::error::Error::custom("offline")) }));
+        assert!(service.call(&session, join()).await.is_none());
+        assert!(registry.calls.rooms.lock().unwrap().is_empty());
+        service.presentation.moderate = Some(|_, _, _| Box::pin(async { Ok(true) }));
+        service.call(&session, join()).await.unwrap();
+        assert_eq!(next(&mut rx, "roster")["participants"][0]["moderator"], true);
+        for invalid in [
+            json!({"action":"leave", "callId":Uuid::new_v4().to_string()}),
+            json!({"action":"mute","callId":ID}),
+            json!({"action":"signal","callId":ID,"data":"a".repeat(49153)}),
+            json!({"action":"signal","callId":ID,"data":"opaque","targetSessionId":session.id}),
+            json!({"action":"unknown","callId":ID}),
+        ] {
+            assert!(service.call(&session, invalid).await.is_none());
+        }
+        let (mut peer, mut events) = registry.register(false, "room", "host");
+        peer.host = session.host.clone();
+        service.call(&peer, join()).await.unwrap();
+        next(&mut events, "roster");
+        registry.unregister(&session);
+        assert_eq!(next(&mut events, "roster")["participants"][0]["sessionId"], peer.id);
+        registry.unregister(&peer);
+        assert!(registry.calls.rooms.lock().unwrap().is_empty());
+        assert!(service.call(&peer, join()).await.is_none());
+        assert_eq!(mongo.commands().len(), 15);
+    }
 
     #[test]
     fn configuration_uses_only_valid_hosts_or_the_configured_nodes() {

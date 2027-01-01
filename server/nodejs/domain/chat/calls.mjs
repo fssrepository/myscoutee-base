@@ -56,6 +56,7 @@ export class Call {
   count = 0;
   minute = 0;
   joined = false;
+  closed = false;
   constructor(req) {
     this.req = req;
   }
@@ -83,7 +84,7 @@ export class Call {
       this.minute = minute;
       this.count = 0;
     }
-    if (++this.count > 512 || !data?.action || data.action === 'disconnect') return false;
+    if (this.closed || ++this.count > 512 || !data?.action || data.action === 'disconnect') return false;
     const req = this.req,
       chatId = req.query.chatId;
     await requireChat(req.db, req.chatUser, chatId);
@@ -99,10 +100,12 @@ export class Call {
     return !!ok;
   }
   async close() {
+    if (this.closed) return;
+    this.closed = true;
     if (this.joined) await this.dispatch({ action: 'disconnect' });
   }
   async frame(packet) {
-    if (packet.except === this.id || (packet.targets && !packet.targets[this.id])) return null;
+    if (this.closed || packet.except === this.id || (packet.targets && !packet.targets[this.id])) return null;
     await requireChat(this.req.db, this.req.chatUser, this.req.query.chatId);
     return packet.frame.kind === 'roster' ? { ...packet.frame, selfSessionId: this.id } : packet.frame;
   }

@@ -108,7 +108,7 @@ public sealed class ChatStreamTest
         Assert.AreEqual(0, (await Messages.ActivityRecipients(db, rooms, "s")).Count);
     }
 
-    internal static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false, List<string[]> presence = null, List<Doc> calls = null)
+    internal static ServiceProvider RecordingRedis(List<object[]> writes, bool failFirst = false, List<string[]> presence = null, List<Doc> calls = null, System.Func<string, string, bool> acceptCall = null)
     {
         var redis = MongoRead.Mock<IDatabase>((method, args) =>
         {
@@ -117,10 +117,17 @@ public sealed class ChatStreamTest
                 var values = (RedisValue[])args[2];
                 if (calls != null)
                 {
-                    Assert.AreEqual("call:false:room", ((RedisKey[])args[1])[0].ToString());
+                    var key = ((RedisKey[])args[1])[0].ToString();
+                    var moderator = values[4].ToString();
+                    bool accepted = acceptCall?.Invoke(key, moderator) ?? true;
+                    if (acceptCall == null)
+                    {
+                        Assert.AreEqual("call:false:room", key);
+                        Assert.AreEqual("false", moderator);
+                    }
                     Assert.AreEqual("viewer", values[3].ToString());
                     calls.Add(Doc.Parse(values[5].ToString()));
-                    return Task.FromResult(RedisResult.Create((RedisValue)1));
+                    return Task.FromResult(RedisResult.Create((RedisValue)(accepted ? 1 : 0)));
                 }
                 if (presence != null)
                 {

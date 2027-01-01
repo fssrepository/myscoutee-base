@@ -8,6 +8,7 @@ final class ChatCall
     private int $minute = 0,
         $count = 0;
     private bool $joined = false;
+    private bool $closed = false;
     private static float $deadline = 0;
     private static bool $up = false;
     public function __construct(private Context $ctx, private array $user, private string $cid)
@@ -107,7 +108,7 @@ final class ChatCall
             $this->minute = $minute;
             $this->count = 0;
         }
-        if (++$this->count > 512 || !is_array($data) || ($data["action"] ?? null) === "disconnect") {
+        if ($this->closed || ++$this->count > 512 || !is_array($data) || ($data["action"] ?? null) === "disconnect") {
             return false;
         }
         requireChat($this->ctx->db, $this->user, $this->cid);
@@ -132,6 +133,10 @@ final class ChatCall
     }
     public function close(): void
     {
+        if ($this->closed) {
+            return;
+        }
+        $this->closed = true;
         if ($this->joined) {
             $this->dispatch(["action" => "disconnect"]);
         }
@@ -139,6 +144,7 @@ final class ChatCall
     public function frame(array $packet): ?array
     {
         if (
+            $this->closed ||
             ($packet["except"] ?? null) === $this->session ||
             (isset($packet["targets"]) && empty($packet["targets"][$this->session]))
         ) {

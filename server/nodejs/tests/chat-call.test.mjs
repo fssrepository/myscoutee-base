@@ -31,6 +31,7 @@ test('discovery validates the room host, binding reply and cache before joining'
   const sent = [], probes = [];
   let failure = '', now = 120000;
   t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const old = { CHAT_CALL_STUN_URLS: process.env.CHAT_CALL_STUN_URLS, CHAT_CALL_STUN_PORT: process.env.CHAT_CALL_STUN_PORT };
   t.after(() => {
     for (const [k, v] of Object.entries(old)) {
@@ -53,6 +54,7 @@ test('discovery validates the room host, binding reply and cache before joining'
     udp.send = request => {
       assert.equal(request.length, 20);
       assert.equal(request.readUInt16BE(), 1);
+      if (failure === 'timeout') return t.mock.timers.tick(800);
       const reply = Buffer.from(request);
       reply.writeUInt16BE(257);
       if (failure === 'type') reply[0] = 0;
@@ -81,7 +83,7 @@ test('discovery validates the room host, binding reply and cache before joining'
   }
   assert.equal(probes.length, 0);
   req.hostname = '::1';
-  for (failure of ['connect', 'short', 'type', 'length', 'transaction', '']) {
+  for (failure of ['connect', 'timeout', 'short', 'type', 'length', 'transaction', '']) {
     now += 6000;
     assert.equal(await configure(), true);
     assert.equal(sent.at(-1).available, !failure);
@@ -89,6 +91,11 @@ test('discovery validates the room host, binding reply and cache before joining'
     assert.equal(probes.at(-1).closed, true);
     if (failure) assert.equal(await call.receive({ action: 'join', nodeId: 'owned-0' }), false);
   }
+  process.env.CHAT_CALL_STUN_PORT = '';
+  req.hostname = '[::1]';
+  assert.equal(await configure(), true);
+  assert.deepEqual(sent.at(-1).nodes[0].urls, ['stun:[::1]:3478']);
+  process.env.CHAT_CALL_STUN_PORT = '3479';
   req.hostname = 'chat.example';
   assert.equal(await configure(), true);
   assert.deepEqual(sent.at(-1).nodes[0].urls, ['stun:chat.example:3479']);
@@ -97,22 +104,32 @@ test('discovery validates the room host, binding reply and cache before joining'
   assert.equal(sent.at(-1).nodes[1].id, 'owned-1');
   assert.equal(await call.receive({ action: 'join', nodeId: 'other' }), false);
   assert.equal(await call.receive({ action: 'join', nodeId: 'owned-1' }), true);
-  assert.equal(probes.length, 6);
+  assert.equal(probes.length, 7);
   await call.close();
   assert.equal(sent.at(-1).action, 'disconnect');
-  assert.equal(await call.receive({ action: 'leave' }), true);
+  const end = sent.length;
   await call.close();
-  assert.equal(sent.at(-1).action, 'leave');
-  process.env.CHAT_CALL_STUN_URLS = 'stun:only,https://invalid';
-  assert.equal(await configure(), false);
-  assert.equal(await call.receive({ action: 'disconnect' }), false);
-  assert.equal(await call.receive(null), false);
-  call.count = 512;
   assert.equal(await call.receive({ action: 'signal' }), false);
+  assert.equal(await call.frame({ frame: { kind: 'signal' } }), null);
+  assert.equal(sent.length, end);
+
+  const next = new Call(req);
+  assert.equal(await next.receive({ action: 'join', nodeId: 'owned-1' }), true);
+  assert.equal(await next.receive({ action: 'leave' }), true);
+  process.env.CHAT_CALL_STUN_URLS = 'stun:only,https://invalid';
+  assert.equal(await next.receive({ action: 'configuration' }), false);
+  assert.equal(await next.receive({ action: 'disconnect' }), false);
+  assert.equal(await next.receive(null), false);
+  await next.close();
+  assert.equal(sent.at(-1).action, 'leave');
+  const limited = new Call(req);
+  limited.minute = Math.floor(now / 60000);
+  limited.count = 512;
+  assert.equal(await limited.receive({ action: 'signal' }), false);
   now += 60000;
   redis.evalSha = async () => 0;
-  assert.equal(await call.receive({ action: 'signal' }), false);
-  assert.equal(call.count, 1);
+  assert.equal(await limited.receive({ action: 'signal' }), false);
+  assert.equal(limited.count, 1);
   redis.evalSha = async () => { throw new Error('offline'); };
-  await assert.rejects(call.receive({ action: 'signal' }), /offline/);
+  await assert.rejects(limited.receive({ action: 'signal' }), /offline/);
 });

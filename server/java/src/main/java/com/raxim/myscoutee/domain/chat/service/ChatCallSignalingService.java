@@ -83,7 +83,8 @@ public class ChatCallSignalingService {
         int count = (int) attributes.getOrDefault("callRateCount", 0) + 1;
         attributes.put("callRateCount", count);
         if (count > 512) throw new IllegalArgumentException("Call signaling rate exceeded.");
-        if (request == null || !chats.hasChatAccess(chatId, userId)) {
+        if (request == null || !chats.hasChatAccess(chatId, userId)
+                || !sessions.isRegistered(chatId, userId, session)) {
             throw new IllegalArgumentException("Chat call access denied.");
         }
         var key = new RoomKey(MongoSessionModeContext.currentMode(), chatId);
@@ -108,7 +109,7 @@ public class ChatCallSignalingService {
                 throw new IllegalArgumentException("Another call is already active in this chat.");
             }
             boolean created = room == null;
-            if (created) { room = new Room(request); rooms.put(key, room); }
+            if (created) room = new Room(request);
             if (!room.nodeId.equals(request.nodeId())) throw new IllegalArgumentException("Call discovery node mismatch.");
             if (room.participants.size() >= 16 && !room.participants.containsKey(session.getId())) throw new IllegalArgumentException("Call is full.");
             var participant = new Participant(session.getId(), userId, request.bundle(), request.clientId(), Boolean.TRUE.equals(request.video()),
@@ -120,6 +121,7 @@ public class ChatCallSignalingService {
                 throw new IllegalArgumentException("Duplicate call identity.");
             }
             room.participants.put(session.getId(), participant);
+            if (created) rooms.put(key, room);
             publishRoster(key, room);
             if (created) {
                 for (var ref : sessions.chatSessions(chatId)) {

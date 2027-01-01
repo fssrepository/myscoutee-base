@@ -93,6 +93,12 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
         return false;
     }
 
+    boolean isRegistered(String chatId, String userId, WebSocketSession session) {
+        var ref = sessionsByChatId.getOrDefault(chatId, Map.of()).get(session.getId());
+        return ref != null && ref.session() == session && ref.mode() == MongoSessionModeContext.currentMode()
+                && ref.userId().equals(userId) && session.isOpen();
+    }
+
     public List<SessionRef> chatSessions(String chatId) {
         var sessions = sessionsByChatId.get(chatId);
         return sessions == null ? List.of() : List.copyOf(sessions.values());

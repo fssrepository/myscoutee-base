@@ -117,10 +117,20 @@ try {
         throw new \RuntimeException("Wrong node selection or probe cache");
     }
     $call->close();
-    if ($redis->sent["action"] !== "disconnect" || !$call->receive(["action" => "leave"])) {
+    if ($redis->sent["action"] !== "disconnect") {
         throw new \RuntimeException("Missing call disconnect");
     }
+    $redis->sent = [];
     $call->close();
+    if ($call->receive(["action" => "signal"]) || $call->frame(["frame" => ["kind" => "signal"]]) !== null || $redis->sent) {
+        throw new \RuntimeException("Closed session remained active");
+    }
+    $call = new ChatCall($ctx, $user, "room");
+    if (!$call->receive($join) || !$call->receive(["action" => "leave"])) {
+        throw new \RuntimeException("Unable to leave the call");
+    }
+    $call->close();
+    $call = new ChatCall($ctx, $user, "room");
     putenv("CHAT_CALL_STUN_URLS=stun:first,https://invalid");
     if ($redis->sent["action"] !== "leave" || $call->receive($config)
         || $call->receive(null) || $call->receive(["action" => "disconnect"])) {

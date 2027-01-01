@@ -1,6 +1,11 @@
 package com.raxim.myscoutee.domain.chat.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import com.raxim.myscoutee.domain.chat.api.ChatSocketActions;
+import com.raxim.myscoutee.domain.chat.service.ChatCallSignalingService.Event;
+import com.raxim.myscoutee.domain.chat.service.ChatCallSignalingService.Request;
+import java.util.UUID;
 import static org.mockito.Mockito.*;
 
 import java.io.IOException;
@@ -140,8 +145,10 @@ class ChatStreamIsolationTest {
         var id = java.util.UUID.randomUUID().toString();
         var join = new ChatCallSignalingService.Request("join", id, null, "AQ==", null, false,
                 "owned-0", java.util.UUID.randomUUID().toString(), null, null);
+        when(registry.isRegistered("room", "viewer", viewer)).thenReturn(true);
         calls.handle(viewer, "room", "viewer", join);
         var peer = socket("peer");
+        when(registry.isRegistered("room", "peer", peer)).thenReturn(true);
         when(peer.getAttributes()).thenReturn(new java.util.HashMap<>());
         when(access.hasChatAccess("room", "peer")).thenReturn(true);
         var decline = new ChatCallSignalingService.Request("decline", id, null, null, null, null, null, null, null, null);
@@ -161,6 +168,7 @@ class ChatStreamIsolationTest {
         var calls = new ChatCallSignalingService(access, registry, "", "unused", 3478, 3479);
         var viewer = socket("viewer");
         when(viewer.getAttributes()).thenReturn(new java.util.HashMap<>());
+        when(registry.isRegistered("room", "viewer", viewer)).thenReturn(true);
         var config = new ChatCallSignalingService.Request("configuration", null, null, null, null, null, null, null, null, null);
         for (var uri : java.util.Arrays.asList(null, java.net.URI.create("/ws"))) {
             when(viewer.getUri()).thenReturn(uri);
@@ -223,6 +231,141 @@ class ChatStreamIsolationTest {
         }
         for (boolean value : java.util.List.of(true, false)) {
             verify(registry).sendEvent(viewer, Map.of("type", "call", "chatId", "room", "kind", "availability", "available", value));
+        }
+    }
+
+    private static final class CallRoom implements AutoCloseable {
+        final ChatSocketActions access = mock(ChatSocketActions.class);
+        final ChatWebSocketSessionRegistry registry = spy(new ChatWebSocketSessionRegistry(new ObjectMapper()));
+        final ChatCallSignalingService calls = new ChatCallSignalingService(access, registry, "stun:a,stun:b", "unused", 3478, 3478);
+        final String id = UUID.randomUUID().toString();
+        final WebSocketSession host = add("host"), peer = add("peer"), other = add("other");
+        final ArrayList<Event> events = new ArrayList<>();
+
+        CallRoom() throws IOException {
+            doAnswer(invocation -> {
+                if (invocation.getArgument(1) instanceof Event event) events.add(event);
+                return null;
+            }).when(registry).sendEvent(any(), any());
+            when(access.canModerateCall("room", "host")).thenReturn(true);
+            calls.publishAvailability(true);
+        }
+
+        WebSocketSession add(String name) {
+            var session = socket(name);
+            when(session.getAttributes()).thenReturn(new java.util.HashMap<>());
+            when(access.hasChatAccess("room", name)).thenReturn(true);
+            registry.register("room", name, session);
+            return session;
+        }
+
+        Request join() {
+            return new Request("join", id, null, "AQ==", null, false, "owned-0", UUID.randomUUID().toString(), null, null);
+        }
+
+        void send(WebSocketSession session, Request request) throws IOException {
+            calls.handle(session, "room", session.getId(), request);
+        }
+
+        void reject(WebSocketSession session, Request request) {
+            assertThatThrownBy(() -> send(session, request)).isInstanceOf(IllegalArgumentException.class);
+        }
+
+        Request frame(String action, String target, String data, Long epoch, Boolean muted) {
+            return new Request(action, id, target, null, data, null, null, null, epoch, muted);
+        }
+
+        @Override public void close() {
+            registry.shutdownBroadcastExecutor();
+            MongoSessionModeContext.clear();
+        }
+    }
+
+    @Test
+    void callRejectsDisconnectedAndReplacedSessionsAndRetriesFailedModeration() throws Exception {
+        try (var r = new CallRoom()) {
+            var join = r.join();
+            r.reject(r.host, null);
+            when(r.access.hasChatAccess("room", "host")).thenReturn(false, true);
+            r.reject(r.host, join);
+            when(r.access.canModerateCall("room", "host"))
+                    .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("offline")).thenReturn(true);
+            assertThatThrownBy(() -> r.send(r.host, join))
+                    .isInstanceOf(org.springframework.dao.DataAccessResourceFailureException.class);
+            var retry = new Request("join", UUID.randomUUID().toString(), null, "AQ==", null, false,
+                    "owned-0", join.clientId(), null, null);
+            r.send(r.host, retry);
+            assertThat(r.events).extracting(Event::kind).containsExactly("roster", "invite", "invite");
+            r.registry.unregister(r.host);
+            r.calls.disconnected(r.host);
+            r.reject(r.host, retry);
+            var replacement = r.add("host");
+            r.reject(r.host, retry);
+            MongoSessionModeContext.set(MongoSessionMode.DEMO);
+            r.reject(replacement, retry);
+            MongoSessionModeContext.set(MongoSessionMode.REAL);
+            assertThatThrownBy(() -> r.calls.handle(replacement, "room", "peer", retry))
+                    .isInstanceOf(IllegalArgumentException.class);
+            when(replacement.isOpen()).thenReturn(false);
+            r.reject(replacement, retry);
+        }
+    }
+
+    @Test
+    void callMembersModerateAndRelayOnlyAtTheCurrentEpoch() throws Exception {
+        try (var r = new CallRoom()) {
+            var join = r.join();
+            r.send(r.host, join);
+            r.send(r.host, join);
+            r.reject(r.peer, join);
+            r.reject(r.host, r.join());
+            r.reject(r.peer, r.frame("leave", null, null, null, null));
+            r.send(r.peer, r.frame("configuration", null, null, null, null));
+            assertThat(r.events.getLast().kind()).isEqualTo("invite");
+            r.send(r.peer, r.join());
+            r.reject(r.peer, r.frame("mute", "host", null, null, true));
+            r.reject(r.host, r.frame("mute", "other", null, null, true));
+            r.reject(r.host, r.frame("mute", "host", null, null, true));
+            r.reject(r.host, r.frame("mute", "peer", null, null, null));
+            for (boolean muted : new boolean[]{true, false}) {
+                r.send(r.host, r.frame("mute", "peer", null, null, muted));
+                var roster = r.events.getLast().participants();
+                assertThat(roster).extracting(ChatCallSignalingService.Participant::sessionId).containsExactly("host", "peer");
+                assertThat(roster.getFirst().moderator()).isTrue();
+                assertThat(roster.getLast().mutedByAdmin()).isEqualTo(muted);
+            }
+            var commit = r.frame("commit", null, "opaque", 0L, null);
+            r.reject(r.peer, commit);
+            r.reject(r.host, r.frame("commit", null, "opaque", null, null));
+            r.reject(r.host, r.frame("commit", null, null, 0L, null));
+            r.reject(r.host, r.frame("commit", null, "a".repeat(49153), 0L, null));
+            r.events.clear();
+            r.send(r.host, commit);
+            assertThat(r.events).singleElement().satisfies(e -> {
+                assertThat(e.kind()).isEqualTo("mls");
+                assertThat(e.epoch()).isEqualTo(1);
+                assertThat(e.data()).isEqualTo("opaque");
+            });
+            verify(r.registry).sendEvent(r.host, Map.of("type", "call", "chatId", "room", "kind", "committed",
+                    "callId", r.id, "epoch", 1L));
+            r.reject(r.host, commit);
+            r.reject(r.host, r.frame("unknown", null, null, null, null));
+            r.reject(r.host, r.frame("signal", "peer", null, null, null));
+            r.reject(r.host, r.frame("signal", "peer", "a".repeat(49153), null, null));
+            r.reject(r.host, r.frame("signal", "other", "opaque", null, null));
+            r.reject(r.host, r.frame("signal", "host", "opaque", null, null));
+            var signal = r.frame("signal", "peer", "a".repeat(49152), null, null);
+            r.send(r.host, signal);
+            assertThat(r.events.getLast().kind()).isEqualTo("signal");
+            r.events.clear();
+            when(r.access.hasChatAccess("room", "peer")).thenReturn(false, true);
+            r.send(r.host, signal);
+            assertThat(r.events).isEmpty();
+            r.send(r.peer, r.frame("leave", null, null, null, null));
+            assertThat(r.events.getLast().participants()).hasSize(1);
+            r.send(r.host, r.frame("leave", null, null, null, null));
+            assertThat(r.events.getLast().kind()).isEqualTo("ended");
+            r.reject(r.host, signal);
         }
     }
 

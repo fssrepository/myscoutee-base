@@ -106,9 +106,17 @@ class ChatCallTests(unittest.IsolatedAsyncioTestCase):
             probe.assert_called_once()
             await call.close()
             self.assertEqual(payload()["action"], "disconnect")
+            end = transition.await_count
+            await call.close()
+            self.assertFalse(await call.receive(dict(action="signal")))
+            self.assertIsNone(await call.frame(dict(frame=dict(kind="signal"))))
+            self.assertEqual(transition.await_count, end)
+            call = Call(ws, dict(userId="v"), "room")
+            self.assertTrue(await call.receive(dict(action="join", nodeId="owned-1")))
             self.assertTrue(await call.receive(dict(action="leave")))
             await call.close()
             self.assertEqual(payload()["action"], "leave")
+            call = Call(ws, dict(userId="v"), "room")
             os.environ["CHAT_CALL_STUN_URLS"] = "stun:first,https://invalid"
             self.assertFalse(await configure())
             self.assertFalse(await call.receive(None))

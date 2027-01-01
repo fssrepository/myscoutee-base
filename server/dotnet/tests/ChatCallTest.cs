@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Threading;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -82,10 +85,20 @@ public sealed class ChatCallTest
             Assert.IsTrue(await receive(join));
             await close();
             Assert.AreEqual("disconnect", sent[^1].Text("action"));
-            Assert.IsTrue(await receive(new Doc("action", "leave")));
+            var end = sent.Count;
             await close();
-            Assert.AreEqual("leave", sent[^1].Text("action"));
+            Assert.IsFalse(await receive(new Doc("action", "signal")));
+            var frame = CallType.GetMethod("Frame").CreateDelegate<Func<Doc, Task<byte[]>>>(call);
+            Assert.IsNull(await frame(new Doc("frame", new Doc("kind", "signal"))));
+            Assert.AreEqual(end, sent.Count);
+
+            var next = Activator.CreateInstance(CallType, ctx, new Doc("userId", "viewer"), "room");
+            receive = CallType.GetMethod("Receive").CreateDelegate<Func<Doc, Task<bool>>>(next);
             Assert.IsFalse(await receive(new Doc("action", "disconnect")));
+            Assert.IsTrue(await receive(join));
+            Assert.IsTrue(await receive(new Doc("action", "leave")));
+            await CallType.GetMethod("Close").CreateDelegate<Func<Task>>(next)();
+            Assert.AreEqual("leave", sent[^1].Text("action"));
         }
         finally
         {
@@ -94,6 +107,67 @@ public sealed class ChatCallTest
             Environment.SetEnvironmentVariable(urls, oldUrls);
             Environment.SetEnvironmentVariable(port, oldPort);
         }
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task ProbeUsesTheMockBindingReplyAndExpiresItsCache()
+    {
+        const string host = "CHAT_CALL_STUN_HEALTH_HOST";
+        var oldHost = Environment.GetEnvironmentVariable(host);
+        var probe = CallType.GetField("probe", BindingFlags.Static | BindingFlags.NonPublic);
+        var deadline = CallType.GetField("deadline", BindingFlags.Static | BindingFlags.NonPublic);
+        var available = CallType.GetMethod("Available", BindingFlags.Static | BindingFlags.NonPublic)
+            .CreateDelegate<Func<Task<bool>>>();
+        var oldProbe = probe.GetValue(null);
+        var oldDeadline = deadline.GetValue(null);
+        using var mock = new UdpClient(new IPEndPoint(IPAddress.Loopback, 3478));
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        try
+        {
+            Environment.SetEnvironmentVariable(host, "127.0.0.1");
+            probe.SetValue(null, null);
+            var active = available();
+            var request = await mock.ReceiveAsync(cancel.Token);
+            Assert.AreEqual(20, request.Buffer.Length);
+            Assert.AreEqual(1, (int)request.Buffer[1]);
+            request.Buffer[0] = 1;
+            await mock.SendAsync(request.Buffer, request.RemoteEndPoint, cancel.Token);
+            Assert.IsTrue(await active);
+            Assert.AreSame(active, available());
+            deadline.SetValue(null, 0L);
+            var expired = available();
+            await mock.ReceiveAsync(cancel.Token);
+            Assert.IsFalse(await expired);
+        }
+        finally
+        {
+            probe.SetValue(null, oldProbe);
+            deadline.SetValue(null, oldDeadline);
+            Environment.SetEnvironmentVariable(host, oldHost);
+        }
+    }
+
+    [TestMethod]
+    public async Task RejectedDemoTransitionDoesNotRequireADisconnect()
+    {
+        var rooms = new MongoRead.Script("chats") { Rows = [new Doc("id", "room").Add("ownerUserId", "viewer")] };
+        var sent = new List<Doc>();
+        using var services = ChatStreamTest.RecordingRedis([], calls: sent, acceptCall: (key, moderator) =>
+        {
+            Assert.AreEqual("call:true:room", key);
+            Assert.AreEqual("true", moderator);
+            return false;
+        });
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        ctx.Items[typeof(Clients)] = rooms.Database();
+        ctx.Request.Headers["X-App-Session-Kind"] = "demo";
+        var call = Activator.CreateInstance(CallType, ctx, new Doc("userId", "viewer").Add("hostTier", "admin"), "room");
+        var receive = CallType.GetMethod("Receive").CreateDelegate<Func<Doc, Task<bool>>>(call);
+        Assert.IsFalse(await receive(new Doc("action", "signal")));
+        Assert.AreEqual(1, sent.Count);
+        await CallType.GetMethod("Close").CreateDelegate<Func<Task>>(call)();
+        Assert.AreEqual(1, sent.Count);
     }
 
     [TestMethod]

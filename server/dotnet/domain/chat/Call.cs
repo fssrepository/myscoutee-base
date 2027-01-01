@@ -15,6 +15,7 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
     long minute;
     int count;
     bool joined;
+    volatile bool closed;
     static readonly object ProbeLock = new();
     static Task<bool>? probe;
     static long deadline;
@@ -63,7 +64,7 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
         var current = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
         if (current != minute) { minute = current; count = 0; }
         var action = data.Text("action");
-        if (++count > 512 || action == "disconnect") return false;
+        if (closed || ++count > 512 || action == "disconnect") return false;
         await Chats.Require(ctx.Db(), user, chatId);
         if (action is "configuration" or "join")
         {
@@ -85,10 +86,15 @@ sealed class Call(HttpContext ctx, Doc user, string chatId)
         if (ok && action is "join" or "leave") joined = action == "join";
         return ok;
     }
-    public async Task Close() { if (joined) await Dispatch(new Doc("action", "disconnect")); }
+    public async Task Close()
+    {
+        if (closed) return;
+        closed = true;
+        if (joined) await Dispatch(new Doc("action", "disconnect"));
+    }
     public async Task<byte[]?> Frame(Doc packet)
     {
-        if (packet.Text("except") == session || packet.Contains("targets") && !packet.Object("targets").Flag(session)) return null;
+        if (closed || packet.Text("except") == session || packet.Contains("targets") && !packet.Object("targets").Flag(session)) return null;
         await Chats.Require(ctx.Db(), user, chatId);
         var frame = packet.Object("frame");
         var row = frame.Names.ToDictionary(k => k, k => frame.Value(k));

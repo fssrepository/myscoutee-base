@@ -55,6 +55,7 @@ class Call:
         self.user, self.cid, self.ws = user, cid, ws
         self.minute = self.count = 0
         self.joined = False
+        self.closed = False
 
     async def dispatch(self, data):
         u = self.user
@@ -76,7 +77,7 @@ class Call:
         if self.minute != minute:
             self.minute, self.count = minute, 0
         self.count += 1
-        if self.count > 512 or not isinstance(data, dict) or data.get("action") == "disconnect":
+        if self.closed or self.count > 512 or not isinstance(data, dict) or data.get("action") == "disconnect":
             return False
         await require(db(self.ws), self.user, self.cid)
         action = data.get("action")
@@ -96,12 +97,15 @@ class Call:
         return ok
 
     async def close(self):
+        if self.closed:
+            return
+        self.closed = True
         if self.joined:
             await self.dispatch({"action": "disconnect"})
 
     async def frame(self, packet):
         targets = packet.get("targets")
-        if packet.get("except") == self.id or targets is not None and targets.get(self.id) is not True:
+        if self.closed or packet.get("except") == self.id or targets is not None and targets.get(self.id) is not True:
             return None
         await require(db(self.ws), self.user, self.cid)
         frame = packet["frame"]
