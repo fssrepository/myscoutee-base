@@ -6,6 +6,7 @@ require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/bootstrap.php";
 require_once __DIR__ . "/../domain/accounts/session.php";
 require_once __DIR__ . "/../domain/localization/bundle.php";
+require_once __DIR__ . "/../domain/help/documents.php";
 require_once __DIR__ . "/../domain/platform/configuration.php";
 
 function testDeploymentLandingEntry(): void
@@ -52,7 +53,16 @@ function deploymentFixture(): array
         }
     };
     $app->real = $app->demo = new class($collection) extends \MongoDB\Database {
-        public function __construct(public \MongoDB\Collection $deploymentConfigurations) {}
+        public $i18n_bundles, $i18n_messages;
+        public function __construct(public \MongoDB\Collection $deploymentConfigurations)
+        {
+            $this->i18n_bundles = new class {
+                public function findOne($filter) { return null; }
+            };
+            $this->i18n_messages = new class {
+                public function find($filter, $options) { return []; }
+            };
+        }
     };
     $connection = new class extends \Workerman\Connection\TcpConnection {
         public $response;
@@ -255,3 +265,22 @@ function testActiveFirebaseOnlyServesVerifiedPublicFields(): void
 
 testActiveFirebaseOnlyServesVerifiedPublicFields();
 echo "PASS testActiveFirebaseOnlyServesVerifiedPublicFields\n";
+
+function testDemoRejectsFirebaseCapabilityWithoutContactingProvider(): void
+{
+    [$app, $collection, $connection, $doc] = deploymentFixture();
+    $collection->row = $doc;
+    $body = json_encode(["kind" => "FIREBASE_AUTHENTICATION"]);
+    $ctx = new Context($app, new \Workerman\Protocols\Http\Request(
+        "POST /operator/configuration/tests?sessionKind=demo HTTP/1.1\r\nHost: local\r\nContent-Length: " . strlen($body) . "\r\n\r\n" . $body
+    ), $connection);
+    $ctx->delegated = ["operator" => true];
+    $result = deploymentConfiguration($ctx);
+    if ($result["success"] !== false || $result["firebase"] !== null || $result["kind"] !== "FIREBASE_AUTHENTICATION"
+        || $collection->reads !== 1 || $collection->row !== $doc) {
+        throw new \RuntimeException("Unexpected Firebase capability response in demo mode");
+    }
+}
+
+testDemoRejectsFirebaseCapabilityWithoutContactingProvider();
+echo "PASS testDemoRejectsFirebaseCapabilityWithoutContactingProvider\n";
