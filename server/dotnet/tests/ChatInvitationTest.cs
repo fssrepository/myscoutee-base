@@ -1,8 +1,4 @@
 using System;
-using System.Reflection;
-using MongoDB.Driver.Core.Clusters;
-using MongoDB.Driver.Core.Connections;
-using MongoDB.Driver.Core.Servers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -208,15 +204,10 @@ public sealed class ChatInvitationTest
     [TestMethod]
     public async Task DuplicateKeyConflictsAndOtherDriverFailures()
     {
-        var connection = new ConnectionId(new ServerId(new ClusterId(), new System.Net.DnsEndPoint("mock", 27017)));
         access.TransactionRows = [];
         foreach (var code in new[] { 11000, 121 })
         {
-            // The driver only exposes an internal constructor for a server write error.
-            var category = code == 11000 ? ServerErrorCategory.DuplicateKey : ServerErrorCategory.Uncategorized;
-            var write = (WriteError)Activator.CreateInstance(typeof(WriteError), BindingFlags.Instance | BindingFlags.NonPublic,
-                null, new object[] { category, code, "write", new Doc() }, null);
-            access.Insert = _ => throw new MongoWriteException(connection, write, null, null);
+            access.Insert = _ => throw MongoRead.WriteFailure(code);
             await Reject(code == 11000 ? 409 : 503, new { action = "request" });
         }
     }

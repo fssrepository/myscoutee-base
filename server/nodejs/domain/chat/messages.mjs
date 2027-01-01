@@ -375,10 +375,17 @@ function attachmentFields(attachments) {
 }
 
 export async function write(req, profile, chatId, data, action = 'send', id = '', clientId = '') {
+  try {
+    return await writeMessage(req, profile, chatId, data, action, id.trim(), clientId.trim());
+  } catch (error) {
+    if (error instanceof MongoError) fail(503);
+    throw error;
+  }
+}
+
+async function writeMessage(req, profile, chatId, data, action, id, clientId) {
   const db = req.db;
   if (!Object.hasOwn(chatActions, action)) fail(404);
-  id = id.trim();
-  clientId = clientId.trim();
   if (action !== 'send' && !id) fail(400);
   const { viewer, copies, actor: user } = await requireChat(db, profile, chatId);
   chatId = viewer.id;
@@ -422,9 +429,9 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
     try {
       await rows.insertOne(msg);
     } catch (e) {
-      if (e.code !== 11000) throw e;
+      if (!clientId || e.code !== 11000) throw e;
       const saved = await rows.findOne({ _id: msg._id, 'senderAvatar.id': uid });
-      if (!saved) fail(409);
+      if (!saved) fail(503);
       return (await project(db, [saved], user, viewer))[0];
     }
     if (msg.replyTo) msg.replyTo = await finishReply(rows, msg, data.replyTo);

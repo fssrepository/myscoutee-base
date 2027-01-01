@@ -211,13 +211,21 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         message.setMongoId(ChatMessage.buildMongoId(accessSnapshot.chatId(), message.getId()));
         var quote = ChatPrivacyService.stageReply(message);
         message.refreshMessageSearchFields();
-        if (StringUtils.hasText(message.getClientId())) {
-            try { chatMessagesRepository.insert(message); }
-            catch (DuplicateKeyException duplicate) {
-                return messageForViewer(chatMessagesRepository.findByChatIdAndMessageId(
-                        accessSnapshot.chatId(), message.getId()).orElseThrow(), userId, accessSnapshot.viewerChat());
+        try {
+            if (StringUtils.hasText(message.getClientId())) {
+                try {
+                    chatMessagesRepository.insert(message);
+                } catch (DuplicateKeyException duplicate) {
+                    var previous = chatMessagesRepository.findByChatIdAndMessageId(accessSnapshot.chatId(), message.getId())
+                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Stored message unavailable."));
+                    return messageForViewer(previous, userId, accessSnapshot.viewerChat());
+                }
+            } else {
+                chatMessagesRepository.save(message);
             }
-        } else chatMessagesRepository.save(message);
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Message storage unavailable.", unavailable);
+        }
         ChatPrivacyService.finishReply(chatMessagesRepository, message, quote);
         ChatStreamEvent streamEvent = messageEvent(accessSnapshot.chatId(), message, chatDocuments);
         CompletableFuture<Boolean> redisPublish = publishChatEventAsync(streamEvent);

@@ -253,3 +253,43 @@ if (count($events) !== 9 || $payload["text"] !== "" || isset($payload["messageAt
     throw new \RuntimeException("Unexpected stream payload");
 }
 echo "PASS message changes and search fields\n";
+
+$retryRows = $db->chatMessages = new class {
+    public array $inserted;
+    public int $code = 11000, $finds = 0;
+    public function insertOne(array $message): never
+    {
+        $this->inserted = $message;
+        throw new \MongoDB\Driver\Exception\RuntimeException("write", $this->code);
+    }
+    public function findOne(array $filter): ?array
+    {
+        if ($filter !== ["_id" => $this->inserted["_id"], "senderAvatar.id" => "v"]) {
+            throw new \RuntimeException("Retry must match stored sender and key");
+        }
+        return match (++$this->finds) {
+            1 => ["text" => "original"] + $this->inserted,
+            2 => null,
+            default => throw new \MongoDB\Driver\Exception\RuntimeException("read"),
+        };
+    }
+};
+$viewer = ["userId" => "v"];
+$people->rows = [$viewer];
+$retry = fn($client) => writeMessage($ctx, $viewer, "room", ["text" => "retry"], "send", "", $client);
+$original = $retry(" client ");
+if ($original["text"] !== "original" || !$original["mine"] || $original["senderName"] !== "v"
+    || $retryRows->inserted["clientId"] !== "client") throw new \RuntimeException("Wrong stored message");
+foreach ([["client", 11000], ["client", 11000], [" ", 11000], ["client", 121]] as [$client, $code]) {
+    $retryRows->code = $code;
+    try {
+        $retry($client);
+        throw new \RuntimeException("Unexpected replay");
+    } catch (Rejected $e) {
+        if ($e->getCode() !== 503 || (trim($client) !== "") !== ($retryRows->inserted["id"] === $original["id"])) throw $e;
+    }
+}
+if ($retryRows->finds !== 3 || $events !== $ctx->server->redis->commands || count($rooms->batches) !== 8 || count($people->batches) !== 1) {
+    throw new \RuntimeException("Duplicate send changed room, counters or events");
+}
+echo "PASS stable retries return only the previous message\n";

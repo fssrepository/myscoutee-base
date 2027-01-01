@@ -524,6 +524,50 @@ mod tests {
     use crate::{common::redis::Client, mongo_test::Mongo};
 
     #[tokio::test]
+    async fn only_stable_sends_can_return_the_previous_message() {
+        use crate::mongo_test::cursor;
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"v"};
+        let stable = name_uuid("v\nclient").to_string();
+        let previous = doc! {"id":&stable,"text":"original","senderAvatar":{"id":"v"}};
+        for (client, code, tail, success) in [
+            (" client ", 11000, vec![cursor("chatMessages",vec![previous]),cursor("users",vec![owner.clone()])], true),
+            ("client", 11000, vec![cursor("chatMessages",vec![])], false),
+            ("client", 11000, vec![doc! {"ok":0,"code":13,"errmsg":"read"}], false),
+            (" ", 11000, vec![], false),
+            ("client", 121, vec![], false),
+        ] {
+            let mut replies = vec![
+                cursor("chats",vec![doc! {"ownerUserId":"v","id":"room"}]),
+                cursor("accessPolicyDefinitions",vec![doc! {"resourceType":"chat","permission":"message"}]),
+                cursor("accessGrants",vec![]),
+                doc! {"ok":1,"n":0,"writeErrors":[{"index":0,"code":code,"errmsg":"write"}]},
+            ];
+            replies.extend(tail);
+            let expected = replies.len();
+            let mongo = Mongo::new(replies).await;
+            let request = MessageRequest { text: "retry".into(), ..Default::default() };
+            let result = chats(&mongo,&owner,&redis).write_message("room","","send","",client,request).await;
+            if success {
+                let item = result.unwrap();
+                assert_eq!(item["id"], stable);
+                assert_eq!(item["text"], "original");
+                assert_eq!(item["mine"], true);
+            } else {
+                assert_eq!(result.unwrap_err(), STORAGE);
+            }
+            let calls = mongo.commands();
+            assert_eq!(calls.len(),expected);
+            let inserted = calls[3].get_array("documents").unwrap()[0].as_document().unwrap();
+            assert_eq!(text(inserted,"id") == stable, !client.trim().is_empty());
+            assert_eq!(text(inserted,"clientId"),client.trim());
+            if calls.len() > 4 {
+                assert_eq!(calls[4].get_document("filter").unwrap(), &doc! {"chatId":"room","id":&stable});
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn unchanged_edits_require_ownership_and_do_not_republish() {
         use crate::mongo_test::cursor;
         let redis = Client::new("127.0.0.1:0").unwrap();

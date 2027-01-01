@@ -73,7 +73,22 @@ async fn connection(mut stream: TcpStream, script: Arc<Mutex<Script>>) -> io::Re
             _ => None,
         };
         let mut body = start.and_then(|i| message.get(i..)).ok_or_else(|| io::Error::other("unexpected opcode"))?;
-        let command = Document::from_reader(&mut body).map_err(io::Error::other)?;
+        let mut command = Document::from_reader(&mut body).map_err(io::Error::other)?;
+        // The driver can send inserts as OP_MSG document sequences after the command body.
+        while opcode == 2013 && body.first() == Some(&1) {
+            let size = body.get(1..5).ok_or_else(|| io::Error::other("missing sequence size"))?;
+            let size = u32::from_le_bytes(size.try_into().unwrap()) as usize;
+            let sequence = body.get(5..1 + size).ok_or_else(|| io::Error::other("invalid sequence size"))?;
+            let end = sequence.iter().position(|&b| b == 0).ok_or_else(|| io::Error::other("missing sequence name"))?;
+            let name = std::str::from_utf8(&sequence[..end]).map_err(io::Error::other)?;
+            let mut rows = &sequence[end + 1..];
+            let mut documents = Vec::new();
+            while !rows.is_empty() {
+                documents.push(Document::from_reader(&mut rows).map_err(io::Error::other)?);
+            }
+            command.insert(name, documents);
+            body = &body[1 + size..];
+        }
         let response = match command.keys().next().map(|s| s.to_ascii_lowercase()).as_deref() {
             Some("hello" | "ismaster") => doc! {
                 "ok": 1, "ismaster": true, "isWritablePrimary": true,

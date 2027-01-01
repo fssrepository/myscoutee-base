@@ -206,6 +206,49 @@ public sealed class ChatStreamTest
     }
 
     [TestMethod]
+    public async Task OnlyStableSendsReplayStoredMessagesWithoutAnotherNotification()
+    {
+        var owner = new Doc("userId", "v");
+        var policy = new MongoRead.Script("accessPolicyDefinitions") {
+            Rows = [new Doc("permission", "message").Add("resourceType", "chat").Add("grants", new BsonArray())]
+        };
+        var users = new MongoRead.Script("users") { Rows = [owner], Related = policy };
+        var rooms = new MongoRead.Script("chats") {
+            Rows = [new Doc("id", "room").Add("ownerUserId", "v")], Related = users
+        };
+        var messages = new MongoRead.Script("chatMessages") { Related = rooms };
+        int code = 11000;
+        Doc inserted = null;
+        messages.Insert = item => {
+            inserted = item;
+            throw MongoRead.WriteFailure(code);
+        };
+        messages.SelectRows = filter => {
+            Assert.AreEqual(new Doc("_id", inserted["_id"]).Add("senderAvatar.id", "v"), filter);
+            return messages.Finds == 1 ? [new Doc(inserted.Elements).Set("text", "original")] : [];
+        };
+        var ctx = new DefaultHttpContext();
+        ctx.Items[typeof(Clients)] = messages.Database();
+        async Task<JsonElement> Retry(string client) => JsonSerializer.SerializeToElement(
+            await Messages.Write(ctx, owner, "room", new Doc("text", "retry"), client: client));
+        var original = await Retry(" client ");
+        Assert.AreEqual("original", original.GetProperty("text").GetString());
+        Assert.IsTrue(original.GetProperty("mine").GetBoolean());
+        Assert.AreEqual("v", original.GetProperty("senderName").GetString());
+        Assert.AreEqual("client", inserted.Text("clientId"));
+        foreach (var (client, failure, error) in new[] {
+            ("client", 11000, ""), ("client", 11000, "find"), (" ", 11000, ""), ("client", 121, "")
+        }) {
+            code = failure;
+            messages.Failure = error;
+            var unavailable = await Assert.ThrowsAsync<BadHttpRequestException>(() => Retry(client));
+            Assert.AreEqual(503, unavailable.StatusCode);
+            Assert.AreEqual(client.Trim() != "", original.GetProperty("id").GetString() == inserted.Text("id"));
+        }
+        Assert.AreEqual(3, messages.Finds);
+    }
+
+    [TestMethod]
     public async Task ReadReceiptsOnlyCountChangedMessagesAndUseTheAccountInbox()
     {
         var writes = new List<object[]>();

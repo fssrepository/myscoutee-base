@@ -211,3 +211,41 @@ test('send and changes refresh the preview, reaction ids and attachment keys wit
   assert.equal(events.at(-1).text, '');
   assert.equal(events.at(-1).messageAttachmentKeys, undefined);
 });
+
+test('only stable sends can replay the stored result without another notification or counter change', async t => {
+  const { db, rows } = fixture(t);
+  rows.chats = [{ _id: 'mine', id: 'room', ownerUserId: 'v' }];
+  const viewer = { userId: 'v' };
+  rows.users = [viewer];
+  rows.accessPolicyDefinitions = [{ permission: 'chat.message', resourceType: 'chat', grants: [] }];
+  let inserted, finds = 0, code = 11000;
+  const collection = db.collection;
+  db.collection = name => name !== 'chatMessages' ? collection(name) : {
+    insertOne(msg) {
+      inserted = msg;
+      throw new MongoServerError({ code, message: 'write' });
+    },
+    findOne(query) {
+      assert.deepEqual(query, { _id: inserted._id, 'senderAvatar.id': 'v' });
+      if (++finds === 1) return { ...inserted, text: 'original' };
+      if (finds === 2) return null;
+      throw new MongoServerError({ message: 'read' });
+    },
+  };
+  const retry = client => write({ db, query: {} }, viewer, 'room', { text: 'retry' }, 'send', '', client);
+  const original = await retry(' client ');
+  assert.equal(original.text, 'original');
+  assert.equal(original.mine, true);
+  assert.equal(original.senderName, 'v');
+  assert.equal(inserted.clientId, 'client');
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(retry('client'), { statusCode: 503 });
+    assert.equal(inserted.id, original.id);
+  }
+  await assert.rejects(retry(' '), { statusCode: 503 });
+  assert.notEqual(inserted.id, original.id);
+  code = 121;
+  await assert.rejects(retry('client'), { statusCode: 503 });
+  assert.equal(finds, 3);
+  assert.deepEqual(rows.writes, []);
+});

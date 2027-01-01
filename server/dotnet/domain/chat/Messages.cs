@@ -387,10 +387,14 @@ public static class Messages
 
     public static async Task<View> Write(HttpContext ctx, Doc user, string id, Doc data, string action = "send", string key = "", string client = "")
     {
+        try { return await WriteMessage(ctx, user, id, data, action, key.Trim(), client.Trim()); }
+        catch (MongoException) { throw Reject(503); }
+    }
+
+    static async Task<View> WriteMessage(HttpContext ctx, Doc user, string id, Doc data, string action, string key, string client)
+    {
         var db = ctx.Db();
         if (!Policy.ChatActions.TryGetValue(action, out var policy)) throw Reject(404);
-        key = key.Trim();
-        client = client.Trim();
         if (action != "send" && key == "") throw Reject(400);
         var profileId = user.Text("userId");
         (var viewer, var copies, _, user) = await ResolveRoom(db, user, id, false);
@@ -425,9 +429,9 @@ public static class Messages
                 { "messageSenderUserIds", new BsonArray { uid } }, { "messageReadByUserIds", new BsonArray() }
             }.Elements);
             try { await rows.InsertOneAsync(msg); }
-            catch (MongoWriteException e) when (e.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            catch (MongoWriteException e) when (client != "" && e.WriteError?.Category == ServerErrorCategory.DuplicateKey)
             {
-                var saved = await rows.Find(new Doc { { "_id", msg["_id"] }, { "senderAvatar.id", uid } }).FirstOrDefaultAsync() ?? throw Reject(409);
+                var saved = await rows.Find(new Doc { { "_id", msg["_id"] }, { "senderAvatar.id", uid } }).FirstOrDefaultAsync() ?? throw Reject(503);
                 return (await Project(db, [saved], user, viewer))[0];
             }
             if (msg["replyTo"].IsBsonDocument) msg["replyTo"] = await FinishReply(rows, msg, data.Object("replyTo"));

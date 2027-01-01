@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, MagicMock
-from pymongo.errors import OperationFailure
+from pymongo.errors import DuplicateKeyError, OperationFailure
+from starlette.exceptions import HTTPException
 from base.domain.chat.messages import activity_recipients, mark, message_delivery, publish, write
 
 from base.domain.chat.socket import frame
@@ -167,6 +168,40 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         event = json.loads(req.app.state.redis.xadd.await_args.args[1]["payload"])
         self.assertEqual(event["text"], "")
         self.assertNotIn("messageAttachmentKeys", event)
+
+    async def test_stable_retries_never_publish_or_increment_again(self):
+        viewer = dict(userId="v")
+        req = MagicMock(headers={}, query_params={})
+        database = req.app.state.real
+        database.chats.find.return_value.to_list = AsyncMock(return_value=[dict(_id="mine", id="room", ownerUserId="v")])
+        database.users.find.return_value.__aiter__.return_value = [viewer]
+        policies = database.accessPolicyDefinitions.aggregate = AsyncMock()
+        policies.return_value.to_list.return_value = [dict(permission="chat.message", resourceType="chat", grants=[])]
+        rows = database.chatMessages
+        rows.insert_one = AsyncMock(side_effect=DuplicateKeyError("duplicate"))
+
+        def previous(query):
+            inserted = rows.insert_one.await_args.args[0]
+            self.assertEqual(query, {"_id": inserted["_id"], "senderAvatar.id": "v"})
+            return dict(inserted, text="original")
+
+        rows.find_one = AsyncMock(side_effect=previous)
+        async def retry(client):
+            return await write(req, viewer, "room", dict(text="retry"), client=client)
+        original = await retry(" client ")
+        self.assertEqual((original["text"], original["senderName"], original["mine"]), ("original", "v", True))
+        self.assertEqual(rows.insert_one.await_args.args[0]["clientId"], "client")
+        rows.find_one.side_effect = [None, OperationFailure("read")]
+        for client in ["client", "client", " ", "client"]:
+            if rows.insert_one.await_count == 4:
+                rows.insert_one.side_effect = OperationFailure("write")
+            with self.assertRaises(HTTPException) as error:
+                await retry(client)
+            self.assertEqual(error.exception.status_code, 503)
+            self.assertEqual(rows.insert_one.await_args.args[0]["id"] == original["id"], bool(client.strip()))
+        self.assertEqual(rows.find_one.await_count, 3)
+        database.chats.bulk_write.assert_not_called()
+        req.app.state.redis.xadd.assert_not_called()
 
     async def test_mark_only_counts_modified_messages_and_uses_account_inbox(self):
         import json

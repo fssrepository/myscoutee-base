@@ -13,6 +13,9 @@ using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Bson.Serialization.Serializers;
 using MongoDB.Driver;
+using MongoDB.Driver.Core.Clusters;
+using MongoDB.Driver.Core.Connections;
+using MongoDB.Driver.Core.Servers;
 
 namespace MyScoutee.Tests;
 
@@ -22,6 +25,16 @@ public class MongoRead : DispatchProxy
 {
     Func<MethodInfo, object[], object> invoke;
     protected override object Invoke(MethodInfo method, object[] args) => invoke(method, args);
+
+    internal static MongoWriteException WriteFailure(int code)
+    {
+        var connection = new ConnectionId(new ServerId(new ClusterId(), new System.Net.DnsEndPoint("mock", 27017)));
+        // The driver only exposes an internal constructor for a server write error.
+        var category = code == 11000 ? ServerErrorCategory.DuplicateKey : ServerErrorCategory.Uncategorized;
+        var error = (WriteError)Activator.CreateInstance(typeof(WriteError), BindingFlags.Instance | BindingFlags.NonPublic,
+            null, new object[] { category, code, "write", new BsonDocument() }, null);
+        return new MongoWriteException(connection, error, null, null);
+    }
 
     internal static T Mock<T>(Func<MethodInfo, object[], object> handler) where T : class
     {

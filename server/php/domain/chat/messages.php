@@ -4,7 +4,6 @@ namespace MyScoutee;
 
 use MongoDB\Database;
 use MongoDB\Operation\FindOneAndUpdate;
-use MongoDB\Driver\Exception\BulkWriteException;
 const STREAM = "activities:chat:messages";
 const MESSAGE_ORDER = ["sentAtIso" => -1, "id" => -1];
 
@@ -497,10 +496,18 @@ function writeMessage(
     string $id = "",
     string $client = "",
 ): array {
+    try {
+        return persistMessage($ctx, $u, $cid, $data, $action, trim($id), trim($client));
+    } catch (\MongoDB\Driver\Exception\Exception) {
+        reject(503);
+    }
+}
+
+function persistMessage(
+    Context $ctx, array $u, string $cid, array $data, string $action, string $id, string $client,
+): array {
     $db = $ctx->db;
     if (!isset(CHAT_ACTIONS[$action])) reject(404);
-    $id = trim($id);
-    $client = trim($client);
     if ($action !== "send" && $id === "") reject(400);
     $profileId = $u["userId"];
     [$viewer, $copies, , $u] = requireChat($db, $u, $cid);
@@ -549,13 +556,13 @@ function writeMessage(
         ];
         try {
             $rows->insertOne($msg);
-        } catch (BulkWriteException $e) {
-            if ($e->getCode() !== 11000) {
+        } catch (\MongoDB\Driver\Exception\Exception $e) {
+            if ($client === "" || $e->getCode() !== 11000) {
                 throw $e;
             }
             $saved = $rows->findOne(["_id" => $msg["_id"], "senderAvatar.id" => $uid]);
             if (!$saved) {
-                reject(409);
+                reject(503);
             }
             return messageViews($db, [$saved], $u, $viewer)[0];
         }

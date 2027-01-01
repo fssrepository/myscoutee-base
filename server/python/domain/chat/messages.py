@@ -389,9 +389,15 @@ def attachment_fields(attachments):
 
 
 async def write(req, user, cid, data, action="send", key="", client=""):
+    try:
+        return await _write(req, user, cid, data, action, key.strip(), client.strip())
+    except PyMongoError as error:
+        raise HTTPException(503) from error
+
+
+async def _write(req, user, cid, data, action, key, client):
     if action not in chat_actions:
         raise HTTPException(404)
-    key, client = key.strip(), client.strip()
     if action != "send" and not key:
         raise HTTPException(400)
     database, profile_id = db(req), user["userId"]
@@ -442,9 +448,11 @@ async def write(req, user, cid, data, action="send", key="", client=""):
         try:
             await rows.insert_one(msg)
         except DuplicateKeyError:
+            if not client:
+                raise
             saved = await rows.find_one({"_id": msg["_id"], "senderAvatar.id": uid})
             if not saved:
-                raise HTTPException(409)
+                raise HTTPException(503)
             return (await project(database, [saved], user, chat))[0]
         if msg["replyTo"]:
             msg["replyTo"] = await finish_reply(rows, msg, data["replyTo"])

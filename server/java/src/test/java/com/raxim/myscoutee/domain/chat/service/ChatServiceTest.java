@@ -440,10 +440,22 @@ class ChatServiceTest {
         when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(user("viewer", "Viewer", "V")));
         var original = message("persisted", "viewer", "Viewer", "2026-09-25T10:00:00Z");
         when(chatMessagesRepository.insert(any(ChatMessage.class)))
-                .thenThrow(new org.springframework.dao.DuplicateKeyException("same client command"));
-        when(chatMessagesRepository.findByChatIdAndMessageId(eq("chat-1"), anyString())).thenReturn(Optional.of(original));
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("same client command"))
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("missing"))
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("unavailable"))
+                .thenThrow(new DataAccessResourceFailureException("insert"));
+        String stable = java.util.UUID.nameUUIDFromBytes("viewer\nshare:stable-command".getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        when(chatMessagesRepository.findByChatIdAndMessageId("chat-1", stable)).thenReturn(Optional.of(original))
+                .thenReturn(Optional.empty()).thenThrow(new DataAccessResourceFailureException("read"));
         var response = service.sendMessage("chat-1", "viewer", "shared message", "share:stable-command");
         assertThat(response.id()).isEqualTo("persisted");
+        assertThat(response.text()).isEqualTo("hello");
+        for (int i = 0; i < 3; i++) {
+            assertThatThrownBy(() -> service.sendMessage("chat-1", "viewer", "retry", " share:stable-command "))
+                    .hasMessageContaining("503");
+        }
+        verify(chatMessagesRepository, times(3)).findByChatIdAndMessageId("chat-1", stable);
+        verify(chatStreamPublisher, never()).publish(any());
         verify(chatMessagesRepository, never()).save(any(ChatMessage.class));
         verify(chatPushNotificationService, never()).notifyRecipients(anyList(), any());
         verify(mongoTemplate, never()).updateFirst(any(Query.class), any(Update.class), eq(Users.class));
