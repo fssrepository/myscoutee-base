@@ -148,10 +148,14 @@ public class ChatPrivacyService implements ChatPrivacy {
             if (page.size() < limit.getPageSize()) break;
         }
         // Change just the quote fields, including replies received while source messages were being removed.
-        for (int i = 0; i < sent.size(); i += 4096) {
-            chatMessagesRepository.redactReplies(chatId, sent.subList(i, Math.min(i + 4096, sent.size())), DELETED_SENDER, UNAVAILABLE);
-        }
+        redactReplies(chatMessagesRepository, chatId, sent);
         return changedAny;
+    }
+
+    static void redactReplies(ChatMessagesRepository messages, String chatId, List<String> sent) {
+        for (int i = 0; i < sent.size(); i += 4096) {
+            messages.redactReplies(chatId, sent.subList(i, Math.min(i + 4096, sent.size())), DELETED_SENDER, UNAVAILABLE);
+        }
     }
 
     private boolean removeMember(Chat chat, String userId) {

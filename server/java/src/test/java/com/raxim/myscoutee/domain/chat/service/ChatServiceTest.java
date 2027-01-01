@@ -571,6 +571,42 @@ class ChatServiceTest {
     }
 
     @Test
+    void messageChangeRequiresTheOriginalVersionAndUnredactedQuote() {
+        var message = new ChatMessage();
+        message.setMongoId("key");
+        message.setId("original");
+        message.setChatId("room");
+        message.setDeletedAtIso("");
+        var blank = new Document("$in", java.util.Arrays.asList(null, ""));
+        var key = new Document("_id", "key").append("chatId", "room");
+        assertThat(ChatOperations.messageVersion(message).getQueryObject())
+                .isEqualTo(new Document(key).append("editedAtIso", blank).append("deletedAtIso", blank));
+
+        var quote = new ChatMessage.ChatMessageReplyRecord();
+        quote.setText(" quote ");
+        message.setReplyTo(quote);
+        message.setEditedAtIso("then");
+        message.setDeletedAtIso("now");
+        Query version = ChatOperations.messageVersion(message);
+        message.setReplyTo(null);
+        message.setEditedAtIso(null);
+        message.setDeletedAtIso("later");
+        assertThat(version.getQueryObject()).isEqualTo(new Document(key)
+                .append("editedAtIso", "then").append("deletedAtIso", "now").append("replyTo.text", " quote "));
+        when(mongoTemplate.replace(version, message))
+                .thenReturn(UpdateResult.acknowledged(0L, 0L, null))
+                .thenThrow(new DataAccessResourceFailureException("write"))
+                .thenReturn(UpdateResult.acknowledged(1L, 0L, null));
+        assertThatThrownBy(() -> service.saveChange(version, message, true)).hasMessageContaining("409");
+        assertThatThrownBy(() -> service.saveChange(version, message, true)).hasMessageContaining("503");
+        service.saveChange(version, message, false);
+        verify(chatMessagesRepository, never()).redactReplies(any(), any(), any(), any());
+        service.saveChange(version, message, true);
+        verify(chatMessagesRepository).redactReplies("room", List.of("original"), "Deleted user", "Message unavailable");
+        verify(chatMessagesRepository, never()).save(any(ChatMessage.class));
+    }
+
+    @Test
     void pendingReplyKeepsOnlyTheReferenceUntilTheSourceIsVerified() {
         var message = new ChatMessage();
         assertThat(ChatPrivacyService.stageReply(message)).isNull();

@@ -343,6 +343,32 @@ function finishReply(object $rows, array $message, array $input): array
     return $result->getMatchedCount() ? $reply : $unavailable;
 }
 
+function saveMessageChange(object $rows, array $message, array $change): array
+{
+    $match = ["_id" => $message["_id"], "chatId" => $message["chatId"]];
+    foreach (["editedAtIso", "deletedAtIso"] as $field) {
+        $match[$field] = ($message[$field] ?? "") !== "" ? $message[$field] : ['$in' => [null, ""]];
+    }
+    if (isset($message["replyTo"])) {
+        $match["replyTo.text"] = $message["replyTo"]["text"] ?? null;
+    }
+    if (isset($change["deletedAtIso"])) {
+        $change += ["readBy" => [], "messageReadByUserIds" => [], "reactions" => [], "messageReactionUserIds" => []];
+    }
+    try {
+        $result = $rows->updateOne($match, ['$set' => $change]);
+        if (!$result->getMatchedCount()) {
+            reject(409);
+        }
+        if (isset($change["deletedAtIso"])) {
+            redactReplies($rows, $message);
+        }
+    } catch (\MongoDB\Driver\Exception\Exception) {
+        reject(503);
+    }
+    return $change + $message;
+}
+
 function messagePreview(array $latest): array
 {
     $deleted = text($latest, "deletedAtIso") !== "";
@@ -494,8 +520,7 @@ function writeMessage(
             default:
                 reject(404);
         }
-        $rows->updateOne(["_id" => $msg["_id"]], ['$set' => $change]);
-        $msg = $change + $msg;
+        $msg = saveMessageChange($rows, $msg, $change);
     }
     $latest = $action === "send" ? $msg : $rows->findOne(["chatId" => $cid], ["sort" => MESSAGE_ORDER]);
     $summary = messagePreview($latest);

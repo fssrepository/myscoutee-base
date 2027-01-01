@@ -3,8 +3,10 @@ import { mergeVotes, mapVotes, voters } from './polls.mjs';
 import { notify } from '../notifications/chat.mjs';
 import { authorize, chatActions } from '../access/policy.mjs';
 import { nameUUID } from '../../common/bootstrap.mjs';
+import { MongoError } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import { fail, text, strings } from '../../common/bootstrap.mjs';
+import { redactReplies } from '../accounts/purge.mjs';
 import { identify } from '../accounts/session.mjs';
 import { unread } from '../notifications/inbox.mjs';
 import { approvedPair, avatar, bounds, chatInitials, fetch, messageInstant, readCursor, profiles, requireChat, visibility } from './chats.mjs';
@@ -302,6 +304,24 @@ export function messagePreview(latest) {
   };
 }
 
+export async function saveChange(rows, message, change) {
+  const match = { _id: message._id, chatId: message.chatId };
+  for (const field of ['editedAtIso', 'deletedAtIso']) match[field] = message[field] || { $in: [null, ''] };
+  if (message.replyTo) match['replyTo.text'] = message.replyTo.text ?? null;
+  try {
+    if (change.deletedAtIso) Object.assign(change, {
+      readBy: [], messageReadByUserIds: [], reactions: [], messageReactionUserIds: [],
+    });
+    const result = await rows.updateOne(match, { $set: change });
+    if (!result.matchedCount) fail(409);
+    if (change.deletedAtIso) await redactReplies(rows, message);
+  } catch (error) {
+    if (error instanceof MongoError) fail(503);
+    throw error;
+  }
+  Object.assign(message, change);
+}
+
 export async function write(req, profile, chatId, data, action = 'send', id = '', clientId = '') {
   const db = req.db;
   const { viewer, copies, actor: user } = await requireChat(db, profile, chatId);
@@ -401,8 +421,7 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
       default:
         fail(404);
     }
-    await rows.updateOne({ _id: msg._id }, { $set: change });
-    Object.assign(msg, change);
+    await saveChange(rows, msg, change);
   }
   const latest = action === 'send' ? msg : await rows.findOne({ chatId }, { sort: order });
   const summary = messagePreview(latest);

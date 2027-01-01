@@ -568,12 +568,38 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         ChatMessage message = chatMessagesRepository
                 .findByChatIdAndMessageId(snapshot.chatId(), normalizedMessageId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Message not found."));
+        String previousDeletion = message.getDeletedAtIso();
+        Query version = messageVersion(message);
         mutator.apply(message, userId, user);
         message.refreshMessageSearchFields();
-        ChatMessage updatedMessage = chatMessagesRepository.save(message);
+        saveChange(version, message, !java.util.Objects.equals(previousDeletion, message.getDeletedAtIso()));
         refreshChatSummaries(snapshot.chatId(), snapshot.chatDocuments());
-        publishChatEvent(chatMessageMapper.toStreamEvent(snapshot.chatId(), updatedMessage));
-        return messageForViewer(updatedMessage, userId, snapshot.viewerChat());
+        publishChatEvent(chatMessageMapper.toStreamEvent(snapshot.chatId(), message));
+        return messageForViewer(message, userId, snapshot.viewerChat());
+    }
+
+    static Query messageVersion(ChatMessage message) {
+        Criteria version = Criteria.where("_id").is(message.getMongoId()).and("chatId").is(message.getChatId());
+        matchTimestamp(version.and("editedAtIso"), message.getEditedAtIso());
+        matchTimestamp(version.and("deletedAtIso"), message.getDeletedAtIso());
+        if (message.getReplyTo() != null) version.and("replyTo.text").is(message.getReplyTo().getText());
+        return Query.query(version);
+    }
+
+    private static void matchTimestamp(Criteria field, String timestamp) {
+        if (timestamp == null || timestamp.isEmpty()) field.in(null, "");
+        else field.is(timestamp);
+    }
+
+    void saveChange(Query version, ChatMessage message, boolean deleting) {
+        try {
+            if (mongoTemplate.replace(version, message).getMatchedCount() == 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "The message changed before it could be saved.");
+            }
+            if (deleting) ChatPrivacyService.redactReplies(chatMessagesRepository, message.getChatId(), List.of(message.getId()));
+        } catch (org.springframework.dao.DataAccessException error) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Message storage unavailable.", error);
+        }
     }
 
     void requireOwnMessage(ChatMessage message, String userId) {

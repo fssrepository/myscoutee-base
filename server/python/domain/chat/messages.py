@@ -4,11 +4,12 @@ import uuid
 
 from base.common.bootstrap import db, is_demo, name_uuid, strings, text
 from base.domain.access.policy import authorize, chat_actions
+from base.domain.accounts.purge import redact_replies
 from base.domain.accounts.session import body, identify, now
 from base.domain.notifications.chat import notify
 from base.domain.notifications.inbox import unread
 from pymongo import UpdateOne
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -316,6 +317,25 @@ def message_preview(latest):
     }
 
 
+async def save_change(rows, message, change):
+    match = {"_id": message["_id"], "chatId": message["chatId"]}
+    for field in ("editedAtIso", "deletedAtIso"):
+        match[field] = message.get(field) or {"$in": [None, ""]}
+    if message.get("replyTo") is not None:
+        match["replyTo.text"] = message["replyTo"].get("text")
+    if change.get("deletedAtIso"):
+        change = dict(change, readBy=[], messageReadByUserIds=[], reactions=[], messageReactionUserIds=[])
+    try:
+        result = await rows.update_one(match, {"$set": change})
+        if not result.matched_count:
+            raise HTTPException(409)
+        if change.get("deletedAtIso"):
+            await redact_replies(rows, message)
+    except PyMongoError as error:
+        raise HTTPException(503) from error
+    message.update(change)
+
+
 async def write(req, user, cid, data, action="send", key="", client=""):
     database, profile_id = db(req), user["userId"]
     chat, copies, _, user = await resolve_room(database, user, cid)
@@ -419,8 +439,7 @@ async def write(req, user, cid, data, action="send", key="", client=""):
             change = {"reactions": reactions}
         else:
             raise HTTPException(404)
-        await rows.update_one({"_id": msg["_id"]}, {"$set": change})
-        msg.update(change)
+        await save_change(rows, msg, change)
     latest = msg if action == "send" else await rows.find_one({"chatId": cid}, sort=order)
     summary = message_preview(latest)
     changes, updates = [], []

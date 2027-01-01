@@ -1,7 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chats } from '../domain/accounts/purge.mjs';
-import { finishReply, pendingReply } from '../domain/chat/messages.mjs';
+import { MongoServerError } from 'mongodb';
+import { finishReply, pendingReply, saveChange } from '../domain/chat/messages.mjs';
+
+test('changes require the original room, version and unredacted quote', async () => {
+  const identity = { _id: 'key', chatId: 'room' };
+  const blank = { $in: [null, ''] };
+  const change = { text: 'updated' };
+  for (const [extra, expected] of [
+    [{ editedAtIso: '', replyTo: null }, { editedAtIso: blank, deletedAtIso: blank }],
+    [{ editedAtIso: 'then', deletedAtIso: 'now', replyTo: { text: ' quote ' } },
+      { editedAtIso: 'then', deletedAtIso: 'now', 'replyTo.text': ' quote ' }],
+    [{ replyTo: {} }, { editedAtIso: blank, deletedAtIso: blank, 'replyTo.text': null }],
+  ]) {
+    const message = { ...identity, ...extra, text: 'old' };
+    for (const statusCode of [409, 503, 200]) {
+      const rows = { async updateOne(match, update) {
+        assert.deepEqual(match, { ...identity, ...expected });
+        assert.deepEqual(update, { $set: change });
+        if (statusCode === 503) throw new MongoServerError({ message: 'write' });
+        return { matchedCount: Number(statusCode === 200), modifiedCount: 0 };
+      } };
+      if (statusCode === 200) await saveChange(rows, message, change);
+      else await assert.rejects(saveChange(rows, message, change), { statusCode });
+      assert.equal(message.text, statusCode === 200 ? 'updated' : 'old');
+    }
+  }
+});
 
 test('quotes become visible only after a same-room source check', async () => {
   const input = { id: ' original ', sender: 'forged', text: ' excerpt ', subjectUserId: 'bad', senderId: 'bad' };
@@ -40,7 +66,7 @@ test('purge hides the source before removing text and identities from every pend
   const calls = [];
   const rows = {
     find: filter => filter['senderAvatar.id'] ? [{ _id: 'key', chatId: 'room', id: 'original' }] : [],
-    updateOne: (key, update) => calls.push([key, update]),
+    updateOne: (key, update) => { calls.push([key, update]); return { matchedCount: 1 }; },
     updateMany: (key, update) => calls.push([key, update]),
   };
   await chats({ collection: () => rows }, 'a', 0);
@@ -49,4 +75,12 @@ test('purge hides the source before removing text and identities from every pend
     $set: { 'replyTo.sender': 'Deleted user', 'replyTo.text': 'Message unavailable' },
     $unset: { 'replyTo.senderId': '', 'replyTo.subjectUserId': '' },
   }]);
+  const quote = calls[1];
+  calls.length = 0;
+  const message = { _id: 'key', chatId: 'room', id: 'original' };
+  await saveChange(rows, message, { deletedAtIso: 'now' });
+  assert.deepEqual(calls[0][1].$set, {
+    deletedAtIso: 'now', readBy: [], messageReadByUserIds: [], reactions: [], messageReactionUserIds: [],
+  });
+  assert.deepEqual(calls[1], quote);
 });

@@ -13,6 +13,40 @@ namespace MyScoutee.Tests;
 public sealed class ChatReplyTest
 {
     [TestMethod]
+    public async Task ChangesRequireTheOriginalRoomVersionAndQuote()
+    {
+        var identity = new Doc("_id", "key").Add("chatId", "room");
+        var blank = new Doc("$in", new BsonArray { BsonNull.Value, "" });
+        var change = new Doc("text", "updated");
+        foreach (var (extra, expected) in new[] {
+            (new Doc("editedAtIso", "").Add("replyTo", BsonNull.Value), new Doc("editedAtIso", blank).Add("deletedAtIso", blank)),
+            (new Doc("editedAtIso", "then").Add("deletedAtIso", "now").Add("replyTo", new Doc("text", " quote ")),
+                new Doc("editedAtIso", "then").Add("deletedAtIso", "now").Add("replyTo.text", " quote "))
+        })
+        {
+            var message = new Doc(identity.Elements).AddRange(extra.Elements).Add("text", "old");
+            foreach (var status in new[] { 409, 503, 200 })
+            {
+                var script = new MongoRead.Script("chatMessages");
+                script.Update = (filter, update) =>
+                {
+                    Assert.AreEqual(new Doc(identity.Elements).AddRange(expected.Elements), filter);
+                    Assert.AreEqual(new Doc("$set", change), update);
+                    if (status == 503) throw new MongoException("write");
+                    return new UpdateResult.Acknowledged(status == 200 ? 1 : 0, 0, null);
+                };
+                try
+                {
+                    await Messages.SaveChange(script.Database().GetCollection<Doc>("chatMessages"), message, change);
+                    Assert.AreEqual(200, status);
+                }
+                catch (Microsoft.AspNetCore.Http.BadHttpRequestException error) { Assert.AreEqual(status, error.StatusCode); }
+                Assert.AreEqual(status == 200 ? "updated" : "old", message.Text("text"));
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task PurgeHidesTheSourceBeforeClearingTextAndIdentifiersFromQuotes()
     {
         var script = new MongoRead.Script("chatMessages");
@@ -31,6 +65,13 @@ public sealed class ChatReplyTest
         var redacted = new Doc("replyTo.sender", "Deleted user").Add("replyTo.text", "Message unavailable");
         var cleared = new Doc("replyTo.senderId", "").Add("replyTo.subjectUserId", "");
         Assert.AreEqual(new Doc("$set", redacted).Add("$unset", cleared), writes[1].Change);
+        var quote = writes[1];
+        writes.Clear();
+        var message = new Doc("_id", "key").Add("chatId", "room").Add("id", "original");
+        await Messages.SaveChange(script.Database().GetCollection<Doc>("chatMessages"), message, new Doc("deletedAtIso", "now"));
+        foreach (var key in new[] { "reactions", "messageReactionUserIds", "readBy", "messageReadByUserIds" })
+            Assert.AreEqual(new BsonArray(), writes[0].Change["$set"][key].AsBsonArray);
+        Assert.AreEqual(quote, writes[1]);
     }
 
     [TestMethod]

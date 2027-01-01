@@ -107,6 +107,13 @@ async fn purge_messages<S: ObjectStore>(
             break;
         }
     }
+    redact_replies(&rows, id, &sent).await?;
+    Ok(())
+}
+
+pub(super) async fn redact_replies(
+    rows: &mongodb::Collection<ChatMessage>, id: &str, sent: &[String],
+) -> mongodb::error::Result<()> {
     for part in sent.chunks(4096) {
         rows.update_many(
             doc! {"chatId":id,"replyTo.id":{"$in":part.to_vec()}},

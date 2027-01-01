@@ -30,6 +30,21 @@ const STORAGE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const BAD: StatusCode = StatusCode::BAD_REQUEST;
 const DENIED: StatusCode = StatusCode::FORBIDDEN;
 
+fn message_version(message: &ChatMessage) -> Document {
+    let mut version = doc! {"_id": &message.mongo_id, "chatId": &message.chat_id};
+    for (field, value) in [("editedAtIso", &message.edited_at_iso), ("deletedAtIso", &message.deleted_at_iso)] {
+        if value.is_empty() {
+            version.insert(field, doc! {"$in": [null, ""]});
+        } else {
+            version.insert(field, value);
+        }
+    }
+    if let Some(reply) = &message.reply_to {
+        version.insert("replyTo.text", &reply.text);
+    }
+    version
+}
+
 // Store only the reference until purge can see the new reply.
 fn stage_reply(message: &mut ChatMessage) -> Option<String> {
     let reply = message.reply_to.take()?;
@@ -129,7 +144,6 @@ impl Chats<'_> {
         let gender = mapper::gender(text(u, "gender")).to_owned();
         let sent = OffsetDateTime::now_utc();
         let now = iso(sent);
-        let rows = self.db.collection::<ChatMessage>(ChatMessage::COLLECTION);
         let mut message;
         if action == "send" {
             let members = distinct_ids(snap.chat().member_ids.iter().map(String::as_str));
@@ -201,6 +215,7 @@ impl Chats<'_> {
             {
                 return Err(BAD);
             }
+            let version = message_version(&message);
             match action {
                 "edit" => {
                     message.previous_text.push(crate::domain::chat::TextVersion {
@@ -250,13 +265,7 @@ impl Chats<'_> {
                 _ => return Err(StatusCode::NOT_FOUND),
             }
             message.refresh_message_search_fields();
-            let result = rows
-                .replace_one(doc! {"_id":&message.mongo_id,"chatId":&id}, &message)
-                .await
-                .map_err(|_| STORAGE)?;
-            if result.matched_count == 0 {
-                return Err(StatusCode::NOT_FOUND);
-            }
+            self.save_change(version, &message, action == "delete").await?;
             if let Some(latest) = queries::message_page(self.db, &id, "", None, 0, 1)
                 .await
                 .map_err(|_| STORAGE)?
@@ -266,6 +275,24 @@ impl Chats<'_> {
             }
         }
         self.room_message_dto(&message, &actor, true, &snap.records).await
+    }
+
+    async fn save_change(
+        &self, version: Document, message: &ChatMessage, deleting: bool,
+    ) -> Result<(), StatusCode> {
+        let rows = self.db.collection::<ChatMessage>(ChatMessage::COLLECTION);
+        let result = rows.replace_one(version, message)
+            .await
+            .map_err(|_| STORAGE)?;
+        if result.matched_count == 0 {
+            return Err(StatusCode::CONFLICT);
+        }
+        if deleting {
+            super::chat_privacy::redact_replies(&rows, &message.chat_id, std::slice::from_ref(&message.id))
+                .await
+                .map_err(|_| STORAGE)?;
+        }
+        Ok(())
     }
 
     async fn finish_reply(
@@ -487,6 +514,55 @@ mod tests {
     use super::*;
     use super::super::test_support::{chats, update, updated};
     use crate::{common::redis::Client, mongo_test::Mongo};
+
+    #[tokio::test]
+    async fn changes_require_the_original_room_version_and_quote() {
+        use super::super::test_support::unchanged;
+
+        let mut message = ChatMessage {
+            mongo_id: "key".into(), chat_id: "room".into(), id: "original".into(), ..Default::default()
+        };
+        assert_eq!(message_version(&message), doc! {
+            "_id":"key","chatId":"room","editedAtIso":{"$in":[null,""]},"deletedAtIso":{"$in":[null,""]}
+        });
+        message.edited_at_iso = "then".into();
+        message.deleted_at_iso = "now".into();
+        message.reply_to = Some(ChatMessageReplyRecord { text: " quote ".into(), ..Default::default() });
+        let version = message_version(&message);
+        message.reply_to = None;
+        message.edited_at_iso.clear();
+        message.deleted_at_iso = "later".into();
+
+        let owner = doc! {"userId":"a"};
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let failure = doc! {"ok":0, "code":13, "errmsg":"write"};
+        for (script, deleting, expected) in [
+            (vec![updated()], false, Ok(())),
+            (vec![unchanged()], true, Err(StatusCode::CONFLICT)),
+            (vec![failure.clone()], true, Err(STORAGE)),
+            (vec![updated(), failure], true, Err(STORAGE)),
+            (vec![updated(), updated()], true, Ok(())),
+        ] {
+            let count = script.len();
+            let mongo = Mongo::new(script).await;
+            let service = chats(&mongo, &owner, &redis);
+            assert_eq!(service.save_change(version.clone(), &message, deleting).await, expected);
+            let calls = mongo.commands();
+            assert_eq!(calls.len(), count);
+            if count == 2 {
+                let redacted = update(&calls[1]);
+                assert_eq!(redacted.get_document("q").unwrap(), &doc! {"chatId":"room","replyTo.id":{"$in":["original"]}});
+                assert_eq!(redacted.get_document("u").unwrap(), &doc! {
+                    "$set":{"replyTo.sender":"Deleted user","replyTo.text":"Message unavailable"},
+                    "$unset":{"replyTo.senderId":"","replyTo.subjectUserId":""}
+                });
+            }
+            assert_eq!(update(&calls[0]).get_document("q").unwrap(), &doc! {
+                "_id":"key", "chatId":"room", "editedAtIso":"then", "deletedAtIso":"now", "replyTo.text":" quote "
+            });
+            assert_eq!(text(update(&calls[0]).get_document("u").unwrap(), "deletedAtIso"), "later");
+        }
+    }
 
     #[tokio::test]
     async fn pending_replies_use_only_the_source_in_the_same_chat() {

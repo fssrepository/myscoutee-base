@@ -76,6 +76,16 @@ function accountFields(array $fields, string $uid): array
 {
     return ['$or' => array_map(fn($field) => [$field => $uid], $fields)];
 }
+function redactReplies(object $rows, array $msg): void
+{
+    if (text($msg, "id") !== "") {
+        $rows->updateMany(
+            ["chatId" => $msg["chatId"], "replyTo.id" => $msg["id"]],
+            ['$set' => erasure()["deletedQuote"], '$unset' => ["replyTo.senderId" => "", "replyTo.subjectUserId" => ""]],
+        );
+    }
+}
+
 function purgeChats(Database $db, string $uid, float $at): void
 {
     $rows = $db->chatMessages;
@@ -97,12 +107,7 @@ function purgeChats(Database $db, string $uid, float $at): void
             $deleted += ["deletedAtIso" => jobStamp($at), "deletedByUserId" => $uid];
         }
         $rows->updateOne(["_id" => $msg["_id"], "senderAvatar.id" => $uid], ['$set' => $deleted]);
-        if (text($msg, "id") !== "") {
-            $rows->updateMany(
-                ["chatId" => $msg["chatId"], "replyTo.id" => $msg["id"]],
-                ['$set' => erasure()["deletedQuote"], '$unset' => ["replyTo.senderId" => "", "replyTo.subjectUserId" => ""]],
-            );
-        }
+        redactReplies($rows, $msg);
     }
     foreach ($rows->find(["pollVoterUserIds" => $uid], ["projection" => ["attachments" => 1]]) as $msg) {
         $items = $msg["attachments"] ?? [];

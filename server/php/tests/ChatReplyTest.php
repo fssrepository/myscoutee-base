@@ -5,6 +5,38 @@ namespace MyScoutee;
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
 
+$identity = ["_id" => "key", "chatId" => "room"];
+$blank = ['$in' => [null, ""]];
+foreach ([
+    [["editedAtIso" => "", "replyTo" => null], ["editedAtIso" => $blank, "deletedAtIso" => $blank]],
+    [["editedAtIso" => "then", "deletedAtIso" => "now", "replyTo" => ["text" => " quote "]],
+        ["editedAtIso" => "then", "deletedAtIso" => "now", "replyTo.text" => " quote "]],
+] as [$extra, $expected]) {
+    $rows = new class($identity + $expected) {
+        public int $status;
+        public function __construct(private array $expected) {}
+        public function updateOne(array $condition, array $update): self
+        {
+            if ($condition !== $this->expected || $update !== ['$set' => ["text" => "updated"]]) {
+                throw new \RuntimeException("Write must preserve room, version and original quote");
+            }
+            if ($this->status === 503) throw new \MongoDB\Driver\Exception\RuntimeException("write");
+            return $this;
+        }
+        public function getMatchedCount(): int { return (int) ($this->status === 200); }
+    };
+    $message = $identity + $extra + ["text" => "old"];
+    foreach ([409, 503, 200] as $status) {
+        $rows->status = $status;
+        try {
+            $saved = saveMessageChange($rows, $message, ["text" => "updated"]);
+            if ($status !== 200 || $saved["text"] !== "updated") throw new \RuntimeException("Unexpected change");
+        } catch (Rejected $error) {
+            if ($status === 200 || $error->getCode() !== $status) throw $error;
+        }
+    }
+}
+
 final class QuoteRows
 {
     public function __construct(private ?array $source, private array $expected, private int $matched) {}
@@ -62,7 +94,8 @@ $database = new class extends \MongoDB\Database {
             {
                 return isset($query["senderAvatar.id"]) ? [["_id" => "key", "chatId" => "room", "id" => "original"]] : [];
             }
-            public function updateOne(array $key, array $change): void { $this->writes[] = [$key, $change]; }
+            public function updateOne(array $key, array $change): self { $this->writes[] = [$key, $change]; return $this; }
+            public function getMatchedCount(): int { return 1; }
             public function updateMany(array $key, array $change): void { $this->writes[] = [$key, $change]; }
         };
     }
@@ -75,4 +108,11 @@ if (empty($writes[0][1]['$set']["deletedAtIso"]) || $writes[1] !== [
         '$unset' => ["replyTo.senderId" => "", "replyTo.subjectUserId" => ""]],
 ]) {
     throw new \RuntimeException("Purge must hide the source before removing the quoted text and identifiers");
+}
+$rows = $database->chatMessages;
+$rows->writes = [];
+saveMessageChange($rows, $identity + ["id" => "original"], ["deletedAtIso" => "now"]);
+if ($rows->writes[0][1]['$set'] !== ["deletedAtIso" => "now", "readBy" => [], "messageReadByUserIds" => [],
+    "reactions" => [], "messageReactionUserIds" => []] || $rows->writes[1] !== $writes[1]) {
+    throw new \RuntimeException("Deleting an individual message must clear reactions, receipts and quotes");
 }

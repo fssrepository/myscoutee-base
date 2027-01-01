@@ -32,6 +32,14 @@ public static class Purge
         new Doc("$setOnInsert", new Doc { { "key", key }, { "baseGroupId", BsonNull.Value }, { "status", "pending" }, { "attempts", 0 }, { "createdAt", at }, { "nextAttemptAt", at } }))
         { IsUpsert = true }), new BulkWriteOptions { IsOrdered = false });
     }
+    internal static async Task RedactReplies(IMongoCollection<Doc> rows, Doc msg)
+    {
+        if (msg.Text("id") != "")
+            await rows.UpdateManyAsync(new Doc("chatId", msg.Text("chatId")).Add("replyTo.id", msg.Text("id")),
+                new Doc("$set", Policy.Object("deletedQuote"))
+                    .Add("$unset", new Doc("replyTo.senderId", "").Add("replyTo.subjectUserId", "")));
+    }
+
     static async Task Chats(IMongoDatabase db, string uid, DateTime at)
     {
         var rows = db.Table("chatMessages");
@@ -42,10 +50,7 @@ public static class Purge
             var deleted = Policy.Object("deletedMessage").DeepClone().AsBsonDocument;
             if (msg.Text("deletedAtIso") == "") { deleted["deletedAtIso"] = Stamp(at); deleted["deletedByUserId"] = uid; }
             await rows.UpdateOneAsync(new Doc { { "_id", msg["_id"] }, { "senderAvatar.id", uid } }, new Doc("$set", deleted));
-            if (msg.Text("id") != "")
-                await rows.UpdateManyAsync(new Doc("chatId", msg.Text("chatId")).Add("replyTo.id", msg.Text("id")),
-                    new Doc("$set", Policy.Object("deletedQuote"))
-                        .Add("$unset", new Doc("replyTo.senderId", "").Add("replyTo.subjectUserId", "")));
+            await RedactReplies(rows, msg);
         }
         using var polls = await rows.Find(new Doc("pollVoterUserIds", uid)).Project<Doc>(new Doc("attachments", 1)).ToCursorAsync();
         while (await polls.MoveNextAsync()) foreach (var msg in polls.Current)

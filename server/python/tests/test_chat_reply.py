@@ -4,10 +4,32 @@ from unittest.mock import AsyncMock, MagicMock
 
 from base.domain.accounts.purge import chats
 
-from base.domain.chat.messages import finish_reply, pending_reply
+from pymongo.errors import OperationFailure
+from starlette.exceptions import HTTPException
+from base.domain.chat.messages import finish_reply, pending_reply, save_change
 
 
 class ChatReplyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_changes_require_original_room_version_and_quote(self):
+        identity = {"_id": "key", "chatId": "room"}
+        blank = {"$in": [None, ""]}
+        for extra, expected in [
+            (dict(editedAtIso="", replyTo=None), dict(editedAtIso=blank, deletedAtIso=blank)),
+            (dict(editedAtIso="then", deletedAtIso="now", replyTo=dict(text=" quote ")),
+             {"editedAtIso": "then", "deletedAtIso": "now", "replyTo.text": " quote "}),
+        ]:
+            message = dict(identity, **extra, text="old")
+            rows = MagicMock()
+            rows.update_one = AsyncMock(side_effect=[MagicMock(matched_count=0), OperationFailure("write"), MagicMock(matched_count=1)])
+            for status in (409, 503):
+                with self.assertRaises(HTTPException) as result:
+                    await save_change(rows, message, dict(text="updated"))
+                self.assertEqual(result.exception.status_code, status)
+                self.assertEqual(message["text"], "old")
+            await save_change(rows, message, dict(text="updated"))
+            rows.update_one.assert_awaited_with(dict(identity, **expected), {"$set": dict(text="updated")})
+            self.assertEqual(message["text"], "updated")
+
     async def test_only_copy_quotes_after_checking_the_same_room_source(self):
         value = dict(id=" original ", sender="forged", text=" excerpt ", senderId="bad", subjectUserId="bad")
         message = dict(_id="key", chatId="room", replyTo=pending_reply(value))
@@ -51,3 +73,11 @@ class ChatReplyTests(unittest.IsolatedAsyncioTestCase):
             "$set": {"replyTo.sender": "Deleted user", "replyTo.text": "Message unavailable"},
             "$unset": {"replyTo.senderId": "", "replyTo.subjectUserId": ""},
         }))
+        quote = writes[1]
+        writes.clear()
+        rows.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
+        await save_change(rows, dict(_id="key", chatId="room", id="original"), dict(deletedAtIso="now"))
+        self.assertEqual(rows.update_one.await_args.args[1]["$set"], dict(
+            deletedAtIso="now", readBy=[], messageReadByUserIds=[], reactions=[], messageReactionUserIds=[],
+        ))
+        self.assertEqual(writes, [quote])

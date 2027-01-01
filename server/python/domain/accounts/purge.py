@@ -70,6 +70,14 @@ def matches(fields, uid):
     return {"$or": [{field: uid} for field in fields]}
 
 
+async def redact_replies(rows, msg):
+    if msg.get("id"):
+        await rows.update_many(
+            {"chatId": msg["chatId"], "replyTo.id": msg["id"]},
+            {"$set": policy["deletedQuote"], "$unset": {"replyTo.senderId": "", "replyTo.subjectUserId": ""}},
+        )
+
+
 async def chats(db, uid, at):
     rows = db.chatMessages
     async for msg in rows.find({"senderAvatar.id": uid}, {"attachments": 1, "id": 1, "chatId": 1, "deletedAtIso": 1}):
@@ -78,11 +86,7 @@ async def chats(db, uid, at):
         if not msg.get("deletedAtIso"):
             deleted.update(deletedAtIso=stamp(at), deletedByUserId=uid)
         await rows.update_one({"_id": msg["_id"], "senderAvatar.id": uid}, {"$set": deleted})
-        if msg.get("id"):
-            await rows.update_many(
-                {"chatId": msg["chatId"], "replyTo.id": msg["id"]},
-                {"$set": policy["deletedQuote"], "$unset": {"replyTo.senderId": "", "replyTo.subjectUserId": ""}},
-            )
+        await redact_replies(rows, msg)
     async for msg in rows.find({"pollVoterUserIds": uid}, {"attachments": 1}):
         items = msg.get("attachments") or []
         original = items.copy()

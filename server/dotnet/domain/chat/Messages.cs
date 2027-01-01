@@ -262,6 +262,27 @@ public static class Messages
         };
     }
 
+    public static async Task SaveChange(IMongoCollection<Doc> rows, Doc message, Doc change)
+    {
+        var match = new Doc("_id", message["_id"]).Add("chatId", message["chatId"]);
+        foreach (var field in new[] { "editedAtIso", "deletedAtIso" })
+            match[field] = message.Text(field) != "" ? message[field] : new Doc("$in", new BsonArray { BsonNull.Value, "" });
+        if (message.GetValue("replyTo", BsonNull.Value) is Doc reply)
+            match["replyTo.text"] = reply.GetValue("text", BsonNull.Value);
+        try
+        {
+            var deleting = change.Contains("deletedAtIso");
+            if (deleting)
+                foreach (var key in new[] { "readBy", "messageReadByUserIds", "reactions", "messageReactionUserIds" })
+                    change[key] = new BsonArray();
+            var result = await rows.UpdateOneAsync(match, new Doc("$set", change));
+            if (result.MatchedCount == 0) throw Reject(409);
+            if (deleting) await Purge.RedactReplies(rows, message);
+        }
+        catch (MongoException) { throw Reject(503); }
+        message.Merge(change, true);
+    }
+
     public static async Task<View> Write(HttpContext ctx, Doc user, string id, Doc data, string action = "send", string key = "", string client = "")
     {
         var db = ctx.Db();
@@ -305,7 +326,7 @@ public static class Messages
             switch (action)
             {
                 case "edit":
-                    var previous = msg.List("previousText");
+                    var previous = new BsonArray(msg.List("previousText"));
                     previous.Add(new Doc { { "text", msg.Text("text") }, { "editedAtIso", msg.Text("editedAtIso") } });
                     change = new Doc { { "text", content }, { "editedAtIso", ts }, { "previousText", previous } };
                     break;
@@ -324,8 +345,7 @@ public static class Messages
                     change = new Doc("reactions", reactions); break;
                 default: throw Reject(404);
             }
-            await rows.UpdateOneAsync(new Doc("_id", msg["_id"]), new Doc("$set", change));
-            msg.Merge(change, true);
+            await SaveChange(rows, msg, change);
         }
         var latest = action == "send" ? msg : await rows.Find(new Doc("chatId", id)).Sort(Order).FirstAsync();
         var summary = MessagePreview(latest);
