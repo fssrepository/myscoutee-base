@@ -302,7 +302,7 @@ public static class Messages
                 if (newer >= size)
                 {
                     var boundary = await rows.Find(query).Sort(new Doc { { "sentAtIso", 1 }, { "id", 1 } })
-                        .Skip((int)(newer % size)).Project<Doc>(new Doc { { "id", 1 }, { "sentAtIso", 1 } }).FirstOrDefaultAsync();
+                        .Skip((int)(newer % size)).Project<Doc>(new Doc { { "_id", 0 }, { "id", 1 }, { "sentAtIso", 1 } }).FirstOrDefaultAsync();
                     if (boundary != null) anchor = new Anchor(boundary.Text("id"), boundary.Text("sentAtIso"));
                 }
             }

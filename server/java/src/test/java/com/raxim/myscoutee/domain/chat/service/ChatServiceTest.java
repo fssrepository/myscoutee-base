@@ -1796,6 +1796,88 @@ class ChatServiceTest {
     }
 
     @Test
+    void readDeltaSocketSkipsEmptyIdsAndPublishesOnlyNewlyCommittedReceipts() {
+        var viewer = user("viewer", "Ada", "A");
+        viewer.setAccountUserId("parent");
+        var room = chat("room", "viewer", 4);
+        var peer = chat("room", "sender", 0);
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(room, peer));
+        service.markMessagesRead("room", "viewer", null);
+        service.markMessagesRead("room", "viewer", java.util.Arrays.asList(null, " "));
+        org.mockito.Mockito.verifyNoInteractions(chatMessagesRepository, chatStreamPublisher, userNotificationService);
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(viewer));
+        var at = "2026-03-04T12:15:00Z";
+        var first = message("a", "sender", "sender", at);
+        first.setSenderAvatar(null);
+        var second = message("b", "sender", "sender", at);
+        var deleted = message("gone", "sender", "sender", at);
+        deleted.setDeletedAtIso(at);
+        var requested = List.of(" a ", "b", "a", "gone", "own", "read", "race", "lost");
+        var keys = new java.util.LinkedHashSet<>(List.of("a", "b", "gone", "own", "read", "race", "lost"));
+        when(chatMessagesRepository.findByChatIdAndMessageIds("room", keys)).thenReturn(java.util.Arrays.asList(
+                null, first, second, deleted, message("own", "viewer", "sender", at),
+                message("read", "sender", "viewer", at), message("unrelated", "sender", "sender", at),
+                message("race", "sender", "sender", at), message("lost", "sender", "sender", at)));
+        when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(ChatMessage.class)))
+                .thenReturn(UpdateResult.acknowledged(1, 1L, null), UpdateResult.acknowledged(1, 1L, null),
+                        UpdateResult.acknowledged(1, 0L, null), null);
+        when(mongoTemplate.findAndModify(any(Query.class), any(AggregationUpdate.class), eq(Chat.class)))
+                .thenReturn(chat("room", "viewer", 4));
+        service.markMessagesRead("room", "viewer", requested);
+        verify(userNotificationService).markChatMessagesRead("parent", "room", List.of("a", "b"));
+        verify(mongoTemplate, times(4)).updateFirst(any(Query.class), any(Update.class), eq(ChatMessage.class));
+        assertThat(first.getMessageReadByUserIds()).contains("viewer");
+        var sent = ArgumentCaptor.forClass(ChatStreamEvent.class);
+        verify(chatStreamPublisher).publish(sent.capture());
+        var event = sent.getValue();
+        assertThat(event.type()).isEqualTo("read");
+        assertThat(event.senderId()).isEqualTo("viewer");
+        assertThat(event.messageIds()).containsExactly("a", "b");
+        assertThat(event.unread()).isEqualTo(2);
+        assertThat(event.recipientIds()).containsOnlyKeys("viewer", "sender");
+    }
+
+    @Test
+    void readDeltaSocketReportsZeroForMemberWithoutACopyAndUsesProfileWhenAccountIsMissing() {
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        when(chatsRepository.findByChatId("room")).thenReturn(List.of(chat("room", "sender", 3)));
+        when(usersRepository.findByUserId("viewer")).thenReturn(Optional.empty(), Optional.of(user("viewer", "Ada", "A")));
+        when(chatMessagesRepository.findByChatIdAndMessageIds(eq("room"), anyCollection())).thenAnswer(call -> {
+            String id = ((java.util.Collection<String>) call.getArgument(1)).iterator().next();
+            return List.of(message(id, "sender", "sender", "2026-03-04T12:15:00Z"));
+        });
+        when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(ChatMessage.class)))
+                .thenReturn(UpdateResult.acknowledged(1, 1L, null));
+        for (String id : List.of("a", "b")) {
+            service.markMessagesRead("room", "viewer", List.of(id));
+            verify(userNotificationService).markChatMessagesRead("viewer", "room", List.of(id));
+        }
+        verify(chatStreamPublisher, times(2)).publish(argThat(event -> event.unread() == 0));
+        verify(chatsRepository, never()).save(any());
+    }
+
+    @Test
+    void queryChatPageUsesConsistentBoundsAndSortTiesForLegacyRows() {
+        assertThat(service.normalizeChatPageLimit(null)).isEqualTo(10);
+        assertThat(service.normalizeChatPageLimit(0)).isEqualTo(10);
+        assertThat(service.normalizeChatPageLimit(101)).isEqualTo(100);
+        assertThat(service.normalizeChatMessagesPageSize(null)).isEqualTo(20);
+        for (boolean ascending : List.of(true, false)) {
+            int order = ascending ? 1 : -1;
+            assertThat(service.chatPageSortDocument("date", ascending))
+                    .isEqualTo(new Document("dateIso", order).append("id", 1));
+            assertThat(service.chatPageSortDocument("relevance", ascending))
+                    .isEqualTo(new Document("unread", order).append("dateIso", -1).append("id", 1));
+        }
+        assertThat(service.sortableDate(" ")).isZero();
+        assertThat(service.sortableDate("2026-01-03T08:00+02:00")).isEqualTo(service.sortableDate("2026-01-03T06:00:00Z"));
+        assertThat(service.findUser(" ")).isNull();
+        assertThat(ChatService.requestRoomId("a", "b", null, false)).isEqualTo("c-contact-YQpi");
+        assertThat(ChatService.requestRoomId("a", "b", 1L, true)).isEqualTo("c-contact-YQpi.2");
+    }
+
+    @Test
     void readDeltaUsesStoredUnreadAndOnlyUpdatesTheActiveOwner() {
         var indexed = message("m", "sender", "someone-else", "2026-05-26T08:00:01Z");
         indexed.setMessageReadByUserIds(List.of("viewer"));
@@ -1893,6 +1975,8 @@ class ChatServiceTest {
         var boundary = ArgumentCaptor.forClass(Query.class);
         verify(mongoTemplate).findOne(boundary.capture(), eq(ChatMessage.class));
         assertThat(boundary.getValue().getSkip()).isEqualTo(1);
+        assertThat(boundary.getValue().getFieldsObject()).isEqualTo(
+                new Document("_id", 0).append("id", 1).append("sentAtIso", 1));
         assertThat(boundary.getValue().getSortObject()).isEqualTo(new Document("sentAtIso", 1).append("id", 1));
         var windows = ArgumentCaptor.forClass(Query.class);
         verify(mongoTemplate, times(2)).find(windows.capture(), eq(ChatMessage.class));

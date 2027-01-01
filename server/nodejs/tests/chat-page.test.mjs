@@ -64,6 +64,7 @@ test('target seeks by time and id within the resolved room and continuation igno
         return target;
       }
       assert.equal(options.skip, 1);
+      assert.deepEqual(options.projection, { _id: 0, id: 1, sentAtIso: 1 });
       assert.deepEqual(options.sort, { sentAtIso: 1, id: 1 });
       assert.deepEqual(filter.$or[1], { sentAtIso, id: { $gt: 'm' } });
       return boundary;

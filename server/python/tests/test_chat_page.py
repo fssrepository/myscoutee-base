@@ -152,6 +152,7 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(result["nextCursor"]), dict(id="b", at=sent))
         target, boundary = rows.find_one.await_args_list
         self.assertEqual(target.args[0], dict(chatId="room", id="m"))
+        self.assertEqual(boundary.args[1], {"_id": 0, "id": 1, "sentAtIso": 1})
         self.assertEqual(boundary.kwargs, dict(skip=1, sort=[("sentAtIso", 1), ("id", 1)]))
         self.assertEqual(boundary.args[0]["$or"][1], dict(sentAtIso=sent, id={"$gt": "m"}))
         self.assertEqual(rows.find.call_args.args[0]["$and"][1]["$or"][1]["id"], {"$lt": "z"})

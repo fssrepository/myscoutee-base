@@ -335,7 +335,7 @@ async def messages(req, user, cid, q, reading, database=None):
             newer = await collection.count_documents(query)
             if newer >= size:
                 boundary = await collection.find_one(
-                    query, {"id": 1, "sentAtIso": 1}, sort=[("sentAtIso", 1), ("id", 1)], skip=newer % size
+                    query, {"_id": 0, "id": 1, "sentAtIso": 1}, sort=[("sentAtIso", 1), ("id", 1)], skip=newer % size
                 )
                 if boundary:
                     anchor = {"id": boundary["id"], "at": boundary["sentAtIso"]}

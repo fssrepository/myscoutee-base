@@ -493,14 +493,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
 
         List<Chat> created = new ArrayList<>();
         for (List<Chat> chatsWithSameId : chatsByChatId.values()) {
-            if (chatsWithSameId.isEmpty()) {
-                continue;
-            }
-            Chat baseChat = chatsWithSameId.get(0);
+            // groupChatsByChatId only creates a group when adding its first valid room.
+            Chat baseChat = chatsWithSameId.getFirst();
             String chatId = normalizeId(baseChat.getChatId());
-            if (!StringUtils.hasText(chatId)) {
-                continue;
-            }
             Set<String> ownerUserIds = new LinkedHashSet<>();
             Set<String> participantUserIds = new LinkedHashSet<>();
             for (Chat chat : chatsRepository.findByChatId(chatId)) {
@@ -1597,7 +1592,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                     : mongoTemplate.count(Query.query(later), ChatMessage.class);
             if (newer >= pageSize) {
                 Query query = Query.query(later).with(Sort.by(Sort.Direction.ASC, "sentAtIso", "id")).skip(newer % pageSize).limit(1);
-                query.fields().include("id", "sentAtIso");
+                query.fields().include("id", "sentAtIso").exclude("_id");
                 var boundary = mongoTemplate.findOne(query, ChatMessage.class);
                 if (boundary != null) anchor = ChatCursor.of(boundary);
             }
@@ -1716,6 +1711,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         ChatReadAvatarRecord reader = null;
         List<ChatMessage> messages = preloadedMessages != null
                 ? preloadedMessages
+                : targetMessageIds.isEmpty() ? List.of()
                 : chatMessagesRepository.findByChatIdAndMessageIds(snapshot.chatId(), targetMessageIds);
         for (ChatMessage message : messages) {
             if (message == null) {

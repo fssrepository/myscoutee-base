@@ -302,7 +302,7 @@ export async function history(req, profile, chatId, q, reading = false) {
       const newer = await collection.countDocuments(matchNewer);
       if (newer >= size) {
         const boundary = await collection.findOne(matchNewer, {
-          projection: { id: 1, sentAtIso: 1 },
+          projection: { _id: 0, id: 1, sentAtIso: 1 },
           sort: { sentAtIso: 1, id: 1 },
           skip: newer % size,
         });

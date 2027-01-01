@@ -143,6 +143,7 @@ function checkTargetHistory(): void
     $page = $read("  ");
     if ($page["total"] !== 14005 || $page["notificationUnread"] !== 2 || count($page["items"]) !== 2
         || $messages->seeks[0][0] !== ["chatId" => "room", "id" => "0"]
+        || $messages->seeks[1][1]["projection"] !== ["_id" => 0, "id" => 1, "sentAtIso" => 1]
         || $messages->seeks[1][1]["skip"] !== 1 || $messages->seeks[1][1]["sort"] !== ["sentAtIso" => 1, "id" => 1]
         || $messages->seeks[1][0]['$or'][1]["id"] !== ['$gt' => "0"]
         || $messages->filter['$and'][1]['$or'][1]["id"] !== ['$lt' => "z"]

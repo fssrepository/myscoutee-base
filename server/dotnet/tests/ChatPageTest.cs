@@ -178,6 +178,8 @@ public sealed class ChatPageTest
                 return missing ? [] : [Row("m")];
             }
             if (filter.Contains("$or")) {
+                Assert.AreEqual(new Doc("_id", 0).Add("id", 1).Add("sentAtIso", 1),
+                    messages.Options.Projection.Render(messages.Render).Document);
                 Assert.AreEqual(1, messages.Options.Skip);
                 Assert.AreEqual(new Doc("$gt", "m"), filter["$or"][1]["id"]);
                 messages.Total = 14005;

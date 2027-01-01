@@ -388,7 +388,7 @@ function history(Context $ctx, array $u, string $cid, array $q, bool $reading = 
                 $boundary = $messages->findOne($query, [
                     "sort" => ["sentAtIso" => 1, "id" => 1],
                     "skip" => $newer % $size,
-                    "projection" => ["id" => 1, "sentAtIso" => 1],
+                    "projection" => ["_id" => 0, "id" => 1, "sentAtIso" => 1],
                 ]);
                 if ($boundary) {
                     $anchor = ["id" => $boundary["id"], "at" => $boundary["sentAtIso"]];
