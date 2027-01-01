@@ -49,6 +49,7 @@ function messageViews(Database $db, array $rows, string $uid): array
     foreach ($rows as $r) {
         $sender = icon($r["senderAvatar"] ?? [], $people);
         $content = empty($r["deletedAtIso"]) ? $r : [];
+        $reply = is_array($content["replyTo"] ?? null) ? $content["replyTo"] : [];
         $items[] = strings($r, "id clientId sentAtIso deletedAtIso deletedByUserId deletedByName") +
             strings($content, "text editedAtIso pinnedAtIso pinnedByUserId") + [
                 "senderId" => $sender["id"],
@@ -58,7 +59,7 @@ function messageViews(Database $db, array $rows, string $uid): array
                 "senderImageUrl" => $sender["imageUrl"],
                 "mine" => $uid === $sender["id"],
                 "readBy" => array_map(fn($a) => icon($a, $people), $content["readBy"] ?? []),
-                "replyTo" => $content["replyTo"] ?? null,
+                "replyTo" => text($reply, "id") !== "" ? strings($reply, "id sender text") : null,
                 "reactions" => $content["reactions"] ?? [],
                 "attachments" => $content["attachments"] ?? [],
             ];
@@ -239,6 +240,35 @@ function history(Context $ctx, array $u, string $cid, array $q, bool $reading = 
         "notificationUnread" => unread($db, text($u, "accountUserId") ?: $u["userId"]),
     ];
 }
+function pendingReply(mixed $value): ?array
+{
+    $id = is_array($value) ? text($value, "id") : "";
+    return $id === "" ? null : ["id" => $id, "sender" => "", "text" => ""];
+}
+
+function finishReply(object $rows, array $message, array $input): array
+{
+    $id = $message["replyTo"]["id"];
+    $source = $rows->findOne(["chatId" => $message["chatId"], "id" => $id], [
+        "projection" => ["senderAvatar" => 1, "sender" => 1, "deletedAtIso" => 1, "subjectUserId" => 1, "text" => 1],
+    ]);
+    $unavailable = ["id" => $id, "sender" => "Deleted user", "text" => "Message unavailable"];
+    $reply = $unavailable;
+    if ($source !== null && text($source, "deletedAtIso") === "") {
+        $subject = text($source, "subjectUserId");
+        $reply = $subject !== ""
+            ? ["id" => $id, "subjectUserId" => $subject, "sender" => "System", "text" => text($source, "text")]
+            : ["id" => $id, "sender" => text($source, "sender"), "text" => text($input, "text")];
+        $author = text($source["senderAvatar"] ?? null, "id");
+        if ($author !== "") {
+            $reply["senderId"] = $author;
+        }
+    }
+    $filter = ["_id" => $message["_id"], "replyTo.id" => $id, "replyTo.sender" => "", "replyTo.text" => ""];
+    $result = $rows->updateOne($filter, ['$set' => ["replyTo" => $reply]]);
+    return $result->getMatchedCount() ? $reply : $unavailable;
+}
+
 function messagePreview(array $latest): array
 {
     $subject = text($latest, "subjectUserId");
@@ -290,7 +320,7 @@ function writeMessage(
             "text" => $content,
             "sentAtIso" => $ts,
             "mine" => false,
-            "replyTo" => $data["replyTo"] ?? null,
+            "replyTo" => pendingReply($data["replyTo"] ?? null),
             "reactions" => [],
             "readBy" => [],
             "attachments" => $attachments,
@@ -308,6 +338,9 @@ function writeMessage(
                 reject(409);
             }
             return messageViews($db, [$saved], $uid)[0];
+        }
+        if ($msg["replyTo"] !== null) {
+            $msg["replyTo"] = finishReply($rows, $msg, $data["replyTo"]);
         }
     } else {
         $msg = $rows->findOne(["chatId" => $cid, "id" => $id]);

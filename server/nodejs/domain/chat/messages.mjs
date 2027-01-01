@@ -53,7 +53,7 @@ async function project(db, rows, uid) {
       senderImageUrl: sender.imageUrl,
       mine: sender.id === uid,
       readBy: (content.readBy || []).map((a) => icon(a, people)),
-      replyTo: content.replyTo || null,
+      replyTo: text(content.replyTo, 'id') ? strings(content.replyTo, 'id sender text') : null,
       reactions: content.reactions || [],
       attachments: content.attachments || [],
     };
@@ -203,6 +203,32 @@ export async function history(req, profile, chatId, q, reading = false) {
   };
 }
 
+// The reference must be visible to purge before copying any quoted content.
+export function pendingReply(input) {
+  const id = text(input, 'id');
+  return id ? { id, sender: '', text: '' } : null;
+}
+
+export async function finishReply(rows, message, input) {
+  const { id } = message.replyTo;
+  const source = await rows.findOne({ chatId: message.chatId, id }, {
+    projection: { senderAvatar: 1, sender: 1, deletedAtIso: 1, subjectUserId: 1, text: 1 },
+  });
+  const unavailable = { id, sender: 'Deleted user', text: 'Message unavailable' };
+  let reply = unavailable;
+  if (source && !text(source, 'deletedAtIso')) {
+    const subject = text(source, 'subjectUserId');
+    reply = subject
+      ? { id, subjectUserId: subject, sender: 'System', text: text(source, 'text') }
+      : { id, sender: text(source, 'sender'), text: text(input, 'text') };
+    const author = text(source.senderAvatar, 'id');
+    if (author) reply.senderId = author;
+  }
+  const filter = { _id: message._id, 'replyTo.id': id, 'replyTo.sender': '', 'replyTo.text': '' };
+  const result = await rows.updateOne(filter, { $set: { replyTo: reply } });
+  return result.matchedCount ? reply : unavailable;
+}
+
 export function messagePreview(latest) {
   return {
     lastMessage: text(latest, 'text'),
@@ -240,7 +266,7 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
       text: content,
       sentAtIso: ts,
       mine: false,
-      replyTo: data.replyTo || null,
+      replyTo: pendingReply(data.replyTo),
       reactions: [],
       readBy: [],
       attachments,
@@ -255,6 +281,7 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
       if (!saved) fail(409);
       return (await project(db, [saved], uid))[0];
     }
+    if (msg.replyTo) msg.replyTo = await finishReply(rows, msg, data.replyTo);
   } else {
     msg = await rows.findOne({ chatId, id });
     if (!msg) fail(404);

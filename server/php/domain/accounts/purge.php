@@ -92,17 +92,17 @@ function purgeChats(Database $db, string $uid, float $at): void
             $refs[] = $a["previewUrl"] ?? null;
         }
         enqueueErasure($db, $uid, $refs, $at);
-        if (!empty($msg["id"])) {
-            $rows->updateMany(
-                ["chatId" => $msg["chatId"], "replyTo.id" => $msg["id"]],
-                ['$set' => erasure()["deletedQuote"]],
-            );
-        }
         $deleted = erasure()["deletedMessage"];
         if (empty($msg["deletedAtIso"])) {
             $deleted += ["deletedAtIso" => jobStamp($at), "deletedByUserId" => $uid];
         }
         $rows->updateOne(["_id" => $msg["_id"], "senderAvatar.id" => $uid], ['$set' => $deleted]);
+        if (text($msg, "id") !== "") {
+            $rows->updateMany(
+                ["chatId" => $msg["chatId"], "replyTo.id" => $msg["id"]],
+                ['$set' => erasure()["deletedQuote"], '$unset' => ["replyTo.senderId" => "", "replyTo.subjectUserId" => ""]],
+            );
+        }
     }
     foreach ($rows->find(["pollVoterUserIds" => $uid], ["projection" => ["attachments" => 1]]) as $msg) {
         $items = $msg["attachments"] ?? [];

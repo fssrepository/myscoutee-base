@@ -136,7 +136,7 @@ class DeletedAccountPurgePersistenceTest {
                 quote = ChatPrivacyService.stageReply(reply);
                 messages.save(reply);
                 messages.redactReplies("conversation", List.of(quote.getId()), "Deleted user", "Message unavailable");
-                assertThat(messages.fillPendingReply("conversation", reply.getId(), quote.getId(), "expired", "Private text"))
+                assertThat(messages.fillPendingReply("conversation", reply.getId(), quote.getId(), "expired", "Private text", "expired", null))
                         .isZero();
                 assertThat(messages.findByChatIdAndMessageId("conversation", "batch-0").orElseThrow().getReplyTo().getText())
                         .isEqualTo("Message unavailable");

@@ -36,7 +36,8 @@ public static class Messages
             view["senderImageUrl"] = sender["imageUrl"];
             view["mine"] = (string?)sender["id"] == uid;
             view["readBy"] = content.List("readBy").OfType<Doc>().Select(a => Icon(a, people)).ToArray();
-            view["replyTo"] = content.Value("replyTo");
+            var reply = content.Object("replyTo");
+            view["replyTo"] = reply.Text("id") != "" ? reply.Strings("id sender text") : null;
             view["reactions"] = content.Value("reactions") ?? Array.Empty<object>();
             view["attachments"] = content.Value("attachments") ?? Array.Empty<object>();
             items.Add(view);
@@ -143,6 +144,29 @@ public static class Messages
         return result;
     }
 
+    public static BsonValue PendingReply(Doc input) => input.Text("id") is { Length: > 0 } id
+        ? new Doc { { "id", id }, { "sender", "" }, { "text", "" } } : BsonNull.Value;
+
+    public static async Task<Doc> FinishReply(IMongoCollection<Doc> rows, Doc message, Doc input)
+    {
+        var id = message.Object("replyTo").Text("id");
+        var source = await rows.Find(new Doc("chatId", message["chatId"]).Add("id", id))
+            .Project<Doc>(new Doc { { "senderAvatar", 1 }, { "sender", 1 }, { "deletedAtIso", 1 }, { "subjectUserId", 1 }, { "text", 1 } })
+            .FirstOrDefaultAsync();
+        var unavailable = new Doc { { "id", id }, { "sender", "Deleted user" }, { "text", "Message unavailable" } };
+        var reply = unavailable;
+        if (source != null && source.Text("deletedAtIso") == "")
+        {
+            reply = source.Text("subjectUserId") is { Length: > 0 } subject
+                ? new Doc { { "id", id }, { "subjectUserId", subject }, { "sender", "System" }, { "text", source.Text("text") } }
+                : new Doc { { "id", id }, { "sender", source.Text("sender") }, { "text", input.Text("text") } };
+            if (source.Object("senderAvatar").Text("id") is { Length: > 0 } author) reply["senderId"] = author;
+        }
+        var filter = new Doc { { "_id", message["_id"] }, { "replyTo.id", id }, { "replyTo.sender", "" }, { "replyTo.text", "" } };
+        var result = await rows.UpdateOneAsync(filter, new Doc("$set", new Doc("replyTo", reply)));
+        return result.MatchedCount > 0 ? reply : unavailable;
+    }
+
     public static Doc MessagePreview(Doc latest) => new()
     {
         { "lastMessage", latest.Text("text") },
@@ -174,7 +198,7 @@ public static class Messages
             }
             key = client == "" ? Guid.NewGuid().ToString() : NameUuid(uid + "\n" + client);
             msg = new Doc{{"_id",$"chat-message:{id}:{key}"},{"chatId",id},{"id",key},{"clientId",client},{"sender",user.Text("name")},{"senderAvatar",Avatar(user)},
-                {"text",content},{"sentAtIso",ts},{"mine",false},{"replyTo",data.GetValue("replyTo",BsonNull.Value)},{"reactions",new BsonArray()},{"readBy",new BsonArray()},
+                {"text",content},{"sentAtIso",ts},{"mine",false},{"replyTo",PendingReply(data.Object("replyTo"))},{"reactions",new BsonArray()},{"readBy",new BsonArray()},
                 {"attachments",attachments},{"messageSenderUserIds",new BsonArray{uid}},{"messageReadByUserIds",new BsonArray()}};
             try { await rows.InsertOneAsync(msg); }
             catch (MongoWriteException e) when (e.WriteError.Category == ServerErrorCategory.DuplicateKey)
@@ -182,6 +206,7 @@ public static class Messages
                 var saved = await rows.Find(new Doc { { "_id", msg["_id"] }, { "senderAvatar.id", uid } }).FirstOrDefaultAsync() ?? throw Reject(409);
                 return (await Project(db, [saved], uid))[0];
             }
+            if (msg["replyTo"].IsBsonDocument) msg["replyTo"] = await FinishReply(rows, msg, data.Object("replyTo"));
         }
         else
         {

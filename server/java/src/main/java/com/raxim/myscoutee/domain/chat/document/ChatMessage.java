@@ -192,6 +192,8 @@ public class ChatMessage {
     public static class ChatMessageReplyRecord {
         @Field("id")
         private String id;
+        private String senderId;
+        private String subjectUserId;
         private String sender;
         private String text;
 

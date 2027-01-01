@@ -110,7 +110,8 @@ async fn purge_messages<S: ObjectStore>(
     for part in sent.chunks(4096) {
         rows.update_many(
             doc! {"chatId":id,"replyTo.id":{"$in":part.to_vec()}},
-            doc! {"$set":{"replyTo.sender":DELETED_SENDER,"replyTo.text":UNAVAILABLE_QUOTE}},
+            doc! {"$set":{"replyTo.sender":DELETED_SENDER,"replyTo.text":UNAVAILABLE_QUOTE},
+                "$unset":{"replyTo.senderId":"","replyTo.subjectUserId":""}},
         )
         .await?;
     }

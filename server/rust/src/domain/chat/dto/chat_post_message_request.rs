@@ -23,8 +23,8 @@ impl MessageRequest {
             .filter(|r| !r.id.trim().is_empty())
             .map(|r| ChatMessageReplyRecord {
                 id: r.id.trim().to_owned(),
-                sender: r.sender.trim().to_owned(),
                 text: r.text.trim().to_owned(),
+                ..Default::default()
             });
         let mut out = Vec::new();
         for mut a in self

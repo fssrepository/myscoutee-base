@@ -73,12 +73,15 @@ async def chats(db, uid, at):
     rows = db.chatMessages
     async for msg in rows.find({"senderAvatar.id": uid}, {"attachments": 1, "id": 1, "chatId": 1, "deletedAtIso": 1}):
         await enqueue(db, uid, [a.get(k) for a in msg.get("attachments") or [] for k in ("url", "previewUrl")], at)
-        if msg.get("id"):
-            await rows.update_many({"chatId": msg["chatId"], "replyTo.id": msg["id"]}, {"$set": policy["deletedQuote"]})
         deleted = policy["deletedMessage"].copy()
         if not msg.get("deletedAtIso"):
             deleted.update(deletedAtIso=stamp(at), deletedByUserId=uid)
         await rows.update_one({"_id": msg["_id"], "senderAvatar.id": uid}, {"$set": deleted})
+        if msg.get("id"):
+            await rows.update_many(
+                {"chatId": msg["chatId"], "replyTo.id": msg["id"]},
+                {"$set": policy["deletedQuote"], "$unset": {"replyTo.senderId": "", "replyTo.subjectUserId": ""}},
+            )
     async for msg in rows.find({"pollVoterUserIds": uid}, {"attachments": 1}):
         items = msg.get("attachments") or []
         original = items.copy()

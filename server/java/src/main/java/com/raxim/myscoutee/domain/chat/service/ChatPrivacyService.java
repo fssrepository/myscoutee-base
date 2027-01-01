@@ -297,15 +297,32 @@ public class ChatPrivacyService implements ChatPrivacy {
 
     public static void finishReply(ChatMessagesRepository messages, ChatMessage message, ChatMessageReplyRecord reply) {
         if (reply == null) return;
-        boolean purged = messages.hasPurgedMessage(message.getChatId(), reply.getId());
-        long updated = messages.fillPendingReply(message.getChatId(), message.getId(), reply.getId(),
-                purged ? DELETED_SENDER : reply.getSender(), purged ? UNAVAILABLE : reply.getText());
-        // A concurrent redaction has priority over the original quote.
-        if (purged || updated == 0) {
-            reply.setSender(DELETED_SENDER);
-            reply.setText(UNAVAILABLE);
+        var source = messages.findByChatIdAndMessageId(message.getChatId(), reply.getId()).orElse(null);
+        if (source == null || StringUtils.hasText(source.getDeletedAtIso())) {
+            redactReply(reply);
+        } else {
+            var avatar = source.getSenderAvatar();
+            reply.setSenderId(avatar == null ? null : avatar.getId());
+            reply.setSubjectUserId(source.getSubjectUserId());
+            if (StringUtils.hasText(source.getSubjectUserId())) {
+                reply.setSender("System");
+                reply.setText(source.getText());
+            } else {
+                reply.setSender(source.getSender());
+            }
         }
+        long updated = messages.fillPendingReply(message.getChatId(), message.getId(), reply.getId(),
+                reply.getSender(), reply.getText(), reply.getSenderId(), reply.getSubjectUserId());
+        // A concurrent redaction has priority over the original quote.
+        if (updated == 0) redactReply(reply);
         message.setReplyTo(reply);
+    }
+
+    private static void redactReply(ChatMessageReplyRecord reply) {
+        reply.setSenderId(null);
+        reply.setSubjectUserId(null);
+        reply.setSender(DELETED_SENDER);
+        reply.setText(UNAVAILABLE);
     }
 
     private boolean clearPinByUser(ChatMessage message, String userId) {

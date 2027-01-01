@@ -134,6 +134,10 @@ pub struct ChatMessageReactionRecord {
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ChatMessageReplyRecord {
+    #[serde(deserialize_with = "crate::common::null_default", skip_serializing_if = "String::is_empty")]
+    pub sender_id: String,
+    #[serde(deserialize_with = "crate::common::null_default", skip_serializing_if = "String::is_empty")]
+    pub subject_user_id: String,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub id: String,
     #[serde(deserialize_with = "crate::common::null_default")]

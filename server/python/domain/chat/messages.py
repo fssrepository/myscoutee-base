@@ -52,6 +52,7 @@ async def project(database, rows, uid):
         sender = icon(r.get("senderAvatar") or {}, people)
         deleted = bool(r.get("deletedAtIso"))
         content = {} if deleted else r
+        reply = content["replyTo"] if isinstance(content.get("replyTo"), dict) else {}
         items.append(
             {
                 **strings(r, "id clientId sentAtIso deletedAtIso deletedByUserId deletedByName"),
@@ -63,7 +64,7 @@ async def project(database, rows, uid):
                 "senderImageUrl": sender["imageUrl"],
                 "mine": sender["id"] == uid,
                 "readBy": [icon(a, people) for a in content.get("readBy") or []],
-                "replyTo": content.get("replyTo"),
+                "replyTo": strings(reply, "id sender text") if text(reply, "id") else None,
                 "reactions": content.get("reactions") or [],
                 "attachments": content.get("attachments") or [],
             }
@@ -210,6 +211,31 @@ async def messages(req, user, cid, q, reading, database=None):
     }
 
 
+def pending_reply(value):
+    key = text(value, "id") if isinstance(value, dict) else ""
+    return dict(id=key, sender="", text="") if key else None
+
+
+async def finish_reply(rows, message, value):
+    key = message["replyTo"]["id"]
+    source = await rows.find_one(
+        {"chatId": message["chatId"], "id": key},
+        {"senderAvatar": 1, "sender": 1, "deletedAtIso": 1, "subjectUserId": 1, "text": 1},
+    )
+    unavailable = dict(id=key, sender="Deleted user", text="Message unavailable")
+    reply = unavailable
+    if source and not text(source, "deletedAtIso"):
+        if subject := text(source, "subjectUserId"):
+            reply = dict(id=key, subjectUserId=subject, sender="System", text=text(source, "text"))
+        else:
+            reply = dict(id=key, sender=text(source, "sender"), text=text(value, "text"))
+        if author := text(source.get("senderAvatar") or {}, "id"):
+            reply["senderId"] = author
+    match = {"_id": message["_id"], "replyTo.id": key, "replyTo.sender": "", "replyTo.text": ""}
+    result = await rows.update_one(match, {"$set": {"replyTo": reply}})
+    return reply if result.matched_count else unavailable
+
+
 def message_preview(latest):
     return {
         "lastMessage": text(latest, "text"),
@@ -253,7 +279,7 @@ async def write(req, user, cid, data, action="send", key="", client=""):
             "text": content,
             "sentAtIso": ts,
             "mine": False,
-            "replyTo": data.get("replyTo"),
+            "replyTo": pending_reply(data.get("replyTo")),
             "reactions": [],
             "readBy": [],
             "attachments": attachments,
@@ -267,6 +293,8 @@ async def write(req, user, cid, data, action="send", key="", client=""):
             if not saved:
                 raise HTTPException(409)
             return (await project(database, [saved], uid))[0]
+        if msg["replyTo"]:
+            msg["replyTo"] = await finish_reply(rows, msg, data["replyTo"])
     else:
         msg = await rows.find_one({"chatId": cid, "id": key})
         if not msg:

@@ -40,10 +40,13 @@ public static class Purge
         while (await sent.MoveNextAsync()) foreach (var msg in sent.Current)
         {
             await Enqueue(db, uid, msg.List("attachments").OfType<Doc>().SelectMany(a => new[] { a.Text("url"), a.Text("previewUrl") }), at);
-            if (msg.Text("id") != "") await rows.UpdateManyAsync(new Doc { { "chatId", msg.Text("chatId") }, { "replyTo.id", msg.Text("id") } }, new Doc("$set", Policy.Object("deletedQuote")));
             var deleted = Policy.Object("deletedMessage").DeepClone().AsBsonDocument;
             if (msg.Text("deletedAtIso") == "") { deleted["deletedAtIso"] = Stamp(at); deleted["deletedByUserId"] = uid; }
             await rows.UpdateOneAsync(new Doc { { "_id", msg["_id"] }, { "senderAvatar.id", uid } }, new Doc("$set", deleted));
+            if (msg.Text("id") != "")
+                await rows.UpdateManyAsync(new Doc("chatId", msg.Text("chatId")).Add("replyTo.id", msg.Text("id")),
+                    new Doc("$set", Policy.Object("deletedQuote"))
+                        .Add("$unset", new Doc("replyTo.senderId", "").Add("replyTo.subjectUserId", "")));
         }
         using var polls = await rows.Find(new Doc("pollVoterUserIds", uid)).Project<Doc>(new Doc("attachments", 1)).ToCursorAsync();
         while (await polls.MoveNextAsync()) foreach (var msg in polls.Current)

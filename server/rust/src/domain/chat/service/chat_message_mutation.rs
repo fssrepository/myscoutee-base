@@ -5,7 +5,7 @@ use crate::{
         access::access_control::allows,
         administration::{AdminTelemetryEvent, service::admin_telemetry},
         chat::{
-            Chat, ChatAvatarRecord, ChatMessage, ChatMessageReactionRecord, MessageRequest,
+            Chat, ChatAvatarRecord, ChatMessage, ChatMessageReactionRecord, ChatMessageReplyRecord, MessageRequest,
             Permissions,
             mapper::{
                 chat::{nullable, text, unread},
@@ -29,6 +29,21 @@ use uuid::Uuid;
 const STORAGE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const BAD: StatusCode = StatusCode::BAD_REQUEST;
 const DENIED: StatusCode = StatusCode::FORBIDDEN;
+
+// Store only the reference until purge can see the new reply.
+fn stage_reply(message: &mut ChatMessage) -> Option<String> {
+    let reply = message.reply_to.take()?;
+    let id = nullable(&reply.id)?.to_owned();
+    message.reply_to = Some(ChatMessageReplyRecord { id, ..Default::default() });
+    Some(reply.text)
+}
+
+fn redact_reply(reply: &mut ChatMessageReplyRecord) {
+    reply.sender_id.clear();
+    reply.subject_user_id.clear();
+    reply.sender = super::chat_privacy::DELETED_SENDER.into();
+    reply.text = super::chat_privacy::UNAVAILABLE_QUOTE.into();
+}
 
 fn policy(action: &str) -> Result<&'static str, StatusCode> {
     match action {
@@ -252,6 +267,35 @@ impl Chats<'_> {
         }
         self.message_dto(&message, &actor, true).await
     }
+
+    async fn finish_reply(
+        &self, chat: &str, mongo_id: &str, reply: &mut ChatMessageReplyRecord, excerpt: String,
+    ) -> Result<(), StatusCode> {
+        let source = queries::message(self.db, chat, &reply.id).await.map_err(|_| STORAGE)?;
+        if let Some(source) = source.filter(|m| m.deleted_at_iso.trim().is_empty()) {
+            reply.sender_id = source.sender_avatar.map(|a| a.id).unwrap_or_default();
+            if source.subject_user_id.trim().is_empty() {
+                reply.sender = source.sender;
+                reply.text = excerpt;
+            } else {
+                reply.subject_user_id = source.subject_user_id;
+                reply.sender = "System".into();
+                reply.text = source.text;
+            }
+        } else {
+            redact_reply(reply);
+        }
+        let filter = doc! {"_id":mongo_id,"replyTo.id":&reply.id,"replyTo.sender":"","replyTo.text":""};
+        let saved = bson::to_document(&*reply).map_err(|_| STORAGE)?;
+        let result = self.db.collection::<ChatMessage>(ChatMessage::COLLECTION)
+            .update_one(filter, doc! {"$set":{"replyTo":saved}})
+            .await.map_err(|_| STORAGE)?;
+        if result.matched_count == 0 {
+            redact_reply(reply);
+        }
+        Ok(())
+    }
+
     // A duplicate stable message never sends a second notification or increases unread counters.
     pub async fn insert_message(
         &self,
@@ -264,20 +308,8 @@ impl Chats<'_> {
         message.mongo_id = message_id(&message.chat_id, &message.id);
         message.refresh_message_search_fields();
         let rows = self.db.collection::<ChatMessage>(ChatMessage::COLLECTION);
+        let quote = stage_reply(&mut message);
         let id = &message.chat_id;
-        // Publish only the reference until purge can see this reply.
-        let quote = message.reply_to.take().and_then(|mut reply| {
-            reply.id = reply.id.trim().to_owned();
-            if reply.id.is_empty() {
-                return None;
-            }
-            let content = (
-                std::mem::take(&mut reply.sender),
-                std::mem::take(&mut reply.text),
-            );
-            message.reply_to = Some(reply);
-            Some(content)
-        });
         if let Err(e) = rows.insert_one(&message).await {
             if stable
                 && matches!(e.kind.as_ref(),ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000)
@@ -290,35 +322,8 @@ impl Chats<'_> {
             }
             return Err(STORAGE);
         }
-        if let (Some((sender, text)), Some(reply)) = (quote, message.reply_to.as_mut()) {
-            let purged = doc! {"chatId":id,"id":&reply.id,"senderAvatar.gender":"deleted","deletedAtIso":{"$gt":""}};
-            if self
-                .db
-                .collection::<Document>(ChatMessage::COLLECTION)
-                .find_one(purged)
-                .projection(doc! {"_id":1})
-                .await
-                .map_err(|_| STORAGE)?
-                .is_some()
-            {
-                reply.sender = super::chat_privacy::DELETED_SENDER.into();
-                reply.text = super::chat_privacy::UNAVAILABLE_QUOTE.into();
-            } else {
-                reply.sender = sender;
-                reply.text = text;
-            }
-            let pending = doc! {"_id":&message.mongo_id,"replyTo.id":&reply.id,"replyTo.sender":"","replyTo.text":""};
-            let result = rows
-                .update_one(
-                    pending,
-                    doc! {"$set":{"replyTo.sender":&reply.sender,"replyTo.text":&reply.text}},
-                )
-                .await
-                .map_err(|_| STORAGE)?;
-            if result.matched_count == 0 {
-                reply.sender = super::chat_privacy::DELETED_SENDER.into();
-                reply.text = super::chat_privacy::UNAVAILABLE_QUOTE.into();
-            }
+        if let (Some(excerpt), Some(reply)) = (quote, message.reply_to.as_mut()) {
+            self.finish_reply(id, &message.mongo_id, reply, excerpt).await?;
         }
         self.update_summaries(records, &message, nullable(actor))
             .await?;
@@ -473,6 +478,55 @@ mod tests {
     use super::*;
     use super::super::test_support::{chats, update, updated};
     use crate::{common::redis::Client, mongo_test::Mongo};
+
+    #[tokio::test]
+    async fn pending_replies_use_only_the_source_in_the_same_chat() {
+        use super::super::test_support::unchanged;
+        use crate::mongo_test::cursor;
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"a"};
+        let mut message = ChatMessage::default();
+        assert_eq!(stage_reply(&mut message), None);
+        message.reply_to = Some(ChatMessageReplyRecord { id: " ".into(), ..Default::default() });
+        assert_eq!(stage_reply(&mut message), None);
+        assert!(message.reply_to.is_none());
+
+        let regular = doc! {"sender":"Alex","senderAvatar":{"id":"a"},"text":"full"};
+        let notice = doc! {"subjectUserId":"b","text":"joined."};
+        for (source, result, sender, body, author, subject) in [
+            (vec![regular], updated(), "Alex", "excerpt", "a", ""),
+            (vec![notice.clone()], updated(), "System", "joined.", "", "b"),
+            (vec![], updated(), "Deleted user", "Message unavailable", "", ""),
+            (vec![doc! {"deletedAtIso":"now"}], updated(), "Deleted user", "Message unavailable", "", ""),
+            (vec![notice], unchanged(), "Deleted user", "Message unavailable", "", ""),
+        ] {
+            let mongo = Mongo::new(vec![cursor("chatMessages",source), result]).await;
+            let service = chats(&mongo, &owner, &redis);
+            message.reply_to = Some(ChatMessageReplyRecord {
+                id: " original ".into(), sender: "untrusted".into(), sender_id: "untrusted".into(),
+                subject_user_id: "untrusted".into(), text: "excerpt".into(),
+            });
+            let excerpt = stage_reply(&mut message).unwrap();
+            let reply = message.reply_to.as_mut().unwrap();
+            assert_eq!(bson::to_document(&*reply).unwrap(), doc! {"id":"original","sender":"","text":""});
+            service.finish_reply("room", "key", reply, excerpt).await.unwrap();
+            assert_eq!(reply.sender, sender);
+            assert_eq!(reply.text, body);
+            assert_eq!(reply.sender_id, author);
+            assert_eq!(reply.subject_user_id, subject);
+            let calls = mongo.commands();
+            assert_eq!(calls[0].get_document("filter").unwrap(), &doc! {"chatId":"room","id":"original"});
+            assert_eq!(update(&calls[1]).get_document("q").unwrap(),
+                &doc! {"_id":"key","replyTo.id":"original","replyTo.sender":"","replyTo.text":""});
+        }
+        let failure = doc! {"ok":0,"code":2,"errmsg":"storage"};
+        for script in [vec![failure.clone()], vec![cursor("chatMessages",vec![]), failure]] {
+            let mongo = Mongo::new(script).await;
+            let service = chats(&mongo, &owner, &redis);
+            let mut reply = ChatMessageReplyRecord { id: "original".into(), ..Default::default() };
+            assert_eq!(service.finish_reply("room", "key", &mut reply, "excerpt".into()).await, Err(STORAGE));
+        }
+    }
 
     #[tokio::test]
     async fn preview_keeps_notice_subject_and_clears_it_for_all_copies_on_send() {

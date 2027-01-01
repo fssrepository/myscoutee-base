@@ -44,7 +44,7 @@ async function enqueue(db, uid, refs, at) {
       { ordered: false },
     );
 }
-async function chats(db, uid, at) {
+export async function chats(db, uid, at) {
   const rows = db.collection('chatMessages');
   for await (const msg of rows.find(
     { 'senderAvatar.id': uid },
@@ -56,10 +56,14 @@ async function chats(db, uid, at) {
       (msg.attachments || []).flatMap((a) => [a.url, a.previewUrl]),
       at,
     );
-    if (msg.id) await rows.updateMany({ chatId: msg.chatId, 'replyTo.id': msg.id }, { $set: policy.deletedQuote });
     const deleted = { ...policy.deletedMessage };
     if (!msg.deletedAtIso) Object.assign(deleted, { deletedAtIso: stamp(at), deletedByUserId: uid });
     await rows.updateOne({ _id: msg._id, 'senderAvatar.id': uid }, { $set: deleted });
+    // Hide the source before redacting existing references, including pending replies.
+    if (msg.id) await rows.updateMany(
+      { chatId: msg.chatId, 'replyTo.id': msg.id },
+      { $set: policy.deletedQuote, $unset: { 'replyTo.senderId': '', 'replyTo.subjectUserId': '' } },
+    );
   }
   for await (const msg of rows.find({ pollVoterUserIds: uid }, { projection: { attachments: 1 } })) {
     const attachments = (msg.attachments || []).map((item) => {

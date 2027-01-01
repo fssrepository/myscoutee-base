@@ -21,15 +21,14 @@ public interface ChatMessagesRepository extends MongoRepository<ChatMessage, Str
     List<ChatMessage> privacyBatch(String chatId, String afterId, Pageable limit);
 
     @Query("{ 'chatId': ?0, 'replyTo.id': { '$in': ?1 } }")
-    @org.springframework.data.mongodb.repository.Update("{ '$set': { 'replyTo.sender': ?2, 'replyTo.text': ?3 } }")
+    @org.springframework.data.mongodb.repository.Update("{ '$set': { 'replyTo.sender': ?2, 'replyTo.text': ?3 }, '$unset': { 'replyTo.senderId': '', 'replyTo.subjectUserId': '' } }")
     long redactReplies(String chatId, List<String> ids, String sender, String text);
 
-    @Query(value = "{ 'chatId': ?0, 'id': ?1, 'senderAvatar.gender': 'deleted', 'deletedAtIso': { '$gt': '' } }", exists = true)
-    boolean hasPurgedMessage(String chatId, String id);
-
     @Query("{ 'chatId': ?0, 'id': ?1, 'replyTo.id': ?2, 'replyTo.sender': '', 'replyTo.text': '' }")
-    @org.springframework.data.mongodb.repository.Update("{ '$set': { 'replyTo.sender': ?3, 'replyTo.text': ?4 } }")
-    long fillPendingReply(String chatId, String id, String sourceId, String sender, String text);
+    @org.springframework.data.mongodb.repository.Update("{ '$set': { 'replyTo.sender': ?3, 'replyTo.text': ?4, "
+            + "'replyTo.senderId': ?5, 'replyTo.subjectUserId': ?6 } }")
+    long fillPendingReply(String chatId, String id, String sourceId, String sender, String text,
+            String senderId, String subjectUserId);
 
     long countByChatId(String chatId);
 

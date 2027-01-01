@@ -850,6 +850,8 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         }
         ChatMessageReplyRecord copy = new ChatMessageReplyRecord();
         copy.setId(source.getId());
+        copy.setSenderId(source.getSenderId());
+        copy.setSubjectUserId(source.getSubjectUserId());
         copy.setSender(source.getSender());
         copy.setText(source.getText());
         return copy;

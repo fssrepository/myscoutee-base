@@ -571,6 +571,62 @@ class ChatServiceTest {
     }
 
     @Test
+    void pendingReplyKeepsOnlyTheReferenceUntilTheSourceIsVerified() {
+        var message = new ChatMessage();
+        assertThat(ChatPrivacyService.stageReply(message)).isNull();
+        ChatPrivacyService.finishReply(chatMessagesRepository, message, null);
+        var blank = new ChatMessage.ChatMessageReplyRecord();
+        blank.setId("  ");
+        message.setReplyTo(blank);
+        assertThat(ChatPrivacyService.stageReply(message)).isNull();
+        assertThat(message.getReplyTo()).isNull();
+
+        for (String kind : List.of("regular", "notice", "missing", "deleted", "concurrent")) {
+            message.setChatId("room");
+            message.setId("next");
+            var input = new ChatMessage.ChatMessageReplyRecord();
+            input.setId(" " + kind + " ");
+            input.setSenderId("untrusted");
+            input.setSubjectUserId("untrusted");
+            input.setSender("untrusted");
+            input.setText("excerpt");
+            message.setReplyTo(input);
+            var quote = ChatPrivacyService.stageReply(message);
+            var pending = message.getReplyTo();
+            assertThat(pending.getId()).isEqualTo(kind);
+            assertThat(pending.getSender()).isEmpty();
+            assertThat(pending.getText()).isEmpty();
+            assertThat(pending.getSubjectUserId()).isNull();
+            assertThat(pending.getSenderId()).isNull();
+
+            var source = new ChatMessage();
+            source.setSender("Alex");
+            source.setText("joined.");
+            boolean notice = kind.equals("notice") || kind.equals("concurrent");
+            if (notice) source.setSubjectUserId("b");
+            else source.setSenderAvatar(avatar("a", "A"));
+            if (kind.equals("deleted")) source.setDeletedAtIso("now");
+            when(chatMessagesRepository.findByChatIdAndMessageId("room", kind))
+                    .thenReturn(kind.equals("missing") ? Optional.empty() : Optional.of(source));
+            boolean unavailable = kind.equals("missing") || kind.equals("deleted");
+            var sender = unavailable ? "Deleted user" : notice ? "System" : "Alex";
+            var text = unavailable ? "Message unavailable" : notice ? "joined." : "excerpt";
+            String author = unavailable || notice ? null : "a";
+            String subject = notice ? "b" : null;
+            when(chatMessagesRepository.fillPendingReply("room", "next", kind, sender, text, author, subject))
+                    .thenReturn(kind.equals("concurrent") ? 0L : 1L);
+            ChatPrivacyService.finishReply(chatMessagesRepository, message, quote);
+            verify(chatMessagesRepository).fillPendingReply("room", "next", kind, sender, text, author, subject);
+            var saved = service.copyReplyRecord(message.getReplyTo());
+            boolean redacted = unavailable || kind.equals("concurrent");
+            assertThat(saved.getSender()).isEqualTo(redacted ? "Deleted user" : sender);
+            assertThat(saved.getText()).isEqualTo(redacted ? "Message unavailable" : text);
+            assertThat(saved.getSenderId()).isEqualTo(author);
+            assertThat(saved.getSubjectUserId()).isEqualTo(redacted ? null : subject);
+        }
+    }
+
+    @Test
     void memberNoticePreviewsUseOriginalMembershipInListsDetailsAndHeaders() {
         var room = chat("r", "viewer", 0, "2026-01-03T08:00:00Z", "event");
         room.setLastMessage("joined.");
