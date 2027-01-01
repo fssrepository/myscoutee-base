@@ -3,7 +3,7 @@ use crate::common::redis::Client;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, OnceLock, RwLock, Weak},
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -54,9 +54,8 @@ impl SessionRegistry {
     fn listen(self: &Arc<Self>, client: Client) {
         let weak = Arc::downgrade(self);
         self.reader.get_or_init(|| tokio::spawn(async move {
-            let ms = std::env::var("CHAT_STREAM_BLOCK_MS")
-                .ok()
-                .and_then(|v| v.parse::<i64>().ok())
+            let ms = crate::common::bootstrap::env_or("CHAT_STREAM_BLOCK_MS", "10000")
+                .parse::<i64>()
                 .unwrap_or(10000)
                 .max(0);
             let mut last = String::from("0-0");
@@ -66,16 +65,18 @@ impl SessionRegistry {
                         CHAT_STREAM,
                         &mut last,
                         Duration::from_millis(ms as u64),
-                        |raw, demo| {
-                            if let Some(r) = weak.upgrade() {
-                                r.broadcast(raw, demo)
-                            }
-                        },
+                        |raw, demo| Self::deliver(&weak, raw, demo),
                     )
                     .await;
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }));
+    }
+
+    fn deliver(weak: &Weak<Self>, raw: &str, demo: bool) {
+        if let Some(registry) = weak.upgrade() {
+            registry.broadcast(raw, demo);
+        }
     }
 
     pub fn register(
@@ -173,24 +174,22 @@ fn socket_event(e: &Value, mine: bool) -> Value {
             frame["read"] = json!({"userId":e["senderId"],"userInitials":e["senderInitials"],"userGender":e["senderGender"],"userImageUrl":e["senderImageUrl"],"messageIds":e["messageIds"],"readAtIso":e["readAtIso"],"unread":e["unread"]})
         }
         _ => {
-            let mut m = e.clone();
-            if let Some(obj) = m.as_object_mut() {
-                for k in [
-                    "type",
-                    "chatId",
-                    "viewerMessages",
-                    "recipientIds",
-                    "typing",
-                    "messageIds",
-                    "readAtIso",
-                    "unread",
-                ] {
-                    obj.remove(k);
-                }
+            let mut message = e.as_object().cloned().unwrap_or_default();
+            for key in [
+                "type",
+                "chatId",
+                "viewerMessages",
+                "recipientIds",
+                "typing",
+                "messageIds",
+                "readAtIso",
+                "unread",
+            ] {
+                message.remove(key);
             }
-            m["mine"] = mine.into();
+            message.insert("mine".into(), mine.into());
             frame["type"] = "message".into();
-            frame["message"] = m;
+            frame["message"] = Value::Object(message);
         }
     }
     frame
@@ -200,6 +199,20 @@ fn socket_event(e: &Value, mine: bool) -> Value {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn shutdown_before_the_first_poll_does_not_open_a_connection() {
+        let mock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(&mock.local_addr().unwrap().to_string()).unwrap();
+        let registry = SessionRegistry::start(client);
+        let weak = Arc::downgrade(&registry);
+        let reader = registry.reader.get().unwrap().abort_handle();
+        drop(registry);
+        SessionRegistry::deliver(&weak, r#"{"type":"message","chatId":"room"}"#, false);
+        tokio::task::yield_now().await;
+        assert!(reader.is_finished());
+        assert!(tokio::time::timeout(Duration::from_millis(10), mock.accept()).await.is_err());
+    }
+
+    #[tokio::test]
     async fn reader_advances_over_untagged_events_and_stops_with_its_registry() {
         let batch = concat!(
             "*1\r\n*2\r\n+activities:chat:messages\r\n*4\r\n",
@@ -208,7 +221,7 @@ mod tests {
             "*2\r\n+3-0\r\n*4\r\n+demo\r\n+true\r\n+payload\r\n+{\"chatId\":\"room\",\"text\":\"demo\"}\r\n",
             "*2\r\n+4-0\r\n*4\r\n+demo\r\n+false\r\n+payload\r\n+{\"chatId\":\"room\",\"text\":\"real\"}\r\n"
         );
-        let (redis, commands) = crate::redis_test::recording(vec![batch, "*0\r\n"]).await;
+        let (redis, commands) = crate::redis_test::recording(vec![batch, "-ERR unavailable\r\n"]).await;
         let registry = Arc::new(SessionRegistry::default());
         let (_, mut real) = registry.register(false, "room", "user");
         let (_, mut demo) = registry.register(true, "room", "user");
@@ -224,6 +237,8 @@ mod tests {
             assert_eq!(frame["message"]["text"], text);
             assert!(queue.try_recv().is_err());
         }
+        assert_eq!(log.len(), 2);
+        tokio::task::yield_now().await;
         assert!(!reader.is_finished());
         drop(registry);
         tokio::time::timeout(Duration::from_secs(1), async {
