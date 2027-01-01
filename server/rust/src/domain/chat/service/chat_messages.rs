@@ -404,6 +404,160 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn target_seeks_by_time_and_id_before_continuing_without_marking_read() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"v"};
+        let at = "2026-01-03T08:00:00Z";
+        let item = |id: &str| doc! {"id":id,"sentAtIso":at,"senderAvatar":{"id":"peer"}};
+        let active = cursor("chats", vec![doc! {"id":"room","ownerUserId":"v"}]);
+        let target = cursor("chatMessages", vec![item("m")]);
+        let profiles = cursor("users", vec![doc! {"userId":"peer"}]);
+        let inbox = cursor("userNotifications", vec![doc! {"n":2}]);
+        let count = |n: i32| cursor("chatMessages", vec![doc! {"n":n}]);
+        let replies = vec![
+            active.clone(), target.clone(), count(14001), cursor("chatMessages", vec![item("z")]),
+            count(14005), cursor("chatMessages", vec![item("m"),item("b"),item("a")]), profiles.clone(), inbox.clone(),
+        ];
+        for i in 1..replies.len() {
+            let mut failed = replies[..i].to_vec();
+            failed.push(doc! {"ok":0,"code":13,"errmsg":"offline"});
+            let mongo = Mongo::new(failed).await;
+            let result = chats(&mongo, &owner, &redis).messages("room", "", "m", 2, false).await;
+            assert_eq!(result.unwrap_err(), STORAGE);
+            assert_eq!(mongo.commands().len(), i + 1);
+        }
+        let mongo = Mongo::new(replies).await;
+        let page = chats(&mongo, &owner, &redis).messages(" room ", "  ", " m ", 2, false).await.unwrap();
+        assert_eq!(page["total"], 14005);
+        assert_eq!(page["notificationUnread"], 2);
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        let next = page["nextCursor"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(next).unwrap(), json!({"id":"b","at":at}));
+        let calls = mongo.commands();
+        assert_eq!(calls[1].get_document("filter").unwrap(), &doc! {"chatId":"room","id":"m"});
+        assert_eq!(calls[3].get_i64("skip").unwrap(), 1);
+        assert_eq!(calls[3].get_document("sort").unwrap(), &doc! {"sentAtIso":1,"id":1});
+        let before = |command: &Document| command.get_document("filter").unwrap().get_array("$or").unwrap()[1].clone();
+        assert_eq!(before(&calls[5]), Bson::Document(doc! {"sentAtIso":at,"id":{"$lt":"z"}}));
+        assert_eq!(calls[6].get_document("filter").unwrap(), &doc! {"userId":{"$in":["peer"]}});
+        let mongo = Mongo::new(vec![
+            active, target, count(14006), cursor("chatMessages",vec![item("a")]), profiles, inbox,
+        ]).await;
+        let page = chats(&mongo, &owner, &redis).messages("room", next, "m", 2, true).await.unwrap();
+        assert!(page["read"].is_null() && page["nextCursor"].is_null());
+        assert_eq!(before(&mongo.commands()[3]), Bson::Document(doc! {"sentAtIso":at,"id":{"$lt":"b"}}));
+    }
+
+    #[tokio::test]
+    async fn missing_archived_and_empty_target_pages_never_publish() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let owner = doc! {"userId":"v"};
+        let active = cursor("chats", vec![doc! {"id":"room","ownerUserId":"v"}]);
+        let archived = cursor("chats", vec![doc! {"id":"room","ownerUserId":"v","archivedAtIso":"2026-01-02T00:00:00Z"}]);
+        let item = |at: &str| cursor("chatMessages", vec![doc! {"id":"m","sentAtIso":at}]);
+        let count = cursor("chatMessages", vec![doc! {"n":1}]);
+        let empty = cursor("chatMessages", vec![]);
+        let inbox = cursor("userNotifications", vec![doc! {"n":3}]);
+        for replies in [
+            vec![active.clone(), empty.clone()],
+            vec![cursor("chats", vec![]), archived.clone(), item("")],
+            vec![cursor("chats", vec![]), archived.clone(), item("2026-01-03T00:00:00Z")],
+        ] {
+            let mongo = Mongo::new(replies).await;
+            let page = chats(&mongo, &owner, &redis).messages("room", "", "m", 1, true).await;
+            assert_eq!(page.unwrap_err(), StatusCode::NOT_FOUND);
+            mongo.commands();
+        }
+        for (offset, id, replies) in [
+            ("1", "m", vec![active.clone(), item("then"), count.clone(), inbox.clone()]),
+            ("-1", "", vec![active.clone(), count.clone(), empty.clone(), inbox.clone()]),
+            ("", "m", vec![cursor("chats", vec![]), archived, item("2026-01-01T00:00:00Z"),
+                count.clone(), count.clone(), empty.clone(), inbox.clone()]),
+            ("", "", vec![active, count, empty, unchanged(), inbox]),
+        ] {
+            let mongo = Mongo::new(replies).await;
+            let page = chats(&mongo, &owner, &redis).messages("room", offset, id, 2, offset != "-1").await.unwrap();
+            assert_eq!(page, json!({"items":[],"total":1,"notificationUnread":3,"nextCursor":null,"read":null}));
+            mongo.commands();
+        }
+    }
+
+    #[test]
+    fn archived_text_preserves_unedited_and_deleted_rows_and_hides_unrecoverable_edits() {
+        let cutoff = parse_instant("2026-01-03T08:00:00Z").unwrap();
+        for (deleted, edited, expected) in [
+            ("now", "later", "unchanged"), ("", "", "unchanged"), ("", "later", "Message unavailable"),
+        ] {
+            let mut item = ChatMessage {
+                text: "unchanged".into(), edited_at_iso: edited.into(), deleted_at_iso: deleted.into(),
+                ..Default::default()
+            };
+            archived_text(&mut item, cutoff);
+            assert_eq!(item.text, expected);
+            if deleted.is_empty() {
+                assert!(item.edited_at_iso.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn offset_reads_do_not_clear_the_room_and_whole_reads_check_the_written_count() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let mut snapshot = room(3);
+        snapshot.actor.remove("accountUserId");
+        let mongo = Mongo::new(vec![
+            cursor("chats",vec![doc! {"id":"room","ownerUserId":"v","unread":3}]),
+            cursor("chatMessages",vec![doc! {"n":2}]), cursor("chatMessages",vec![doc! {"id":"m"}]),
+            unchanged(), cursor("userNotifications",vec![doc! {"n":1}]),
+        ]).await;
+        let page = chats(&mongo, &snapshot.actor, &redis).messages("room", "1", "", 1, true).await.unwrap();
+        assert!(page["read"].is_null());
+        let calls = mongo.commands();
+        assert_eq!(update(&calls[3]).get_document("q").unwrap().get_str("id").unwrap(), "m");
+        snapshot.records[0].owner_user_id = "other".into();
+        let mut rows = [ChatMessage { id: "m".into(), ..Default::default() }];
+        let mongo = Mongo::new(vec![unchanged(), doc! {"ok":0,"code":13,"errmsg":"write"}]).await;
+        let service = chats(&mongo, &snapshot.actor, &redis);
+        assert_eq!(service.mark_read(&snapshot, &mut rows, "", true).await.unwrap_err(), STORAGE);
+        assert_eq!(mongo.commands().len(), 2);
+
+        let snapshot = room(0);
+        let (redis, recorder) = crate::redis_test::recording(vec!["+1-0\r\n",":0\r\n"]).await;
+        let mongo = Mongo::new(vec![unchanged(), updated(), doc! {"ok":1,"value":null}]).await;
+        let service = chats(&mongo, &snapshot.actor, &redis);
+        let read = service.mark_read(&snapshot, &mut rows, "", true).await.unwrap();
+        assert_eq!(read["messageIds"], json!(["m"]));
+        assert_eq!(read["unread"], 0);
+        assert_eq!(mongo.commands().len(), 3);
+        let writes = tokio::time::timeout(std::time::Duration::from_secs(3), recorder).await.unwrap().unwrap();
+        assert_eq!(writes.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn counters_use_configured_context_and_skip_missing_owners_or_zero_changes() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let snapshot = room(1);
+        let mongo = Mongo::new(vec![updated(), updated(), doc! {"ok":0,"code":13,"errmsg":"counter"}]).await;
+        let mut service = chats(&mongo, &snapshot.actor, &redis);
+        service.presentation.channels = &[("events","event"), ("groups","group")];
+        service.adjust_counters(&Chat::default(), 1).await.unwrap();
+        service.adjust_counters(snapshot.chat(), 0).await.unwrap();
+        let mut chat = snapshot.chat().clone();
+        for channel in ["group", "other"] {
+            chat.channel_type = channel.into();
+            service.adjust_counters(&chat, -1).await.unwrap();
+        }
+        assert_eq!(service.adjust_counters(&chat, 1).await.unwrap_err(), STORAGE);
+        for (i, call) in mongo.commands().iter().enumerate() {
+            let changes = update(call).get_document("u").unwrap().get_document("$inc").unwrap();
+            let expected = if i == 2 { 1 } else { -1 };
+            assert_eq!(changes.get_i32("activities.chats").unwrap(), expected);
+            assert_eq!(changes.get_i32("activities.chat.all").unwrap(), expected);
+            assert_eq!(changes.contains_key("activities.chat.groups"), i == 0);
+        }
+    }
+
+    #[tokio::test]
     async fn notices_and_quotes_use_the_same_members_as_the_preview() {
         let redis = Client::new("127.0.0.1:0").unwrap();
         let owner = doc! {"userId":"me"};

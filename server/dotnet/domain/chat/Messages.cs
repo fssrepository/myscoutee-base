@@ -262,7 +262,7 @@ public static class Messages
         var db = ctx.Db();
         (var chat, var copies, _, user) = await ResolveRoom(db, user, id, history: true);
         var uid = user.Text("userId");
-        var match = new Doc("chatId", id);
+        var match = new Doc("chatId", chat.Text("id"));
         var cutoff = chat.Text("archivedAtIso");
         if (cutoff != "") match["sentAtIso"] = new Doc("$lte", cutoff);
         var (offset, size) = Bounds(ctx, 20);
@@ -275,8 +275,7 @@ public static class Messages
             if (ctx.Param("cursor") == "")
             {
                 var date = row.Text("sentAtIso");
-                var query = new Doc { { "chatId", id }, { "$or", new BsonArray { new Doc("sentAtIso", new Doc("$gt", date)), new Doc { { "sentAtIso", date }, { "id", new Doc("$gt", target) } } } } };
-                if (cutoff != "") query["sentAtIso"] = match["sentAtIso"];
+                var query = new Doc(match.Elements) { { "$or", new BsonArray { new Doc("sentAtIso", new Doc("$gt", date)), new Doc { { "sentAtIso", date }, { "id", new Doc("$gt", target) } } } } };
                 var newer = await rows.CountDocumentsAsync(query);
                 if (newer >= size)
                 {

@@ -59,9 +59,15 @@ final class PageRows extends \MongoDB\Collection
         return new PageCursor($this->items);
     }
     public int $lookups = 0;
+    public array $targets = [], $seeks = [];
+    public int $newer = 0;
     public function findOne(array|object $filter = [], array $options = []): ?array
     {
         $this->lookups++;
+        if (isset($filter["chatId"])) {
+            $this->seeks[] = [$filter, $options];
+            return array_shift($this->targets);
+        }
         foreach ($this->find($filter, $options) as $row) {
             if ($row["userId"] !== $filter["userId"]) {
                 continue;
@@ -87,12 +93,58 @@ final class PageRows extends \MongoDB\Collection
     }
     public function countDocuments(array|object $filter = [], array $options = []): int
     {
+        if (isset($filter["chatId"], $filter['$or'])) return $this->newer;
         if ($filter !== $this->countFilter) {
             throw new \RuntimeException("Count must use the original filter");
         }
         return $this->total ?? throw new \RuntimeException("Unexpected count");
     }
 }
+
+function checkTargetHistory(): void
+{
+    $me = ["userId" => "me"];
+    $db = new ChatDatabase([]);
+    $db->chats = new SnapshotRows();
+    $db->chats->rows = [["id" => "room", "ownerUserId" => "me"]];
+    $db->users = new PageRows([["userId" => "peer"]]);
+    $db->userNotifications = new PageRows([]);
+    $db->userNotifications->countFilter = ["recipientUserId" => "me", "readAtIso" => null, "hiddenByBlock" => ['$ne' => true]];
+    $db->userNotifications->total = 2;
+    $at = "2026-01-03T08:00:00Z";
+    $item = fn($id) => ["id" => $id, "sentAtIso" => $at, "senderAvatar" => ["id" => "peer"]];
+    $messages = $db->chatMessages = new PageRows([$item("0"), $item("b"), $item("a")]);
+    $messages->targets = [$item("0"), $item("z"), $item("0"), $item("0"), null, $item("0"), null];
+    $messages->countFilter = ["chatId" => "room"];
+    $messages->newer = 14001;
+    $messages->total = 14005;
+    $ctx = snapshotContext($me, "/activities/chats/room/messages?userId=me", null, $db);
+    $read = fn($cursor) => history($ctx, $me, " room ", ["targetMessageId" => " 0 ", "limit" => "2", "cursor" => $cursor], false);
+    $page = $read("  ");
+    if ($page["total"] !== 14005 || $page["notificationUnread"] !== 2 || count($page["items"]) !== 2
+        || $messages->seeks[0][0] !== ["chatId" => "room", "id" => "0"]
+        || $messages->seeks[1][1]["skip"] !== 1 || $messages->seeks[1][1]["sort"] !== ["sentAtIso" => 1, "id" => 1]
+        || $messages->seeks[1][0]['$or'][1]["id"] !== ['$gt' => "0"]
+        || $messages->filter['$and'][1]['$or'][1]["id"] !== ['$lt' => "z"]
+        || json_decode($page["nextCursor"], true) !== ["id" => "b", "at" => $at]) {
+        throw new \RuntimeException("Wrong target boundary");
+    }
+    $messages->items = [$item("a")];
+    if ($read($page["nextCursor"])["nextCursor"] !== null || $messages->filter['$and'][1]['$or'][1]["id"] !== ['$lt' => "b"]) {
+        throw new \RuntimeException("Repeated target seek");
+    }
+    if ($read("")["total"] !== 1) throw new \RuntimeException("Missing boundary");
+    $messages->newer = 1;
+    if ($read("")["total"] !== 1) throw new \RuntimeException("First page");
+    try {
+        $read("");
+        throw new \RuntimeException("Missing target should fail");
+    } catch (Rejected $error) {
+        if ($error->getCode() !== 404) throw $error;
+    }
+}
+checkTargetHistory();
+echo "PASS message target, tie breaker and continuation\n";
 
 function checkArchivedHistory(): void
 {

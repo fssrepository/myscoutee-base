@@ -45,6 +45,52 @@ test('a normal message clears the previous notice subject', () => {
   });
 });
 
+test('target seeks by time and id within the resolved room and continuation ignores newer inserts', async t => {
+  const { db, rows, reads } = roomFixture(t);
+  rows.chats = [{ id: 'room', ownerUserId: 'me' }];
+  const sentAtIso = '2026-01-03T08:00:00Z';
+  const owner = { userId: 'me' };
+  const message = id => ({ id, sentAtIso, senderAvatar: { id: 'peer' } });
+  rows.users = [{ userId: 'peer' }];
+  rows.chatMessages = ['m', 'b', 'a'].map(message);
+  const collection = db.collection;
+  let newer = 14001, boundary = message('z'), target = message('m');
+  db.collection = name => name !== 'chatMessages' ? collection(name) : {
+    ...collection(name),
+    findOne: async (filter, options) => {
+      assert.equal(filter.chatId, 'room');
+      if (filter.id) {
+        assert.equal(filter.id, 'm');
+        return target;
+      }
+      assert.equal(options.skip, 1);
+      assert.deepEqual(options.sort, { sentAtIso: 1, id: 1 });
+      assert.deepEqual(filter.$or[1], { sentAtIso, id: { $gt: 'm' } });
+      return boundary;
+    },
+    countDocuments: async filter => filter.$or ? newer : 14005,
+  };
+  rows.total = 2;
+  const read = cursor => history({ db }, owner, ' room ', { targetMessageId: ' m ', limit: '2', cursor });
+  const result = await read('  ');
+  assert.equal(result.total, 14005);
+  assert.equal(result.notificationUnread, 2);
+  assert.deepEqual(result.items.map(item => item.id), ['m', 'b']);
+  assert.deepEqual(JSON.parse(result.nextCursor), { id: 'b', at: sentAtIso });
+  const before = () => reads.findLast(([name]) => name === 'chatMessages')[1].$and[1].$or[1].id.$lt;
+  assert.equal(before(), 'z');
+  assert.deepEqual(reads.findLast(([name]) => name === 'users')[1], { userId: { $in: ['peer'] } });
+  rows.chatMessages = [message('a')];
+  assert.equal((await read(result.nextCursor)).nextCursor, null);
+  assert.equal(before(), 'b');
+  boundary = null;
+  assert.equal((await read('')).total, 1);
+  newer = 1;
+  assert.equal((await read('')).total, 1);
+  target = null;
+  await assert.rejects(read(''), { statusCode: 404 });
+});
+
 test('archived history keeps nanosecond cutoffs across message cursors without marking read', async t => {
   const { db, rows, reads } = roomFixture(t);
   const sent = '2026-01-03T08:00:00Z', first = '2026-01-03T08:00:01.100000001Z';

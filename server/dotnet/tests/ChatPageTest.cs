@@ -132,6 +132,58 @@ public sealed class ChatPageTest
     }
 
     [TestMethod]
+    public async Task MessageTargetSeeksByTimeAndIdWithinResolvedRoom()
+    {
+        const string at = "2026-01-03T08:00:00Z";
+        Doc Row(string id) => new Doc("id", id).Add("sentAtIso", at).Add("senderAvatar", new Doc("id", "peer"));
+        var inbox = new MongoRead.Script("userNotifications") { Total = 2 };
+        var users = new MongoRead.Script("users") { Rows = [new Doc("userId", "peer")], Related = inbox };
+        var messages = new MongoRead.Script("chatMessages") { Total = 14001, Related = users };
+        var rooms = new MongoRead.Script("chats") {
+            Related = messages, Rows = [new Doc("id", "room").Add("ownerUserId", "me")]
+        };
+        bool missing = false, boundary = true;
+        messages.SelectRows = filter => {
+            if (filter.Contains("id")) {
+                Assert.AreEqual(new Doc("chatId", "room").Add("id", "m"), filter);
+                return missing ? [] : [Row("m")];
+            }
+            if (filter.Contains("$or")) {
+                Assert.AreEqual(1, messages.Options.Skip);
+                Assert.AreEqual(new Doc("$gt", "m"), filter["$or"][1]["id"]);
+                messages.Total = 14005;
+                return boundary ? [Row("z")] : [];
+            }
+            return messages.Rows;
+        };
+        async Task<JsonElement> Read(string cursor)
+        {
+            var ctx = new DefaultHttpContext();
+            ctx.Items[typeof(Clients)] = rooms.Database();
+            ctx.Request.QueryString = new QueryString("?limit=2&targetMessageId=%20m%20&cursor=" + Uri.EscapeDataString(cursor));
+            return JsonSerializer.SerializeToElement(await Messages.History(ctx, Owner(), " room "));
+        }
+        messages.Rows = [Row("m"), Row("b"), Row("a")];
+        var page = await Read("  ");
+        Assert.AreEqual(14005, page.GetProperty("total").GetInt32());
+        Assert.AreEqual(2, page.GetProperty("notificationUnread").GetInt32());
+        Assert.AreEqual(2, page.GetProperty("items").GetArrayLength());
+        Assert.AreEqual(new Doc("$lt", "z"), messages.Filter["$and"][1]["$or"][1]["id"]);
+        var cursor = page.GetProperty("nextCursor").GetString();
+        Assert.AreEqual(JsonSerializer.Serialize(new { id = "b", at }), cursor);
+        messages.Rows = [Row("a")];
+        Assert.AreEqual(JsonValueKind.Null, (await Read(cursor)).GetProperty("nextCursor").ValueKind);
+        Assert.AreEqual(new Doc("$lt", "b"), messages.Filter["$and"][1]["$or"][1]["id"]);
+        boundary = false;
+        Assert.AreEqual(1, (await Read("")).GetProperty("total").GetInt32());
+        messages.Total = 1;
+        Assert.AreEqual(1, (await Read("")).GetProperty("total").GetInt32());
+        missing = true;
+        var error = await Assert.ThrowsAsync<BadHttpRequestException>(() => Read(""));
+        Assert.AreEqual(404, error.StatusCode);
+    }
+
+    [TestMethod]
     public async Task ArchivedHistoryKeepsNanosecondCutoffAcrossPagesWithoutMarkingRead()
     {
         await using var app = WebApplication.CreateSlimBuilder().Build();

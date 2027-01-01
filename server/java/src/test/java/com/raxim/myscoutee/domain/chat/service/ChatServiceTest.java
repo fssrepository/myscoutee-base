@@ -1151,6 +1151,49 @@ class ChatServiceTest {
     }
 
     @Test
+    void notificationTargetSeeksByTimeAndIdBeforeContinuingWithoutMarkingRead() {
+        String sent = "2026-01-03T08:00:00Z";
+        ChatMessage target = message("m", "sender", "someone-else", sent);
+        ChatMessage last = message("b", "sender", "someone-else", sent);
+        ChatMessage older = message("a", "sender", "someone-else", sent);
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(chat("chat-1", "viewer", 2)));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(user("sender", "Sender", "SU")));
+        when(chatMessagesRepository.findByChatIdAndMessageId("chat-1", "m")).thenReturn(Optional.of(target));
+        when(chatMessagesRepository.countNewerMessages("chat-1", sent, "m")).thenReturn(14001L);
+        when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(14005L, 14006L, 1L);
+        when(mongoTemplate.findOne(any(Query.class), eq(ChatMessage.class)))
+                .thenReturn(message("z", "sender", "someone-else", sent));
+        when(mongoTemplate.find(any(Query.class), eq(ChatMessage.class)))
+                .thenReturn(List.of(target, last, older), List.of(older));
+        when(userNotificationService.currentUnreadCount("viewer")).thenReturn(2);
+        var page = service.queryMessagesPage("chat-1", "viewer", 2, "  ", " m ", false);
+        assertThat(page.total()).isEqualTo(14005);
+        assertThat(page.items()).hasSize(2);
+        assertThat(page.read()).isNull();
+        assertThat(page.notificationUnread()).isEqualTo(2);
+        assertThat(page.nextCursor()).isEqualTo(new ChatCursor("b", sent, null).encode());
+        var next = service.queryMessagesPage("chat-1", "viewer", 2, page.nextCursor(), "m", false);
+        assertThat(next.nextCursor()).isNull();
+        assertThat(next.items()).hasSize(1);
+        var tail = service.queryMessagesPage("chat-1", "viewer", 2, "1", "m", true);
+        assertThat(tail.items()).isEmpty();
+        assertThat(tail.read()).isNull();
+        var boundary = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).findOne(boundary.capture(), eq(ChatMessage.class));
+        assertThat(boundary.getValue().getSkip()).isEqualTo(1);
+        assertThat(boundary.getValue().getSortObject()).isEqualTo(new Document("sentAtIso", 1).append("id", 1));
+        var windows = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate, times(2)).find(windows.capture(), eq(ChatMessage.class));
+        assertThat(windows.getAllValues().getFirst().getLimit()).isEqualTo(3);
+        assertThat(windows.getAllValues().getFirst().getQueryObject().toJson()).contains("$lt", "\"z\"");
+        assertThat(windows.getValue().getQueryObject().toJson()).contains("$lt", "\"b\"");
+        verify(chatMessagesRepository).countNewerMessages("chat-1", sent, "m");
+        verify(userNotificationService, never()).markChatRead(anyString(), anyString());
+    }
+
+    @Test
     void notificationTargetReadsOnlyItsMessageAndKeepsOtherNotificationsUnread() {
         when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(user("sender", "Sender User", "SU"), user("viewer", "Viewer User", "VU")));
         Chat viewerChat = chat("chat-1", "viewer", 2, "2026-05-26T08:00:00Z", "contact");

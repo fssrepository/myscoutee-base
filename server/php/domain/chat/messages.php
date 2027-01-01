@@ -344,7 +344,7 @@ function history(Context $ctx, array $u, string $cid, array $q, bool $reading = 
 {
     $db = $ctx->db;
     [$chat, $copies, , $u] = requireChat($db, $u, $cid, true);
-    $match = ["chatId" => $cid];
+    $match = ["chatId" => $chat["id"]];
     if (!empty($chat["archivedAtIso"])) {
         $match["sentAtIso"] = ['$lte' => $chat["archivedAtIso"]];
     }
@@ -352,13 +352,13 @@ function history(Context $ctx, array $u, string $cid, array $q, bool $reading = 
     $anchor = chatCursor(text($q, "cursor"));
     $target = text($q, "targetMessageId");
     $messages = $db->chatMessages;
-    if ($target) {
+    if ($target !== "") {
         $row = $messages->findOne($match + ["id" => $target], ["projection" => ["sentAtIso" => 1]]);
         if (!$row) {
             reject(404);
         }
         if (text($q, "cursor") === "") {
-            $ts = $row["sentAtIso"];
+            $ts = text($row, "sentAtIso");
             $query = $match + [
                 '$or' => [["sentAtIso" => ['$gt' => $ts]], ["sentAtIso" => $ts, "id" => ['$gt' => $target]]],
             ];
@@ -380,7 +380,7 @@ function history(Context $ctx, array $u, string $cid, array $q, bool $reading = 
         $cutoff = chatInstant($chat["archivedAtIso"]);
         $rows = array_map(fn($row) => archivedText($row, $cutoff), $rows);
     }
-    $read = $reading && $rows && empty($chat["archivedAtIso"]) ? mark($ctx, $u, $chat, $rows, !$offset && !$target && empty($anchor["at"]), $target, $copies) : null;
+    $read = $reading && $rows && empty($chat["archivedAtIso"]) ? mark($ctx, $u, $chat, $rows, !$offset && $target === "" && empty($anchor["at"]), $target, $copies) : null;
     return [
         "items" => messageViews($db, $rows, $u, $chat),
         "total" => $total,

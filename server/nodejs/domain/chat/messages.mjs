@@ -274,12 +274,12 @@ export async function history(req, profile, chatId, q, reading = false) {
   let anchor = readCursor(q.cursor?.trim());
   const target = text(q, 'targetMessageId'),
     collection = req.db.collection('chatMessages');
-  const match = { chatId };
+  const match = { chatId: viewer.id };
   if (viewer.archivedAtIso) match.sentAtIso = { $lte: viewer.archivedAtIso };
   if (target) {
     const row = await collection.findOne({ ...match, id: target }, { projection: { sentAtIso: 1 } });
     if (!row) fail(404);
-    if (!q.cursor) {
+    if (!text(q, 'cursor')) {
       const matchNewer = {
         ...match,
         $or: [{ sentAtIso: { $gt: row.sentAtIso } }, { sentAtIso: row.sentAtIso, id: { $gt: target } }],

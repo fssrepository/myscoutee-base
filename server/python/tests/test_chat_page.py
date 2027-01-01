@@ -94,6 +94,41 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("subjectUserId", json.dumps(items))
             self.assertCountEqual(self.database.users.find.call_args.args[0]["userId"]["$in"], ["a", "c"])
 
+    async def test_target_seeks_by_time_and_id_in_resolved_room(self):
+        self.window.to_list.return_value = [dict(id="room", ownerUserId="me")]
+        sent = "2026-01-03T08:00:00Z"
+        def item(key):
+            return dict(id=key, sentAtIso=sent, senderAvatar=dict(id="peer"))
+        self.database.users.find.return_value.__aiter__.return_value = [dict(userId="peer")]
+        self.database.userNotifications.count_documents = AsyncMock(return_value=2)
+        rows = self.database.chatMessages
+        rows.find_one = AsyncMock(side_effect=[item("m"), item("z"), item("m"), item("m"), None, item("m"), None])
+        rows.count_documents = AsyncMock(side_effect=[14001, 14005, 14006, 14001, 1])
+        window = rows.find.return_value
+        window.sort.return_value = window.skip.return_value = window.limit.return_value = window
+        window.to_list = AsyncMock(return_value=[item("m"), item("b"), item("a")])
+        async def read(cursor):
+            q = dict(targetMessageId=" m ", cursor=cursor, limit="2")
+            return await messages(None, self.owner, " room ", q, False, self.database)
+        result = await read("  ")
+        self.assertEqual(result["total"], 14005)
+        self.assertEqual(result["notificationUnread"], 2)
+        self.assertEqual([x["id"] for x in result["items"]], ["m", "b"])
+        self.assertEqual(json.loads(result["nextCursor"]), dict(id="b", at=sent))
+        target, boundary = rows.find_one.await_args_list
+        self.assertEqual(target.args[0], dict(chatId="room", id="m"))
+        self.assertEqual(boundary.kwargs, dict(skip=1, sort=[("sentAtIso", 1), ("id", 1)]))
+        self.assertEqual(boundary.args[0]["$or"][1], dict(sentAtIso=sent, id={"$gt": "m"}))
+        self.assertEqual(rows.find.call_args.args[0]["$and"][1]["$or"][1]["id"], {"$lt": "z"})
+        window.to_list.return_value = [item("a")]
+        self.assertIsNone((await read(result["nextCursor"]))["nextCursor"])
+        self.assertEqual(rows.find.call_args.args[0]["$and"][1]["$or"][1]["id"], {"$lt": "b"})
+        self.assertEqual((await read(""))["total"], 1)
+        self.assertEqual((await read(""))["total"], 1)
+        with self.assertRaises(HTTPException) as missing:
+            await read("")
+        self.assertEqual(missing.exception.status_code, 404)
+
     async def test_archived_history_retains_nanos_and_never_marks_read(self):
         sent, first, last = "2026-01-03T08:00:00Z", "2026-01-03T08:00:01.100000001Z", "2026-01-03T08:00:01.100000002Z"
         archive = dict(id="room", ownerUserId="me")

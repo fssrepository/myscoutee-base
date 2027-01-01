@@ -295,7 +295,7 @@ async def messages(req, user, cid, q, reading, database=None):
     database = db(req) if database is None else database
     chat, copies, _, user = await resolve_room(database, user, cid, history=True)
     uid = user["userId"]
-    match = {"chatId": cid}
+    match = {"chatId": chat["id"]}
     if chat.get("archivedAtIso"):
         match["sentAtIso"] = {"$lte": chat["archivedAtIso"]}
     start, size = bounds(q, 20)
@@ -306,8 +306,8 @@ async def messages(req, user, cid, q, reading, database=None):
         item = await collection.find_one({**match, "id": target}, {"sentAtIso": 1})
         if not item:
             raise HTTPException(404)
-        if not q.get("cursor"):
-            date = item["sentAtIso"]
+        if not text(q, "cursor"):
+            date = text(item, "sentAtIso")
             query = {**match, "$or": [{"sentAtIso": {"$gt": date}}, {"sentAtIso": date, "id": {"$gt": target}}]}
             newer = await collection.count_documents(query)
             if newer >= size:
