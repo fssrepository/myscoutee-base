@@ -277,7 +277,7 @@ function archivedText(row, cutoff) {
     return at && at <= cutoff;
   };
   if (row.deletedAtIso || !row.editedAtIso || visible(row.editedAtIso)) return;
-  const previous = row.previousText?.findLast((v) => visible(v.editedAtIso || row.sentAtIso));
+  const previous = row.previousText?.findLast((v) => v && visible(v.editedAtIso || row.sentAtIso));
   row.text = previous?.text ?? 'Message unavailable';
   row.editedAtIso = previous?.editedAtIso || '';
 }

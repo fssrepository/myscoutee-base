@@ -247,7 +247,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Deleted messages cannot be edited.");
             }
             if (normalizedText.equals(message.getText())) return false;
-            message.getPreviousText().add(new ChatMessage.TextVersion(message.getText(), message.getEditedAtIso()));
+            var previous = new ArrayList<>(textVersions(message));
+            previous.add(new ChatMessage.TextVersion(message.getText(), message.getEditedAtIso()));
+            message.setPreviousText(previous);
             message.setText(normalizedText);
             message.setEditedAtIso(Instant.now().toString());
             return true;
@@ -257,7 +259,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     public ChatMessageDto deleteMessage(String chatId, String requestedUserId, String messageId) {
         return mutateMessage(chatId, requestedUserId, messageId, accessControlService::canCurrentActorDeleteChatMessage, (message, userId, user) -> {
             requireOwnMessage(message, userId);
-            message.getPreviousText().clear();
+            message.setPreviousText(new ArrayList<>());
             message.setText("");
             message.setDeletedAtIso(Instant.now().toString());
             message.setDeletedByUserId(userId);
@@ -1531,11 +1533,16 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         }
     }
 
+    private static List<ChatMessage.TextVersion> textVersions(ChatMessage message) {
+        return Objects.requireNonNullElse(message.getPreviousText(), List.of());
+    }
+
     private static void archivedText(ChatMessage message, Instant cutoff) {
         if (StringUtils.hasText(message.getDeletedAtIso()) || !StringUtils.hasText(message.getEditedAtIso())) return;
         Instant edited = instant(message.getEditedAtIso());
         if (edited != null && !edited.isAfter(cutoff)) return;
-        for (var version : message.getPreviousText().reversed()) {
+        for (var version : textVersions(message).reversed()) {
+            if (version == null) continue;
             Instant at = instant(StringUtils.hasText(version.editedAtIso()) ? version.editedAtIso() : message.getSentAtIso());
             if (at != null && !at.isAfter(cutoff)) {
                 message.setText(version.text());
@@ -1579,9 +1586,13 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 ? chatMessagesRepository.findByChatIdAndMessageId(snapshot.chatId(), targetId)
                         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Chat message not found."))
                 : null;
-        Criteria archived = cutoff == null ? null : Criteria.where("chatId").is(snapshot.chatId()).and("sentAtIso").lte(cutoff);
-        if (archived != null && target != null && (instant(target.getSentAtIso()) == null || instant(target.getSentAtIso()).isAfter(instant(cutoff))))
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        Instant archivedAt = instant(cutoff);
+        if (archivedAt == null && StringUtils.hasText(cutoff)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        Criteria archived = archivedAt == null ? null : Criteria.where("chatId").is(snapshot.chatId()).and("sentAtIso").lte(cutoff);
+        if (archivedAt != null && target != null) {
+            Instant sent = instant(target.getSentAtIso());
+            if (sent == null || sent.isAfter(archivedAt)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
         int pageSize = normalizeChatMessagesPageSize(limit);
         int startIndex = normalizeChatMessagesCursor(cursor);
         var anchor = ChatCursor.read(safeText(cursor));
@@ -1617,18 +1628,13 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (messages.size() > pageSize) messages = messages.subList(0, pageSize);
         if (archived != null) {
             markViewed = false;
-            messages.forEach(message -> archivedText(message, instant(cutoff)));
+            messages.forEach(message -> archivedText(message, archivedAt));
         }
-        List<String> loadedMessageIds = messages.stream()
-                .map(ChatMessage::getId)
-                .map(ChatRecordValues::normalizeId)
-                .filter(StringUtils::hasText)
-                .toList();
         ChatReadUpdate readUpdate = !markViewed ? null : target != null
                 ? markMessagesRead(snapshot, userId, List.of(targetId), messages, recipient)
                 : startIndex == 0 && !seek
                         ? markChannelRead(snapshot, userId, messages, recipient)
-                        : markMessagesRead(snapshot, userId, loadedMessageIds, messages, recipient);
+                        : markMessagesRead(snapshot, userId, messages.stream().map(ChatMessage::getId).toList(), messages, recipient);
         if (readUpdate != null && readUpdate.changed() && !readUpdate.readMessageIds().isEmpty()) {
             publishActivity(snapshot, toReadEvent(snapshot.chatId(), readUpdate));
         }
@@ -1637,7 +1643,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 items,
                 total,
                 more ? ChatCursor.of(messages.getLast()).encode() : null,
-                readUpdate == null ? null : toReadReceiptDto(readUpdate),
+                toReadReceiptDto(readUpdate),
                 userNotificationService.currentUnreadCount(recipient));
     }
 

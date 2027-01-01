@@ -354,7 +354,7 @@ function archivedText(array $row, string $cutoff): array
         return $row;
     }
     foreach (array_reverse($row["previousText"] ?? []) as $version) {
-        if ($visible(($version["editedAtIso"] ?? "") ?: $row["sentAtIso"])) {
+        if ($version !== null && $visible(($version["editedAtIso"] ?? "") ?: $row["sentAtIso"])) {
             return ["text" => $version["text"], "editedAtIso" => $version["editedAtIso"] ?? ""] + $row;
         }
     }

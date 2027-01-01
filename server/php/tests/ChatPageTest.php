@@ -183,7 +183,7 @@ function checkArchivedHistory(): void
     $messages->total = 2;
     $item = [
         "id" => "m", "senderAvatar" => ["id" => "me"], "sentAtIso" => $sent, "text" => "last", "editedAtIso" => $last,
-        "previousText" => [["text" => "original"], ["text" => "first", "editedAtIso" => $first], ["text" => "invalid", "editedAtIso" => "bad"], ["text" => "invalid", "editedAtIso" => 1]],
+        "previousText" => [["text" => "original"], ["text" => "first", "editedAtIso" => $first], ["text" => "invalid", "editedAtIso" => "bad"], ["text" => "invalid", "editedAtIso" => 1], null],
     ];
     $ctx = snapshotContext($me, "/activities/chats/room/messages?userId=me", null, $db);
     foreach ([$sent => "original", "2026-01-03T10:00:01.1+02:00" => "original", $first => "first", $last => "last"] as $cutoff => $expected) {

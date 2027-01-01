@@ -17,6 +17,11 @@ pub struct TextVersion {
     pub edited_at_iso: String,
 }
 
+fn text_versions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<TextVersion>, D::Error> {
+    let versions: Vec<Option<TextVersion>> = crate::common::null_default(d)?;
+    Ok(versions.into_iter().flatten().collect())
+}
+
 impl ChatMessage {
     pub const COLLECTION: &'static str = "chatMessages";
 }
@@ -55,7 +60,7 @@ pub struct ChatMessage {
     pub deleted_by_name: String,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub edited_at_iso: String,
-    #[serde(deserialize_with = "crate::common::null_default", skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "text_versions", skip_serializing_if = "Vec::is_empty")]
     pub previous_text: Vec<TextVersion>,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub pinned_at_iso: String,

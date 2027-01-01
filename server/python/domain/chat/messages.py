@@ -308,7 +308,7 @@ def archived_text(row, cutoff):
     if row.get("deletedAtIso") or not row.get("editedAtIso") or visible(row["editedAtIso"]):
         return
     for version in reversed(row.get("previousText") or []):
-        if visible(version.get("editedAtIso") or row.get("sentAtIso")):
+        if version is not None and visible(version.get("editedAtIso") or row.get("sentAtIso")):
             row.update(text=version["text"], editedAtIso=version.get("editedAtIso") or "")
             return
     row.update(text="Message unavailable", editedAtIso="")

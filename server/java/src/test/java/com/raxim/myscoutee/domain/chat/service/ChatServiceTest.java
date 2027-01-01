@@ -571,6 +571,69 @@ class ChatServiceTest {
     }
 
     @Test
+    void archivedHistoryChecksTheTargetAndHidesEditsWithoutAnOlderVersion() {
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        String cutoff = "2026-01-03T08:00:00Z";
+        var room = chat("chat-1", "viewer", 7);
+        room.setArchivedAtIso(cutoff);
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of());
+        when(mongoTemplate.findOne(any(Query.class), eq(Chat.class))).thenReturn(room);
+        var target = message("m", "sender", "sender", cutoff);
+        when(chatMessagesRepository.findByChatIdAndMessageId("chat-1", "gone")).thenReturn(Optional.empty());
+        when(chatMessagesRepository.findByChatIdAndMessageId("chat-1", "m")).thenReturn(Optional.of(target));
+        assertThatThrownBy(() -> service.queryMessagesPage("chat-1", "viewer", 3, null, "gone"))
+                .hasMessageContaining("404");
+        for (String invalid : List.of("bad", "2026-01-03T08:00:00.000000001Z")) {
+            target.setSentAtIso(invalid);
+            assertThatThrownBy(() -> service.queryMessagesPage("chat-1", "viewer", 3, null, "m"))
+                    .hasMessageContaining("404");
+        }
+        verify(mongoTemplate, never()).count(any(Query.class), eq(ChatMessage.class));
+        target.setSentAtIso(cutoff);
+        target.setText("after departure");
+        target.setEditedAtIso("bad");
+        target.setPreviousText(null);
+        var deleted = message("gone", "sender", "sender", cutoff);
+        deleted.setDeletedAtIso(cutoff);
+        deleted.setEditedAtIso("bad");
+        when(mongoTemplate.count(any(Query.class), eq(ChatMessage.class))).thenReturn(3L, 6L);
+        when(mongoTemplate.find(any(Query.class), eq(ChatMessage.class))).thenReturn(List.of(
+                target, deleted, message("a", "sender", "sender", cutoff)));
+        var page = service.queryMessagesPage("chat-1", "viewer", 3, null, " m ");
+        assertThat(page.items()).extracting(item -> item.text()).containsExactly("Message unavailable", "", "hello");
+        assertThat(page.items().getFirst().editedAtIso()).isEmpty();
+        assertThat(page.total()).isEqualTo(6);
+        assertThat(page.read()).isNull();
+        assertThat(page.nextCursor()).contains(cutoff);
+        var queries = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate, times(2)).count(queries.capture(), eq(ChatMessage.class));
+        assertThat(queries.getAllValues().getFirst().getQueryObject().getList("$and", Document.class))
+                .contains(queries.getValue().getQueryObject());
+        verify(userNotificationService, never()).markChatRead(anyString(), anyString());
+        verify(mongoTemplate, never()).updateMulti(any(Query.class), any(), eq(ChatMessage.class));
+    }
+
+    @Test
+    void archivedHistoryTreatsAnEmptyCutoffAsLiveAndRejectsAnInvalidOne() {
+        when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
+                new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
+        var room = chat("chat-1", "viewer", 0);
+        when(chatsRepository.findByChatId("chat-1")).thenReturn(List.of(room));
+        room.setArchivedAtIso("invalid");
+        assertThatThrownBy(() -> service.queryMessagesPage("chat-1", "viewer", 10, null))
+                .hasMessageContaining("404");
+        room.setArchivedAtIso("");
+        when(chatMessagesRepository.countByChatId("chat-1")).thenReturn(1L);
+        when(chatMessagesRepository.findByChatIdOrderBySentAtIsoDesc(eq("chat-1"), any(Pageable.class)))
+                .thenReturn(List.of(message("m", "viewer", "viewer", "2026-01-03T08:00:00Z")));
+        var page = service.queryMessagesPage("chat-1", "viewer", 10, null);
+        assertThat(page.items().getFirst().text()).isEqualTo("hello");
+        verify(userNotificationService).markChatRead("viewer", "chat-1");
+        verify(mongoTemplate, never()).count(any(Query.class), eq(ChatMessage.class));
+    }
+
+    @Test
     void archivedHistoryOnlyShowsTextAtDepartureWithoutMarkingRead() {
         when(selectedProfile.resolveSelectedIdentity("viewer")).thenReturn(
                 new com.raxim.myscoutee.domain.accounts.dto.ProfileIdentityDto("viewer", null, null));
@@ -589,8 +652,8 @@ class ChatServiceTest {
             var item = message("m1", "sender", "sender", sent);
             item.setText("last");
             item.setEditedAtIso(last);
-            item.setPreviousText(List.of(new ChatMessage.TextVersion("original", null),
-                    new ChatMessage.TextVersion("first", first), new ChatMessage.TextVersion("invalid", "bad")));
+            item.setPreviousText(java.util.Arrays.asList(new ChatMessage.TextVersion("original", null),
+                    new ChatMessage.TextVersion("first", first), new ChatMessage.TextVersion("invalid", "bad"), null));
             return List.of(item);
         });
         for (var entry : java.util.Map.of(sent, "original", first, "first",
@@ -795,6 +858,7 @@ class ChatServiceTest {
                 .thenReturn(List.of(stored));
         when(mongoTemplate.replace(any(Query.class), eq(stored))).thenReturn(UpdateResult.acknowledged(1L, 1L, null));
 
+        stored.setPreviousText(null);
         stored.setText(" old ");
         var edited = service.editMessage("chat-1", "viewer", " m ", " updated ");
         assertThat(edited.text()).isEqualTo("updated");
@@ -2387,11 +2451,13 @@ class ChatServiceTest {
                 .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(false))
                 .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(true));
         for (String text : List.of("first", "second", "third")) {
-            var sent = service.sendMessage(" chat-1 ", "viewer", " " + text + " ");
+            var sent = service.sendMessage(" chat-1 ", "viewer", " " + text + " ",
+                    "first".equals(text) ? " retry-key " : null, null, List.of());
             assertThat(sent.text()).isEqualTo(text);
             assertThat(sent.id()).isNotBlank();
         }
-        verify(chatMessagesRepository, times(3)).save(any(ChatMessage.class));
+        verify(chatMessagesRepository).insert(any(ChatMessage.class));
+        verify(chatMessagesRepository, times(2)).save(any(ChatMessage.class));
         verify(chatStreamPublisher, times(3)).publishAsync(any(), any());
         verify(chatPushNotificationService, times(3)).notifyRecipients(anyList(), any());
         verify(bulkOperations, times(3)).execute();

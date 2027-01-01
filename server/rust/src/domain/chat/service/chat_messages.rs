@@ -627,7 +627,7 @@ mod tests {
         let item = doc! {
             "id":"m","chatId":"room","senderAvatar":{"id":"me"},"sentAtIso":sent,
             "text":"last","editedAtIso":last,"previousText":[
-                {"text":"original"},{"text":"first","editedAtIso":first},{"text":"invalid","editedAtIso":"bad"},
+                {"text":"original"},{"text":"first","editedAtIso":first},{"text":"invalid","editedAtIso":"bad"}, null,
             ],
         };
         for (cutoff, expected) in [

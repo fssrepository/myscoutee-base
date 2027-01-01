@@ -238,7 +238,7 @@ public sealed class ChatPageTest
             { "text", "last" }, { "editedAtIso", last },
             { "previousText", new BsonArray {
                 new Doc("text", "original"), new Doc("text", "first").Add("editedAtIso", first),
-                new Doc("text", "invalid").Add("editedAtIso", "bad")
+                new Doc("text", "invalid").Add("editedAtIso", "bad"), BsonNull.Value
             } }
         };
         var anchor = JsonSerializer.Serialize(new { id = "m", at = sent });

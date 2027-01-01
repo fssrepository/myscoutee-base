@@ -103,7 +103,7 @@ test('archived history keeps nanosecond cutoffs across message cursors without m
   rows.users = [owner];
   const message = {
     id: 'm', sentAtIso: sent, senderAvatar: { id: 'me' }, text: 'last', editedAtIso: last,
-    previousText: [{ text: 'original' }, { text: 'first', editedAtIso: first }, { text: 'invalid', editedAtIso: 'bad' }],
+    previousText: [{ text: 'original' }, { text: 'first', editedAtIso: first }, { text: 'invalid', editedAtIso: 'bad' }, null],
   };
   for (const [cutoff, expected] of [[sent, 'original'], ['2026-01-03T10:00:01.1+02:00', 'original'],
     [first, 'first'], [last, 'last']]) {

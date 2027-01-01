@@ -178,7 +178,7 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
         rows.count_documents = AsyncMock(return_value=2)
         item = dict(id="m", sentAtIso=sent, senderAvatar={"id": "me"}, text="last", editedAtIso=last,
                     previousText=[dict(text="original"), dict(text="first", editedAtIso=first), dict(text="invalid", editedAtIso="bad"),
-                                  dict(text="invalid", editedAtIso=1)])
+                                  dict(text="invalid", editedAtIso=1), None])
         for cutoff, expected in [(sent, "original"), ("2026-01-03T10:00:01.1+02:00", "original"), (first, "first"), (last, "last")]:
             archive["archivedAtIso"] = cutoff
             window.to_list = AsyncMock(return_value=[item.copy()])
