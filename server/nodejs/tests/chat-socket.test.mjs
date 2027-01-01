@@ -55,7 +55,7 @@ function setup(t) {
   const sent = [], closed = [];
   const ws = new EventEmitter();
   ws.readyState = 1;
-  ws.send = data => sent.push(JSON.parse(data));
+  ws.send = (data, done) => { sent.push(JSON.parse(data)); done(); };
   ws.close = code => {
     if (ws.readyState === 1) {
       ws.readyState = 3;
@@ -147,6 +147,37 @@ test('stream frames stay in their own session and a revoked call closes only its
   assert.equal(sent.length, 2);
   assert.equal(reader.isOpen, false);
   assert.deepEqual(presence, [['join', 'b', presence[0][2]], ['leave', 'b', presence[0][2]]]);
+});
+
+test('a stalled or broken client cannot lose events for other connections', async t => {
+  const { connect, open, req, reader, entries, sent } = setup(t);
+  await connect();
+  const connectPeer = send => {
+    const peer = new EventEmitter();
+    peer.readyState = 1;
+    peer.send = send;
+    peer.terminate = () => { peer.readyState = 3; peer.emit('close'); };
+    open(peer, req);
+    return peer;
+  };
+  let queued = 0;
+  const slow = connectPeer(() => queued++);
+  const failed = connectPeer((_, done) => done(new Error('offline')));
+  const broken = connectPeer(() => { throw new Error('unwritable'); });
+  const closing = connectPeer(() => assert.fail('sent while closing'));
+  closing.readyState = 2;
+  await setImmediate();
+  const events = Array.from({ length: 130 }, (_, i) => ({
+    demo: 'false', payload: JSON.stringify({ type: 'message', chatId: 'room', text: String(i) }),
+  }));
+  await entries(stream, events);
+  assert.equal(queued, 128);
+  assert.equal(slow.readyState, 3);
+  assert.equal(failed.readyState, 3);
+  assert.equal(broken.readyState, 3);
+  closing.terminate();
+  assert.equal(reader.isOpen, true);
+  assert.deepEqual(sent.map(e => e.message.text), events.map((_, i) => String(i)));
 });
 
 test('only the last socket closes the shared room reader', async t => {

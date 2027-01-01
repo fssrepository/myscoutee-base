@@ -27,6 +27,8 @@ public sealed class ChatSocketTest
         public Task<WebSocketReceiveResult> Pending;
         public readonly TaskCompletionSource Aborted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool FailSend;
+        public TaskCompletionSource Delivered;
+        public Func<CancellationToken, Task> SendOverride;
         public bool IsWebSocketRequest { get; set; } = true;
         public Task<WebSocket> AcceptAsync(WebSocketAcceptContext context)
         {
@@ -64,7 +66,9 @@ public sealed class ChatSocketTest
             Assert.AreEqual(WebSocketMessageType.Text, type);
             Assert.IsTrue(end);
             if (FailSend) throw new WebSocketException();
+            if (SendOverride != null) return SendOverride(token);
             Sent.Add(JsonSerializer.Deserialize<JsonElement>(bytes.AsSpan()));
+            Delivered?.TrySetResult();
             return Task.CompletedTask;
         }
     }
@@ -209,6 +213,14 @@ public sealed class ChatSocketTest
         var otherPending = new TaskCompletionSource<WebSocketReceiveResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var first = new Socket { Pending = pending.Task, FailSend = true };
         var second = new Socket { Pending = otherPending.Task };
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = new Socket { Pending = pending.Task, SendOverride = async token =>
+        {
+            Assert.IsTrue(token.CanBeCanceled);
+            await delivered.Task.WaitAsync(limit.Token);
+            throw new OperationCanceledException(token);
+        } };
+        second.Delivered = delivered;
         var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
         RedisStream[] Read(StreamPosition[] positions)
@@ -224,10 +236,15 @@ public sealed class ChatSocketTest
         using var handler = new ChatRooms(services.GetRequiredService<Bootstrap.Store>());
         var a = handler.Connect(Context(first, rooms, services));
         var b = handler.Connect(Context(second, rooms, services));
+        var c = handler.Connect(Context(slow, rooms, services));
         await handler.StartAsync(limit.Token);
         try
         {
             await drained.Task.WaitAsync(limit.Token);
+            Assert.IsTrue(delivered.Task.IsCompletedSuccessfully);
+            Assert.IsTrue(first.Aborted.Task.IsCompletedSuccessfully);
+            Assert.IsTrue(slow.Aborted.Task.IsCompletedSuccessfully);
+            Assert.IsFalse(second.Aborted.Task.IsCompleted);
             Assert.AreEqual(0, first.Sent.Count);
             Assert.AreEqual(2, second.Sent.Count);
         }
@@ -235,7 +252,7 @@ public sealed class ChatSocketTest
         {
             await handler.StopAsync(CancellationToken.None);
             pending.SetResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
-            await a;
+            await Task.WhenAll(a, c);
             otherPending.SetResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
             await b;
         }

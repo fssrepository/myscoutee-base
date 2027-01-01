@@ -16,8 +16,13 @@ public sealed class ChatRooms(Store store) : BackgroundService
         readonly SemaphoreSlim sender = new(1, 1);
         public async Task Send(byte[] data)
         {
-            await sender.WaitAsync();
-            try { if (Socket.State == WebSocketState.Open) await Socket.SendAsync(data.AsMemory(), WebSocketMessageType.Text, true, CancellationToken.None); }
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await sender.WaitAsync(timeout.Token);
+            try
+            {
+                if (Socket.State == WebSocketState.Open)
+                    await Socket.SendAsync(data.AsMemory(), WebSocketMessageType.Text, true, timeout.Token);
+            }
             finally { sender.Release(); }
         }
     }
@@ -64,6 +69,20 @@ public sealed class ChatRooms(Store store) : BackgroundService
         }
         return frame;
     }
+    async Task Deliver(Client client, Doc e, bool call)
+    {
+        try
+        {
+            var bytes = call ? await client.Call.Frame(e) :
+                Frame(e, client.User) is { } frame ? JsonSerializer.SerializeToUtf8Bytes(frame) : null;
+            if (bytes != null) await client.Send(bytes);
+        }
+        catch (Exception error) when (error is BadHttpRequestException or MongoException or WebSocketException or OperationCanceledException)
+        {
+            if (clients.TryRemove(client.Socket, out _)) client.Socket.Abort();
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken cancel)
     {
         var redis = store.Redis.GetDatabase();
@@ -93,21 +112,10 @@ public sealed class ChatRooms(Store store) : BackgroundService
                         catch (JsonException) { continue; }
                         catch (BadHttpRequestException) { continue; }
                         bool demo = mode == "true";
-                        foreach (var client in clients.Values)
-                        {
-                            if (client.Demo != demo || client.Chat != e.Text("chatId") || client.Socket.State != WebSocketState.Open) continue;
-                            try
-                            {
-                                var bytes = call ? await client.Call.Frame(e) :
-                                    Frame(e, client.User) is { } frame ? JsonSerializer.SerializeToUtf8Bytes(frame) : null;
-                                if (bytes != null) await client.Send(bytes);
-                            }
-                            catch (Exception error) when (error is BadHttpRequestException or MongoException)
-                            {
-                                if (clients.TryRemove(client.Socket, out _)) client.Socket.Abort();
-                            }
-                            catch (WebSocketException) { clients.TryRemove(client.Socket, out _); }
-                        }
+                        var room = e.Text("chatId");
+                        await Task.WhenAll(clients.Values
+                            .Where(c => c.Demo == demo && c.Chat == room && c.Socket.State == WebSocketState.Open)
+                            .Select(c => Deliver(c, e, call)));
                     }
                     if (batch.All(b => b.Entries.Length == 0)) await Task.Delay(50, cancel);
                 }
@@ -221,6 +229,7 @@ public sealed class ChatRooms(Store store) : BackgroundService
             }
         }
         catch (WebSocketException) { }
+        catch (OperationCanceledException) { ws.Abort(); }
         finally
         {
             lifetime.Cancel();

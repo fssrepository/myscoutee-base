@@ -150,8 +150,18 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stream_retries_and_isolates_sessions_and_failed_clients(self):
         rooms, redis = self.rooms, self.redis
-        other = MagicMock(send_json=AsyncMock(side_effect=OSError("closed")))
-        rooms.rooms[False, "room"] = {other: ("viewer", None), self.ws: ("viewer", None)}
+        other = MagicMock(send_json=AsyncMock(side_effect=OSError("closed")), close=AsyncMock(side_effect=RuntimeError()))
+        delivered = asyncio.Event()
+        self.ws.send_json.side_effect = lambda _: delivered.set()
+
+        async def stall(_):
+            await asyncio.wait_for(delivered.wait(), 1)
+            observed.set()
+            raise TimeoutError()
+
+        observed = asyncio.Event()
+        slow = MagicMock(send_json=AsyncMock(side_effect=stall), close=AsyncMock())
+        rooms.rooms[False, "room"] = {slow: ("viewer", None), other: ("viewer", None), self.ws: ("viewer", None)}
         event = dict(chatId="room", type="message", senderId="viewer", text="visible")
 
         def batch(cursors, **kwargs):
@@ -179,6 +189,9 @@ class ChatSocketTests(unittest.IsolatedAsyncioTestCase):
             await rooms.consume(redis)
         delay.assert_awaited_once_with(1)
         self.assertEqual(redis.xread.await_args.args[0][stream], b"9")
+        self.assertTrue(observed.is_set())
+        slow.close.assert_awaited_once_with(code=1011)
+        other.close.assert_awaited_once_with(code=1011)
         other.send_json.assert_awaited_once()
         self.ws.send_json.assert_awaited_once()
         self.assertTrue(self.ws.send_json.await_args.args[0]["message"]["mine"])

@@ -671,6 +671,29 @@ class ChatStreamIsolationTest {
     }
 
     @Test
+    void broadcastTimeoutDisconnectsOnlyTheSlowSession() throws Exception {
+        var registry = new ChatWebSocketSessionRegistry(new ObjectMapper());
+        var fast = socket("fast");
+        registry.register("room", "v", fast);
+        try {
+            for (boolean broken : List.of(false, true)) {
+                var slow = socket("slow");
+                registry.register("room", "v", slow);
+                if (broken) doThrow(new IOException()).when(slow).close(any(CloseStatus.class));
+                var send = mock(java.util.concurrent.Future.class);
+                when(send.get(anyLong(), eq(TimeUnit.NANOSECONDS))).thenThrow(new java.util.concurrent.TimeoutException());
+                registry.awaitBroadcast(Map.of(send, slow));
+                verify(send).cancel(true);
+                verify(slow).close(CloseStatus.SESSION_NOT_RELIABLE);
+                assertThat(registry.isRegistered("room", "v", slow)).isFalse();
+                assertThat(registry.isRegistered("room", "v", fast)).isTrue();
+            }
+        } finally {
+            registry.shutdownBroadcastExecutor();
+        }
+    }
+
+    @Test
     void interruptedBroadcastReturnsWithoutLosingTheInterrupt() throws Exception {
         var registry = new ChatWebSocketSessionRegistry(new ObjectMapper());
         var client = socket("client");

@@ -23,6 +23,7 @@ final class SocketConnection extends TcpConnection
         $this->context = new \stdClass();
     }
     public function __destruct() {}
+    public function destroy(): void { $this->close(); }
     public function getRemoteIp(): string { return "127.0.0.1"; }
     public function send(mixed $sendBuffer, bool $raw = false): ?bool
     {
@@ -133,6 +134,18 @@ $ws->close();
 if ($redis->presence[2][0] !== "activities:chat:presence:real:event:one+two") {
     throw new \RuntimeException("Lost literal plus in room id");
 }
+$db->chats->rows = [["id" => "room", "ownerUserId" => "viewer"]];
+$slow = $open("chatId=room");
+$fast = $open("chatId=room");
+($slow->onBufferFull)($slow);
+$redis->batch = [STREAM => [
+    "6-0" => ["demo" => "false", "payload" => '{"type":"message","chatId":"room","text":"retained"}'],
+]];
+$poll($redis);
+if (!$slow->closed || count($slow->sent) !== 1 || $fast->closed || $fast->sent[1]["message"]["text"] !== "retained") {
+    throw new \RuntimeException("A stalled socket affected the other connection");
+}
+$fast->close();
 $db->chats->rows = [["id" => "0", "ownerUserId" => "viewer"]];
 $ws = $open("chatId=0");
 $protocol = $ws->protocol;

@@ -17,6 +17,23 @@ const origins = new Set(
   ).split(/[,; ]+/),
 );
 const room = (demo, chatId) => String(demo) + ':' + chatId;
+function socketSender(ws) {
+  let pending = 0;
+  return (payload) => {
+    if (ws.readyState !== 1) return;
+    if (pending >= 128) return ws.terminate();
+    pending++;
+    try {
+      ws.send(payload, (error) => {
+        pending--;
+        if (error) ws.terminate();
+      });
+    } catch {
+      ws.terminate();
+    }
+  };
+}
+
 function socketFrame(type, chatId) {
   return { type, chatId, read: null, typing: null, message: null, messageId: null, clientId: null, error: null };
 }
@@ -112,18 +129,18 @@ export function socket(app) {
             const clients = rooms.get(room(demo, event.chatId));
             if (!clients) continue;
             const variants = new Map();
-            for (const [ws, { uid, call }] of clients) {
+            for (const [ws, { uid, call, send }] of clients) {
               if (batch.name === calls) {
                 try {
                   const frame = await call.frame(event);
-                  if (frame && ws.readyState === 1) ws.send(JSON.stringify(frame));
+                  if (frame) send(JSON.stringify(frame));
                 } catch {
                   ws.close(1008);
                 }
                 continue;
               }
               const encoded = frame(event, uid, variants);
-              if (encoded && ws.readyState === 1) ws.send(encoded);
+              if (encoded) send(encoded);
             }
           }
       }
@@ -159,7 +176,8 @@ export function socket(app) {
       const key = room(req.demo, chatId);
       if (!rooms.has(key)) rooms.set(key, new Map());
       const call = new Call(req, callPool);
-      rooms.get(key).set(ws, { uid: user.userId, call });
+      const send = socketSender(ws);
+      rooms.get(key).set(ws, { uid: user.userId, call, send });
       if (!reader) void consume();
       const socketId = randomUUID();
       const join = () => presence(req, chatId, 'join', user.userId, socketId).catch(() => ws.close(1011));
@@ -174,8 +192,8 @@ export function socket(app) {
             data = JSON.parse(raw.toString());
             if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400);
             if (text(data, 'type').toLowerCase() === 'call') {
-              if (!(await call.receive(data.call)) && ws.readyState === 1)
-                ws.send(
+              if (!(await call.receive(data.call)))
+                send(
                   JSON.stringify({
                     type: 'call',
                     kind: 'error',
@@ -185,12 +203,12 @@ export function socket(app) {
                 );
             } else {
               const ack = await receive(req, req.chatProfile, chatId, data);
-              if (ack && ws.readyState === 1) ws.send(JSON.stringify(ack));
+              if (ack) send(JSON.stringify(ack));
             }
           })
           .catch(async () => {
             if (ws.readyState === 1)
-              ws.send(JSON.stringify({
+              send(JSON.stringify({
                 ...socketFrame('error', chatId),
                 clientId: text(data, 'clientId') || null,
                 messageId: text(data, 'messageId') || null,

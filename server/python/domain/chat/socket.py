@@ -92,19 +92,27 @@ class Rooms:
                         if not isinstance(event, dict) or not isinstance(event.get("chatId"), str):
                             continue
                         clients = self.rooms.get((mode == b"true", event["chatId"]), {})
-                        for ws, (uid, call) in list(clients.items()):
-                            try:
-                                out = await call.frame(event) if name == calls.encode() else frame(event, uid)
-                                if out:
-                                    await asyncio.wait_for(ws.send_json(out), timeout=2)
-                            except (HTTPException, PyMongoError):
-                                clients.pop(ws, None)
-                                with suppress(OSError, RuntimeError, WebSocketDisconnect):
-                                    await ws.close(code=1008)
-                            except (OSError, RuntimeError, TimeoutError, WebSocketDisconnect):
-                                clients.pop(ws, None)
+                        await asyncio.gather(*(
+                            self._deliver(clients, ws, uid, call, name, event)
+                            for ws, (uid, call) in list(clients.items())
+                        ))
             except Exception:
                 await asyncio.sleep(1)
+
+    @staticmethod
+    async def _deliver(clients, ws, uid, call, name, event):
+        try:
+            out = await call.frame(event) if name == calls.encode() else frame(event, uid)
+            if out:
+                await asyncio.wait_for(ws.send_json(out), timeout=2)
+            return
+        except (HTTPException, PyMongoError):
+            code = 1008
+        except (OSError, RuntimeError, TimeoutError, WebSocketDisconnect):
+            code = 1011
+        clients.pop(ws, None)
+        with suppress(OSError, RuntimeError, TimeoutError, WebSocketDisconnect):
+            await asyncio.wait_for(ws.close(code=code), timeout=2)
 
     async def listen(self, ws):
         origin = ws.headers.get("origin")

@@ -258,6 +258,7 @@ final class Rooms
                 $conn->send(json_encode($error));
             }
         };
+        $connection->onBufferFull = static fn(TcpConnection $conn) => $conn->destroy();
         $connection->maxPackageSize = 65536;
         $connection->protocol = ChatWebsocket::class;
         ChatWebsocket::dealHandshake($req->rawBuffer(), $connection);

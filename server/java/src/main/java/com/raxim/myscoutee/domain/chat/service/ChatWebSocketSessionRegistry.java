@@ -14,6 +14,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -153,9 +155,20 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
                 return null;
             }), session);
         }
+        awaitBroadcast(futures);
+    }
+
+    void awaitBroadcast(Map<Future<?>, WebSocketSession> futures) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         for (var entry : futures.entrySet()) {
             try {
-                entry.getKey().get();
+                entry.getKey().get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException timeout) {
+                entry.getKey().cancel(true);
+                var session = entry.getValue();
+                unregister(session);
+                try { session.close(org.springframework.web.socket.CloseStatus.SESSION_NOT_RELIABLE); }
+                catch (IOException ignored) { }
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
                 return;
