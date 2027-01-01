@@ -16,8 +16,12 @@ const origins = new Set(
   ).split(/[,; ]+/),
 );
 const room = (demo, chatId) => String(demo) + ':' + chatId;
-function frame(event, uid) {
-  const { type, chatId, ...message } = event;
+export function frame(event, uid, variants = new Map()) {
+  const { type, chatId, viewerMessages, recipientIds, ...message } = event;
+  if (recipientIds && recipientIds[uid] !== true) return null;
+  const mine = uid === event.senderId;
+  const custom = viewerMessages && Object.hasOwn(viewerMessages, uid);
+  if (!custom && variants.has(mine)) return variants.get(mine);
   const result = {
     type,
     chatId,
@@ -40,8 +44,10 @@ function frame(event, uid) {
             unread: event.unread,
           }
         : { ...data, userName: event.senderName, typing: event.typing };
-  } else result.message = { ...message, mine: uid === event.senderId };
-  return JSON.stringify(result);
+  } else result.message = custom ? viewerMessages[uid] : { ...message, mine };
+  const encoded = JSON.stringify(result);
+  if (!custom) variants.set(mine, encoded);
+  return encoded;
 }
 async function receive(req, user, chatId, data) {
   let action = text(data, 'type').toLowerCase();
@@ -98,9 +104,8 @@ export function socket(app) {
                 if (frame && ws.readyState === 1) ws.send(JSON.stringify(frame));
                 continue;
               }
-              const mine = event.senderId === uid;
-              if (!variants.has(mine)) variants.set(mine, frame(event, uid));
-              if (ws.readyState === 1) ws.send(variants.get(mine));
+              const encoded = frame(event, uid, variants);
+              if (encoded && ws.readyState === 1) ws.send(encoded);
             }
           }
       }

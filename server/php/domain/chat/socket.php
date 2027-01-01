@@ -32,17 +32,29 @@ final class Rooms
                         }
                         continue;
                     }
-                    $mine = $uid === ($e["senderId"] ?? null);
-                    $variants[(int) $mine] ??= json_encode(
-                        $this->frame($e, $mine),
-                        JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES,
-                    );
-                    $connection->send($variants[(int) $mine]);
+                    $encoded = $this->encodeFrame($e, $uid, $variants);
+                    if ($encoded !== null) {
+                        $connection->send($encoded);
+                    }
                 }
             }
         }
     }
-    private function frame(array $e, bool $mine): array
+    private function encodeFrame(array $event, string $uid, array &$variants): ?string
+    {
+        if (isset($event["recipientIds"]) && ($event["recipientIds"][$uid] ?? false) !== true) {
+            return null;
+        }
+        $mine = $uid === ($event["senderId"] ?? null);
+        $custom = $event["viewerMessages"][$uid] ?? null;
+        $key = $custom === null ? (int) $mine : "viewer:" . $uid;
+        return $variants[$key] ??= json_encode(
+            $this->frame($event, $mine, $custom),
+            JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES,
+        );
+    }
+
+    private function frame(array $e, bool $mine, ?array $custom): array
     {
         $kind = $e["type"];
         $frame = [
@@ -71,8 +83,10 @@ final class Rooms
                         "unread" => $e["unread"],
                     ]
                     : ["userName" => $e["senderName"], "typing" => $e["typing"]]);
+        } elseif ($custom !== null) {
+            $frame["message"] = $custom;
         } else {
-            unset($e["type"], $e["chatId"]);
+            unset($e["type"], $e["chatId"], $e["recipientIds"], $e["viewerMessages"]);
             $e["mine"] = $mine;
             $frame["message"] = $e;
         }

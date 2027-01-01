@@ -73,6 +73,40 @@ class ChatStreamIsolationTest {
         }
     }
 
+    @Test
+    void viewerMessagesAreNeverSharedAcrossRecipientsOrExposedAsMetadata() throws Exception {
+        var json = new ObjectMapper();
+        var registry = new ChatWebSocketSessionRegistry(json);
+        var restricted = socket("restricted");
+        var other = socket("other");
+        var excluded = socket("excluded");
+        try {
+            MongoSessionModeContext.set(MongoSessionMode.REAL);
+            registry.register("room", "a", restricted);
+            registry.register("room", "b", other);
+            registry.register("room", "c", excluded);
+            var event = json.readValue("""
+                    {"type":"message","chatId":"room","senderId":"s","senderName":"Alex","text":"shared"}
+                    """, ChatStreamEvent.class);
+            var view = json.readValue("""
+                    {"senderHidden":true,"text":"masked","mine":false}
+                    """, com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageDto.class);
+            var scoped = event.forRecipients(Map.of("a", view), Map.of("a", true, "b", true, "c", false));
+            registry.broadcast(json.readValue(json.writeValueAsString(scoped), ChatStreamEvent.class), MongoSessionMode.REAL);
+            var sent = org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+            verify(restricted).sendMessage(sent.capture());
+            assertThat(sent.getValue().getPayload()).contains("masked", "senderHidden")
+                    .doesNotContain("Alex", "viewerMessages", "recipientIds", "shared");
+            verify(other).sendMessage(sent.capture());
+            assertThat(sent.getValue().getPayload()).contains("Alex", "shared")
+                    .doesNotContain("masked", "viewerMessages", "recipientIds");
+            verify(excluded, never()).sendMessage(any());
+        } finally {
+            MongoSessionModeContext.clear();
+            registry.shutdownBroadcastExecutor();
+        }
+    }
+
     private static WebSocketSession socket(String id) {
         var socket = mock(WebSocketSession.class);
         when(socket.getId()).thenReturn(id);

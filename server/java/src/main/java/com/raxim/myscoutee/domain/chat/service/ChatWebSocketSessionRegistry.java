@@ -116,6 +116,7 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
         Set<String> allowed = null;
         for (SessionRef sessionRef : sessionRefs) {
             if (sessionRef.mode() != sourceMode) continue;
+            if (event.recipientIds() != null && !Boolean.TRUE.equals(event.recipientIds().get(sessionRef.userId()))) continue;
             if (audience != null && audience.supports(event.chatId())) {
                 if (allowed == null) allowed = audience.members(event.chatId(), sourceMode);
                 if (!allowed.contains(sessionRef.userId())) {
@@ -214,6 +215,7 @@ public class ChatWebSocketSessionRegistry implements com.raxim.myscoutee.domain.
         ChatStreamEvent current = Objects.requireNonNull(event);
         String type = normalize(current.type());
         if ("message".equals(type)) {
+            if (current.viewerMessages() != null && current.viewerMessages().containsKey(userId)) return "viewer:" + userId;
             return Objects.equals(normalize(current.senderId()), normalize(userId)) ? "message:mine" : "message:other";
         }
         return type;

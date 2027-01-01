@@ -2,6 +2,8 @@ package com.raxim.myscoutee.domain.chat.service;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Map;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageDto;
 import com.raxim.myscoutee.domain.chat.dto.ChatMessageDtos.ChatMessageAttachmentDto;
@@ -37,7 +39,27 @@ public record ChatStreamEvent(
         Boolean typing,
         List<String> messageIds,
         String readAtIso,
-        Integer unread) {
+        Integer unread,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, ChatMessageDto> viewerMessages,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Boolean> recipientIds) {
+
+    public ChatStreamEvent(String type, String chatId, String id, String clientId, String senderId, String senderName,
+            String senderInitials, String senderGender, String senderImageUrl, String text, String sentAtIso,
+            List<ChatReadAvatarDto> readBy, String deletedAtIso, String deletedByUserId, String deletedByName,
+            String editedAtIso, String pinnedAtIso, String pinnedByUserId, ChatMessageReplyDto replyTo,
+            List<ChatMessageReactionDto> reactions, List<ChatMessageAttachmentDto> attachments, Boolean typing,
+            List<String> messageIds, String readAtIso, Integer unread) {
+        this(type, chatId, id, clientId, senderId, senderName, senderInitials, senderGender, senderImageUrl, text,
+                sentAtIso, readBy, deletedAtIso, deletedByUserId, deletedByName, editedAtIso, pinnedAtIso, pinnedByUserId,
+                replyTo, reactions, attachments, typing, messageIds, readAtIso, unread, null, null);
+    }
+
+    ChatStreamEvent forRecipients(Map<String, ChatMessageDto> views, Map<String, Boolean> recipients) {
+        return new ChatStreamEvent(type, chatId, id, clientId, senderId, senderName, senderInitials, senderGender,
+                senderImageUrl, text, sentAtIso, readBy, deletedAtIso, deletedByUserId, deletedByName, editedAtIso,
+                pinnedAtIso, pinnedByUserId, replyTo, reactions, attachments, typing, messageIds, readAtIso, unread,
+                views, recipients);
+    }
 
     public static ChatStreamEvent message(
             String chatId,
@@ -195,10 +217,11 @@ public record ChatStreamEvent(
                     null,
                     null);
         }
+        ChatMessageDto custom = viewerMessages == null ? null : viewerMessages.get(viewerUserId);
         return new ChatSocketEventDto(
                 "message",
                 chatId,
-                new ChatMessageDto(
+                custom != null ? custom : new ChatMessageDto(
                         id,
                         clientId,
                         senderId,

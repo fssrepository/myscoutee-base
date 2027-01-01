@@ -33,6 +33,9 @@ origins = set(
 
 
 def frame(event, uid):
+    allowed = event.get("recipientIds")
+    if allowed is not None and allowed.get(uid) is not True:
+        return None
     kind = event["type"]
     result = dict(
         type=kind,
@@ -60,10 +63,11 @@ def frame(event, uid):
         else:
             data.update(userName=event["senderName"], typing=event["typing"])
         result[kind] = data
+    elif uid in (event.get("viewerMessages") or {}):
+        result["message"] = event["viewerMessages"][uid]
     else:
-        result["message"] = {
-            k: v for k, v in event.items() if k not in ("type", "chatId", "typing", "messageIds", "readAtIso", "unread")
-        }
+        internal = {"type", "chatId", "typing", "messageIds", "readAtIso", "unread", "viewerMessages", "recipientIds"}
+        result["message"] = {k: v for k, v in event.items() if k not in internal}
         result["message"]["mine"] = uid == event.get("senderId")
     return result
 

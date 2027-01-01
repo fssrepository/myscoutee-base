@@ -122,7 +122,18 @@ impl SessionRegistry {
             return;
         };
         let mut cache: [Option<Arc<str>>; 2] = [None, None];
+        let recipients = event["recipientIds"].as_object();
+        let views = event["viewerMessages"].as_object();
         for s in members.values() {
+            if recipients.is_some_and(|ids| ids.get(&s.user).and_then(Value::as_bool) != Some(true)) {
+                continue;
+            }
+            if let Some(view) = views.and_then(|messages| messages.get(&s.user)) {
+                let mut frame = socket_frame("message", id);
+                frame["message"] = view.clone();
+                s.send(frame);
+                continue;
+            }
             let mine = event["senderId"] == s.user;
             let data = cache[mine as usize]
                 .get_or_insert_with(|| socket_event(&event, mine).to_string().into());
@@ -152,6 +163,8 @@ fn socket_event(e: &Value, mine: bool) -> Value {
                 for k in [
                     "type",
                     "chatId",
+                    "viewerMessages",
+                    "recipientIds",
                     "typing",
                     "messageIds",
                     "readAtIso",
@@ -171,6 +184,31 @@ fn socket_event(e: &Value, mine: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn viewer_messages_are_isolated_from_shared_frames() {
+        let registry = SessionRegistry::default();
+        let (_, mut restricted) = registry.register(false, "room", "a");
+        let (_, mut other) = registry.register(false, "room", "b");
+        let (_, mut sender) = registry.register(false, "room", "s");
+        let (_, mut excluded) = registry.register(false, "room", "c");
+        let masked = json!({"senderHidden":true,"text":"masked","mine":false});
+        let event = json!({
+            "chatId":"room","type":"message","senderId":"s","senderName":"Alex","text":"shared",
+            "viewerMessages":{"a":masked},"recipientIds":{"a":true,"b":true,"s":true,"c":false}
+        });
+        registry.broadcast(&event.to_string(), false);
+        assert!(excluded.try_recv().is_err());
+        let parse = |raw: Arc<str>| serde_json::from_str::<Value>(&raw).unwrap();
+        assert_eq!(parse(restricted.try_recv().unwrap())["message"], masked);
+        for (frame, mine) in [(other.try_recv().unwrap(), false), (sender.try_recv().unwrap(), true)] {
+            assert_eq!(parse(frame)["message"], json!({"senderId":"s","senderName":"Alex","text":"shared","mine":mine}));
+        }
+        let receipt = json!({"type":"read","chatId":"room","senderId":"s","recipientIds":{"b":true},"messageIds":["m"]});
+        registry.broadcast(&receipt.to_string(), false);
+        assert!(restricted.try_recv().is_err());
+        assert_eq!(parse(other.try_recv().unwrap())["read"]["messageIds"], json!(["m"]));
+    }
+
     #[test]
     fn chat_stream_isolation() {
         let registry = SessionRegistry::default();

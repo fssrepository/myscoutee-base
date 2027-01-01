@@ -24,8 +24,9 @@ public sealed class ChatRooms(Store store) : BackgroundService
     static readonly HashSet<string> Origins = new(Env("WEBSOCKET_ALLOWED_ORIGIN_PATTERNS", Production ?
         "https://localhost,https://127.0.0.1,http://localhost:8080,http://127.0.0.1:8080" :
         "http://localhost,http://localhost:4200,https://localhost,https://localhost:4200").Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries));
-    static View Frame(Doc e, string uid)
+    public static View? Frame(Doc e, string uid)
     {
+        if (e.GetValue("recipientIds", BsonNull.Value) is Doc recipients && !recipients.Flag(uid)) return null;
         var kind = e.Text("type");
         var frame = new View { { "type", kind }, { "chatId", e.Text("chatId") }, { "message", null }, { "read", null }, { "typing", null }, { "error", null }, { "messageId", null }, { "clientId", null } };
         if (kind is "read" or "typing")
@@ -43,9 +44,14 @@ public sealed class ChatRooms(Store store) : BackgroundService
             }
             frame[kind] = details;
         }
+        else if (e.Object("viewerMessages").GetValue(uid, BsonNull.Value) is Doc custom)
+        {
+            frame["message"] = BsonTypeMapper.MapToDotNetValue(custom);
+        }
         else
         {
-            var payload = e.Names.Where(k => k is not ("type" or "chatId")).ToDictionary(k => k, k => e.Value(k));
+            var payload = e.Names.Where(k => k is not ("type" or "chatId" or "recipientIds" or "viewerMessages"))
+                .ToDictionary(k => k, k => e.Value(k));
             payload["mine"] = e.Text("senderId") == uid;
             frame["message"] = payload;
         }
@@ -75,7 +81,8 @@ public sealed class ChatRooms(Store store) : BackgroundService
                             if (client.Demo != demo || client.Chat != e.Text("chatId") || client.Socket.State != WebSocketState.Open) continue;
                             try
                             {
-                                var bytes = call ? client.Call.Frame(e) : JsonSerializer.SerializeToUtf8Bytes(Frame(e, client.User));
+                                var bytes = call ? client.Call.Frame(e) :
+                                    Frame(e, client.User) is { } frame ? JsonSerializer.SerializeToUtf8Bytes(frame) : null;
                                 if (bytes != null) await client.Send(bytes);
                             }
                             catch (WebSocketException) { clients.TryRemove(client.Socket, out _); }
