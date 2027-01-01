@@ -1,9 +1,10 @@
 import base64
-from datetime import datetime
+import re
 from functools import wraps
 
 from base.common.bootstrap import db, integer, strings, text
 from base.domain.accounts.session import body, decode, identify, now
+from base.domain.chat.preview import chat_date
 from bson import ObjectId
 from pymongo import ReturnDocument
 from pymongo.errors import PyMongoError
@@ -72,11 +73,16 @@ async def inbox(req, u):
     return await page(db(req), u, await body(req) if req.method == "POST" else req.query_params, req.method == "POST")
 
 
-async def page(database, user, q, sync=False):
-    uid = user["userId"]
-    bucket, workspace = text(q, "bucket").lower() or "new", text(q, "workspace")
+def notification_bucket(value):
+    bucket = value.strip().lower() or "new"
     if bucket not in ("new", "all"):
         raise HTTPException(400)
+    return bucket
+
+
+async def page(database, user, q, sync=False):
+    uid = user["userId"]
+    bucket, workspace = notification_bucket(text(q, "bucket")), text(q, "workspace")
     limit = min(50, max(1, integer(str(q["limit"]) if q.get("limit") is not None else "", 20)))
     rows = database.userNotifications
     query = {"hiddenByBlock": {"$ne": True}, "recipientUserId": uid}
@@ -88,15 +94,17 @@ async def page(database, user, q, sync=False):
     known = q.get("knownItems") or [] if sync else []
     if not isinstance(known, list) or len(known) > 500 or not isinstance(tail, dict):
         raise HTTPException(400)
-    if not sync and text(q, "cursor"):
-        try:
-            kind, date, last = decode(text(q, "cursor")).split("\n")
-            datetime.fromisoformat(date)
-            if bucket != kind or not last.strip():
-                raise ValueError()
-            tail = {"createdAtIso": date, "id": last}
-        except ValueError:
+    cursor = "" if sync else text(q, "cursor")
+    if cursor:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+=*", cursor):
             raise HTTPException(400)
+        try:
+            kind, date, last = decode(cursor.rstrip("=")).split("\n")
+        except ValueError as error:
+            raise HTTPException(400) from error
+        if bucket != notification_bucket(kind) or not last.strip() or not chat_date(date, require_zone=True):
+            raise HTTPException(400)
+        tail = {"createdAtIso": date, "id": last.strip()}
     total = await rows.count_documents(query)
     count = total if bucket == "new" and "payload.workspaceGroupId" not in query else await unread(database, uid)
     result = {

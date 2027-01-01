@@ -1,3 +1,4 @@
+import base64
 import json
 import unittest
 from types import SimpleNamespace
@@ -7,7 +8,7 @@ from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
-from base.domain.notifications.inbox import preferences, read
+from base.domain.notifications.inbox import inbox, preferences, read
 
 
 class NotificationInboxTests(unittest.IsolatedAsyncioTestCase):
@@ -97,3 +98,42 @@ class NotificationInboxTests(unittest.IsolatedAsyncioTestCase):
         self.database.users.update_one.side_effect = failed
         await self.rejected(503, self.read())
         self.database.users.update_one.assert_awaited_once()
+
+    def page(self, query):
+        return inbox(self.request(b"", "GET", query.encode()))
+
+    async def test_invalid_page_limits_and_cursors_fail_before_storage(self):
+        for raw in ["new", "new\nbad\nn", "new\n2026-03-01T10:00:00\nn", "new\n2026-02-30T00:00:00Z\nn",
+                    "new\nnow\nn\nmore", "new\n2026-03-01T10:00:00Z\n ", "all\n2026-03-01T10:00:00Z\nn"]:
+            token = base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+            await self.rejected(400, self.page("cursor=" + token))
+        for raw in ["bucket=invalid", "limit=abc", "cursor=x", "cursor==", "cursor=bad!"]:
+            await self.rejected(400, self.page(raw))
+        self.database.userNotifications.count_documents.assert_not_called()
+
+    async def test_page_uses_timestamp_and_id_tie_breaker_inside_workspace(self):
+        date = "2026-03-01T10:00:00.123456789Z"
+        rows = self.database.userNotifications
+        rows.count_documents = AsyncMock(side_effect=[2, 4000000000, 2, 4, 1, OperationFailure("offline")])
+        query = rows.find.return_value.sort.return_value
+        last = {"_id": "-", "createdDate": date}
+        query.limit.return_value.to_list = AsyncMock(side_effect=[[{"_id": "0", "createdDate": date}, last], [last], []])
+        first = json.loads((await self.page("bucket=ALL&workspace=main&limit=0")).body)
+        self.assertEqual(first["unreadCount"], 2147483647)
+        self.assertEqual(first["total"], 2)
+        self.assertEqual(len(first["records"]), 1)
+        self.assertEqual(first["nextCursor"], base64.urlsafe_b64encode(f"all\n{date}\n0".encode()).decode().rstrip("="))
+        query.limit.assert_called_with(2)
+        rows.find.assert_called_with({"recipientUserId": "owner", "hiddenByBlock": {"$ne": True}, "payload.workspaceGroupId": None})
+        cursor = base64.urlsafe_b64encode(f" All \n{date}\n 0 ".encode()).decode()
+        second = json.loads((await self.page("bucket=all&workspace=w&limit=99&cursor=" + cursor)).body)
+        self.assertIsNone(second["nextCursor"])
+        self.assertEqual(second["records"][0]["id"], "-")
+        query.limit.assert_called_with(51)
+        match = rows.find.call_args.args[0]
+        self.assertEqual(match["payload.workspaceGroupId"], "w")
+        self.assertEqual(match["$or"], [{"createdDate": {"$lt": date}}, {"createdDate": date, "_id": {"$lt": "0"}}])
+        await self.page("limit=")
+        query.limit.assert_called_with(21)
+        self.assertIsNone(rows.find.call_args.args[0]["readAtIso"])
+        await self.rejected(503, self.page(""))

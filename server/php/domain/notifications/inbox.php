@@ -59,14 +59,19 @@ function notificationViews(Database $db, array $rows): array
     }
     return $results;
 }
+function notificationBucket(string $name): string
+{
+    return match (strtolower(trim($name))) {
+        "", "new" => "new",
+        "all" => "all",
+        default => reject(400),
+    };
+}
 function notificationPage(Database $db, array $user, array $q, bool $sync = false): array
 {
     $uid = $user["userId"];
-    $bucket = strtolower(text($q, "bucket")) ?: "new";
+    $bucket = notificationBucket(text($q, "bucket"));
     $workspace = text($q, "workspace");
-    if (!in_array($bucket, ["new", "all"], true)) {
-        reject(400);
-    }
     $limit = min(50, max(1, integer((string) ($q["limit"] ?? ""), 20)));
     $rows = $db->userNotifications;
     $query = ["hiddenByBlock" => ['$ne' => true], "recipientUserId" => $uid];
@@ -81,24 +86,27 @@ function notificationPage(Database $db, array $user, array $q, bool $sync = fals
     if (!is_array($tail) || !is_array($known) || count($known) > 500) {
         reject(400);
     }
-    if (!$sync && text($q, "cursor") !== "") {
-        $parts = explode("\n", base64_decode(strtr($q["cursor"], "-_", "+/"), true) ?: "");
-        if (count($parts) !== 3 || $parts[0] !== $bucket || strtotime($parts[1]) === false || !$parts[2]) {
+    $cursor = $sync ? "" : text($q, "cursor");
+    if ($cursor !== "") {
+        if (!preg_match('/^[a-zA-Z0-9_-]+=*$/D', $cursor)) reject(400);
+        $parts = explode("\n", base64_decode(strtr(rtrim($cursor, "="), "-_", "+/"), true) ?: "");
+        if (count($parts) !== 3 || notificationBucket($parts[0]) !== $bucket ||
+            chatInstant($parts[1]) === null || trim($parts[2]) === "") {
             reject(400);
         }
-        $tail = ["createdAtIso" => $parts[1], "id" => $parts[2]];
+        $tail = ["createdAtIso" => $parts[1], "id" => trim($parts[2])];
     }
     $total = $rows->countDocuments($query);
     $unread = $bucket === "new" && !array_key_exists("payload.workspaceGroupId", $query) ? $total : unread($db, $uid);
     $result = [
         "total" => $total,
         "unreadCount" => min(2147483647, $unread),
-        "muted" => $user["notificationPreferences"]["muted"] ?? false,
+        "muted" => ($user["notificationPreferences"]["muted"] ?? false) === true,
     ];
     $match = $query;
     $date = text($tail, "createdAtIso");
     $last = text($tail, "id");
-    if ($date && $last) {
+    if ($date !== "" && $last !== "") {
         $match['$or'] = [
             ["createdDate" => [$sync ? '$gt' : '$lt' => $date]],
             ["createdDate" => $date, "_id" => [$sync ? '$gte' : '$lt' => mongoId($last)]],

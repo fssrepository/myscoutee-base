@@ -57,12 +57,17 @@ public static class Inbox
         }
         return list;
     }
+    static string Bucket(string name) => name.Trim().ToLowerInvariant() switch
+    {
+        "" or "new" => "new",
+        "all" => "all",
+        _ => throw Reject(400)
+    };
+
     public static async Task<View> Page(IMongoDatabase db, Doc user, Doc q, bool sync = false)
     {
         var uid = user.Text("userId");
-        var bucket = q.Text("bucket").ToLowerInvariant();
-        if (bucket == "") bucket = "new";
-        if (bucket is not ("new" or "all")) throw Reject(400);
+        var bucket = Bucket(q.Text("bucket"));
         var workspace = q.Text("workspace");
         var limit = Math.Clamp(q.Contains("limit") ? q.CountOf("limit") : 20, 1, 50);
         var rows = db.Table("userNotifications");
@@ -72,13 +77,15 @@ public static class Inbox
         var tail = sync ? q.Object("loadedTail") : new Doc();
         var known = sync ? q.List("knownItems") : new BsonArray();
         if (known.Count > 500) throw Reject(400);
-        if (!sync && q.Text("cursor") is { Length: > 0 } cursor)
+        var cursor = q.Text("cursor");
+        if (!sync && cursor.Length > 0)
         {
             try
             {
+                if (!System.Text.RegularExpressions.Regex.IsMatch(cursor, @"\A[a-zA-Z0-9_-]+=*\z")) throw Reject(400);
                 var parts = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(cursor.TrimEnd('='))).Split('\n');
-                if (parts.Length != 3 || parts[0] != bucket || !DateTime.TryParse(parts[1], out _) || parts[2] == "") throw Reject(400);
-                tail = new Doc { { "createdAtIso", parts[1] }, { "id", parts[2] } };
+                if (parts.Length != 3 || Bucket(parts[0]) != bucket || Chats.ChatInstant(parts[1]) == null || string.IsNullOrWhiteSpace(parts[2])) throw Reject(400);
+                tail = new Doc { { "createdAtIso", parts[1] }, { "id", parts[2].Trim() } };
             }
             catch (FormatException) { throw Reject(400); }
         }

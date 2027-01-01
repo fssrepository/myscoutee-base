@@ -52,7 +52,19 @@ impl FromRequestParts<State> for Inbox {
     }
 }
 type Response = Result<Json<Value>, StatusCode>;
-async fn page(inbox: Inbox, Query(window): Query<Window>) -> Response {
+#[derive(serde::Deserialize)]
+struct PageQuery {
+    bucket: Option<String>,
+    cursor: Option<String>,
+    workspace: Option<String>,
+    limit: Option<String>,
+}
+
+async fn page(inbox: Inbox, Query(query): Query<PageQuery>) -> Response {
+    let limit = query.limit.filter(|s| !s.is_empty())
+        .map(|s| s.parse().map_err(|_| StatusCode::BAD_REQUEST))
+        .transpose()?;
+    let window = Window::page_request(query.bucket, query.cursor, query.workspace, limit);
     inbox.page(window).await.map(Json)
 }
 async fn sync(inbox: Inbox, body: Result<Json<Window>, JsonRejection>) -> Response {
@@ -108,6 +120,7 @@ mod tests {
         common::{bootstrap::Databases, redis::Client},
         mongo_test::{Mongo, cursor},
     };
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use mongodb::bson::{Document, doc};
     use serde_json::json;
 
@@ -153,6 +166,59 @@ mod tests {
 
     fn failed() -> Document {
         doc!{"ok":0, "code":13, "errmsg":"denied"}
+    }
+
+    fn query(raw: &str) -> Query<PageQuery> {
+        Query::try_from_uri(&format!("/notifications?{raw}").parse().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn invalid_page_boundaries_fail_before_storage() {
+        let mongo = Mongo::new(vec![]).await;
+        for param in ["bucket=invalid", "limit=abc", "cursor=%25", "cursor=_w"] {
+            assert_eq!(page(local(&mongo), query(param)).await.unwrap_err(), StatusCode::BAD_REQUEST);
+        }
+        for raw in ["new", "all\n2026-03-01T10:00:00Z\nn", "new\nbad\nn",
+            "new\n2026-03-01T10:00:00\nn", "new\n2026-03-01T10:00:00Z\n ", "new\nnow\nn\nmore"] {
+            let param = format!("cursor={}", URL_SAFE_NO_PAD.encode(raw));
+            assert_eq!(page(local(&mongo), query(&param)).await.unwrap_err(), StatusCode::BAD_REQUEST);
+        }
+        assert!(mongo.commands().is_empty());
+    }
+
+    #[tokio::test]
+    async fn page_uses_the_timestamp_and_id_for_ties_and_a_global_unread_count() {
+        let date = "2026-03-01T10:00:00.123456789Z";
+        let mongo = Mongo::new(vec![
+            count(2), count(4), cursor("userNotifications", vec![
+                doc!{"_id":"0","createdDate":date}, doc!{"_id":"-","createdDate":date},
+            ]),
+            count(2), count(4), cursor("userNotifications", vec![doc!{"_id":"-","createdDate":date}]),
+            count(0), count(0), cursor("userNotifications", vec![]),
+        ]).await;
+        let first = page(local(&mongo), query("bucket=ALL&workspace=main&limit=0")).await.unwrap().0;
+        assert_eq!(first["total"], 2);
+        assert_eq!(first["unreadCount"], 4);
+        assert_eq!(first["records"].as_array().unwrap().len(), 1);
+        assert_eq!(first["nextCursor"], URL_SAFE_NO_PAD.encode(format!("all\n{date}\n0")));
+        let token = URL_SAFE_NO_PAD.encode(format!(" All \n{date}\n 0 "));
+        let second = page(local(&mongo), query(&format!("bucket=all&workspace=w&limit=99&cursor={token}="))).await.unwrap().0;
+        assert!(second["nextCursor"].is_null());
+        assert_eq!(second["records"][0]["id"], "-");
+        let _ = page(local(&mongo), query("limit=")).await.unwrap();
+        let commands = mongo.commands();
+        let first_query = commands[2].get_document("filter").unwrap();
+        assert!(first_query.is_null("payload.workspaceGroupId"));
+        assert!(!first_query.contains_key("readAtIso"));
+        assert_eq!(commands[2].get_i64("limit").unwrap(), 2);
+        let filter = commands[5].get_document("filter").unwrap();
+        assert_eq!(filter.get_str("recipientUserId").unwrap(), "owner");
+        assert_eq!(filter.get_str("payload.workspaceGroupId").unwrap(), "w");
+        assert_eq!(filter.get_array("$or").unwrap()[1].as_document().unwrap(),
+            &doc!{"createdDate":date,"_id":{"$lt":"0"}});
+        assert_eq!(commands[5].get_i64("limit").unwrap(), 51);
+        assert_eq!(commands[8].get_i64("limit").unwrap(), 21);
+        assert!(commands[8].get_document("filter").unwrap().is_null("readAtIso"));
     }
 
     #[tokio::test]

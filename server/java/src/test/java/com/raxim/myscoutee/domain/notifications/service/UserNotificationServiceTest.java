@@ -8,6 +8,8 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -24,6 +26,7 @@ import com.raxim.myscoutee.domain.notifications.document.NotificationOutboxItem;
 import com.raxim.myscoutee.domain.notifications.document.UserNotification;
 import com.raxim.myscoutee.domain.notifications.dto.NotificationDtos.UserNotificationDto;
 import com.raxim.myscoutee.domain.notifications.repository.UserNotificationPageRepository;
+import com.raxim.myscoutee.domain.notifications.repository.UserNotificationPageRepository.UserNotificationCursor;
 import com.raxim.myscoutee.domain.notifications.repository.UserNotificationPageRepository.UserNotificationSlice;
 import com.raxim.myscoutee.domain.notifications.repository.UserNotificationPageRepository.AggregatedNotificationUpsert;
 import com.raxim.myscoutee.domain.notifications.repository.UserNotificationsRepository;
@@ -182,6 +185,33 @@ class UserNotificationServiceTest {
         assertThatThrownBy(() -> service.queryPage("viewer-1", "all", 1, firstPage.nextCursor()))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("400 BAD_REQUEST");
+    }
+
+    private static String cursor(String text) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void pageRejectsInvalidCursorsBeforeStorage() {
+        for (String token : List.of("%", cursor("new"), cursor("other\nnow\nn"), cursor("new\n\nn"),
+                cursor("new\n2026-03-01T10:00:00Z\n "), cursor("new\nbad\nn"),
+                cursor("new\n2026-03-01T10:00:00\nn"), cursor("new\n2026-03-01T10:00:00Z\nn\nmore"))) {
+            assertThatThrownBy(() -> service.queryPage("owner", "new", 1, token))
+                    .isInstanceOf(ResponseStatusException.class).hasMessageContaining("400 BAD_REQUEST");
+        }
+        org.mockito.Mockito.verifyNoInteractions(userNotificationPageRepository, accounts);
+    }
+
+    @Test
+    void pageResumesAtTrimmedIdWithAnExactTimestampAndKeepsWorkspaceScope() {
+        String date = "2026-03-01T10:00:00.123456789Z";
+        var edge = new UserNotificationCursor("all", date, "0");
+        when(userNotificationPageRepository.findPage("owner", false, 50, edge, "main"))
+                .thenReturn(new UserNotificationSlice(List.of(), 0, false));
+        var page = service.queryPage("owner", "ALL", 99, " " + cursor(" All \n" + date + "\n 0 ") + " ", "main");
+        assertThat(page.nextCursor()).isNull();
+        assertThat(page.total()).isZero();
+        verify(userNotificationPageRepository).findPage("owner", false, 50, edge, "main");
     }
 
     @Test

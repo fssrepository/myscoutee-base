@@ -110,3 +110,43 @@ test('missing, blocked and failed reads never trigger a second decrement', async
   assert.equal((await read()).statusCode, 503);
   assert.equal(rows.writes.length, 1);
 });
+
+const date = '2026-03-01T10:00:00.123456789Z';
+const encode = raw => Buffer.from(raw).toString('base64url');
+
+test('invalid page limits and cursors fail before storage', async t => {
+  const { app, rows, reads } = setup(t);
+  const tokens = ['new', 'new\nbad\nn', 'new\n2026-03-01T10:00:00\nn', 'new\n2026-02-30T00:00:00Z\nn',
+    'new\nnow\nn\nmore', 'new\n' + date + '\n ', 'all\n' + date + '\nn'].map(encode);
+  const params = ['bucket=invalid', 'limit=abc', ...['=', 'x', ...tokens, tokens[0] + '!'].map(v => 'cursor=' + v)];
+  for (const q of params) assert.equal((await app.inject('/notifications?' + q)).statusCode, 400, q);
+  assert.equal(rows.counted, undefined);
+  assert.deepEqual(reads, []);
+});
+
+test('pages retain the timestamp and id tie breaker inside the requested workspace', async t => {
+  const { app, rows, reads } = setup(t);
+  rows.total = 4000000000;
+  const edge = { _id: '0', createdDate: date };
+  const last = { _id: '-', createdDate: date };
+  rows.userNotifications = [edge, last];
+  const first = (await app.inject('/notifications?bucket=ALL&workspace=main&limit=0')).json();
+  assert.equal(first.nextCursor, encode('all\n' + date + '\n0'));
+  assert.equal(first.records.length, 1);
+  assert.equal(first.unreadCount, 2147483647);
+  assert.deepEqual(reads[0][1], { recipientUserId: 'b', hiddenByBlock: { $ne: true }, 'payload.workspaceGroupId': null });
+  assert.equal(rows.options[0].limit, 2);
+  rows.userNotifications = [last];
+  const cursor = encode(' All \n' + date + '\n 0 ') + '=';
+  const next = (await app.inject('/notifications?bucket=all&workspace=w&limit=99&cursor=' + cursor)).json();
+  assert.equal(next.nextCursor, null);
+  assert.equal(next.records[0].id, '-');
+  assert.equal(rows.options[1].limit, 51);
+  assert.equal(reads[1][1]['payload.workspaceGroupId'], 'w');
+  assert.deepEqual(reads[1][1].$or, [{ createdDate: { $lt: date } }, { createdDate: date, _id: { $lt: '0' } }]);
+  assert.equal((await app.inject('/notifications?limit=')).statusCode, 200);
+  assert.equal(rows.options[2].limit, 21);
+  assert.equal(reads[2][1].readAtIso, null);
+  rows.userNotifications = new MongoServerError({ message: 'unavailable' });
+  assert.equal((await app.inject('/notifications')).statusCode, 503);
+});

@@ -3,10 +3,7 @@ use crate::{
     domain::notifications::{UserNotification, repository::queries::recipient_notification},
 };
 use axum::http::StatusCode;
-use base64::{
-    Engine,
-    engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
-};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::TryStreamExt;
 use mongodb::{
     Collection, Database,
@@ -185,13 +182,12 @@ fn bucket(value: &str) -> Result<&'static str, StatusCode> {
     }
 }
 impl Window {
+    pub(crate) fn page_request(bucket: Option<String>, cursor: Option<String>, workspace: Option<String>, limit: Option<i32>) -> Self {
+        Self { bucket, cursor, workspace, limit, ..Default::default() }
+    }
+
     pub(crate) fn integration(bucket: Option<String>, cursor: Option<String>, limit: i32) -> Self {
-        Self {
-            bucket,
-            cursor,
-            limit: Some(limit),
-            ..Default::default()
-        }
+        Self::page_request(bucket, cursor, None, Some(limit))
     }
 
     fn limit(&self) -> usize {
@@ -213,8 +209,7 @@ impl Window {
             return Ok(None);
         };
         let bytes = URL_SAFE_NO_PAD
-            .decode(token)
-            .or_else(|_| URL_SAFE.decode(token))
+            .decode(token.trim_end_matches('='))
             .map_err(|_| BAD)?;
         let value = std::str::from_utf8(&bytes).map_err(|_| BAD)?;
         let parts = value.split('\n').collect::<Vec<_>>();
@@ -320,16 +315,11 @@ impl Inbox {
         result["nextCursor"] = Value::Null;
         if rows.len() > w.limit() {
             rows.truncate(w.limit());
-            if let Some(last) = rows.last() {
-                result["nextCursor"] = URL_SAFE_NO_PAD
-                    .encode(format!(
-                        "{}\n{}\n{}",
-                        w.bucket()?,
-                        last.created_date,
-                        last.id
-                    ))
-                    .into()
-            }
+            // The page limit is at least one, so truncation always retains an edge.
+            let last = &rows[rows.len() - 1];
+            result["nextCursor"] = URL_SAFE_NO_PAD
+                .encode(format!("{}\n{}\n{}", w.bucket()?, last.created_date, last.id))
+                .into();
         }
         result["records"] = self.dto(rows).await?;
         Ok(result)

@@ -1,5 +1,6 @@
 import { MongoError, ObjectId } from 'mongodb';
 import { fail, integer, strings, text } from '../../common/bootstrap.mjs';
+import { chatDate } from '../chat/preview.mjs';
 import { identify } from '../accounts/session.mjs';
 const key = (value) => (ObjectId.isValid(value) ? new ObjectId(value) : value);
 export const unread = (db, recipientUserId, session) =>
@@ -32,11 +33,16 @@ async function records(db, rows) {
     };
   });
 }
+function notificationBucket(value) {
+  const name = value.trim().toLowerCase() || 'new';
+  if (!['new', 'all'].includes(name)) fail(400);
+  return name;
+}
+
 export async function page(db, user, q, sync = false) {
   const recipientUserId = user.userId,
-    bucket = text(q, 'bucket').toLowerCase() || 'new',
+    bucket = notificationBucket(text(q, 'bucket')),
     workspace = text(q, 'workspace');
-  if (!['new', 'all'].includes(bucket)) fail(400);
   const rows = db.collection('userNotifications');
   const limit = Math.min(50, Math.max(1, integer(String(q?.limit ?? ''), 20)));
   const query = { recipientUserId, hiddenByBlock: { $ne: true } };
@@ -45,10 +51,13 @@ export async function page(db, user, q, sync = false) {
   const known = sync ? q?.knownItems || [] : [];
   if (!Array.isArray(known) || known.length > 500) fail(400);
   let tail = sync ? q?.loadedTail : null;
-  if (!sync && text(q, 'cursor')) {
-    const parts = Buffer.from(q.cursor, 'base64url').toString().split('\n');
-    if (parts.length !== 3 || parts[0] !== bucket || isNaN(Date.parse(parts[1])) || !parts[2]) fail(400);
-    tail = { id: parts[2], createdAtIso: parts[1] };
+  const token = sync ? '' : text(q, 'cursor');
+  if (token) {
+    const cursor = token.replace(/=+$/, '');
+    if (!/^[\w-]+$/.test(cursor) || cursor.length % 4 === 1) fail(400);
+    const parts = Buffer.from(cursor, 'base64url').toString().split('\n');
+    if (parts.length !== 3 || notificationBucket(parts[0]) !== bucket || !chatDate(parts[1], true) || !parts[2].trim()) fail(400);
+    tail = { id: parts[2].trim(), createdAtIso: parts[1] };
   }
   const total = await rows.countDocuments(query);
   const unreadCount =

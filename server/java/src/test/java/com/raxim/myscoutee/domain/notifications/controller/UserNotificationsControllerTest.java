@@ -67,6 +67,15 @@ class UserNotificationsControllerTest {
     }
 
     @Test
+    void pageAndSyncUseTheResolvedOwner() {
+        when(homeUserProfileService.resolveSelectedUserId("other")).thenReturn("owner");
+        controller.queryPage("all", 4, "cursor", "main", "other");
+        verify(userNotificationService).queryPage("owner", "all", 4, "cursor", "main");
+        controller.sync(null, "other");
+        verify(userNotificationService).sync("owner", null);
+    }
+
+    @Test
     void markReadUsesTheSelectedOwner() {
         when(homeUserProfileService.resolveSelectedUserId("other")).thenReturn("owner");
         controller.markRead("notice", "other");

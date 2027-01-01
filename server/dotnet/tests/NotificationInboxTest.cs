@@ -1,9 +1,11 @@
+using System;
 using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -146,5 +148,55 @@ public sealed class NotificationInboxTest
         rows.FindAndUpdate = (_, _, _) => rows.Rows[0];
         users.Update = (_, _) => throw new MongoException("counter");
         await Reject(503);
+    }
+
+    Task<JsonElement> Page(WebApplication app, string query) => Request(app, "", "GET", "/notifications", "?" + query);
+
+    const string Date = "2026-03-01T10:00:00.123456789Z";
+    static string Cursor(string raw) => WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(raw));
+
+    [TestMethod]
+    public async Task InvalidPageLimitsAndCursorsFailBeforeStorage()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapInbox();
+        var rows = users.Related = new MongoRead.Script("userNotifications");
+        async Task Reject(string query) =>
+            Assert.AreEqual(400, (await Assert.ThrowsAsync<BadHttpRequestException>(() => Page(app, query))).StatusCode, query);
+        foreach (var raw in new[] { "new", "new\nbad\nn", "new\n2026-03-01T10:00:00\nn", "new\n2026-02-30T00:00:00Z\nn",
+            "new\nnow\nn\nmore", $"new\n{Date}\n ", $"all\n{Date}\nn" })
+            await Reject("cursor=" + Cursor(raw));
+        foreach (var query in new[] { "bucket=invalid", "limit=abc", "cursor=x", "cursor==", "cursor=bad!" })
+            await Reject(query);
+        Assert.AreEqual(0, rows.Counts);
+    }
+
+    [TestMethod]
+    public async Task PageUsesTimestampAndIdWithinTheRequestedWorkspace()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapInbox();
+        var rows = users.Related = new MongoRead.Script("userNotifications") { Total = 4000000000L };
+        var last = new Doc("_id", "-").Add("createdDate", Date);
+        rows.Rows = [new Doc("_id", "0").Add("createdDate", Date), last];
+        var first = await Page(app, "bucket=ALL&workspace=main&limit=0");
+        Assert.AreEqual(Cursor($"all\n{Date}\n0"), first.GetProperty("nextCursor").GetString());
+        Assert.AreEqual(1, first.GetProperty("records").GetArrayLength());
+        Assert.AreEqual(int.MaxValue, first.GetProperty("unreadCount").GetInt32());
+        Assert.AreEqual(2, rows.Options.Limit);
+        Assert.IsTrue(rows.Filter["payload.workspaceGroupId"].IsBsonNull);
+        Assert.IsFalse(rows.Filter.Contains("readAtIso"));
+        rows.Rows = [last];
+        var next = await Page(app, "bucket=all&workspace=w&limit=99&cursor=" + Cursor($" All \n{Date}\n 0 ") + "=");
+        Assert.AreEqual(JsonValueKind.Null, next.GetProperty("nextCursor").ValueKind);
+        Assert.AreEqual("-", next.GetProperty("records")[0].GetProperty("id").GetString());
+        Assert.AreEqual(51, rows.Options.Limit);
+        Assert.AreEqual("w", rows.Filter["payload.workspaceGroupId"].AsString);
+        Assert.AreEqual(new Doc("createdDate", Date).Add("_id", new Doc("$lt", "0")), rows.Filter["$or"][1]);
+        await Page(app, "limit=");
+        Assert.AreEqual(21, rows.Options.Limit);
+        Assert.IsTrue(rows.Filter["readAtIso"].IsBsonNull);
+        rows.Failure = "find";
+        Assert.AreEqual(503, (await Assert.ThrowsAsync<BadHttpRequestException>(() => Page(app, ""))).StatusCode);
     }
 }

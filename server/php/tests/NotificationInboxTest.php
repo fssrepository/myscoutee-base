@@ -34,7 +34,15 @@ $database = new class extends \MongoDB\Database {
     {
         $this->users = new SnapshotRows();
         $this->userNotifications = new class {
-            public array $updates = [], $queries = [], $counts = [];
+            public array $updates = [], $queries = [], $counts = [], $finds = [], $page = [], $cached = [];
+            public function find(array $query, array $options = []): \ArrayObject
+            {
+                if ($this->failure === "page") throw new \MongoDB\Driver\Exception\RuntimeException("page");
+                $this->finds[] = [$query, $options];
+                return new class($options ? $this->page : $this->cached) extends \ArrayObject {
+                    public function toArray(): array { return $this->getArrayCopy(); }
+                };
+            }
             public ?array $changed = null, $row = null;
             public int $total = 0;
             public string $failure = "";
@@ -111,3 +119,43 @@ $notices->changed = $notices->row;
 $database->users->failWrite = 2;
 expectRoomStatus(503, $read);
 echo "PASS read receipts are scoped, idempotent and preserve 64-bit revisions\n";
+
+$page = function (string $query) use ($database) {
+    $ctx = snapshotContext(["userId" => "owner"], "/notifications?" . $query, null, $database);
+    inbox($ctx->server);
+    return readRoom($ctx, "/notifications");
+};
+$encode = fn($raw) => rtrim(strtr(base64_encode($raw), "+/", "-_"), "=");
+$date = "2026-03-01T10:00:00.123456789Z";
+$before = count($notices->counts);
+foreach (["new", "new\nbad\nn", "new\n2026-03-01T10:00:00\nn", "new\n2026-02-30T00:00:00Z\nn",
+    "new\nnow\nn\nmore", "new\n$date\n ", "all\n$date\nn"] as $raw) {
+    expectRoomStatus(400, fn() => $page("cursor=" . $encode($raw)));
+}
+foreach (["bucket=0", "limit=abc", "cursor=x", "cursor==", "cursor=bad!"] as $raw) {
+    expectRoomStatus(400, fn() => $page($raw));
+}
+if (count($notices->counts) !== $before) throw new \RuntimeException("Invalid window reached storage");
+$notices->total = 4000000000;
+$last = ["_id" => "-", "createdDate" => $date];
+$notices->page = [["_id" => "0", "createdDate" => $date], $last];
+$first = $page("bucket=ALL&workspace=main&limit=0");
+[$query, $options] = end($notices->finds);
+if ($first["nextCursor"] !== $encode("all\n$date\n0") || count($first["records"]) !== 1 ||
+    $first["unreadCount"] !== 2147483647 || $query != $visible + ["payload.workspaceGroupId" => null] ||
+    $options["limit"] !== 2) throw new \RuntimeException("Invalid first notification page");
+$notices->page = [$last];
+$second = $page("bucket=all&workspace=w&limit=99&cursor=" . $encode(" All \n$date\n 0 ") . "=");
+[$query, $options] = end($notices->finds);
+if ($second["nextCursor"] !== null || $second["records"][0]["id"] !== "-" || $options["limit"] !== 51 ||
+    $query["payload.workspaceGroupId"] !== "w" ||
+    $query['$or'] !== [["createdDate" => ['$lt' => $date]], ["createdDate" => $date, "_id" => ['$lt' => "0"]]]) {
+    throw new \RuntimeException("Wrong notification tie breaker");
+}
+$page("limit=");
+[$query, $options] = end($notices->finds);
+if ($options["limit"] !== 21 || $query != $visible + ["readAtIso" => null]) throw new \RuntimeException("Default page");
+$notices->failure = "page";
+expectRoomStatus(503, fn() => $page(""));
+$notices->failure = "";
+echo "PASS timestamp and id cursors keep the requested workspace\n";
