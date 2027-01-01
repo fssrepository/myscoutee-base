@@ -16,7 +16,7 @@ class ChatInvitationTests(unittest.IsolatedAsyncioTestCase):
         self.pending = dict(status="pending", requestedBy="a", requestedAtIso="2026-01-03T08:00:00Z",
                             leftUserId="a", rightUserId="b", version=1)
         self.approved = dict(self.pending, status="approved", decidedAtIso="later", version=2)
-        self.room = dict(memberIds=["a", "b"], lastMessage="Third", lastSenderId="a", dateIso="now")
+        self.room = dict(memberIds=["a", "b"], lastMessage="Third", lastSubjectUserId="c", lastSenderId="a", dateIso="now")
         self.rooms = self.db.chats
         self.rooms.update_one = AsyncMock(return_value=SimpleNamespace(matched_count=1))
         self.rooms.update_many = AsyncMock()
@@ -49,6 +49,7 @@ class ChatInvitationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(copy["id"], fields["id"])
         self.assertEqual(copy["title"], "Alice")
         self.assertEqual(copy["lastMessage"], "Third")
+        self.assertEqual(copy["lastSubjectUserId"], "c")
         self.assertEqual(copy["dateIso"], "now")
         self.assertNotIn("createdBy", copy)
         await self.apply(dict(self.approved, status="rejected"))

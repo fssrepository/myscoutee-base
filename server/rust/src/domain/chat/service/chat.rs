@@ -229,6 +229,21 @@ impl Chats<'_> {
         Ok((Snapshot { actor, records, viewer }, peers))
     }
 
+    fn resolve_notice(row: &mut Chat, person: Option<&Document>, viewer: &Document) {
+        use super::chat_access::blocked;
+        let subject = row.last_subject_user_id.trim();
+        if subject.is_empty() {
+            return;
+        }
+        let name = person.filter(|user| {
+            !crate::domain::chat::mapper::chat_message::missing(Some(user), subject)
+                && (!(blocked(viewer, user) || blocked(user, viewer))
+                    || (row.member_ids.iter().any(|id| id == subject)
+                        && row.member_ids.iter().any(|id| id == text(viewer, "userId"))))
+        }).and_then(|user| nullable(text(user, "name"))).unwrap_or("A member");
+        row.last_message = format!("{name} {}", row.last_message.trim());
+    }
+
     pub(super) fn visible_chat(
         row: &Chat, profiles: &HashMap<String, Document>, viewer: &Document, extended: bool,
     ) -> Value {
@@ -236,6 +251,7 @@ impl Chats<'_> {
         let hidden = |id: &str| profiles.get(id.trim())
             .is_some_and(|peer| blocked(viewer, peer) || blocked(peer, viewer));
         let mut visible = row.clone();
+        Self::resolve_notice(&mut visible, profiles.get(row.last_subject_user_id.trim()), viewer);
         visible.member_ids.retain(|id| !hidden(id));
         if visible.member_ids.len() != row.member_ids.len() && row.channel_type == "contact" {
             visible.title.clear();
@@ -256,7 +272,7 @@ impl Chats<'_> {
         let users = match peers {
             Some(users) => users,
             None => self.access_profiles(chat.member_ids.iter().map(String::as_str)
-                .chain([chat.last_sender_id.as_str()]).collect()).await?,
+                .chain([chat.last_sender_id.as_str(), chat.last_subject_user_id.as_str()]).collect()).await?,
         };
         Ok(Self::visible_chat(chat, &users, &snapshot.actor, self.presentation.counters.is_some()))
     }
@@ -283,6 +299,15 @@ impl Chats<'_> {
             {
                 chat.last_sender_id.clear();
             }
+        }
+        let subject = chat.last_subject_user_id.trim();
+        if !subject.is_empty() {
+            let subjects = match peers {
+                Some(users) => users,
+                None => self.access_profiles(vec![subject]).await?,
+            };
+            let person = subjects.get(subject);
+            Self::resolve_notice(&mut chat, person, &u);
         }
         Ok(mapper::header(&chat, known, &self.menu(&u)))
     }
@@ -501,6 +526,53 @@ mod tests {
                 assert_eq!(cmds[5].get_document("filter").unwrap(), &doc! {"userId":"bob","blockedUserIds":{"$ne":"me"}});
             } else { assert_eq!(cmds.len(),5); }
         }
+    }
+
+    #[tokio::test]
+    async fn member_notice_visibility_uses_original_members_for_detail_and_header() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let viewer = doc! {"userId":"me"};
+        let blocked = doc! {"userId":"a","name":"Alex","blockedUserIds":["me"]};
+        let visible = doc! {"userId":"a","name":" Alex "};
+        for (members, people, name) in [
+            (vec!["me","a"], vec![blocked.clone()], "Alex"),
+            (vec!["me"], vec![blocked.clone()], "A member"),
+            (vec!["a"], vec![blocked], "A member"),
+            (vec!["me"], vec![visible.clone()], "Alex"),
+            (vec!["me"], vec![doc! {"userId":"a","name":"Alex","status":"d"}], "A member"),
+            (vec!["me"], vec![doc! {"userId":"a","name":"Alex","profileStatus":"DELETED"}], "A member"),
+            (vec!["me"], vec![doc! {"userId":"a"}], "A member"),
+            (vec!["me"], vec![], "A member"),
+        ] {
+            let room = cursor("chats",vec![doc! {"id":"r","ownerUserId":"me","memberIds":members,
+                "channelType":"event","lastSubjectUserId":"a","lastMessage":"joined."}]);
+            let subjects = cursor("users", people);
+            let mongo = Mongo::new(vec![room.clone(), subjects.clone(), room, subjects]).await;
+            let service = chats(&mongo, &viewer, &redis);
+            for item in [service.by_id("r").await.unwrap(), service.header("r", None).await.unwrap()] {
+                assert_eq!(item["lastMessage"], format!("{name} joined."));
+                assert!(item.get("lastSubjectUserId").is_none());
+            }
+            for cmd in mongo.commands().iter().skip(1).step_by(2) {
+                let ids = cmd.get_document("filter").unwrap().get_document("userId").unwrap();
+                assert!(ids.get_array("$in").unwrap().iter().any(|id| id.as_str() == Some("a")));
+            }
+        }
+        let blocking = doc! {"userId":"me","blockedUserIds":["a"]};
+        let mongo = Mongo::new(vec![
+            cursor("chats",vec![doc! {"id":"r","ownerUserId":"me","memberIds":["me"],
+                "lastSubjectUserId":"a","lastMessage":"joined."}]),
+            cursor("users",vec![visible.clone()]),
+        ]).await;
+        let item = chats(&mongo, &blocking, &redis).header("r", None).await.unwrap();
+        assert_eq!(item["lastMessage"], "A member joined.");
+        let mut direct = room();
+        direct.insert("lastSubjectUserId", "a");
+        direct.insert("lastMessage", "joined.");
+        let mongo = Mongo::new(vec![cursor("chats", vec![direct]), cursor("users", vec![visible])]).await;
+        let owner = doc! {"userId":"b"};
+        assert_eq!(chats(&mongo, &owner, &redis).header("room", None).await.unwrap()["lastMessage"], "Alex joined.");
+        assert_eq!(mongo.commands().len(), 2);
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@ const users = [{ userId: 'a', name: 'Alice', initials: 'A' }, { userId: 'b', nam
 const pending = { status: 'pending', requestedBy: 'a', requestedAtIso: '2026-01-03T08:00:00Z', version: 1 };
 const matched = { matchedCount: 1 };
 const counter = { contactRequestsPending: 2 };
-const direct = { memberIds: ['a', 'b'], lastMessage: 'Third', lastSenderId: 'a', dateIso: 'now' };
+const direct = { memberIds: ['a', 'b'], lastMessage: 'Third', lastSubjectUserId: 'c', lastSenderId: 'a', dateIso: 'now' };
 
 function decide(action, current, ...replies) {
   const { db, calls } = chatDatabase(users, current, ...replies);
@@ -49,6 +49,7 @@ test('direct invitation uses one room id across the message, approval and reject
     assert.equal(copy.ownerUserId, 'b');
     assert.equal(copy.title, 'Alice');
     assert.equal(copy.lastMessage, 'Third');
+    assert.equal(copy.lastSubjectUserId, 'c');
     assert.equal(copy.createdBy, undefined);
   }
   const reject = decide('reject', pending, matched, {}, counter);

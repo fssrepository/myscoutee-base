@@ -2,8 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MongoServerError } from 'mongodb';
 import { fixture as roomFixture } from './support/chat-rooms.mjs';
-import { history } from '../domain/chat/messages.mjs';
+import { history, messagePreview } from '../domain/chat/messages.mjs';
 import { bounds, listing, page, readCursor } from '../domain/chat/chats.mjs';
+
+test('a normal message clears the previous notice subject', () => {
+  const notice = messagePreview({ text: 'joined', subjectUserId: 'b' });
+  assert.equal(notice.lastSubjectUserId, 'b');
+  const next = messagePreview({ text: 'hello', senderAvatar: { id: 'a' }, sentAtIso: 'now' });
+  assert.deepEqual({ ...notice, ...next }, {
+    lastSubjectUserId: null, lastSenderId: 'a', lastMessage: 'hello', dateIso: 'now',
+  });
+});
 
 test('archived history keeps nanosecond cutoffs across message cursors without marking read', async t => {
   const { db, rows, reads } = roomFixture(t);
@@ -213,6 +222,31 @@ test('support pages select the workspace and viewer copy before status and date'
   assert.equal((await listing(db, { userId: 'a', statusText: 'ADMIN WORKSPACE' },
     { ...q, rangeStartIso: '1970-01-01T00:00:00Z', rangeEndIso: '2026-03-02T00:00:00+99:99' })).total, 0);
   assert.deepEqual(traces[2][5].$match, { dateIso: { $gte: '1970-01-01T00:00:00Z' } });
+});
+
+test('member notice previews resolve names only for visible subjects', async t => {
+  const { app, owner, rows, reads } = roomFixture(t);
+  const room = { id: 'r', ownerUserId: owner.userId, channelType: 'event', lastMessage: 'joined.', lastSubjectUserId: 'a' };
+  const person = { userId: 'a', name: ' Alex ' };
+  rows.chats = [room];
+  for (const [memberIds, profile, name] of [
+    [['a', 'b'], { blockedUserIds: ['b'] }, 'Alex'], [['b'], { blockedUserIds: ['b'] }, 'A member'],
+    [['a'], { blockedUserIds: ['b'] }, 'A member'], [['b'], {}, 'Alex'],
+    [['a', 'b'], { status: 'd' }, 'A member'], [['b'], { profileStatus: 'DELETED' }, 'A member'],
+    [['b'], null, 'A member'],
+  ]) {
+    room.memberIds = memberIds;
+    rows.users = profile ? [{ ...person, ...profile }] : [];
+    for (const path of ['page', 'by-id/r', 'r/header-sync']) {
+      const result = (await app.inject('/activities/chats/' + path + '?userId=b')).json();
+      const item = path === 'page' ? result.items[0] : result;
+      assert.equal(item.lastMessage, name + ' joined.');
+      assert.equal(item.lastSubjectUserId, undefined);
+      assert.ok(reads.at(-1)[1].userId.$in.includes('a'));
+    }
+  }
+  rows.users = new MongoServerError({ message: 'subject' });
+  assert.equal((await app.inject('/activities/chats/r/header-sync?userId=b')).statusCode, 503);
 });
 
 test('personal blocks hide group labels and senders across page, room and header without hiding messages', async t => {

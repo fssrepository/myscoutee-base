@@ -38,7 +38,7 @@ class ChatInvitationTest {
     private final Document b = new Document("userId", "b").append("name", "Bob");
     private final Document pending = new Document("status", "pending").append("requestedBy", "a")
             .append("requestedAtIso", "2026-01-03T08:00:00Z").append("version", 1L);
-    private final Document room = new Document("memberIds", List.of("a", "b")).append("lastMessage", "Third");
+    private final Document room = new Document("memberIds", List.of("a", "b")).append("lastMessage", "Third").append("lastSubjectUserId", "c");
     private final UpdateResult matched = UpdateResult.acknowledged(1, 0L, null);
     private final ChatAccessChanges changes;
 
@@ -155,7 +155,7 @@ class ChatInvitationTest {
     void directApprovalUsesOriginalRoomAndLatestPreview() {
         changes.change("b", "a", new Command("approve", null, null, 1L));
         assertThat(insertedRoom()).containsEntry("id", ChatService.requestRoomId("a", "b", 1L, true))
-                .containsEntry("title", "Alice").containsEntry("lastMessage", "Third");
+                .containsEntry("title", "Alice").containsEntry("lastMessage", "Third").containsEntry("lastSubjectUserId", "c");
         verify(rooms, never()).updateMany(any(Document.class), any(Document.class));
     }
 

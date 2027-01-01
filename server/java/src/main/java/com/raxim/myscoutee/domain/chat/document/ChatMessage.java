@@ -40,6 +40,7 @@ public class ChatMessage {
     private String sender;
     private ChatAvatarRecord senderAvatar;
     private String text;
+    private String subjectUserId;
     private String time;
     private String sentAtIso;
     private Boolean mine;

@@ -217,9 +217,11 @@ function member(array $u): array
 function roomProfiles(array $row): array
 {
     $ids = profileStrings($row["memberIds"] ?? null);
-    $sender = text($row, "lastSenderId");
-    if ($sender !== "") {
-        $ids[] = $sender;
+    foreach (["lastSenderId", "lastSubjectUserId"] as $key) {
+        $uid = text($row, $key);
+        if ($uid !== "") {
+            $ids[] = $uid;
+        }
     }
     return $ids;
 }
@@ -239,6 +241,17 @@ function chatView(array $r, array $people, array $viewer, bool $extended = false
         }
     }
     $view = strings($r, "id avatar title lastMessage lastSenderId");
+    $subject = text($r, "lastSubjectUserId");
+    if ($subject !== "") {
+        $person = $people[$subject] ?? null;
+        $name = text($person, "name");
+        $shared = in_array($subject, $all, true) && in_array($viewer["userId"], $all, true);
+        if ($name === "" || strtolower(text($person, "status")) === "d" ||
+            strtolower(text($person, "profileStatus")) === "deleted" || (!$shared && $hidden($subject))) {
+            $name = "A member";
+        }
+        $view["lastMessage"] = $name . " " . $view["lastMessage"];
+    }
     if ($hidden($view["lastSenderId"])) {
         $view["lastSenderId"] = "";
     }
@@ -584,7 +597,9 @@ function chats(Server $app): void
             " ",
             "revision ownerStatus unread lastMessage lastSenderId dateIso contextStartAtIso contextEndAtIso",
         );
-        $out = array_intersect_key(chatView($r, [], $user), array_flip($keys));
+        $subject = text($r, "lastSubjectUserId");
+        $subjects = $peers ?? ($subject !== "" ? profiles($ctx->db, [$subject], ACCESS_FIELDS) : []);
+        $out = array_intersect_key(chatView($r, $subjects, $user), array_flip($keys));
         $sender = text($r, "lastSenderId");
         if ($sender === "") {
             $out["lastSenderId"] = null;

@@ -106,7 +106,7 @@ public static partial class ChatAccess
             }
         }
         var state = new Doc { { "memberIds", idsInRoom }, { "invitedByUserId", creator }, { "invitedAtIso", sent } };
-        foreach (var k in new[] { "dateIso", "lastMessageId", "lastMessage", "lastSenderId" }) state[k] = room.Text(k);
+        foreach (var k in new[] { "dateIso", "lastMessageId", "lastMessage", "lastSenderId", "lastSubjectUserId" }) state[k] = room.Text(k);
         if (group) state["pendingMemberIds"] = room.List("pendingMemberIds");
         fields.Merge(state, true);
         fields["contactGroup"] = group;

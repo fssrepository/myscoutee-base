@@ -7,6 +7,13 @@ require __DIR__ . "/../common/modules.php";
 require __DIR__ . "/support/ChatDatabase.php";
 require __DIR__ . "/support/ChatRooms.php";
 
+$notice = messagePreview(["text" => "joined", "subjectUserId" => "b", "sentAtIso" => "then"]);
+$next = messagePreview(["text" => "hello", "senderAvatar" => ["id" => "a"], "sentAtIso" => "now"]) + $notice;
+if ($notice["lastSubjectUserId"] !== "b" || $next["lastSubjectUserId"] !== null
+    || $next["lastMessage"] !== "hello" || $next["lastSenderId"] !== "a" || $next["dateIso"] !== "now") {
+    throw new \RuntimeException("Normal message must clear the notice subject");
+}
+
 final class PageCursor extends \ArrayIterator implements \MongoDB\Driver\CursorInterface
 {
     public function current(): array { return parent::current(); }
@@ -285,6 +292,31 @@ if ($result["total"] !== 0 || $rows->pipeline[5]['$match'] !== ["dateIso" => ['$
     throw new \RuntimeException("Explicit epoch timestamp is valid");
 }
 echo "PASS support pages pick viewer copy before filtering status and dates\n";
+
+$ctx = snapshotContext($owner, "/activities/chats/r/header-sync?userId=me", database: $db);
+chats($ctx->server);
+$users->failed = false;
+foreach ([
+    [["a", "me"], ["blockedUserIds" => ["me"]], "Alex"], [["me"], ["blockedUserIds" => ["me"]], "A member"],
+    [["a"], ["blockedUserIds" => ["me"]], "A member"], [["me"], [], "Alex"],
+    [["a", "me"], ["status" => "d"], "A member"], [["me"], ["profileStatus" => "DELETED"], "A member"],
+    [["me"], null, "A member"],
+] as [$members, $profile, $name]) {
+    $rows->items = [["id" => "r", "ownerUserId" => "me", "channelType" => "event", "memberIds" => $members,
+        "lastSubjectUserId" => "a", "lastMessage" => "joined."]];
+    $users->items = $profile === null ? [] : [["userId" => "a", "name" => " Alex "] + $profile];
+    foreach (["page", "by-id/r", "r/header-sync"] as $path) {
+        $result = readRoom($ctx, "/activities/chats/" . $path);
+        $item = $path === "page" ? $result["items"][0] : $result;
+        if ($item["lastMessage"] !== "$name joined." || isset($item["lastSubjectUserId"])
+            || !in_array("a", $users->filter["userId"]['$in'], true)) {
+            throw new \RuntimeException("Unexpected member notice on $path");
+        }
+    }
+}
+$users->failed = true;
+expectRoomStatus(503, fn() => readRoom($ctx, "/activities/chats/r/header-sync"));
+echo "PASS membership and visibility in member notice previews\n";
 
 $rows->items = [[
     "id" => "r", "ownerUserId" => "me", "memberIds" => ["me", "bob", "c"], "channelType" => "contact", "contactGroup" => true,

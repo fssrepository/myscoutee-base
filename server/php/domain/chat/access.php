@@ -268,7 +268,7 @@ function applyInvitation(Database $db, array $opts, array $row, array $users): v
     $state = [
         "memberIds" => $room["memberIds"],
         "invitedByUserId" => $creator, "invitedAtIso" => $sent,
-    ] + strings($room, "dateIso lastMessageId lastMessage lastSenderId");
+    ] + strings($room, "dateIso lastMessageId lastMessage lastSenderId lastSubjectUserId");
     if ($group) {
         $state["pendingMemberIds"] = $room["pendingMemberIds"] ?? [];
     }

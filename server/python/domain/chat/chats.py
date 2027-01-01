@@ -178,8 +178,9 @@ def member(u):
 
 def room_profiles(row):
     ids = profile_strings(row.get("memberIds"))
-    if sender := text(row, "lastSenderId"):
-        ids.append(sender)
+    for key in ("lastSenderId", "lastSubjectUserId"):
+        if uid := text(row, key):
+            ids.append(uid)
     return ids
 
 
@@ -192,6 +193,13 @@ def chat(row, people, viewer, extended=False):
     members = profile_strings(row.get("memberIds"))
     ids = [uid for uid in members if not hidden(uid)]
     summary = strings(row, "id avatar title lastMessage lastSenderId")
+    if subject := text(row, "lastSubjectUserId"):
+        person = people.get(subject, {})
+        name = text(person, "name")
+        shared = subject in members and viewer["userId"] in members
+        if not name or text(person, "status").lower() == "d" or text(person, "profileStatus").lower() == "deleted" or (not shared and hidden(subject)):
+            name = "A member"
+        summary["lastMessage"] = name + " " + summary["lastMessage"]
     if hidden(summary["lastSenderId"]):
         summary["lastSenderId"] = ""
     if row.get("channelType") == "contact" and len(ids) != len(members):
@@ -363,7 +371,10 @@ async def read_chat(req):
         return JSONResponse({"items": [member(u) for u in rows], "total": min(total, 2147483647), "nextCursor": cursor})
     if row.get("ownerUserId") != user["userId"]:
         raise HTTPException(404)
-    c, counters = chat(row, {}, user), menu(user)
+    subjects = peers or {}
+    if peers is None and (subject := text(row, "lastSubjectUserId")):
+        subjects = await profiles(database, [subject], access_fields)
+    c, counters = chat(row, subjects, user), menu(user)
     sender = text(row, "lastSenderId")
     c["lastSenderId"] = sender or None
     if peers is None and sender and sender != user["userId"]:

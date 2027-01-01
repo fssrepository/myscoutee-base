@@ -210,6 +210,15 @@ async def messages(req, user, cid, q, reading, database=None):
     }
 
 
+def message_preview(latest):
+    return {
+        "lastMessage": text(latest, "text"),
+        "lastSubjectUserId": text(latest, "subjectUserId") or None,
+        "lastSenderId": (latest.get("senderAvatar") or {}).get("id"),
+        "dateIso": latest["sentAtIso"],
+    }
+
+
 async def write(req, user, cid, data, action="send", key="", client=""):
     database, profile_id = db(req), user["userId"]
     chat, copies, _, user = await resolve_room(database, user, cid)
@@ -309,11 +318,7 @@ async def write(req, user, cid, data, action="send", key="", client=""):
         await rows.update_one({"_id": msg["_id"]}, {"$set": change})
         msg.update(change)
     latest = msg if action == "send" else await rows.find_one({"chatId": cid}, sort=order)
-    summary = {
-        "lastMessage": text(latest, "text"),
-        "lastSenderId": (latest.get("senderAvatar") or {}).get("id"),
-        "dateIso": latest["sentAtIso"],
-    }
+    summary = message_preview(latest)
     changes, updates = [], []
     for copy in copies:
         sender = copy["ownerUserId"] == uid

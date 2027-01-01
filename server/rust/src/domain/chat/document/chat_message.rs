@@ -35,6 +35,8 @@ pub struct ChatMessage {
     pub sender: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_avatar: Option<ChatAvatarRecord>,
+    #[serde(deserialize_with = "crate::common::null_default", skip_serializing_if = "String::is_empty")]
+    pub subject_user_id: String,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub text: String,
     #[serde(deserialize_with = "crate::common::null_default")]

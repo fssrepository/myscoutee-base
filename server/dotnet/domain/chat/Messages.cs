@@ -143,6 +143,14 @@ public static class Messages
         return result;
     }
 
+    public static Doc MessagePreview(Doc latest) => new()
+    {
+        { "lastMessage", latest.Text("text") },
+        { "lastSubjectUserId", latest.Text("subjectUserId") is { Length: > 0 } subject ? new BsonString(subject) : BsonNull.Value },
+        { "lastSenderId", latest.Object("senderAvatar").Text("id") },
+        { "dateIso", latest.Text("sentAtIso") }
+    };
+
     public static async Task<View> Write(HttpContext ctx, Doc user, string id, Doc data, string action = "send", string key = "", string client = "")
     {
         var db = ctx.Db();
@@ -204,7 +212,7 @@ public static class Messages
             msg.Merge(change, true);
         }
         var latest = action == "send" ? msg : await rows.Find(new Doc("chatId", id)).Sort(Order).FirstAsync();
-        var summary = new Doc { { "lastMessage", latest.Text("text") }, { "lastSenderId", latest.Object("senderAvatar").Text("id") }, { "dateIso", latest.Text("sentAtIso") } };
+        var summary = MessagePreview(latest);
         List<WriteModel<Doc>> updates = [], counts = [];
         foreach (var copy in copies)
         {

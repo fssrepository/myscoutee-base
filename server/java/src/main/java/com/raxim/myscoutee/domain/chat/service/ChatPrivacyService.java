@@ -334,11 +334,13 @@ public class ChatPrivacyService implements ChatPrivacy {
             }
             if (latest == null) {
                 chat.setLastMessage("");
+                chat.setLastSubjectUserId(null);
                 chat.setLastSenderId("");
             } else {
                 ChatAvatarRecord senderAvatar = latest.getSenderAvatar();
                 chat.setLastSenderId(senderAvatar == null ? "" : safeText(senderAvatar.getId()));
                 chat.setLastMessage(messageSummary(latest));
+                chat.setLastSubjectUserId(latest.getSubjectUserId());
             }
             changedChats.add(chat);
         }

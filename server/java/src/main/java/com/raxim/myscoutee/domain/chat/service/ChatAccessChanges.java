@@ -200,7 +200,7 @@ final class ChatAccessChanges {
             }
         }
         var state = new Document("memberIds", members).append("invitedByUserId", creator).append("invitedAtIso", sent);
-        for (String k : List.of("dateIso", "lastMessageId", "lastMessage", "lastSenderId")) state.put(k, text(room, k));
+        for (String k : List.of("dateIso", "lastMessageId", "lastMessage", "lastSenderId", "lastSubjectUserId")) state.put(k, text(room, k));
         if (group) state.put("pendingMemberIds", room.getOrDefault("pendingMemberIds", List.of()));
         fields.putAll(state);
         fields.append("contactGroup", group).append("ownerUserId", peer).append("title", text(users.get(creator), "name"))

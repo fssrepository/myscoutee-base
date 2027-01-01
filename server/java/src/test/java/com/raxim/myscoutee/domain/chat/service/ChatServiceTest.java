@@ -571,6 +571,48 @@ class ChatServiceTest {
     }
 
     @Test
+    void memberNoticePreviewsUseOriginalMembershipInListsDetailsAndHeaders() {
+        var room = chat("r", "viewer", 0, "2026-01-03T08:00:00Z", "event");
+        room.setLastMessage("joined.");
+        room.setLastSubjectUserId("a");
+        var person = user("a", " Alex ", "A");
+        var viewer = new Document("userId", "viewer").append("blockedUserIds", List.of("a"));
+        when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
+        stubEmptyMenuCounters("viewer");
+        when(chatsRepository.findByChatId("r")).thenReturn(List.of(room));
+        when(chatsRepository.findByOwnerUserIdAndChatId("viewer", "r")).thenReturn(Optional.of(room));
+        when(mongoTemplate.find(any(Query.class), eq(Chat.class))).thenReturn(List.of(room));
+        when(mongoTemplate.find(any(Query.class), eq(Document.class), eq("users"))).thenReturn(List.of(viewer));
+        when(usersRepository.findByUserIdIn(anyCollection())).thenAnswer(call -> {
+            assertThat((java.util.Collection<String>) call.getArgument(0)).contains("a");
+            return List.of(person);
+        });
+        when(usersRepository.findByUserId("a")).thenReturn(Optional.of(person));
+        var controller = new ChatsController(service);
+        java.util.function.Consumer<String> check = expected -> {
+            assertThat(controller.queryChats("viewer").getFirst().lastMessage()).isEqualTo(expected);
+            assertThat(controller.queryChatById("r", "viewer").lastMessage()).isEqualTo(expected);
+            assertThat(controller.syncChatHeader("r", "viewer", null).lastMessage()).isEqualTo(expected);
+        };
+        room.setMemberIds(List.of("a", "viewer"));
+        check.accept("Alex joined.");
+        room.setMemberIds(List.of("viewer"));
+        check.accept("A member joined.");
+        room.setMemberIds(List.of("a"));
+        check.accept("A member joined.");
+        viewer.remove("blockedUserIds");
+        check.accept("Alex joined.");
+        person.setStatus("d");
+        check.accept("A member joined.");
+        person.setStatus("A");
+        person.setProfileStatus("DELETED");
+        check.accept("A member joined.");
+        org.mockito.Mockito.doReturn(List.of()).when(usersRepository).findByUserIdIn(anyCollection());
+        when(usersRepository.findByUserId("a")).thenReturn(Optional.empty());
+        check.accept("A member joined.");
+    }
+
+    @Test
     void syncChatHeaderHidesMissingGroupSendersAndAvoidsSelfLookups() {
         var room = chat("r", "viewer", 0);
         when(selectedProfile.resolveSelectedUserId("viewer")).thenReturn("viewer");
@@ -622,6 +664,7 @@ class ChatServiceTest {
         Chat first = chat("random-room-1", "user-1", 0, "2026-05-26T08:00:00Z", "contact");
         Chat second = chat("random-room-1", "user-2", 0, "2026-05-26T08:00:00Z", "contact");
         first.setMemberIds(List.of("user-1", "user-2"));
+        first.setLastSubjectUserId("user-2");
         second.setMemberIds(List.of("user-1", "user-2"));
         AtomicReference<ChatMessage> inserted = new AtomicReference<>();
 
@@ -660,6 +703,7 @@ class ChatServiceTest {
         ArgumentCaptor<Update> chatUpdates = ArgumentCaptor.forClass(Update.class);
         verify(bulkOperations, times(2)).updateOne(any(Query.class), chatUpdates.capture());
         assertThat(chatUpdates.getAllValues()).allSatisfy(update -> {
+            assertThat(update.getUpdateObject().get("$set", Document.class)).containsEntry("lastSubjectUserId", null);
             Document increments = update.getUpdateObject().get("$inc", Document.class);
             assertThat(((Number) increments.get("revision")).longValue()).isEqualTo(1L);
         });

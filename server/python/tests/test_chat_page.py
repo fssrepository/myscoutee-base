@@ -7,11 +7,17 @@ from pymongo.errors import OperationFailure
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
-from base.domain.chat.messages import messages
+from base.domain.chat.messages import message_preview, messages
 from base.domain.chat.chats import bounds, listing, page, read_cursor, view
 
 
 class ChatPageTests(unittest.IsolatedAsyncioTestCase):
+    def test_normal_message_clears_the_previous_notice_subject(self):
+        preview = message_preview(dict(text="joined", subjectUserId="b", sentAtIso="then"))
+        self.assertEqual(preview["lastSubjectUserId"], "b")
+        preview.update(message_preview(dict(text="hello", senderAvatar=dict(id="a"), sentAtIso="now")))
+        self.assertEqual(preview, dict(lastMessage="hello", lastSenderId="a", lastSubjectUserId=None, dateIso="now"))
+
     def setUp(self):
         self.owner = {"userId": "me", "activities": {"chats": 7}}
         self.database = MagicMock()
@@ -211,6 +217,29 @@ class ChatPageTests(unittest.IsolatedAsyncioTestCase):
             **q, "rangeStartIso": "1970-01-01T00:00:00Z", "rangeEndIso": "1970-01-01"})
         self.assertEqual(result["total"], 0)
         self.assertEqual(self.rows.aggregate.call_args.args[0][5]["$match"], {"dateIso": {"$gte": "1970-01-01T00:00:00Z"}})
+
+    async def test_member_notice_previews_follow_visibility_and_membership(self):
+        room = dict(id="r", ownerUserId="me", channelType="event", lastMessage="joined.", lastSubjectUserId="a")
+        users = self.database.users.find
+        self.window.to_list.return_value = [room]
+        for members, profile, name in [
+            (["a", "me"], {"blockedUserIds": ["me"]}, "Alex"), (["me"], {"blockedUserIds": ["me"]}, "A member"),
+            (["a"], {"blockedUserIds": ["me"]}, "A member"), (["me"], {}, "Alex"),
+            (["a", "me"], {"status": "d"}, "A member"), (["me"], {"profileStatus": "DELETED"}, "A member"),
+            (["me"], None, "A member"),
+        ]:
+            room["memberIds"] = members
+            users.return_value.__aiter__.return_value = [] if profile is None else [dict(profile, userId="a", name=" Alex ")]
+            for path in ("/page", "/by-id/r", "/r/header-sync"):
+                result = await self.read(path)
+                item = result["items"][0] if path == "/page" else result
+                self.assertEqual(item["lastMessage"], name + " joined.")
+                self.assertNotIn("lastSubjectUserId", item)
+                self.assertIn("a", users.call_args.args[0]["userId"]["$in"])
+        users.side_effect = OperationFailure("subject")
+        with self.assertRaises(HTTPException) as error:
+            await self.read("/r/header-sync")
+        self.assertEqual(error.exception.status_code, 503)
 
     async def test_blocks_hide_group_labels_members_and_header_senders(self):
         room = dict(id="r", ownerUserId="me", memberIds=["me", "bob", "c"], channelType="contact", contactGroup=True,

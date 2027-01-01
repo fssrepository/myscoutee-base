@@ -55,7 +55,8 @@ pub async fn purge_user_chat_activity<S: ObjectStore>(
         chats
             .update_many(
                 doc! {"id":&id},
-                doc! {"$set":{"lastMessage":text,"lastSenderId":sender}},
+                doc! {"$set":{"lastMessage":text,"lastSenderId":sender,
+                    "lastSubjectUserId":page.first().and_then(|m| super::super::mapper::chat::nullable(&m.subject_user_id))}},
             )
             .await?;
     }

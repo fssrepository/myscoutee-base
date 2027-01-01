@@ -555,9 +555,11 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             Chat next = copyChat(existing);
             if (latest == null) {
                 next.setLastMessage("");
+                next.setLastSubjectUserId(null);
                 next.setLastSenderId("");
             } else {
                 next.setLastMessage(chatMessageMapper.summary(latest));
+                next.setLastSubjectUserId(latest.getSubjectUserId());
                 ChatAvatarRecord latestSender = latest.getSenderAvatar();
                 next.setLastSenderId(latestSender == null ? "" : normalizeId(latestSender.getId()));
                 next.setDateIso(latest.getSentAtIso());
@@ -607,6 +609,9 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
     Map<String, ProfileSummary> chatMemberUsers(Collection<Chat> records) {
         Set<String> memberIds = new LinkedHashSet<>();
         for (Chat record : records == null ? List.<Chat>of() : records) {
+            if (record != null && StringUtils.hasText(record.getLastSubjectUserId())) {
+                memberIds.add(normalizeId(record.getLastSubjectUserId()));
+            }
             for (String memberId : safeMemberIds(record == null ? null : record.getMemberIds())) {
                 String normalizedMemberId = normalizeId(memberId);
                 if (StringUtils.hasText(normalizedMemberId)) {
@@ -798,6 +803,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         copy.setAvatar(source.getAvatar());
         copy.setTitle(source.getTitle());
         copy.setLastMessage(source.getLastMessage());
+        copy.setLastSubjectUserId(source.getLastSubjectUserId());
         copy.setLastSenderId(source.getLastSenderId());
         copy.setMemberIds(new ArrayList<>(source.getMemberIds() == null ? List.of() : source.getMemberIds()));
         copy.setUnread(source.getUnread());
@@ -1742,6 +1748,26 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 ownerUserId, chatCounterContextField(chat.getChannelType()), unreadDelta));
     }
 
+    Set<String> hiddenPeers(String userId, java.util.Collection<String> memberIds) {
+        if (memberIds.isEmpty()) return Set.of();
+        var hidden = new java.util.HashSet<String>();
+        var blocks = Query.query(new Criteria().orOperator(Criteria.where("userId").is(userId),
+                Criteria.where("userId").in(memberIds).and("blockedUserIds").is(userId)));
+        blocks.fields().include("userId", "blockedUserIds");
+        for (var profile : mongoTemplate.find(blocks, Document.class, "users")) {
+            if (userId.equals(profile.getString("userId"))) hidden.addAll(blockedIds(profile));
+            else hidden.add(profile.getString("userId"));
+        }
+        return hidden;
+    }
+
+    private String headerMessage(Chat chat, String viewer) {
+        String subject = normalizeId(chat.getLastSubjectUserId());
+        if (subject.isEmpty()) return safeText(chat.getLastMessage());
+        return ChatMessageMapper.noticeText(chat.getLastMessage(), subject, findUser(subject), viewer,
+                safeMemberIds(chat.getMemberIds()), hiddenPeers(viewer, List.of(subject)).contains(subject));
+    }
+
     private String headerSender(Chat chat, String viewer) {
         String sender = normalizeId(chat.getLastSenderId());
         if (sender.isEmpty()) return null;
@@ -1780,7 +1806,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
                 changed,
                 StringUtils.hasText(safeText(chat.getOwnerStatus())) ? safeText(chat.getOwnerStatus()) : null,
                 normalizeCount(chat.getUnread()),
-                safeText(chat.getLastMessage()),
+                headerMessage(chat, userId),
                 headerSender(chat, userId),
                 StringUtils.hasText(safeText(chat.getDateIso())) ? safeText(chat.getDateIso()) : null,
                 StringUtils.hasText(safeText(chat.getContextStartAtIso())) ? safeText(chat.getContextStartAtIso()) : null,

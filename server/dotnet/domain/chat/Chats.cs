@@ -162,7 +162,7 @@ public static class Chats
     }
     internal static IEnumerable<string> Ids(Doc row) => row.List("memberIds").OfType<BsonString>().Select(v => v.Value);
     static IEnumerable<string> RoomProfiles(Doc row) =>
-        ChatAccess.ProfileStrings(row, "memberIds").Append(row.Text("lastSenderId"));
+        ChatAccess.ProfileStrings(row, "memberIds").Append(row.Text("lastSenderId")).Append(row.Text("lastSubjectUserId"));
 
     internal static View Chat(Doc row, Dictionary<string, Doc> people, Doc viewer, bool extended = false)
     {
@@ -173,6 +173,17 @@ public static class Chats
             people.TryGetValue(id, out var peer) && ChatAccess.BlockedIds(peer).Contains(uid);
         var members = ChatAccess.ProfileStrings(row, "memberIds").ToArray();
         var ids = members.Where(id => !Hidden(id)).ToArray();
+        var subject = row.Text("lastSubjectUserId");
+        if (subject != "")
+        {
+            var person = people.GetValueOrDefault(subject);
+            var name = person.Text("name");
+            var shared = members.Contains(subject) && members.Contains(uid);
+            if (name == "" || person.Text("status").Equals("D", StringComparison.OrdinalIgnoreCase) ||
+                person.Text("profileStatus").Equals("deleted", StringComparison.OrdinalIgnoreCase) || !shared && Hidden(subject))
+                name = "A member";
+            view["lastMessage"] = name + " " + row.Text("lastMessage");
+        }
         if (Hidden(row.Text("lastSenderId"))) view["lastSenderId"] = "";
         if (row.Text("channelType") == "contact" && members.Length != ids.Length) view["title"] = view["avatar"] = "";
         if (row.Flag("contactGroup")) view["contactGroup"] = true;
@@ -414,7 +425,8 @@ public static class Chats
             var (row, _, peers, user) = await ResolveRoom(ctx.Db(), await Actor(ctx), id, false);
             var uid = user.Text("userId");
             if (row.Text("ownerUserId") != uid) throw Reject(404);
-            var chat = Chat(row, [], user);
+            var subjects = peers ?? await Profiles(ctx.Db(), [row.Text("lastSubjectUserId")], access: true);
+            var chat = Chat(row, subjects, user);
             var sender = row.Text("lastSenderId");
             if (sender == "") chat["lastSenderId"] = null;
             else if (peers == null && sender != uid)

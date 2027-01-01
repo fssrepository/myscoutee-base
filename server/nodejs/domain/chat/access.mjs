@@ -156,6 +156,7 @@ async function applyInvitation(db, session, row, users) {
     memberIds: room.memberIds,
     lastMessageId: room.lastMessageId || '',
     lastMessage: room.lastMessage || '',
+    lastSubjectUserId: room.lastSubjectUserId || '',
     lastSenderId: room.lastSenderId || '',
     dateIso: text(room, 'dateIso'),
     invitedByUserId: creator,

@@ -239,6 +239,17 @@ function history(Context $ctx, array $u, string $cid, array $q, bool $reading = 
         "notificationUnread" => unread($db, text($u, "accountUserId") ?: $u["userId"]),
     ];
 }
+function messagePreview(array $latest): array
+{
+    $subject = text($latest, "subjectUserId");
+    return [
+        "lastMessage" => text($latest, "text"),
+        "lastSubjectUserId" => $subject === "" ? null : $subject,
+        "lastSenderId" => $latest["senderAvatar"]["id"] ?? null,
+        "dateIso" => $latest["sentAtIso"],
+    ];
+}
+
 function writeMessage(
     Context $ctx,
     array $u,
@@ -359,11 +370,7 @@ function writeMessage(
         $msg = $change + $msg;
     }
     $latest = $action === "send" ? $msg : $rows->findOne(["chatId" => $cid], ["sort" => MESSAGE_ORDER]);
-    $summary = [
-        "lastMessage" => text($latest, "text"),
-        "lastSenderId" => $latest["senderAvatar"]["id"] ?? null,
-        "dateIso" => $latest["sentAtIso"],
-    ];
+    $summary = messagePreview($latest);
     $updates = $counts = [];
     foreach ($copies as $copy) {
         $sender = $copy["ownerUserId"] === $uid;

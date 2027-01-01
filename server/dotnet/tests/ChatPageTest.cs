@@ -12,6 +12,19 @@ namespace MyScoutee.Tests;
 [TestClass]
 public sealed class ChatPageTest
 {
+    [TestMethod]
+    public void NormalMessageClearsPreviousNoticeSubject()
+    {
+        var preview = Messages.MessagePreview(new Doc("text", "joined").Add("subjectUserId", "b"));
+        Assert.AreEqual("b", preview["lastSubjectUserId"].AsString);
+        preview.Merge(Messages.MessagePreview(new Doc("text", "hello").Add("senderAvatar", new Doc("id", "a"))
+            .Add("sentAtIso", "now")), true);
+        Assert.IsTrue(preview["lastSubjectUserId"].IsBsonNull);
+        Assert.AreEqual("hello", preview["lastMessage"].AsString);
+        Assert.AreEqual("a", preview["lastSenderId"].AsString);
+        Assert.AreEqual("now", preview["dateIso"].AsString);
+    }
+
     const string Path = Chats.Root + "/page";
 
     static Doc Owner() => new Doc("userId", "me").Add("activities", new Doc("chats", 7));
@@ -72,6 +85,43 @@ public sealed class ChatPageTest
         var own = await Read(anchor);
         Assert.IsTrue(own.GetProperty("items")[0].GetProperty("mine").GetBoolean());
         Assert.IsNull(own.GetProperty("read").GetString());
+    }
+
+    [TestMethod]
+    public async Task MemberNoticePreviewsFollowVisibilityAndMembership()
+    {
+        await using var app = WebApplication.CreateSlimBuilder().Build();
+        app.MapChats();
+        var room = new Doc("id", "r").Add("ownerUserId", "me").Add("channelType", "event")
+            .Add("lastMessage", "joined.").Add("lastSubjectUserId", "a");
+        var users = new MongoRead.Script("users");
+        var rooms = new MongoRead.Script("chats") { Rows = [room], Related = users };
+        var blocked = new Doc("blockedUserIds", new BsonArray { "me" });
+        var both = new BsonArray { "a", "me" };
+        var me = new BsonArray { "me" };
+        foreach (var (members, profile, name) in new (BsonArray, Doc, string)[] {
+            (both, blocked, "Alex"), (me, blocked, "A member"), (new BsonArray { "a" }, blocked, "A member"),
+            (me, new Doc(), "Alex"), (both, new Doc("status", "d"), "A member"),
+            (me, new Doc("profileStatus", "DELETED"), "A member"), (me, null, "A member")
+        })
+        {
+            room["memberIds"] = members;
+            users.Rows = profile == null ? [] : [new Doc(profile).Add("userId", "a").Add("name", " Alex ")];
+            foreach (var path in new[] { "/page", "/by-id/{id}", "/{id}/header-sync" })
+            {
+                var ctx = await rooms.Get(app, Chats.Root + path, "?userId=me", Owner(), r => r.Request.RouteValues["id"] = "r");
+                var result = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Response.Body);
+                var item = path == "/page" ? result.GetProperty("items")[0] : result;
+                Assert.AreEqual(name + " joined.", item.GetProperty("lastMessage").GetString());
+                Assert.IsFalse(item.TryGetProperty("lastSubjectUserId", out _));
+                Assert.IsTrue(users.Filter["userId"]["$in"].AsBsonArray.Contains("a"));
+            }
+        }
+        users.Failure = "find";
+        try {
+            await rooms.Get(app, Chats.Root + "/{id}/header-sync", "?userId=me", Owner(), r => r.Request.RouteValues["id"] = "r");
+            Assert.Fail("Unexpected notice after subject read failure");
+        } catch (BadHttpRequestException e) { Assert.AreEqual(503, e.StatusCode); }
     }
 
     [TestMethod]

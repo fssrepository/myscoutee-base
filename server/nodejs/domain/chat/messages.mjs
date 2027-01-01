@@ -203,6 +203,15 @@ export async function history(req, profile, chatId, q, reading = false) {
   };
 }
 
+export function messagePreview(latest) {
+  return {
+    lastMessage: text(latest, 'text'),
+    lastSubjectUserId: text(latest, 'subjectUserId') || null,
+    lastSenderId: latest.senderAvatar?.id,
+    dateIso: latest.sentAtIso,
+  };
+}
+
 export async function write(req, profile, chatId, data, action = 'send', id = '', clientId = '') {
   const db = req.db;
   const { viewer, copies, actor: user } = await requireChat(db, profile, chatId);
@@ -301,11 +310,7 @@ export async function write(req, profile, chatId, data, action = 'send', id = ''
     Object.assign(msg, change);
   }
   const latest = action === 'send' ? msg : await rows.findOne({ chatId }, { sort: order });
-  const summary = {
-    lastMessage: text(latest, 'text'),
-    lastSenderId: latest.senderAvatar?.id,
-    dateIso: latest.sentAtIso,
-  };
+  const summary = messagePreview(latest);
   const updates = [],
     counters = [];
   for (const copy of copies) {

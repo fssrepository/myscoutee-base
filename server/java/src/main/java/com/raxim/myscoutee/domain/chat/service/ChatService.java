@@ -441,6 +441,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             }
             Chat next = copyChat(existing);
             next.setLastMessage(summary);
+            next.setLastSubjectUserId(message.getSubjectUserId());
             next.setLastSenderId(normalizedLastSenderId);
             next.setDateIso(sentAtIso);
             boolean senderCopy = clearUnreadForSender && normalizedLastSenderId.equals(normalizeId(next.getOwnerUserId()));
@@ -454,6 +455,7 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
 
             Update update = new Update()
                     .set("lastMessage", next.getLastMessage())
+                    .set("lastSubjectUserId", next.getLastSubjectUserId())
                     .set("lastSenderId", next.getLastSenderId())
                     .set("dateIso", next.getDateIso())
                     .set("unread", next.getUnread())
@@ -476,19 +478,6 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
             case CHAT_CHANNEL_APP_SUPPORT, CHAT_CHANNEL_SUPPORT_CASE -> "appSupport";
             default -> "";
         };
-    }
-
-    private Set<String> hiddenPeers(String userId, java.util.Collection<String> memberIds) {
-        if (memberIds.isEmpty()) return Set.of();
-        var hidden = new java.util.HashSet<String>();
-        var blocks = Query.query(new Criteria().orOperator(Criteria.where("userId").is(userId),
-                Criteria.where("userId").in(memberIds).and("blockedUserIds").is(userId)));
-        blocks.fields().include("userId", "blockedUserIds");
-        for (var profile : mongoTemplate.find(blocks, Document.class, "users")) {
-            if (userId.equals(profile.getString("userId"))) hidden.addAll(blockedIds(profile));
-            else hidden.add(profile.getString("userId"));
-        }
-        return hidden;
     }
 
     ChatDto toChatDto(Chat chat, Map<String, ProfileSummary> usersById, String viewer, Set<String> hidden) {

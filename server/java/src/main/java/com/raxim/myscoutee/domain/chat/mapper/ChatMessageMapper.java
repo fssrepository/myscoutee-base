@@ -1,6 +1,7 @@
 package com.raxim.myscoutee.domain.chat.mapper;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -325,7 +326,18 @@ public class ChatMessageMapper {
         return user;
     }
 
-    private boolean isDeletedOrPurgedUser(ProfileSummary user, String userId) {
+    public static String noticeText(String action, String subject, ProfileSummary user, String viewer,
+            Collection<String> members, boolean blocked) {
+        if (!StringUtils.hasText(subject)) return safeText(action);
+        String name = user == null ? "" : safeText(user.getName());
+        if (name.isEmpty() || isDeletedOrPurgedUser(user, subject)
+                || blocked && !(members.contains(subject) && members.contains(viewer))) {
+            name = "A member";
+        }
+        return name + " " + safeText(action);
+    }
+
+    private static boolean isDeletedOrPurgedUser(ProfileSummary user, String userId) {
         if (!StringUtils.hasText(safeText(userId))) {
             return false;
         }

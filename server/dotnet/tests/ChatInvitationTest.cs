@@ -29,7 +29,7 @@ public sealed class ChatInvitationTest
     readonly MongoRead.Script rooms = new("chats");
     readonly List<(Doc filter, Doc change)> writes = [];
     readonly List<Doc> notifications = [];
-    Doc room = new Doc("memberIds", new BsonArray { "a", "b" }).Add("lastMessage", "Third");
+    Doc room = new Doc("memberIds", new BsonArray { "a", "b" }).Add("lastMessage", "Third").Add("lastSubjectUserId", "c");
     Doc opening, saved, counter;
     long existing = 1;
 
@@ -138,6 +138,7 @@ public sealed class ChatInvitationTest
         var copy = writes[1].change["$setOnInsert"];
         Assert.AreEqual(fields["id"], copy["id"]);
         Assert.AreEqual("Third", copy["lastMessage"].AsString);
+        Assert.AreEqual("c", copy["lastSubjectUserId"].AsString);
         await Put(new { action = "reject", version = 0 });
         Assert.AreEqual("b", writes[2].change["$pull"]["pendingMemberIds"].AsString);
     }

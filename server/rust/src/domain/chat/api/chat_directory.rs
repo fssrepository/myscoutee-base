@@ -22,6 +22,8 @@ pub struct Chat {
     pub title: String,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub last_message: String,
+    #[serde(deserialize_with = "crate::common::null_default", skip_serializing_if = "String::is_empty")]
+    pub last_subject_user_id: String,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub last_sender_id: String,
     #[serde(deserialize_with = "crate::common::null_default")]

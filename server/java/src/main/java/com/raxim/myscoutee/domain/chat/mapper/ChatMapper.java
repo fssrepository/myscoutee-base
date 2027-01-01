@@ -23,12 +23,13 @@ public class ChatMapper extends ChatParticipantMapper<ChatDto> {
     public ChatDto toDto(Chat record, Map<String, ProfileSummary> usersById, String viewer, Set<String> hidden) {
         List<String> all = record.getMemberIds() == null ? List.of() : record.getMemberIds();
         List<String> memberIds = all.stream().map(this::normalizeId).filter(id -> !hidden.contains(id)).toList();
+        String subject = normalizeId(record.getLastSubjectUserId());
         boolean hideLabel = "contact".equals(record.getChannelType()) && memberIds.size() != all.size();
         return new ChatDto(
                 normalizeId(record.getChatId()),
                 hideLabel ? "" : safeText(record.getAvatar()),
                 hideLabel ? "" : safeText(record.getTitle()),
-                safeText(record.getLastMessage()),
+                ChatMessageMapper.noticeText(record.getLastMessage(), subject, usersById.get(subject), viewer, all, hidden.contains(subject)),
                 hidden.contains(safeText(record.getLastSenderId())) ? "" : safeText(record.getLastSenderId()),
                 memberIds,
                 toMemberDtos(memberIds, usersById),

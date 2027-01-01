@@ -379,7 +379,7 @@ impl Chats<'_> {
             }
         }
         let mut state = doc! {"memberIds":&members,"invitedByUserId":creator,"invitedAtIso":sent};
-        for key in ["dateIso", "lastMessageId", "lastMessage", "lastSenderId"] {
+        for key in ["dateIso", "lastMessageId", "lastMessage", "lastSenderId", "lastSubjectUserId"] {
             state.insert(key, text(&room, key));
         }
         if group {
@@ -557,7 +557,7 @@ mod tests {
     #[tokio::test]
     async fn merges_active_members_and_restores_only_archived_copies() {
         for existing in [false, true] {
-            let mut room = doc! {"memberIds":["a","b"],"contactGroup":existing,"createdBy":"c","lastMessage":"Third"};
+            let mut room = doc! {"memberIds":["a","b"],"contactGroup":existing,"createdBy":"c","lastMessage":"Third","lastSubjectUserId":"c"};
             if existing {
                 room.extend(doc! {"groupCreatedBy":"c","pendingMemberIds":["e"]});
             }
@@ -578,6 +578,7 @@ mod tests {
             assert_eq!(profile_strings(saved, "memberIds"), ids);
             assert_eq!(text(saved, "groupCreatedBy"), if existing { "c" } else { "a" });
             assert_eq!(text(saved, "lastMessage"), "Third");
+            assert_eq!(text(saved, "lastSubjectUserId"), "c");
             if existing {
                 assert_eq!(profile_strings(saved, "pendingMemberIds"), ["e"]);
                 let restore = update(&calls[7]);

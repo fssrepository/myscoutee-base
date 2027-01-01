@@ -32,7 +32,7 @@ pub fn gender(value: &str) -> &'static str {
         _ => "man",
     }
 }
-fn missing(u: Option<&Document>, id: &str) -> bool {
+pub(in crate::domain::chat) fn missing(u: Option<&Document>, id: &str) -> bool {
     !id.is_empty()
         && u.is_none_or(|u| {
             text(u, "status").eq_ignore_ascii_case("D")

@@ -137,7 +137,7 @@ function member(user) {
   return { id, name, initials, gender, imageUrl: profileStrings(user.images)[0] ?? null, status: 'accepted' };
 }
 function roomProfiles(row) {
-  return [...profileStrings(row.memberIds), text(row, 'lastSenderId')].filter(Boolean);
+  return [...profileStrings(row.memberIds), text(row, 'lastSenderId'), text(row, 'lastSubjectUserId')].filter(Boolean);
 }
 
 function chat(row, people, viewer, extended = false) {
@@ -146,6 +146,15 @@ function chat(row, people, viewer, extended = false) {
   const ids = profileStrings(row.memberIds);
   const memberIds = ids.filter(id => !hidden(id));
   const summary = strings(row, 'id avatar title lastMessage lastSenderId');
+  const subject = text(row, 'lastSubjectUserId');
+  if (subject) {
+    const person = people.get(subject);
+    const shared = ids.includes(subject) && ids.includes(viewer.userId);
+    const name = text(person, 'name');
+    const anonymous = !name || text(person, 'status').toLowerCase() === 'd' ||
+      text(person, 'profileStatus').toLowerCase() === 'deleted' || (!shared && hidden(subject));
+    summary.lastMessage = (anonymous ? 'A member' : name) + ' ' + summary.lastMessage;
+  }
   if (hidden(summary.lastSenderId)) summary.lastSenderId = '';
   if (row.channelType === 'contact' && memberIds.length !== ids.length) summary.title = summary.avatar = '';
   return {
@@ -486,7 +495,7 @@ export function chats(app) {
       counts = menu(user);
     if (viewer.ownerUserId !== user.userId) fail(404);
     const { revision, ownerStatus, unread, lastMessage, dateIso, contextStartAtIso, contextEndAtIso } =
-      chat(viewer, new Map(), user);
+      chat(viewer, peers || await profiles(req.db, [text(viewer, 'lastSubjectUserId')], accessFields), user);
     let lastSenderId = text(viewer, 'lastSenderId') || null;
     if (!peers && lastSenderId && lastSenderId !== user.userId) {
       const match = { userId: lastSenderId, blockedUserIds: { $ne: user.userId } };

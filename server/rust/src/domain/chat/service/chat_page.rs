@@ -290,7 +290,7 @@ impl Chats<'_> {
             .access_profiles(
                 records
                     .iter()
-                    .flat_map(|c| c.member_ids.iter().map(String::as_str).chain([c.last_sender_id.as_str()]))
+                    .flat_map(|c| c.member_ids.iter().map(String::as_str).chain([c.last_sender_id.as_str(), c.last_subject_user_id.as_str()]))
                     .collect(),
             )
             .await?;

@@ -413,7 +413,8 @@ impl Chats<'_> {
             .map(|a| a.id.trim())
             .unwrap_or_default();
         let fields =
-            doc! {"lastMessage":mapper::summary(m),"lastSenderId":author,"dateIso":&m.sent_at_iso};
+            doc! {"lastMessage":mapper::summary(m),"lastSenderId":author,
+                "lastSubjectUserId":nullable(&m.subject_user_id),"dateIso":&m.sent_at_iso};
         let rows = self.db.collection::<Document>(Chat::COLLECTION);
         let Some(sender) = sender else {
             rows.update_many(
@@ -444,6 +445,7 @@ impl Chats<'_> {
                 doc! {"_id":{"$in":recipients},"archivedAtIso":null},
                 vec![doc! {"$set":{
                     "lastMessage":{"$literal":mapper::summary(m)}, "lastSenderId":{"$literal":author},
+                    "lastSubjectUserId":{"$literal":nullable(&m.subject_user_id)},
                     "dateIso":{"$literal":&m.sent_at_iso}, "revision":{"$add":[{"$ifNull":["$revision",0]},1i64]},
                     "unread":{"$min":[i32::MAX,{"$add":[{"$ifNull":["$unread",0]},1]}]}
                 }}],
@@ -463,5 +465,39 @@ impl Chats<'_> {
             .await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::test_support::{chats, update, updated};
+    use crate::{common::redis::Client, mongo_test::Mongo};
+
+    #[tokio::test]
+    async fn preview_keeps_notice_subject_and_clears_it_for_all_copies_on_send() {
+        let mongo = Mongo::new(vec![updated(), updated(), updated(), updated()]).await;
+        let owner = doc! {"userId":"a"};
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let service = chats(&mongo, &owner, &redis);
+        let mut message = ChatMessage {
+            chat_id: "room".into(), text: "joined".into(), subject_user_id: "b".into(),
+            ..Default::default()
+        };
+        service.update_summaries(&[], &message, None).await.unwrap();
+        message.text = "hello".into();
+        message.subject_user_id.clear();
+        let copies = ["a", "b"].map(|id| Chat {
+            owner_user_id: id.into(), mongo_id: id.into(), ..Default::default()
+        });
+        service.update_summaries(&copies, &message, Some("a")).await.unwrap();
+        let calls = mongo.commands();
+        let fields = |i: usize| update(&calls[i]).get_document("u").unwrap().get_document("$set").unwrap();
+        assert_eq!(text(fields(0), "lastSubjectUserId"), "b");
+        assert_eq!(text(fields(1), "lastMessage"), "hello");
+        assert_eq!(fields(1)["lastSubjectUserId"], bson::Bson::Null);
+        let pipeline = update(&calls[2]).get_array("u").unwrap();
+        let other = pipeline[0].as_document().unwrap().get_document("$set").unwrap();
+        assert_eq!(other.get_document("lastSubjectUserId").unwrap()["$literal"], bson::Bson::Null);
     }
 }

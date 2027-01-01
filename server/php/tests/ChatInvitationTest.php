@@ -10,7 +10,7 @@ $users = ["a" => ["userId" => "a", "name" => "Alice"], "b" => ["userId" => "b", 
 $pending = ["status" => "pending", "requestedBy" => "a", "requestedAtIso" => "2026-01-03T08:00:00Z",
     "leftUserId" => "a", "rightUserId" => "b", "version" => 1];
 $approved = ["status" => "approved", "decidedAtIso" => "later", "version" => 2] + $pending;
-$direct = ["memberIds" => ["a", "b"], "lastMessage" => "Third", "lastSenderId" => "a", "dateIso" => "now"];
+$direct = ["memberIds" => ["a", "b"], "lastMessage" => "Third", "lastSubjectUserId" => "c", "lastSenderId" => "a", "dateIso" => "now"];
 $opts = ["session" => "mock"];
 $db = new ChatDatabase([null, null, null, $direct, null, null]);
 applyInvitation($db, $opts, $pending, $users);
@@ -26,7 +26,7 @@ if ($db->calls[0][0] !== "chats.updateOne" || $fields["id"] !== "c-contact-YQpi.
     || $insert['$addToSet'] !== ["pendingMemberIds" => "b"] || $opening["id"] !== $fields["lastMessageId"]
     || $opening["text"] !== "First" || $opening["senderAvatar"]["id"] !== "a"
     || $db->calls[1][1]["_id"] !== "chat-message:c-contact-YQpi.2:c-contact-YQpi.2-request"
-    || $copy["id"] !== $fields["id"] || $copy["title"] !== "Alice" || $copy["lastMessage"] !== "Third"
+    || $copy["id"] !== $fields["id"] || $copy["title"] !== "Alice" || $copy["lastMessage"] !== "Third" || $copy["lastSubjectUserId"] !== "c"
     || isset($copy["createdBy"]) || $db->calls[5][2] !== ['$pull' => ["pendingMemberIds" => "b"]]) {
     throw new \RuntimeException("Direct invitation did not preserve the request room");
 }

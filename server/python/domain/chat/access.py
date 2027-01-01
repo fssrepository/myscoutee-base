@@ -11,7 +11,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from starlette.exceptions import HTTPException
 
 
-access_fields = {"accountUserId": 1, "userId": 1, "profileStatus": 1, "name": 1, "initials": 1, "images": 1, "gender": 1, "deletedAtIso": 1, "workspaceGroupId": 1, "blockedUserIds": 1, "city": 1}
+access_fields = {"status": 1, "accountUserId": 1, "userId": 1, "profileStatus": 1, "name": 1, "initials": 1, "images": 1, "gender": 1, "deletedAtIso": 1, "workspaceGroupId": 1, "blockedUserIds": 1, "city": 1}
 
 
 def profile_strings(values):
@@ -128,7 +128,7 @@ async def apply_invitation(database, session, row, users):
             await rooms.update_many({**active, "contactGroup": {"$ne": True}}, {"$set": creation}, session=session)
             room.update(creation)
     state = dict(memberIds=room["memberIds"], invitedByUserId=creator,
-                 invitedAtIso=sent, **strings(room, "dateIso lastMessageId lastMessage lastSenderId"))
+                 invitedAtIso=sent, **strings(room, "dateIso lastMessageId lastMessage lastSenderId lastSubjectUserId"))
     if group:
         state["pendingMemberIds"] = room.get("pendingMemberIds") or []
     fields = {**base, **state, "contactGroup": group, "ownerUserId": peer,
