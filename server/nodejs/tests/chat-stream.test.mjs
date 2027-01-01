@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './support/chat-rooms.mjs';
 import { MongoServerError } from 'mongodb';
-import { activityRecipients, messageDelivery, publish } from '../domain/chat/messages.mjs';
+import { activityRecipients, mark, messageDelivery, publish } from '../domain/chat/messages.mjs';
 import { frame } from '../domain/chat/socket.mjs';
 
 test('private views stay separate from cached sender and recipient frames', () => {
@@ -75,4 +75,64 @@ test('activity excludes current blocks and skips a failed audience check', async
   assert.equal(sent.length, 1);
   rows.users = new Error('unexpected');
   await assert.rejects(activityRecipients(db, rooms, 's'), /unexpected/);
+});
+
+test('read receipts count only modified rows and use the persisted channel and parent inbox', async () => {
+  const events = [], updates = [], notifications = [], counters = [], matches = [];
+  const user = { userId: 'v', name: 'Viewer Alex', gender: 'Female', images: [' photo '], accountUserId: 'parent' };
+  const chat = { ownerUserId: 'v', id: 'room', channelType: 'contact', unread: 10 };
+  let before = { ...chat, unread: 3, channelType: 'supportCase' }, seen = 0, alerts = 1;
+  const tables = {
+    chatMessages: {
+      updateOne: (match, change) => {
+        updates.push([match, change]);
+        return { modifiedCount: Number(match.id !== 'race') };
+      },
+      updateMany: match => { updates.push([match]); return { modifiedCount: seen }; },
+    },
+    userNotifications: { updateMany: match => { notifications.push(match); return { modifiedCount: alerts }; } },
+    users: { updateOne: (match, change) => counters.push([match.userId, change.$inc]) },
+    chats: { findOneAndUpdate: (match, steps) => { matches.push([match, steps]); return before; } },
+  };
+  const req = { db: { collection: key => tables[key] }, server: { redis: { sendCommand: args => events.push(JSON.parse(args[7])) } } };
+  const rows = [
+    { id: '' }, { id: 'own', senderAvatar: { id: ' v ' } }, { id: 'gone', deletedAtIso: 'now' },
+    { id: 'already', readBy: [{ id: ' v ' }] }, { id: 'indexed', messageReadByUserIds: ['v'] },
+    { id: 'race' }, { id: 'first' }, { id: 'second', readBy: [], messageReadByUserIds: [] },
+  ];
+  const receipt = await mark(req, user, chat, rows, false);
+  assert.deepEqual(receipt.messageIds, ['first', 'second']);
+  assert.equal(receipt.unread, 1);
+  assert.equal(receipt.userImageUrl, 'photo');
+  assert.deepEqual(rows[6].readBy, [{ id: 'v', initials: 'VA', gender: 'woman' }]);
+  assert.deepEqual(rows[7].messageReadByUserIds, ['v']);
+  assert.deepEqual(updates.map(([q]) => q.id), ['race', 'first', 'second']);
+  assert.deepEqual(updates[0][0].deletedAtIso, { $in: [null, ''] });
+  assert.equal(rows[5].readBy, undefined);
+  assert.deepEqual(notifications[0]['payload.messageId'].$in, receipt.messageIds);
+  assert.equal(notifications[0].recipientUserId, 'parent');
+  assert.deepEqual(counters, [['parent', { 'activities.notifications': -1 }],
+    ['v', { 'activities.chats': -2, 'activities.chat.all': -2, 'activities.chat.appSupport': -2 }]]);
+  assert.deepEqual(matches[0][1][0].$set.unread.$max[1].$subtract, ['$unread', 2]);
+  assert.deepEqual(events[0].messageIds, receipt.messageIds);
+  assert.equal(await mark(req, user, chat, rows, false, 'race'), null);
+  assert.equal(notifications.length, 1);
+  assert.equal(events.length, 1);
+
+  alerts = 0;
+  before = null;
+  assert.equal(await mark(req, user, { ...chat, unread: 0 }, [], true), null);
+  assert.equal(await mark(req, user, { ...chat, unread: 0 }, [{ id: 'race' }], true), null);
+  assert.equal((await mark(req, user, chat, [], true)).unread, 0);
+  assert.equal(events.length, 1);
+  before = chat;
+  seen = 2;
+  const all = await mark(req, user, chat, [{ id: 'm' }], true);
+  assert.equal(all.unread, 0);
+  assert.equal(updates.at(-1)[0].id, undefined);
+  assert.equal(notifications.at(-1)['payload.messageId'], undefined);
+  assert.equal(counters.at(-1)[1]['activities.chat.contacts'], -10);
+  assert.equal(matches.at(-1)[1][0].$set.unread, 0);
+  await mark(req, { userId: 'v' }, { ...chat, ownerUserId: 'other' }, [{ id: 'm' }], false);
+  assert.equal(matches.length, 3);
 });

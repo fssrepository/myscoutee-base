@@ -19,6 +19,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.AggregationExpression;
+import org.springframework.data.mongodb.core.aggregation.AggregationUpdate;
 import org.springframework.data.mongodb.core.aggregation.AggregationOperation;
 import org.springframework.data.mongodb.core.aggregation.AggregationResults;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -472,6 +474,27 @@ public class ChatService extends ChatOperations<ProfileSummaries, AccessPermissi
 
         }
         return updatedDocuments;
+    }
+
+    @Override
+    Chat reduceUnread(Chat chat, String viewer, int count, boolean whole) {
+        if (chat == null || !viewer.equals(chat.getOwnerUserId())) return null;
+        var query = Query.query(Criteria.where("chatId").is(chat.getChatId()).and("ownerUserId").is(viewer)
+                .and("archivedAtIso").is(null).and("unread").gt(0));
+        AggregationExpression remaining = context -> new Document("$max", List.of(0,
+                new Document("$subtract", List.of("$unread", count))));
+        AggregationExpression revision = context -> new Document("$add", List.of(
+                new Document("$max", List.of(1L, "$revision")), 1L));
+        var update = AggregationUpdate.update().set("unread").toValue(whole ? 0 : remaining)
+                .set("revision").toValue(revision);
+        Chat previous = mongoTemplate.findAndModify(query, update, Chat.class);
+        if (previous == null) return null;
+        int before = normalizeCount(previous.getUnread());
+        int after = whole ? 0 : Math.max(0, before - count);
+        previous.setUnread(after);
+        previous.setRevision(nextChatRevision(previous));
+        applyReadDelta(previous, viewer, after - before);
+        return previous;
     }
 
     @Override

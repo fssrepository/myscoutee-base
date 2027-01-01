@@ -165,18 +165,10 @@ export async function mark(req, user, chat, rows, whole, target = '', copies = [
   const db = req.db,
     userId = user.userId,
     chatId = chat.id,
-    reader = avatar(user),
+    reader = icon({ ...avatar(user), initials: chatInitials(user, text(user, 'name') || userId) }, new Map([[userId, user]])),
     ts = new Date().toISOString();
-  const messageIds = rows
-    .filter(
-      (r) =>
-        (!target || target === r.id) &&
-        !r.deletedAtIso &&
-        r.senderAvatar?.id !== userId &&
-        !r.messageReadByUserIds?.includes(userId),
-    )
-    .map((r) => r.id);
-  if (!messageIds.length && !whole) return null;
+  const { imageUrl: image, ...stored } = reader;
+  const messageIds = [];
   const match = {
     chatId,
     'senderAvatar.id': { $ne: userId },
@@ -192,10 +184,24 @@ export async function mark(req, user, chat, rows, whole, target = '', copies = [
     sourceId: chatId,
     readAtIso: null,
   };
-  if (!whole) match.id = alerts['payload.messageId'] = { $in: messageIds };
-  const seen = await db
-    .collection('chatMessages')
-    .updateMany(match, { $addToSet: { readBy: reader, messageReadByUserIds: userId } });
+  const update = { $addToSet: { readBy: stored, messageReadByUserIds: userId } };
+  const messages = db.collection('chatMessages');
+  for (const row of rows) {
+    const id = text(row, 'id');
+    if (!id || (target && target !== id) || text(row, 'deletedAtIso') || text(row.senderAvatar, 'id') === userId ||
+        row.messageReadByUserIds?.includes(userId) || row.readBy?.some(a => text(a, 'id') === userId)) continue;
+    if (!whole) {
+      const result = await messages.updateOne({ ...match, id }, update);
+      if (!result.modifiedCount) continue;
+      (row.readBy ??= []).push(stored);
+      (row.messageReadByUserIds ??= []).push(userId);
+    }
+    messageIds.push(id);
+  }
+  if (!whole) {
+    if (!messageIds.length) return null;
+    alerts['payload.messageId'] = { $in: messageIds };
+  }
   const changed = await db.collection('userNotifications').updateMany(alerts, [
     {
       $set: {
@@ -206,25 +212,28 @@ export async function mark(req, user, chat, rows, whole, target = '', copies = [
       },
     },
   ]);
-  const counts = {};
-  if (changed.modifiedCount) {
-    const delta = { 'activities.notifications': -changed.modifiedCount };
-    if (recipient === userId) Object.assign(counts, delta);
-    else await db.collection('users').updateOne({ userId: recipient }, { $inc: delta });
+  if (changed.modifiedCount) await db.collection('users').updateOne(
+    { userId: recipient }, { $inc: { 'activities.notifications': -changed.modifiedCount } },
+  );
+  const owner = chat.ownerUserId === userId;
+  if (whole) {
+    const previous = owner && chat.unread > 0;
+    if (!previous && !messageIds.length) return null;
+    const seen = await messages.updateMany(match, update);
+    if (!previous && !seen.modifiedCount) return null;
   }
-  const remaining = whole ? 0 : { $max: [0, { $subtract: ['$unread', seen.modifiedCount] }] };
-  const prev = await db
-    .collection('chats')
-    .findOneAndUpdate({ ownerUserId: userId, id: chatId, archivedAtIso: null, unread: { $gt: 0 } }, [
-      { $set: { unread: remaining, revision: { $add: [{ $max: [1, '$revision'] }, 1] } } },
-    ]);
-  const left = !prev || whole ? 0 : Math.max(0, prev.unread - seen.modifiedCount);
-  if (prev) Object.assign(counts, increments(chat, left - prev.unread));
-  if (Object.keys(counts).length) await db.collection('users').updateOne({ userId }, { $inc: counts });
-  if (!seen.modifiedCount && !prev) return null;
-  const selected = new Set(messageIds);
-  for (const r of rows) if (selected.has(r.id)) (r.readBy ??= []).push(reader);
-  const image = user.images?.[0] || '';
+  let left = 0;
+  if (owner) {
+    const remaining = whole ? 0 : { $max: [0, { $subtract: ['$unread', messageIds.length] }] };
+    const prev = await db.collection('chats')
+      .findOneAndUpdate({ ownerUserId: userId, id: chatId, archivedAtIso: null, unread: { $gt: 0 } }, [
+        { $set: { unread: remaining, revision: { $add: [{ $max: [1, '$revision'] }, 1] } } },
+      ]);
+    if (prev) {
+      left = whole ? 0 : Math.max(0, prev.unread - messageIds.length);
+      await db.collection('users').updateOne({ userId }, { $inc: increments(prev, left - prev.unread) });
+    }
+  }
   if (messageIds.length)
     await publish(req, {
       type: 'read',

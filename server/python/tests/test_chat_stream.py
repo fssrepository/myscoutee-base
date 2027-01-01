@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 from pymongo.errors import OperationFailure
-from base.domain.chat.messages import activity_recipients, message_delivery, publish
+from base.domain.chat.messages import activity_recipients, mark, message_delivery, publish
 
 from base.domain.chat.socket import frame
 
@@ -91,3 +91,59 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         write.assert_awaited_once()
         await publish(req, dict(type="message"))
         self.assertEqual(write.await_count, 2)
+
+    async def test_mark_only_counts_modified_messages_and_uses_account_inbox(self):
+        import json
+        req = MagicMock(headers={}, query_params={})
+        req.app.state.redis.xadd = AsyncMock()
+        db = req.app.state.real
+        user = dict(userId="v", accountUserId="parent", name="Viewer Alex", gender="Female", images=[" photo "])
+        chat = dict(id="room", ownerUserId="v", channelType="contact", unread=10)
+        before = dict(chat, unread=3, channelType="supportCase")
+        db.chatMessages.update_one = AsyncMock(side_effect=lambda q, u: MagicMock(modified_count=int(q["id"] != "race")))
+        db.chatMessages.update_many = AsyncMock(return_value=MagicMock(modified_count=0))
+        db.userNotifications.update_many = AsyncMock(return_value=MagicMock(modified_count=1))
+        db.users.update_one = AsyncMock()
+        db.chats.find_one_and_update = AsyncMock(return_value=before)
+        rows = [
+            dict(id=""), dict(id="own", senderAvatar=dict(id=" v ")), dict(id="gone", deletedAtIso="now"),
+            dict(id="already", readBy=[dict(id=" v ")]), dict(id="indexed", messageReadByUserIds=["v"]),
+            dict(id="race"), dict(id="first"), dict(id="second", readBy=[], messageReadByUserIds=[]),
+        ]
+        receipt = await mark(req, user, chat, rows, False)
+        self.assertEqual(receipt["messageIds"], ["first", "second"])
+        self.assertEqual(receipt["unread"], 1)
+        self.assertEqual(receipt["userImageUrl"], "photo")
+        self.assertEqual(rows[6]["readBy"], [dict(id="v", initials="VA", gender="woman")])
+        self.assertEqual(rows[7]["messageReadByUserIds"], ["v"])
+        self.assertNotIn("readBy", rows[5])
+        self.assertEqual([call.args[0]["id"] for call in db.chatMessages.update_one.await_args_list], ["race", "first", "second"])
+        alerts = db.userNotifications.update_many
+        self.assertEqual(alerts.await_args.args[0]["payload.messageId"]["$in"], receipt["messageIds"])
+        self.assertEqual(alerts.await_args.args[0]["recipientUserId"], "parent")
+        counters = db.users.update_one.await_args_list
+        self.assertEqual(counters[0].args, (dict(userId="parent"), {"$inc": {"activities.notifications": -1}}))
+        self.assertEqual(counters[1].args[1]["$inc"]["activities.chat.appSupport"], -2)
+        stored = db.chats.find_one_and_update
+        self.assertEqual(stored.await_args.args[1][0]["$set"]["unread"]["$max"][1]["$subtract"], ["$unread", 2])
+        send = req.app.state.redis.xadd
+        self.assertEqual(json.loads(send.await_args.args[1]["payload"])["messageIds"], receipt["messageIds"])
+        self.assertIsNone(await mark(req, user, chat, rows, False, "race"))
+        send.assert_awaited_once()
+        alerts.assert_awaited_once()
+
+        alerts.return_value.modified_count = 0
+        stored.return_value = None
+        self.assertIsNone(await mark(req, user, dict(chat, unread=0), [], True))
+        self.assertIsNone(await mark(req, user, dict(chat, unread=0), [dict(id="race")], True))
+        self.assertEqual((await mark(req, user, chat, [], True))["unread"], 0)
+        send.assert_awaited_once()
+        stored.return_value = chat
+        db.chatMessages.update_many.return_value.modified_count = 2
+        self.assertEqual((await mark(req, user, chat, [dict(id="m")], True))["unread"], 0)
+        self.assertNotIn("id", db.chatMessages.update_many.await_args.args[0])
+        self.assertNotIn("payload.messageId", alerts.await_args.args[0])
+        self.assertEqual(counters[-1].args[1]["$inc"]["activities.chat.contacts"], -10)
+        self.assertEqual(stored.await_args.args[1][0]["$set"]["unread"], 0)
+        await mark(req, dict(userId="v"), dict(chat, ownerUserId="other"), [dict(id="m")], False)
+        self.assertEqual(stored.await_count, 3)

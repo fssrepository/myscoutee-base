@@ -670,6 +670,7 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         if (message == null || !StringUtils.hasText(normalizedViewerUserId)) {
             return false;
         }
+        if (message.getMessageReadByUserIds().contains(normalizedViewerUserId)) return true;
         return safeReadBy(message.getReadBy()).stream()
                 .map(ChatReadAvatarRecord::getId)
                 .map(ChatRecordValues::normalizeId)
@@ -1482,6 +1483,19 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
 
     abstract String chatCounterContextField(String channelType);
 
+    Chat reduceUnread(Chat chat, String viewer, int count, boolean whole) {
+        if (chat == null || !viewer.equals(chat.getOwnerUserId())) return null;
+        int before = normalizeCount(chat.getUnread());
+        int after = whole ? 0 : Math.max(0, before - count);
+        if (after == before) return chat;
+        Chat next = copyChat(chat);
+        next.setUnread(after);
+        next.setRevision(nextChatRevision(chat));
+        Chat saved = chatsRepository.save(next);
+        applyReadDelta(next, viewer, after - before);
+        return saved;
+    }
+
     void applyReadDelta(Chat chat, String viewerUserId, int delta) {
         incrementStoredChatCounters(chat, delta);
     }
@@ -1738,19 +1752,8 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
             }
         }
         Chat viewerChat = snapshot.viewerChat();
-        if (viewerChat != null && !readMessageIds.isEmpty()) {
-            int unread = Math.max(0, normalizeCount(viewerChat.getUnread()) - readMessageIds.size());
-            if (normalizeCount(viewerChat.getUnread()) != unread) {
-                int unreadDelta = unread - normalizeCount(viewerChat.getUnread());
-                Chat nextViewerChat = copyChat(viewerChat);
-                nextViewerChat.setUnread(unread);
-                nextViewerChat.setRevision(nextChatRevision(viewerChat));
-                viewerChat = chatsRepository.save(nextViewerChat);
-                applyReadDelta(nextViewerChat, viewerUserId, unreadDelta);
-
-            }
-        }
         if (!readMessageIds.isEmpty()) {
+            viewerChat = reduceUnread(viewerChat, viewerUserId, readMessageIds.size(), false);
             if (recipient == null) recipient = viewer != null && StringUtils.hasText(viewer.getAccountUserId())
                     ? viewer.getAccountUserId() : viewerUserId;
             userNotificationService.markChatMessagesRead(recipient, snapshot.chatId(), List.copyOf(readMessageIds));
@@ -1800,15 +1803,8 @@ public abstract class ChatOperations<Profiles extends ProfileSummary.Lookup, Per
         var updateResult = mongoTemplate.updateMulti(unreadMessages, readUpdate, ChatMessage.class);
         long changedMessageCount = updateResult.getModifiedCount();
 
-        if (viewerChat != null && previousUnread > 0) {
-            Chat nextViewerChat = copyChat(viewerChat);
-            nextViewerChat.setUnread(0);
-            nextViewerChat.setRevision(nextChatRevision(viewerChat));
-            viewerChat = chatsRepository.save(nextViewerChat);
-            applyReadDelta(nextViewerChat, viewerUserId, -previousUnread);
-
-        }
         boolean changed = changedMessageCount > 0 || previousUnread > 0;
+        if (changed) viewerChat = reduceUnread(viewerChat, viewerUserId, loadedUnreadIds.size(), true);
         return new ChatReadUpdate(
                 viewerChat,
                 loadedUnreadIds,

@@ -206,10 +206,10 @@ impl Chats<'_> {
         } else {
             Bson::Document(doc! {"$max":[0,{"$subtract":["$unread",count]}]})
         };
-        let old=self.db.collection::<Chat>(Chat::COLLECTION).find_one_and_update(
- doc!{"id":&chat.chat_id,"ownerUserId":viewer,"unread":{"$gt":0}},
- vec![doc!{"$set":{"unread":remaining,"revision":{"$add":[{"$max":[1i64,"$revision"]},1i64]}}}]
- ).await.map_err(|_|STORAGE)?;
+        let old = self.db.collection::<Chat>(Chat::COLLECTION).find_one_and_update(
+            doc! {"id":&chat.chat_id,"ownerUserId":viewer,"archivedAtIso":null,"unread":{"$gt":0}},
+            vec![doc! {"$set":{"unread":remaining,"revision":{"$add":[{"$max":[1i64,"$revision"]},1i64]}}}],
+        ).await.map_err(|_| STORAGE)?;
         let Some(previous) = old else { return Ok(0) };
         let before = unread(&previous);
         let after = if whole { 0 } else { (before - count).max(0) };
@@ -251,6 +251,7 @@ impl Chats<'_> {
                 || m.sender_avatar
                     .as_ref()
                     .is_some_and(|s| s.id.trim() == viewer)
+                || m.message_read_by_user_ids.iter().any(|id| id.trim() == viewer)
                 || m.read_by.iter().any(|r| r.id.trim() == viewer)
             {
                 continue;
@@ -304,8 +305,103 @@ impl Chats<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::test_support::chats;
+    use super::super::test_support::{chats, unchanged, update, updated};
     use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
+
+    fn room(unread: i32) -> Snapshot {
+        Snapshot {
+            actor: doc! {"userId":"v","accountUserId":"parent","name":"Viewer Alex","gender":"Female","images":[" photo "]},
+            records: vec![Chat {
+                owner_user_id: "v".into(), chat_id: "room".into(), channel_type: "contact".into(),
+                unread: Some(unread), ..Default::default()
+            }],
+            viewer: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_reads_only_publish_confirmed_ids_and_use_the_stored_count() {
+        let snapshot = room(10);
+        let mut rows = [
+            doc! {}, doc! {"id":"mine","senderAvatar":{"id":" v "}}, doc! {"id":"deleted","deletedAtIso":"now"},
+            doc! {"id":"seen","readBy":[{"id":"v"}]}, doc! {"id":"indexed","messageReadByUserIds":["v"]},
+            doc! {"id":"race"}, doc! {"id":"first"}, doc! {"id":"second"},
+        ].map(|row| bson::from_document::<ChatMessage>(row).unwrap());
+        let (redis, recorder) = crate::redis_test::recording(vec!["+1-0\r\n",":0\r\n"]).await;
+        let mongo = Mongo::new(vec![
+            unchanged(), updated(), updated(),
+            doc! {"ok":1,"value":{"ownerUserId":"v","unread":3,"channelType":"supportCase"}},
+            updated(), updated(), updated(),
+        ]).await;
+        let service = chats(&mongo, &snapshot.actor, &redis);
+        let result = service.mark_read(&snapshot, &mut rows, "", false).await.unwrap();
+        assert_eq!(result["messageIds"], json!(["first","second"]));
+        assert_eq!(result["unread"], 1);
+        assert!(rows[5].read_by.is_empty());
+        assert_eq!(rows[6].read_by[0].id, "v");
+        assert_eq!(rows[7].message_read_by_user_ids, ["v"]);
+        let calls = mongo.commands();
+        for (command, key) in calls.iter().zip(["race", "first", "second"]) {
+            let filter = update(command).get_document("q").unwrap();
+            assert_eq!(filter.get_str("id").unwrap(), key);
+            assert_eq!(filter.get_document("messageReadByUserIds").unwrap(), &doc! {"$ne":"v"});
+        }
+        let query = calls[3].get_document("query").unwrap();
+        assert!(query.is_null("archivedAtIso"));
+        assert_eq!(query.get_str("ownerUserId").unwrap(), "v");
+        let delta = update(&calls[4]).get_document("u").unwrap().get_document("$inc").unwrap();
+        assert_eq!(delta.get_i32("activities.chat.appSupport").unwrap(), -2);
+        let alerts = update(&calls[5]).get_document("q").unwrap();
+        assert_eq!(alerts.get_str("recipientUserId").unwrap(), "parent");
+        assert_eq!(alerts.get_document("payload.messageId").unwrap(), &doc! {"$in":["first","second"]});
+        let parent = update(&calls[6]);
+        assert_eq!(parent.get_document("q").unwrap(), &doc! {"userId":"parent"});
+        assert_eq!(parent.get_document("u").unwrap(), &doc! {"$inc":{"activities.notifications":-1}});
+        let writes = tokio::time::timeout(std::time::Duration::from_secs(3), recorder).await.unwrap().unwrap();
+        let event: Value = serde_json::from_str(&writes[0][4]).unwrap();
+        assert_eq!(event["messageIds"], result["messageIds"]);
+        assert_eq!(event["unread"], 1);
+    }
+
+    #[tokio::test]
+    async fn whole_reads_clear_remaining_unread_without_fabricating_receipts() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let snapshot = room(4);
+        let mongo = Mongo::new(vec![
+            unchanged(), unchanged(),
+            doc! {"ok":1,"value":{"ownerUserId":"v","unread":2,"channelType":"contact"}}, updated(),
+        ]).await;
+        let service = chats(&mongo, &snapshot.actor, &redis);
+        assert_eq!(service.reduce_unread(snapshot.chat(), "other", 2, false).await.unwrap(), 0);
+        assert_eq!(service.reduce_unread(snapshot.chat(), "v", 0, false).await.unwrap(), 4);
+        let result = service.mark_read(&snapshot, &mut [], "", true).await.unwrap();
+        assert_eq!(result["unread"], 0);
+        assert_eq!(result["messageIds"], json!([]));
+        let calls = mongo.commands();
+        assert!(!update(&calls[0]).get_document("q").unwrap().contains_key("payload.messageId"));
+        assert!(update(&calls[1]).get_bool("multi").unwrap());
+        let delta = update(&calls[3]).get_document("u").unwrap().get_document("$inc").unwrap();
+        assert_eq!(delta.get_i32("activities.chat.contacts").unwrap(), -2);
+    }
+
+    #[tokio::test]
+    async fn already_read_missing_and_failed_updates_do_not_emit_receipts() {
+        let redis = Client::new("127.0.0.1:0").unwrap();
+        let snapshot = room(0);
+        let mongo = Mongo::new(vec![
+            unchanged(), unchanged(), unchanged(), unchanged(), doc! {"ok":1,"value":null},
+            doc! {"ok":0,"code":13,"errmsg":"read"},
+        ]).await;
+        let service = chats(&mongo, &snapshot.actor, &redis);
+        let mut rows = [ChatMessage { id: "m".into(), ..Default::default() }];
+        assert!(service.mark_read(&snapshot, &mut [], "", true).await.unwrap().is_null());
+        assert!(service.mark_read(&snapshot, &mut rows, "", true).await.unwrap().is_null());
+        assert!(service.mark_read(&snapshot, &mut rows, "other", false).await.unwrap().is_null());
+        assert!(service.mark_read(&snapshot, &mut rows, "m", false).await.unwrap().is_null());
+        assert_eq!(service.reduce_unread(snapshot.chat(), "v", 1, false).await.unwrap(), 0);
+        assert_eq!(service.mark_read(&snapshot, &mut rows, "m", false).await.unwrap_err(), STORAGE);
+        assert_eq!(mongo.commands().len(), 6);
+    }
 
     #[tokio::test]
     async fn notices_and_quotes_use_the_same_members_as_the_preview() {

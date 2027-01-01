@@ -184,17 +184,9 @@ def _render_messages(rows, user, room, people):
 
 async def mark(req, user, chat, rows, whole, target="", copies=None):
     database, uid, cid = db(req), user["userId"], chat["id"]
-    reader, ts = avatar(user), now()
-    ids = [
-        r["id"]
-        for r in rows
-        if (not target or target == r["id"])
-        and not r.get("deletedAtIso")
-        and (r.get("senderAvatar") or {}).get("id") != uid
-        and uid not in (r.get("messageReadByUserIds") or [])
-    ]
-    if not ids and not whole:
-        return None
+    reader = icon(dict(avatar(user), initials=chat_initials(user, text(user, "name") or uid)), {uid: user})
+    image = reader.pop("imageUrl")
+    ids, ts = [], now()
     match = {
         "chatId": cid,
         "senderAvatar.id": {"$ne": uid},
@@ -203,11 +195,27 @@ async def mark(req, user, chat, rows, whole, target="", copies=None):
     }
     recipient = text(user, "accountUserId") or uid
     alerts = {"recipientUserId": recipient, "hiddenByBlock": {"$ne": True}, "kind": "chat-message", "sourceType": "chat", "sourceId": cid, "readAtIso": None}
+    update = {"$addToSet": {"readBy": reader, "messageReadByUserIds": uid}}
+    for row in rows:
+        key = text(row, "id")
+        if (
+            not key or (target and target != key) or text(row, "deletedAtIso")
+            or text(row.get("senderAvatar") or {}, "id") == uid
+            or uid in (row.get("messageReadByUserIds") or [])
+            or any(text(a, "id") == uid for a in row.get("readBy") or [])
+        ):
+            continue
+        if not whole:
+            seen = await database.chatMessages.update_one(dict(match, id=key), update)
+            if not seen.modified_count:
+                continue
+            row["readBy"] = [*(row.get("readBy") or []), reader]
+            row["messageReadByUserIds"] = [*(row.get("messageReadByUserIds") or []), uid]
+        ids.append(key)
     if not whole:
-        match["id"] = alerts["payload.messageId"] = {"$in": ids}
-    seen = await database.chatMessages.update_many(
-        match, {"$addToSet": {"readBy": reader, "messageReadByUserIds": uid}}
-    )
+        if not ids:
+            return None
+        alerts["payload.messageId"] = {"$in": ids}
     changed = await database.userNotifications.update_many(
         alerts,
         [
@@ -221,28 +229,27 @@ async def mark(req, user, chat, rows, whole, target="", copies=None):
             }
         ],
     )
-    counts = {"activities.notifications": -changed.modified_count} if changed.modified_count else {}
-    if counts and recipient != uid:
-        await database.users.update_one({"userId": recipient}, {"$inc": counts})
-        counts = {}
-    remaining = 0 if whole else {"$max": [0, {"$subtract": ["$unread", seen.modified_count]}]}
-    previous = await database.chats.find_one_and_update(
-        {"ownerUserId": uid, "id": cid, "archivedAtIso": None, "unread": {"$gt": 0}},
-        [{"$set": {"unread": remaining, "revision": {"$add": [{"$max": [1, "$revision"]}, 1]}}}],
-    )
+    if changed.modified_count:
+        await database.users.update_one({"userId": recipient}, {"$inc": {"activities.notifications": -changed.modified_count}})
+    owner = chat.get("ownerUserId") == uid
+    if whole:
+        previous = owner and (chat.get("unread") or 0) > 0
+        if not previous and not ids:
+            return None
+        seen = await database.chatMessages.update_many(match, update)
+        if not previous and not seen.modified_count:
+            return None
     left = 0
-    if previous:
-        before = previous["unread"]
-        left = 0 if whole else max(0, before - seen.modified_count)
-        counts.update(increments(chat, left - before))
-    if counts:
-        await database.users.update_one({"userId": uid}, {"$inc": counts})
-    if not seen.modified_count and not previous:
-        return None
-    for r in rows:
-        if r["id"] in ids:
-            r.setdefault("readBy", []).append(reader)
-    image = next(iter(user.get("images") or []), "")
+    if owner:
+        remaining = 0 if whole else {"$max": [0, {"$subtract": ["$unread", len(ids)]}]}
+        previous = await database.chats.find_one_and_update(
+            {"ownerUserId": uid, "id": cid, "archivedAtIso": None, "unread": {"$gt": 0}},
+            [{"$set": {"unread": remaining, "revision": {"$add": [{"$max": [1, "$revision"]}, 1]}}}],
+        )
+        if previous:
+            before = previous["unread"]
+            left = 0 if whole else max(0, before - len(ids))
+            await database.users.update_one({"userId": uid}, {"$inc": increments(previous, left - before)})
     if ids:
         await publish(
             req,

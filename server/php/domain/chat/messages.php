@@ -226,24 +226,11 @@ function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, st
     $db = $ctx->db;
     $uid = $u["userId"];
     $cid = $chat["id"];
-    $reader = avatar($u);
+    $reader = icon(["initials" => chatInitials($u, text($u, "name") ?: $uid)] + avatar($u), [$uid => $u]);
+    $image = $reader["imageUrl"];
+    unset($reader["imageUrl"]);
     $ts = now();
     $ids = [];
-    foreach ($rows as &$r) {
-        if (
-            ($target && $target !== $r["id"]) ||
-            !empty($r["deletedAtIso"]) ||
-            ($r["senderAvatar"]["id"] ?? null) === $uid ||
-            in_array($uid, $r["messageReadByUserIds"] ?? [], true)
-        ) {
-            continue;
-        }
-        $ids[] = $r["id"];
-        $r["readBy"][] = $reader;
-    }
-    if (!$ids && !$whole) {
-        return null;
-    }
     $match = [
         "chatId" => $cid,
         "senderAvatar.id" => ['$ne' => $uid],
@@ -259,12 +246,27 @@ function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, st
         "sourceId" => $cid,
         "readAtIso" => null,
     ];
-    if (!$whole) {
-        $match["id"] = $alerts["payload.messageId"] = ['$in' => $ids];
+    $update = ['$addToSet' => ["readBy" => $reader, "messageReadByUserIds" => $uid]];
+    foreach ($rows as $index => $row) {
+        $key = text($row, "id");
+        if ($key === "" || ($target !== "" && $key !== $target) || text($row, "deletedAtIso") !== ""
+            || text($row["senderAvatar"] ?? null, "id") === $uid
+            || in_array($uid, $row["messageReadByUserIds"] ?? [], true)
+            || in_array($uid, profileStrings(array_column($row["readBy"] ?? [], "id")), true)) {
+            continue;
+        }
+        if (!$whole) {
+            $result = $db->chatMessages->updateOne($match + ["id" => $key], $update);
+            if (!$result->getModifiedCount()) continue;
+            $rows[$index]["readBy"][] = $reader;
+            $rows[$index]["messageReadByUserIds"][] = $uid;
+        }
+        $ids[] = $key;
     }
-    $seen = $db->chatMessages
-        ->updateMany($match, ['$addToSet' => ["readBy" => $reader, "messageReadByUserIds" => $uid]])
-        ->getModifiedCount();
+    if (!$whole) {
+        if (!$ids) return null;
+        $alerts["payload.messageId"] = ['$in' => $ids];
+    }
     $changed = $db->userNotifications
         ->updateMany($alerts, [
             [
@@ -277,27 +279,28 @@ function mark(Context $ctx, array $u, array $chat, array &$rows, bool $whole, st
             ],
         ])
         ->getModifiedCount();
-    $counts = $changed ? ["activities.notifications" => -$changed] : [];
-    if ($counts && $recipient !== $uid) {
-        $db->users->updateOne(["userId" => $recipient], ['$inc' => $counts]);
-        $counts = [];
+    if ($changed) {
+        $db->users->updateOne(["userId" => $recipient], ['$inc' => ["activities.notifications" => -$changed]]);
     }
-    $remaining = $whole ? 0 : ['$max' => [0, ['$subtract' => ['$unread', $seen]]]];
-    $prev = $db->chats->findOneAndUpdate(
-        ["ownerUserId" => $uid, "id" => $cid, "archivedAtIso" => null, "unread" => ['$gt' => 0]],
-        [['$set' => ["unread" => $remaining, "revision" => ['$add' => [['$max' => [1, '$revision']], 1]]]]],
-    );
-    $left = $whole || !$prev ? 0 : max(0, $prev["unread"] - $seen);
-    if ($prev) {
-        $counts += increments($chat, $left - $prev["unread"]);
+    $owner = ($chat["ownerUserId"] ?? null) === $uid;
+    if ($whole) {
+        $previous = $owner && ($chat["unread"] ?? 0) > 0;
+        if (!$previous && !$ids) return null;
+        $seen = $db->chatMessages->updateMany($match, $update)->getModifiedCount();
+        if (!$previous && !$seen) return null;
     }
-    if ($counts) {
-        $db->users->updateOne(["userId" => $uid], ['$inc' => $counts]);
+    $left = 0;
+    if ($owner) {
+        $remaining = $whole ? 0 : ['$max' => [0, ['$subtract' => ['$unread', count($ids)]]]];
+        $prev = $db->chats->findOneAndUpdate(
+            ["ownerUserId" => $uid, "id" => $cid, "archivedAtIso" => null, "unread" => ['$gt' => 0]],
+            [['$set' => ["unread" => $remaining, "revision" => ['$add' => [['$max' => [1, '$revision']], 1]]]]],
+        );
+        if ($prev) {
+            $left = $whole ? 0 : max(0, $prev["unread"] - count($ids));
+            $db->users->updateOne(["userId" => $uid], ['$inc' => increments($prev, $left - $prev["unread"])]);
+        }
     }
-    if (!$seen && !$prev) {
-        return null;
-    }
-    $image = $u["images"][0] ?? "";
     $details = ["messageIds" => $ids, "readAtIso" => $ts, "unread" => $left];
     if ($ids) {
         publish(

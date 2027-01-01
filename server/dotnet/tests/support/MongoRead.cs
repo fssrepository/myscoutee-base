@@ -53,6 +53,7 @@ public class MongoRead : DispatchProxy
         public string Failure;
         public Script Related;
         public Func<BsonDocument, BsonDocument, UpdateResult> Update;
+        public Func<BsonDocument, BsonArray, UpdateResult> PipelineUpdate;
         public Func<BsonDocument, BsonValue, FindOneAndUpdateOptions<BsonDocument, BsonDocument>, BsonDocument> FindAndUpdate;
         public Action<BsonDocument> Insert;
         public Func<BsonDocument, BsonDocument, ReplaceOneResult> Replace;
@@ -81,11 +82,13 @@ public class MongoRead : DispatchProxy
                 case "BulkWriteAsync" when Bulk != null:
                     Bulk((IEnumerable<WriteModel<BsonDocument>>)args[0]);
                     return Task.FromResult<BulkWriteResult<BsonDocument>>(null);
-                case "UpdateManyAsync" when Update != null:
+                case "UpdateManyAsync" when Update != null || PipelineUpdate != null:
                 case "UpdateOneAsync" when Update != null:
                 case "FindOneAndUpdateAsync" when FindAndUpdate != null:
                     var filter = ((FilterDefinition<BsonDocument>)args[0]).Render(Render);
                     var change = ((UpdateDefinition<BsonDocument>)args[1]).Render(Render);
+                    if (method.Name == "UpdateManyAsync" && change.IsBsonArray)
+                        return Task.FromResult(PipelineUpdate(filter, change.AsBsonArray));
                     if (method.Name != "FindOneAndUpdateAsync") return Task.FromResult(Update(filter, change.AsBsonDocument));
                     return Task.FromResult(FindAndUpdate(filter, change,
                         (FindOneAndUpdateOptions<BsonDocument, BsonDocument>)args[2]));

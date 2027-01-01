@@ -99,3 +99,76 @@ if (count($commands) !== 2 || $commands[0][0] !== "XADD" || $commands[0][1] !== 
     || $commands[0][9] !== "true" || json_decode($commands[0][7], true) !== $activity + ["recipientIds" => ["s" => true, "c" => true]]) {
     throw new \RuntimeException("Publish must scope the event before writing to Redis");
 }
+
+$reader = ["userId" => "v", "accountUserId" => "parent", "name" => "Viewer Alex", "gender" => "Female", "images" => [" photo "]];
+$chat = ["id" => "room", "ownerUserId" => "v", "channelType" => "contact", "unread" => 10];
+$tables = $db->chatMessages = $db->userNotifications = $db->users = $db->chats = new class {
+    public array $updates = [], $notifications = [], $counters = [], $matches = [];
+    public int $changed = 1, $seen = 0, $modified = 0;
+    public ?array $before = ["unread" => 3, "channelType" => "supportCase"];
+    public function updateOne(array $q, array $update): self
+    {
+        if (isset($q["userId"])) {
+            $this->counters[] = [$q["userId"], $update['$inc']];
+        } else {
+            $this->updates[] = $q;
+            $this->modified = (int) ($q["id"] !== "race");
+        }
+        return $this;
+    }
+    public function updateMany(array $q, array $update): self
+    {
+        if (isset($q["recipientUserId"])) {
+            $this->notifications[] = $q;
+            $this->modified = $this->changed;
+        } else {
+            $this->updates[] = $q;
+            $this->modified = $this->seen;
+        }
+        return $this;
+    }
+    public function getModifiedCount(): int { return $this->modified; }
+    public function findOneAndUpdate(array $q, array $pipeline): ?array
+    {
+        $this->matches[] = $pipeline[0]['$set']["unread"];
+        return $this->before;
+    }
+};
+$ctx->server->redis->commands = [];
+$rows = [
+    [], ["id" => "own", "senderAvatar" => ["id" => " v "]], ["id" => "gone", "deletedAtIso" => "now"],
+    ["id" => "seen", "readBy" => [["id" => " v "]]], ["id" => "indexed", "messageReadByUserIds" => ["v"]],
+    ["id" => "race"], ["id" => "first"], ["id" => "second"],
+];
+$receipt = mark($ctx, $reader, $chat, $rows, false);
+if ($receipt["messageIds"] !== ["first", "second"] || $receipt["unread"] !== 1 || $receipt["userImageUrl"] !== "photo"
+    || $rows[6]["readBy"] !== [["id" => "v", "initials" => "VA", "gender" => "woman"]]
+    || $rows[7]["messageReadByUserIds"] !== ["v"] || isset($rows[5]["readBy"])
+    || array_column($tables->updates, "id") !== ["race", "first", "second"]
+    || $tables->notifications[0]["recipientUserId"] !== "parent"
+    || $tables->notifications[0]["payload.messageId"]['$in'] !== $receipt["messageIds"]
+    || $tables->counters[0] !== ["parent", ["activities.notifications" => -1]]
+    || $tables->counters[1][1]["activities.chat.appSupport"] !== -2
+    || $tables->matches[0]['$max'][1]['$subtract'] !== ['$unread', 2]
+    || json_decode($ctx->server->redis->commands[0][7], true)["messageIds"] !== $receipt["messageIds"]
+    || mark($ctx, $reader, $chat, $rows, false, "race") !== null || count($tables->notifications) !== 1) {
+    throw new \RuntimeException("Read receipts must include only successfully updated messages");
+}
+$tables->changed = 0;
+$tables->before = null;
+$empty = [];
+$one = [["id" => "m"]];
+$zero = ["unread" => 0] + $chat;
+if (mark($ctx, $reader, $zero, $empty, true) !== null || mark($ctx, $reader, $zero, $one, true) !== null
+    || mark($ctx, $reader, $chat, $empty, true)["unread"] !== 0 || count($ctx->server->redis->commands) !== 1) {
+    throw new \RuntimeException("Empty receipts must not publish");
+}
+$tables->before = $chat;
+$tables->seen = 2;
+if (mark($ctx, $reader, $chat, $one, true)["unread"] !== 0
+    || isset(end($tables->updates)["id"]) || isset(end($tables->notifications)["payload.messageId"])
+    || end($tables->counters)[1]["activities.chat.contacts"] !== -10 || end($tables->matches) !== 0) {
+    throw new \RuntimeException("Opening the first page must clear all persisted unread messages");
+}
+mark($ctx, ["userId" => "v"], ["ownerUserId" => "other"] + $chat, $one, false);
+if (count($tables->matches) !== 3) throw new \RuntimeException("Foreign counter modified");

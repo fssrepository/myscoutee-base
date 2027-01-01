@@ -48,6 +48,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.aggregation.Aggregation;
 import org.springframework.data.mongodb.core.aggregation.AggregationResults;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.aggregation.AggregationUpdate;
 import org.springframework.data.mongodb.core.query.Update;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
@@ -1085,6 +1086,32 @@ class ChatServiceTest {
     }
 
     @Test
+    void readDeltaUsesStoredUnreadAndOnlyUpdatesTheActiveOwner() {
+        var indexed = message("m", "sender", "someone-else", "2026-05-26T08:00:01Z");
+        indexed.setMessageReadByUserIds(List.of("viewer"));
+        assertThat(service.hasReader(indexed, "viewer")).isTrue();
+        var stale = chat("room", "viewer", 10);
+        var persisted = chat("room", "viewer", 3);
+        var next = chat("room", "viewer", 1);
+        when(mongoTemplate.findAndModify(any(Query.class), any(AggregationUpdate.class), eq(Chat.class)))
+                .thenReturn(persisted, next, null);
+        assertThat(service.reduceUnread(null, "viewer", 2, false)).isNull();
+        assertThat(service.reduceUnread(stale, "other", 2, false)).isNull();
+        assertThat(service.reduceUnread(stale, "viewer", 2, false).getUnread()).isEqualTo(1);
+        assertThat(service.reduceUnread(stale, "viewer", 2, false).getUnread()).isZero();
+        assertThat(service.reduceUnread(stale, "viewer", 2, true)).isNull();
+        var queries = ArgumentCaptor.forClass(Query.class);
+        var changes = ArgumentCaptor.forClass(AggregationUpdate.class);
+        verify(mongoTemplate, times(3)).findAndModify(queries.capture(), changes.capture(), eq(Chat.class));
+        assertThat(queries.getValue().getQueryObject()).containsEntry("chatId", "room")
+                .containsEntry("ownerUserId", "viewer").containsEntry("archivedAtIso", null)
+                .containsEntry("unread", new Document("$gt", 0));
+        assertThat(changes.getAllValues().getFirst().getUpdateObject().toJson()).contains("$subtract", "$unread", "$revision");
+        assertThat(changes.getValue().getUpdateObject().toJson()).doesNotContain("$subtract");
+        verify(chatsRepository, never()).save(any(Chat.class));
+    }
+
+    @Test
     void openingFirstMessagePageClearsTheWholePersistedUnreadCount() {
         when(usersRepository.findByUserIdIn(anyCollection())).thenReturn(List.of(user("sender", "Sender User", "SU")));
         Chat viewerChat = chat("chat-1", "viewer", 4, "2026-05-26T08:00:00Z", "contact");
@@ -1103,7 +1130,8 @@ class ChatServiceTest {
         when(usersRepository.findByUserId("viewer")).thenReturn(Optional.of(viewer));
         when(mongoTemplate.updateMulti(any(Query.class), any(), eq(ChatMessage.class)))
                 .thenReturn(UpdateResult.acknowledged(4L, 4L, null));
-        when(chatsRepository.save(any(Chat.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(mongoTemplate.findAndModify(any(Query.class), any(AggregationUpdate.class), eq(Chat.class)))
+                .thenReturn(service.copyChat(viewerChat));
 
         var result = service.queryMessagesPage("chat-1", "viewer", 10, null);
 
@@ -1117,8 +1145,8 @@ class ChatServiceTest {
                         && "chat-1".equals(event.chatId())
                         && "viewer".equals(event.senderId())
                         && event.messageIds().equals(List.of("m1"))));
-        verify(chatsRepository).save(org.mockito.ArgumentMatchers.argThat(chat ->
-                chat.getUnread() == 0 && chat.getRevision() > viewerChat.getRevision()));
+        verify(chatsRepository, never()).save(any(Chat.class));
+        verify(mongoTemplate).findAndModify(any(Query.class), any(AggregationUpdate.class), eq(Chat.class));
         verify(mongoTemplate).updateMulti(any(Query.class), any(), eq(ChatMessage.class));
     }
 
@@ -1140,7 +1168,8 @@ class ChatServiceTest {
 
         when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(ChatMessage.class)))
                 .thenReturn(UpdateResult.acknowledged(1L, 1L, null));
-        when(chatsRepository.save(any(Chat.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(mongoTemplate.findAndModify(any(Query.class), any(AggregationUpdate.class), eq(Chat.class)))
+                .thenReturn(service.copyChat(viewerChat));
 
         var result = service.queryMessagesPage("chat-1", "viewer", 15, null, "target");
 
@@ -1168,7 +1197,8 @@ class ChatServiceTest {
 
         when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(ChatMessage.class)))
                 .thenReturn(UpdateResult.acknowledged(1L, 1L, null));
-        when(chatsRepository.save(any(Chat.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(mongoTemplate.findAndModify(any(Query.class), any(AggregationUpdate.class), eq(Chat.class)))
+                .thenReturn(service.copyChat(viewerChat));
 
         var result = service.queryMessagesPage("chat-1", "viewer", 10, "15");
 

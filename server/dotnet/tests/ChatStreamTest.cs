@@ -99,14 +99,8 @@ public sealed class ChatStreamTest
         Assert.AreEqual(0, (await Messages.ActivityRecipients(db, rooms, "s")).Count);
     }
 
-    [TestMethod]
-    public async Task PublishChecksTheAudienceBeforeWritingToRedis()
+    static ServiceProvider RecordingRedis(List<object[]> writes)
     {
-        var users = new MongoRead.Script("users")
-        {
-            Rows = [new Doc("userId", "a").Add("blockedUserIds", new BsonArray { "s" })]
-        };
-        var writes = new List<object[]>();
         var redis = MongoRead.Mock<IDatabase>((method, args) =>
         {
             Assert.AreEqual("ExecuteAsync", method.Name);
@@ -122,7 +116,100 @@ public sealed class ChatStreamTest
         var store = (Bootstrap.Store)RuntimeHelpers.GetUninitializedObject(typeof(Bootstrap.Store));
         typeof(Bootstrap.Store).GetField("<Redis>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance)
             .SetValue(store, connection);
-        using var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+        return new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+    }
+
+    [TestMethod]
+    public async Task ReadReceiptsOnlyCountChangedMessagesAndUseTheAccountInbox()
+    {
+        var writes = new List<object[]>();
+        using var services = RecordingRedis(writes);
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        var user = new Doc("userId", "v").Add("accountUserId", "parent").Add("name", "Viewer Alex")
+            .Add("gender", "Female").Add("images", new BsonArray { " photo " });
+        var chat = new Doc("id", "room").Add("ownerUserId", "v").Add("channelType", "contact").Add("unread", 10);
+        var messages = new MongoRead.Script("chatMessages");
+        var notifications = messages.Related = new MongoRead.Script("userNotifications");
+        var chats = notifications.Related = new MongoRead.Script("chats");
+        var users = chats.Related = new MongoRead.Script("users");
+        ctx.Items[typeof(Clients)] = messages.Database();
+        var updates = new List<Doc>();
+        var alerts = new List<Doc>();
+        var counters = new List<(string User, Doc Change)>();
+        var matches = new List<BsonValue>();
+        int seen = 0, changed = 1;
+        Doc before = new Doc("unread", 3).Add("channelType", "supportCase");
+        messages.Update = (filter, change) =>
+        {
+            updates.Add(filter);
+            var modified = filter.Contains("id") ? (filter.Text("id") == "race" ? 0 : 1) : seen;
+            return new MongoDB.Driver.UpdateResult.Acknowledged(1, modified, null);
+        };
+        notifications.PipelineUpdate = (filter, steps) =>
+        {
+            alerts.Add(filter);
+            Assert.AreEqual("parent", steps[0]["$set"]["updatedUser"]["$literal"].AsString);
+            return new MongoDB.Driver.UpdateResult.Acknowledged(1, changed, null);
+        };
+        users.Update = (filter, change) =>
+        {
+            counters.Add((filter.Text("userId"), change["$inc"].AsBsonDocument));
+            return new MongoDB.Driver.UpdateResult.Acknowledged(1, 1, null);
+        };
+        chats.FindAndUpdate = (filter, pipeline, _) => { matches.Add(pipeline); return before; };
+        List<Doc> rows = [
+            new Doc(), new Doc("id", "own").Add("senderAvatar", new Doc("id", " v ")),
+            new Doc("id", "deleted").Add("deletedAtIso", "now"),
+            new Doc("id", "seen").Add("readBy", new BsonArray { new Doc("id", " v ") }),
+            new Doc("id", "indexed").Add("messageReadByUserIds", new BsonArray { "v" }),
+            new Doc("id", "race"), new Doc("id", "first"), new Doc("id", "second")
+        ];
+        var receipt = await Messages.Mark(ctx, user, chat, rows, false);
+        CollectionAssert.AreEqual(new[] { "first", "second" }, (List<string>)receipt["messageIds"]);
+        Assert.AreEqual(1, receipt["unread"]);
+        Assert.AreEqual("photo", receipt["userImageUrl"]);
+        Assert.AreEqual(new Doc("id", "v").Add("initials", "VA").Add("gender", "woman"), rows[6]["readBy"][0]);
+        Assert.AreEqual("v", rows[7]["messageReadByUserIds"][0].AsString);
+        Assert.IsFalse(rows[5].Contains("readBy"));
+        Assert.AreEqual(3, updates.Count);
+        Assert.AreEqual("parent", alerts[0].Text("recipientUserId"));
+        Assert.AreEqual(new BsonArray { "first", "second" }, alerts[0]["payload.messageId"]["$in"]);
+        Assert.AreEqual("parent", counters[0].User);
+        Assert.AreEqual(-1L, counters[0].Change["activities.notifications"].ToInt64());
+        Assert.AreEqual(-2, counters[1].Change["activities.chat.appSupport"].ToInt32());
+        Assert.AreEqual(2, matches[0][0]["$set"]["unread"]["$max"][1]["$subtract"][1].ToInt32());
+        Assert.AreEqual(new BsonArray { "first", "second" }, Doc.Parse((string)writes[0][6])["messageIds"]);
+        Assert.IsNull(await Messages.Mark(ctx, user, chat, rows, false, "race"));
+        Assert.AreEqual(1, alerts.Count);
+        changed = 0;
+        before = null;
+        chat["unread"] = 0;
+        Assert.IsNull(await Messages.Mark(ctx, user, chat, [], true));
+        Assert.IsNull(await Messages.Mark(ctx, user, chat, [rows[5]], true));
+        chat["unread"] = 10;
+        Assert.AreEqual(0, (await Messages.Mark(ctx, user, chat, [], true))["unread"]);
+        Assert.AreEqual(1, writes.Count);
+        before = chat;
+        seen = 2;
+        Assert.AreEqual(0, (await Messages.Mark(ctx, user, chat, [new Doc("id", "m")], true))["unread"]);
+        Assert.IsFalse(updates[^1].Contains("id"));
+        Assert.IsFalse(alerts[^1].Contains("payload.messageId"));
+        Assert.AreEqual(-10, counters[^1].Change["activities.chat.contacts"].AsInt32);
+        Assert.AreEqual(0, matches[^1][0]["$set"]["unread"].AsInt32);
+        chat["ownerUserId"] = "other";
+        await Messages.Mark(ctx, user, chat, [new Doc("id", "m")], false);
+        Assert.AreEqual(3, matches.Count);
+    }
+
+    [TestMethod]
+    public async Task PublishChecksTheAudienceBeforeWritingToRedis()
+    {
+        var users = new MongoRead.Script("users")
+        {
+            Rows = [new Doc("userId", "a").Add("blockedUserIds", new BsonArray { "s" })]
+        };
+        var writes = new List<object[]>();
+        using var services = RecordingRedis(writes);
         var ctx = new DefaultHttpContext { RequestServices = services };
         ctx.Items[typeof(Clients)] = users.Database();
         ctx.Request.Headers["X-App-Session-Kind"] = "demo";
