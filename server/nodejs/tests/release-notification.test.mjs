@@ -76,6 +76,10 @@ test('release notices only check existing deliveries for primary operator accoun
     assert.equal(inbox[0].outboxId, 'role:release-available:v3:owner');
     assert.deepEqual(counters, Array(3).fill([{ userId: 'owner' }, { $inc: { 'activities.notifications': 1 } }]));
     assert.ok(attention.length && attention.every(id => id === 'owner'));
+    process.env.FIREBASE_ENABLED = 'false';
+    active = 'false';
+    await notify(app, db, 'invalid');
+    assert.equal(queued.at(-1).firebaseDeliveryRequested, false);
     process.env.FIREBASE_ENABLED = 'TRUE';
     await notify(app, db, 'startup');
     assert.equal(queued.at(-1).firebaseDevices.owner.phone, first.firebaseDevices.owner.phone);

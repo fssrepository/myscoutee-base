@@ -146,6 +146,9 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
                           messagingCredentialEnvelope=seal("firebase-messaging-credential", account))
             self.db.deploymentConfigurations.find_one = AsyncMock(return_value=dict(firebase=config))
             self.assertEqual((await messaging(self.db)).project, "mock")
+            config["active"] = "false"
+            with self.assertRaisesRegex(RuntimeError, "messaging is disabled"):
+                await messaging(self.db)
 
     @patch("base.domain.notifications.delivery._grant", None)
     @patch.dict(os.environ, FIREBASE_ENABLED="true")

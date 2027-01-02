@@ -273,6 +273,8 @@ public sealed class NotificationDeliveryTest
             config.Rows = [new Doc("firebase", new Doc("active", true).Add("projectId", "mock")
                 .Add("messagingCredentialEnvelope", Credentials.Seal("firebase-messaging-credential", raw)))];
             await Messaging();
+            config.Rows[0]["firebase"]["active"] = "false";
+            Assert.AreEqual(503, (await Assert.ThrowsAsync<BadHttpRequestException>(Messaging)).StatusCode);
         }
         finally
         {

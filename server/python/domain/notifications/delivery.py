@@ -33,7 +33,7 @@ async def messaging(db):
     cfg = (await db.deploymentConfigurations.find_one({"_id": "deployment-configuration"}, {"firebase": 1}) or {}).get(
         "firebase"
     ) or {}
-    if cfg.get("active"):
+    if cfg.get("active") is True:
         return Firebase(cfg["projectId"], unseal("firebase-messaging-credential", cfg["messagingCredentialEnvelope"]))
     if not firebase_enabled():
         raise RuntimeError("messaging is disabled")

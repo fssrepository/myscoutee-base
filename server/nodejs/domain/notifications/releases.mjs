@@ -37,7 +37,7 @@ export async function notify(app, db, tag) {
       tag: 'release-available-' + tag, entityType: 'operator', entityId: tag, recipientScope: 'app-admin:operator',
     };
     if (payload.productLogoUrl) payload.icon = payload.badge = payload.productLogoUrl;
-    const firebase = db === app.realDB && (cfg?.firebase?.active || firebaseEnabled());
+    const firebase = db === app.realDB && (cfg?.firebase?.active === true || firebaseEnabled());
     const huawei = db === app.realDB && !!huaweiCredentials();
     const snapshot = deliveryDevices(user, firebase, huawei);
     const common = {

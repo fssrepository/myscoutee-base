@@ -55,7 +55,7 @@ function notifyRelease(Server $server, Database $db, string $tag): void
         $payload += notificationBrand($cfg["branding"] ?? []);
         if ($payload["productLogoUrl"] !== "") $payload["icon"] = $payload["badge"] = $payload["productLogoUrl"];
         $firebase =
-            $db === $server->real && (!empty($cfg["firebase"]["active"]) || firebaseEnabled());
+            $db === $server->real && (($cfg["firebase"]["active"] ?? false) === true || firebaseEnabled());
         $huawei = $db === $server->real && huaweiCredentials() !== null;
         $snapshot = deliveryDevices($user, $firebase, $huawei);
         $common = [

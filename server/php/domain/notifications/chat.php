@@ -190,7 +190,7 @@ function chatDeliverySettings(Context $ctx, array $ids, array $opts, string $sen
         $opts + ["projection" => ["branding" => 1, "firebase.active" => 1]],
     );
     $brand = $cfg["branding"] ?? [];
-    $firebase = !$ctx->demo && (!empty($cfg["firebase"]["active"]) || firebaseEnabled());
+    $firebase = !$ctx->demo && (($cfg["firebase"]["active"] ?? false) === true || firebaseEnabled());
     $huawei = !$ctx->demo && huaweiCredentials() !== null;
     $enabled = $firebase || $huawei;
     $profiles = $sender !== "" || $enabled ? deliveryUsers($db, $ids, $sender, $enabled, $opts) : [];

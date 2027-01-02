@@ -49,7 +49,7 @@ async def notify(state, db, tag):
         if payload["productLogoUrl"]:
             payload["icon"] = payload["badge"] = payload["productLogoUrl"]
         firebase = db is state.real and (
-            (cfg.get("firebase") or {}).get("active") or firebase_enabled()
+            (cfg.get("firebase") or {}).get("active") is True or firebase_enabled()
         )
         huawei = db is state.real and huawei_credentials() is not None
         snapshot = delivery_devices(user, firebase, huawei)

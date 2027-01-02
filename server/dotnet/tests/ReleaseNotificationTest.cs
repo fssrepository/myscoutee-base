@@ -64,7 +64,8 @@ public sealed class ReleaseNotificationTest
                         new Doc("key", "notification.kind.release-available.message").Add("value", "Version {releaseVersion}")]
                 };
                 var cfg = texts.Related = new MongoRead.Script("deploymentConfigurations") {
-                    SelectRows = _ => items.Count >= 4 ? [] : [new Doc("firebase", new Doc("active", true))
+                    SelectRows = _ => items.Count == 5 ? [new Doc("firebase", new Doc("active", "false"))] :
+                        items.Count >= 4 ? [] : [new Doc("firebase", new Doc("active", true))
                         .Add("branding", new Doc("productName", " Community ").Add("logoUrl", "/brand").Add("revision", 4))]
                 };
                 var notices = cfg.Related = new MongoRead.Script("userNotifications") {
@@ -106,6 +107,9 @@ public sealed class ReleaseNotificationTest
             var firebase = Environment.GetEnvironmentVariable("FIREBASE_ENABLED");
             try
             {
+                Environment.SetEnvironmentVariable("FIREBASE_ENABLED", "false");
+                await notify(store, catalog, real, "invalid");
+                Assert.IsFalse(items[^1]["firebaseDeliveryRequested"].AsBoolean);
                 Environment.SetEnvironmentVariable("FIREBASE_ENABLED", "TRUE");
                 await notify(store, catalog, real, "startup");
                 Assert.AreEqual(item["firebaseDevices"]["owner"]["phone"], items[^1]["firebaseDevices"]["owner"]["phone"]);

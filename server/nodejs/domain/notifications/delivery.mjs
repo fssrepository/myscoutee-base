@@ -19,7 +19,7 @@ async function messaging(db) {
     .collection('deploymentConfigurations')
     .findOne({ _id: 'deployment-configuration' }, { projection: { firebase: 1 } });
   const f = cfg?.firebase;
-  if (f?.active)
+  if (f?.active === true)
     return new Firebase(f.projectId, await unseal('firebase-messaging-credential', f.messagingCredentialEnvelope));
   if (!firebaseEnabled()) throw Error('Messaging is disabled');
   const raw = await readFile(firebaseAccountPath(), 'utf8');

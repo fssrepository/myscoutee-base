@@ -108,6 +108,10 @@ class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(row["firebaseDeliveryRequested"])
             self.assertEqual(row["firebaseDevices"], {"parent": {"web": hashlib.sha256(b"two").hexdigest()}})
 
+        self.db.deploymentConfigurations.find_one.return_value = {"firebase": {"active": "false"}}
+        await notify(self.req, "room", self.rooms, self.event)
+        self.assertFalse(self.insert.await_args.args[0]["firebaseDeliveryRequested"])
+
     async def test_previews_and_offline_account_delivery(self):
         for text, preview in [
             ("x" * 140, "x" * 140),

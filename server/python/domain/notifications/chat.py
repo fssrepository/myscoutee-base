@@ -175,7 +175,7 @@ async def delivery_settings(req, ids, session=None, sender=None):
     )
     brand = doc.get("branding") or {}
     firebase = not is_demo(req) and (
-        (doc.get("firebase") or {}).get("active") or firebase_enabled()
+        (doc.get("firebase") or {}).get("active") is True or firebase_enabled()
     )
     huawei = not is_demo(req) and huawei_credentials() is not None
     enabled = firebase or huawei

@@ -120,6 +120,13 @@ try {
     $config->value = ["firebase" => ["active" => true, "projectId" => "mock",
         "messagingCredentialEnvelope" => seal("firebase-messaging-credential", $raw)]];
     messaging($firebase);
+    $config->value["firebase"]["active"] = "false";
+    try {
+        messaging($firebase);
+        throw new \RuntimeException("String flag enabled messaging");
+    } catch (\RuntimeException $error) {
+        if ($error->getMessage() !== "Messaging is disabled") throw $error;
+    }
 } finally {
     unlink($key);
     unlink($account);

@@ -18,10 +18,11 @@ presence($ctx, "room +", "join", "online", uuid());
 $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox = $db->userNotifications = new class {
     public array $inserted = [];
     public bool $fail = false;
+    public bool|string $active = true;
     public array $parent = ["userId" => "parent"];
     public string $space = "";
     public array $inbox = [];
-    public function findOne(array $q): array { return ["branding" => ["logoUrl" => "logo"], "firebase" => ["active" => true]]; }
+    public function findOne(array $q): array { return ["branding" => ["logoUrl" => "logo"], "firebase" => ["active" => $this->active]]; }
     public function find(array $q): array
     {
         return [
@@ -116,6 +117,9 @@ foreach ([$rooms, [["ownerUserId" => "parent"]]] as $audience) {
         throw new \RuntimeException("Invalid device snapshot for account");
     }
 }
+$tables->active = "false";
+notifyChat($real, "room +", $rooms, $frame);
+if (end($tables->inserted)["firebaseDeliveryRequested"]) throw new \RuntimeException("String flag enabled chat push");
 $tables->fail = true;
 try {
     notifyChat($ctx, "room +", $rooms, $frame);

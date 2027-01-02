@@ -186,6 +186,10 @@ public sealed class ChatNotificationTest
         await ChatAlerts.Notify(ctx, "room", rooms, frame);
         Assert.IsFalse(inserted[^1]["firebaseDeliveryRequested"].AsBoolean);
         ctx.Request.Headers.Remove("X-App-Session-Kind");
+        deployment.Rows[0]["firebase"] = new Doc("active", "false");
+        await ChatAlerts.Notify(ctx, "room", rooms, frame);
+        Assert.IsFalse(inserted[^1]["firebaseDeliveryRequested"].AsBoolean);
+        deployment.Rows[0]["firebase"] = new Doc("active", true);
         foreach (var audience in new[] { rooms, new List<Doc> { new Doc("ownerUserId", "parent") } })
         {
             await ChatAlerts.Notify(ctx, "room", audience, frame);

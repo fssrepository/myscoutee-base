@@ -47,7 +47,7 @@ try {
     $real = new class extends \MongoDB\Database {
         public object $users, $notificationOutbox, $userNotifications, $deploymentConfigurations,
             $i18n_messages, $i18n_bundles, $mcpEventSubscriptions;
-        public bool $active = true;
+        public bool|string $active = true;
         public array $counters = [], $attention = [];
         public function __construct()
         {
@@ -72,7 +72,7 @@ try {
         {
             if (isset($query["lang"])) return ["version" => "v1"];
             if ($opts["projection"]["branding"] !== 1) throw new \RuntimeException("Missing branding projection");
-            return $this->active ? ["firebase" => ["active" => true],
+            return $this->active ? ["firebase" => ["active" => $this->active],
                 "branding" => ["productName" => " Community ", "logoUrl" => "/brand", "revision" => 4]] : null;
         }
         public function updateOne(array $q, array $update): void
@@ -104,6 +104,10 @@ try {
         $inbox->items[0]["outboxId"] !== "role:release-available:v3:owner" ||
         $real->counters !== [1, 1] || $demo->counters !== [1] ||
         !(demoRealm() ? $demo : $real)->attention) throw new \RuntimeException("Duplicate release counter or missing event");
+    putenv("FIREBASE_ENABLED=false");
+    $real->active = "false";
+    notifyRelease($server, $real, "invalid");
+    if (end($queue->items)["firebaseDeliveryRequested"]) throw new \RuntimeException("String flag enabled notifications");
     putenv("FIREBASE_ENABLED=TRUE");
     notifyRelease($server, $real, "startup");
     if (end($queue->items)["firebaseDevices"]["owner"]->phone !== $item["firebaseDevices"]["owner"]->phone)

@@ -152,6 +152,9 @@ test('device snapshots select enabled providers and the parent registration, exc
     assert.equal(row.firebaseDeliveryRequested, true);
     assert.deepEqual(row.firebaseDevices, { parent: { web: digest('two') } });
   }
+  tables.deploymentConfigurations.findOne = async () => ({ firebase: { active: 'false' } });
+  await notify(req, 'room', rooms, event);
+  assert.equal(inserted.at(-1).firebaseDeliveryRequested, false);
 });
 
 test('only valid destinations with finite coordinates reach delivery', () => {

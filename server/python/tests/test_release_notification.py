@@ -70,6 +70,10 @@ class ReleaseNotificationTest(unittest.IsolatedAsyncioTestCase):
         item = demo.notificationOutbox.update_one.await_args.args[1]["$setOnInsert"]
         self.assertFalse(item["firebaseDeliveryRequested"])
         self.assertEqual(item["firebaseDevices"]["owner"], {})
+        db.deploymentConfigurations.find_one.return_value = {"firebase": {"active": "false"}}
+        with patch.dict("os.environ", FIREBASE_ENABLED="false"):
+            await releases.notify(state, db, "invalid")
+        self.assertFalse(db.notificationOutbox.update_one.await_args.args[1]["$setOnInsert"]["firebaseDeliveryRequested"])
         with patch.dict("os.environ", FIREBASE_ENABLED="TRUE"):
             await releases.notify(state, db, "startup")
         item = db.notificationOutbox.update_one.await_args.args[1]["$setOnInsert"]

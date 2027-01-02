@@ -262,9 +262,11 @@ test('Firebase retries skip confirmed tokens and remove only verified failures w
   await writeFile(process.env.OPERATOR_CONFIGURATION_MASTER_KEY_PATH, 'a'.repeat(64));
   const account = JSON.stringify({ type: 'service_account', project_id: 'mock', client_email: 'mock@example.org' });
   const messagingCredentialEnvelope = await seal('firebase-messaging-credential', account);
-  db.collection('deploymentConfigurations').findOne = async () => ({
-    firebase: { active: true, projectId: 'mock', messagingCredentialEnvelope },
-  });
+  const firebase = { active: 'false', projectId: 'mock', messagingCredentialEnvelope };
+  db.collection('deploymentConfigurations').findOne = async () => ({ firebase });
+  await deliver(db, false, at);
+  assert.equal(records.at(-1).$set.status, 'pending');
+  firebase.active = true;
   await deliver(db, false, at);
   assert.equal(records.at(-1).$set.status, 'sent');
   assert.equal(sent.at(-1).topic, 'news');

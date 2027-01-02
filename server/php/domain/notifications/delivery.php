@@ -24,7 +24,7 @@ function messaging(Database $db): Firebase
             ["_id" => "deployment-configuration"],
             ["projection" => ["firebase" => 1]],
         )["firebase"] ?? [];
-    if (!empty($f["active"])) {
+    if (($f["active"] ?? false) === true) {
         return new Firebase(
             $f["projectId"],
             unseal("firebase-messaging-credential", $f["messagingCredentialEnvelope"]),
