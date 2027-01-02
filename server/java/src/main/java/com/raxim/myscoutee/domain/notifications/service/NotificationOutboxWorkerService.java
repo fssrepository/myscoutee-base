@@ -305,88 +305,61 @@ public class NotificationOutboxWorkerService {
         markSent(leased, result, Instant.now().toString());
     }
 
-    @SuppressWarnings("unchecked")
     public void processRedisWakeups() {
+        if (stringRedisTemplate == null) return;
         Runnable action = () -> {
             var registry = notificationRuleRegistry();
-            if (registry != null) registry.forEachGroup(NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX, this::processRedisWakeupsInGroup);
+            if (registry != null) registry.forEachGroup(NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX,
+                    () -> processRedisWakeupsInGroup(registry));
         };
         if (scheduledMongoSessionRunner == null) action.run();
         else scheduledMongoSessionRunner.runAcrossConfiguredDatabases(action);
     }
 
-    private void processRedisWakeupsInGroup() {
-        if (stringRedisTemplate == null) {
-            return;
-        }
-        NotificationRuleRegistry registry = notificationRuleRegistry();
-        if (registry != null
-                && registry.findRule(NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX).isPresent()
-                && !registry.findRule(NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX)
-                        .map(rule -> Boolean.TRUE.equals(rule.getEnabled()))
-                        .orElse(false)) {
-            return;
-        }
+    @SuppressWarnings("unchecked")
+    private void processRedisWakeupsInGroup(NotificationRuleRegistry registry) {
+        String key = NotificationOutbox.wakeupStreamKey();
+        var rule = registry.findRule(NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX).orElse(null);
+        if (rule != null && !Boolean.TRUE.equals(rule.getEnabled())) return;
         Instant startedAt = null;
-        boolean runStarted = false;
         try {
             List<MapRecord<String, Object, Object>> records = stringRedisTemplate.opsForStream().read(
-                    StreamReadOptions.empty().count(effectiveBatchSize()),
-                    StreamOffset.create(NotificationOutbox.wakeupStreamKey(), ReadOffset.from(lastWakeupStreamIds.getOrDefault(NotificationOutbox.wakeupStreamKey(), "0-0"))));
-            if (records == null || records.isEmpty()) {
-                return;
+                    StreamReadOptions.empty().count(batchSize),
+                    StreamOffset.create(key, ReadOffset.from(lastWakeupStreamIds.getOrDefault(key, "0-0"))));
+            if (records == null || records.isEmpty()) return;
+            if (rule != null) {
+                var now = Instant.now();
+                if (registry.beginQueuedRun(NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX,
+                        "Notification outbox wake-up started.", "notification-outbox", now) == null) return;
+                startedAt = now;
             }
-            List<String> recordIds = records.stream()
-                    .map(record -> record.getId().getValue())
-                    .filter(StringUtils::hasText)
-                    .toList();
-            lastWakeupStreamIds.put(NotificationOutbox.wakeupStreamKey(), records.get(records.size() - 1).getId().getValue());
-            startedAt = Instant.now();
-            boolean ruleConfigured = registry != null
-                    && registry.findRule(NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX).isPresent();
-            if (ruleConfigured && registry.beginRun(
-                        NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX,
-                        "Notification outbox wake-up started.",
-                        "notification-outbox",
-                        startedAt) == null) {
-                return;
-            }
-            runStarted = ruleConfigured;
             int processedCount = processDueNotificationsNow();
-            if (ruleConfigured) {
-                registry.recordRun(
-                        NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX,
-                        processedCount,
-                        "completed",
-                        "Processed notification outbox wake-up work.",
-                        "notification-outbox",
-                        startedAt);
+            if (startedAt != null) {
+                registry.recordRun(NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX, processedCount, "completed",
+                        "Processed notification outbox wake-up work.", "notification-outbox", startedAt);
+                startedAt = null;
             }
-            redisStreamRetentionService.deleteRecords(stringRedisTemplate, NotificationOutbox.wakeupStreamKey(), recordIds);
+            var recordIds = records.stream().map(record -> record.getId().getValue()).toList();
+            lastWakeupStreamIds.put(key, recordIds.getLast());
+            redisStreamRetentionService.deleteRecords(stringRedisTemplate, key, recordIds);
         } catch (RuntimeException exception) {
-            if (runStarted && registry != null && startedAt != null) {
-                registry.recordRun(
-                        NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX,
-                        0,
-                        "failed",
-                        "Notification outbox delivery failed.",
-                        "notification-outbox",
-                        startedAt);
+            if (startedAt != null) {
+                registry.recordRun(NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX, 0, "failed",
+                        "Notification outbox delivery failed.", "notification-outbox", startedAt);
             }
-            LOGGER.debug("Notification outbox Redis wakeup read failed; scheduled polling remains active.", exception);
+            LOGGER.debug("Notification outbox Redis wakeup failed ({})", exception.getClass().getSimpleName());
         }
     }
 
     private synchronized boolean claimScheduledPoll(Instant now) {
-        Instant effectiveNow = now == null ? Instant.now() : now;
         long delayMs = platformParametersService == null
                 ? 60_000L
                 : platformParametersService.notificationOutboxPollDelayMs(60_000L);
         if (!Instant.EPOCH.equals(lastScheduledPollAt)
-                && effectiveNow.toEpochMilli() - lastScheduledPollAt.toEpochMilli() < delayMs) {
+                && now.toEpochMilli() - lastScheduledPollAt.toEpochMilli() < delayMs) {
             return false;
         }
-        lastScheduledPollAt = effectiveNow;
+        lastScheduledPollAt = now;
         return true;
     }
 
@@ -739,10 +712,6 @@ public class NotificationOutboxWorkerService {
         var date = now.toLocalDate();
         if (hour >= start) date = date.plusDays(1);
         return date.atStartOfDay().plusHours(start).atZone(now.getZone()).toInstant();
-    }
-
-    private int effectiveBatchSize() {
-        return batchSize;
     }
 
     private int effectiveMaxWorkers() {

@@ -27,6 +27,14 @@ import com.raxim.myscoutee.domain.platform.api.JobGroupContext;
 import com.raxim.myscoutee.domain.platform.api.NotificationPolicy;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.bson.Document;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.StreamOperations;
+import org.springframework.data.redis.connection.stream.MapRecord;
+import org.springframework.data.redis.connection.stream.RecordId;
+import org.springframework.data.redis.connection.stream.StreamReadOptions;
+import org.springframework.data.redis.connection.stream.StreamOffset;
+import com.raxim.myscoutee.common.config.mongo.MongoChangeStreamService;
+import com.raxim.myscoutee.common.redis.RedisStreamRetentionService;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
@@ -420,13 +428,21 @@ class NotificationOutboxWorkerServiceTest {
         final ConfigProperties config = new ConfigProperties();
         final NotificationOutboxWorkerService worker;
         final AtomicInteger active = new AtomicInteger();
+        final StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        final RedisStreamRetentionService retention = mock(RedisStreamRetentionService.class);
+        final StreamOperations<String, Object, Object> stream;
+        final ObjectProvider<NotificationRuleRegistry> provider;
 
         @SuppressWarnings("unchecked")
         Queue() {
+            ObjectProvider<StringRedisTemplate> client = mock(ObjectProvider.class);
+            when(client.getIfAvailable()).thenReturn(redis);
+            stream = mock(StreamOperations.class);
+            when(redis.opsForStream()).thenReturn(stream);
             worker = new NotificationOutboxWorkerService(config, null, mock(AccountNotifications.class),
-                    mock(ChatWebSocketSessionRegistry.class), mongo, null, policy, null, gateway,
-                    50, 500, 5, 300000L, 60000L, -1, 25, null);
-            ObjectProvider<NotificationRuleRegistry> provider = mock(ObjectProvider.class);
+                    mock(ChatWebSocketSessionRegistry.class), mongo, client, policy, null, gateway,
+                    50, 500, 5, 300000L, 60000L, -1, 25, retention);
+            provider = mock(ObjectProvider.class);
             when(provider.getIfAvailable()).thenReturn(registry);
             worker.setNotificationRuleRegistryServiceProvider(provider);
             doAnswer(call -> {
@@ -473,6 +489,87 @@ class NotificationOutboxWorkerServiceTest {
                         return UpdateResult.acknowledged(1, 1L, null);
                     });
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void redisProgressAdvancesOnlyAfterAdmissionAndDelivery() {
+        var q = new Queue();
+        var key = JobGroupContext.call("work", NotificationOutbox::wakeupStreamKey);
+        MapRecord<String, Object, Object> record = MapRecord.create(key, Map.<Object, Object>of("kind", "work"))
+                .withId(RecordId.of("42-0"));
+        var offsets = new java.util.ArrayList<String>();
+        when(q.stream.read(any(StreamReadOptions.class), any(StreamOffset[].class))).thenAnswer(call -> {
+            StreamOffset<String> offset = call.getArgument(1);
+            assertThat(offset.getKey()).isEqualTo(key);
+            offsets.add(offset.getOffset().getOffset());
+            return List.of(record);
+        });
+        q.rule.setEnabled(false);
+        q.worker.processRedisWakeups();
+        verifyNoInteractions(q.stream);
+        q.rule.setEnabled(true);
+        when(q.registry.beginQueuedRun(eq(RULE), any(), eq(RULE), any())).thenReturn(null, q.rule);
+        when(q.mongo.find(any(Query.class), eq(NotificationOutboxItem.class)))
+                .thenThrow(new IllegalStateException("private details")).thenReturn(List.of());
+        q.worker.processRedisWakeups();
+        q.worker.processRedisWakeups();
+        verifyNoInteractions(q.retention);
+        verify(q.registry).recordRun(eq(RULE), eq(0), eq("failed"), eq("Notification outbox delivery failed."), eq(RULE), any());
+        q.worker.processRedisWakeups();
+        verify(q.registry).recordRun(eq(RULE), eq(0), eq("completed"), any(), eq(RULE), any());
+        verify(q.retention).deleteRecords(q.redis, key, List.of("42-0"));
+        when(q.registry.findRule(RULE)).thenReturn(Optional.empty());
+        q.worker.processRedisWakeups();
+        assertThat(offsets).containsExactly("0-0", "0-0", "0-0", "42-0");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void redisSkipsEmptyUnavailableAndUnconfiguredClients() {
+        service(null).processRedisWakeups();
+        var q = new Queue();
+        var runner = mock(ScheduledMongoSessionRunner.class);
+        q.worker.setScheduledMongoSessionRunner(runner);
+        doAnswer(call -> {
+            call.getArgument(0, Runnable.class).run();
+            return null;
+        }).when(runner).runAcrossConfiguredDatabases(any(Runnable.class));
+        when(q.stream.read(any(StreamReadOptions.class), any(StreamOffset[].class)))
+                .thenReturn(null).thenReturn(List.of()).thenThrow(new IllegalStateException("offline"));
+        for (int i = 0; i < 3; i++) q.worker.processRedisWakeups();
+        when(q.provider.getIfAvailable()).thenReturn(null);
+        q.worker.processRedisWakeups();
+        verify(q.stream, times(3)).read(any(StreamReadOptions.class), any(StreamOffset[].class));
+        verifyNoInteractions(q.mongo, q.retention);
+        verify(q.registry, never()).recordRun(any(), anyInt(), any(), any(), any(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listenerIgnoresMissingAndDisabledRulesAndBusyScheduledRuns() {
+        var changes = mock(MongoChangeStreamService.class);
+        var capture = ArgumentCaptor.forClass(java.util.function.Supplier.class);
+        var noRegistry = service(null);
+        noRegistry.watchOutbox(changes);
+        verify(changes).watch(eq(RULE), any(), any(), capture.capture());
+        assertThat(capture.getValue().get()).isNull();
+        var q = new Queue();
+        q.worker.watchOutbox(changes);
+        verify(changes, times(2)).watch(eq(RULE), any(), any(), capture.capture());
+        var action = capture.getValue();
+        when(q.mongo.exists(any(Query.class), eq(NotificationOutboxItem.class))).thenReturn(false);
+        when(q.registry.findRule(RULE)).thenReturn(Optional.empty()).thenReturn(Optional.of(q.rule));
+        assertThat(action.get()).isNull();
+        q.rule.setEnabled(false);
+        assertThat(action.get()).isNull();
+        q.rule.setEnabled(true);
+        assertThat(action.get()).isNull();
+        when(q.mongo.exists(any(Query.class), eq(NotificationOutboxItem.class))).thenReturn(true);
+        when(q.registry.beginScheduledRun(eq(RULE), any(), any(), any())).thenReturn(null);
+        q.worker.processDueNotifications();
+        verify(q.mongo, never()).find(any(Query.class), eq(NotificationOutboxItem.class));
+        verifyNoInteractions(q.policy);
     }
 
     @Test
