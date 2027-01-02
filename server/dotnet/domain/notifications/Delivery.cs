@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using StackExchange.Redis;
 using static MyScoutee.Jobs;
 namespace MyScoutee;
 
@@ -29,7 +30,7 @@ public static class Delivery
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString() switch { "80000000" => true, "80300007" => false, _ => throw Reject(503) };
     }
-    static async Task<(int, int)> Dispatch(IMongoDatabase db, Doc item, Doc claim)
+    static async Task<(int, int)> Dispatch(IMongoDatabase db, Doc item, Doc claim, IConnectionMultiplexer? redis)
     {
         var data = item.Object("payload").Where(e => e.Value.IsString && e.Value.AsString != "").ToDictionary(e => e.Name, e => e.Value.AsString);
         data["type"] = item.Text("notificationType"); data["title"] = item.Text("title"); data["body"] = item.Text("body");
@@ -39,9 +40,20 @@ public static class Delivery
         }
         var snapshot = item.GetValue("firebaseDevices", BsonNull.Value) as Doc;
         if (!item.GetValue("firebaseDeliveryRequested", BsonNull.Value).IsBsonNull) snapshot ??= new Doc();
-        var ids = snapshot == null
-            ? item.List("recipientUserIds").OfType<BsonString>().Select(v => v.Value).ToArray()
-            : snapshot.Where(entry => entry.Value is Doc devices && devices.ElementCount > 0).Select(entry => entry.Name).ToArray();
+        string[] ids;
+        if (snapshot != null)
+            ids = snapshot.Where(entry => entry.Value is Doc devices && devices.ElementCount > 0).Select(entry => entry.Name).ToArray();
+        else
+        {
+            ids = item.List("recipientUserIds").OfType<BsonString>().Select(v => v.Value.Trim()).Where(v => v != "").Distinct().ToArray();
+            if (ids.Length > 0 && data["type"] == "chat-message")
+            {
+                var room = item.Text("entityId");
+                if (room == "") room = item.Object("payload").Text("chatId");
+                if (room != "" && redis != null)
+                    ids = await ChatAlerts.RoomPresence(redis.GetDatabase(), false, room, "offline", ids);
+            }
+        }
         var done = item.List("completedPushHashes").Select(v => v.AsString).ToHashSet();
         var success = item.CountOf("tokenSuccessCount"); var failure = item.CountOf("tokenFailureCount");
         if (ids.Length == 0) return (success, failure);
@@ -78,7 +90,9 @@ public static class Delivery
         }
         return (success, failure);
     }
-    public static async Task<int> Run(IMongoDatabase db, bool demo, DateTime at)
+    public static Task<int> Run(IMongoDatabase db, bool demo, DateTime at) => Run(db, demo, at, null);
+
+    public static async Task<int> Run(IMongoDatabase db, bool demo, DateTime at, IConnectionMultiplexer? redis)
     {
         var rows = db.Table("notificationOutbox"); var ts = Stamp(at);
         await rows.UpdateManyAsync(new Doc { { "baseGroupId", BsonNull.Value }, { "status", "running" }, { "lockedUntil", new Doc("$lte", ts) } }, new Doc { { "$set", new Doc("status", "pending") }, { "$unset", new Doc("lockedUntil", "") } });
@@ -97,7 +111,7 @@ public static class Delivery
             var fields = new Doc("pendingCounterTracked", false); var unset = new Doc("lockedUntil", "");
             try
             {
-                var (ok, bad) = demo || item.GetValue("firebaseDeliveryRequested", true) == BsonBoolean.False ? (0, 0) : await Dispatch(db, item, claim);
+                var (ok, bad) = demo || item.GetValue("firebaseDeliveryRequested", true) == BsonBoolean.False ? (0, 0) : await Dispatch(db, item, claim, redis);
                 fields["status"] = "sent"; fields["sentDate"] = Iso(); fields["tokenSuccessCount"] = ok; fields["tokenFailureCount"] = bad;
                 unset["lastError"] = unset["completedPushHashes"] = "";
             }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -78,6 +79,25 @@ public sealed class NotificationDeliveryTest
             Assert.IsFalse(update["$set"]["pendingCounterTracked"].AsBoolean);
             Assert.IsTrue(update["$unset"].AsBsonDocument.Contains("completedPushHashes"));
         }
+    }
+
+    [TestMethod]
+    public async Task OnlyLegacyChatRechecksCurrentPresence()
+    {
+        using var services = ChatStreamTest.RecordingRedis([]);
+        var redis = services.GetRequiredService<Bootstrap.Store>().Redis;
+        Doc Chat(params string[] ids) => new Doc("notificationType", "chat-message")
+            .Add("recipientUserIds", new BsonArray(ids));
+        var queue = new Queue(new() {
+            ["fallback"] = Chat("p", " offline ", "offline", "").Add("payload", new Doc("chatId", "room")),
+            ["explicit"] = Chat("p").Add("entityId", "other"),
+            ["missing"] = Chat("p"),
+            ["saved"] = Chat("p").Add("entityId", "room").Add("firebaseDeliveryRequested", true)
+                .Add("firebaseDevices", new Doc("p", new Doc("d", "saved")))
+        });
+        Assert.AreEqual(4, await Delivery.Run(queue.Rows.Database(), false, At, redis));
+        CollectionAssert.AreEqual(new[] { "offline", "p", "p" }, queue.Reads);
+        Assert.IsTrue(queue.Updates.Values.All(row => row["$set"]["status"].AsString == "sent"));
     }
 
     [TestMethod]

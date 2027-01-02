@@ -4,9 +4,12 @@ import { destination } from '../accounts/devices.mjs';
 import { chatDate } from '../chat/preview.mjs';
 import { text } from '../../common/bootstrap.mjs';
 const digest = (s) => createHash('sha256').update(s).digest('hex');
-export async function presence(req, cid, command, ...args) {
-  const redis = req.server.redis;
-  const key = 'activities:chat:presence:' + (req.demo ? 'demo:' : 'real:') + cid;
+export function presence(req, cid, command, ...args) {
+  return roomPresence(req.server.redis, req.demo, cid, command, ...args);
+}
+
+export async function roomPresence(redis, demo, cid, command, ...args) {
+  const key = 'activities:chat:presence:' + (demo ? 'demo:' : 'real:') + cid;
   if (command === 'leave') return redis.zRem(key, args.join(':'));
   const [seconds] = await redis.sendCommand(['TIME']);
   const tx = redis.multi().zRemRangeByScore(key, '-inf', Number(seconds));

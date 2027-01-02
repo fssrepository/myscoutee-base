@@ -10,7 +10,7 @@ from base.domain.platform.credentials import unseal
 from base.domain.platform.firebase import Firebase
 from pymongo import ReturnDocument
 
-from .chat import devices, digest, delivery_users
+from .chat import devices, digest, delivery_users, offline_members
 from .jobs import stamp
 
 
@@ -77,7 +77,7 @@ async def huawei(client, token, item):
     return code == "80000000"
 
 
-async def dispatch(db, item, claim):
+async def dispatch(db, item, claim, redis=None):
     data = {str(k): str(v) for k, v in (item.get("payload") or {}).items() if v}
     data.update(type=text(item, "notificationType"), title=text(item, "title"), body=text(item, "body"))
     topic = text(item, "topicName") if item.get("deliveryStrategy") == "topic" else ""
@@ -88,7 +88,14 @@ async def dispatch(db, item, claim):
     snapshot = item.get("firebaseDevices")
     if snapshot is None and item.get("firebaseDeliveryRequested") is not None:
         snapshot = {}
-    ids = [uid for uid, registrations in snapshot.items() if registrations] if snapshot is not None else item.get("recipientUserIds", [])
+    if snapshot is not None:
+        ids = [uid for uid, registrations in snapshot.items() if registrations]
+    else:
+        ids = list(dict.fromkeys(uid.strip() for uid in item.get("recipientUserIds") or [] if isinstance(uid, str) and uid.strip()))
+        if ids and item.get("notificationType") == "chat-message":
+            room = text(item, "entityId") or text(data, "chatId")
+            if room and redis is not None:
+                ids = await offline_members(redis, False, room, ids)
     done = set(item.get("completedPushHashes") or [])
     success = item.get("tokenSuccessCount") or 0
     failure = item.get("tokenFailureCount") or 0
@@ -144,7 +151,7 @@ async def dispatch(db, item, claim):
     return success, failure
 
 
-async def deliver(db, demo, at):
+async def deliver(db, demo, at, redis=None):
     rows = db.notificationOutbox
     ts = stamp(at)
     await rows.update_many(
@@ -183,7 +190,7 @@ async def deliver(db, demo, at):
         unset = {"lockedUntil": ""}
         try:
             ok, bad = (
-                await dispatch(db, item, claim)
+                await dispatch(db, item, claim, redis)
                 if not demo and item.get("firebaseDeliveryRequested") is not False
                 else (0, 0)
             )

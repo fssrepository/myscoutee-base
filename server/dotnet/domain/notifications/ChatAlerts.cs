@@ -6,10 +6,12 @@ namespace MyScoutee;
 
 public static class ChatAlerts
 {
-    static async Task<string[]> Presence(HttpContext ctx, string id, string op, params string[] args)
+    static Task<string[]> Presence(HttpContext ctx, string id, string op, params string[] args) =>
+        RoomPresence(ctx.Databases().Redis.GetDatabase(), ctx.IsDemo(), id, op, args);
+
+    internal static async Task<string[]> RoomPresence(IDatabase redis, bool demo, string id, string op, params string[] args)
     {
-        RedisKey key = "activities:chat:presence:" + (ctx.IsDemo() ? "demo:" : "real:") + id;
-        var redis = ctx.Databases().Redis.GetDatabase();
+        RedisKey key = "activities:chat:presence:" + (demo ? "demo:" : "real:") + id;
         if (op == "leave")
         {
             await redis.SortedSetRemoveAsync(key, args[0] + ":" + args[1]);

@@ -4,8 +4,12 @@ namespace MyScoutee;
 use MongoDB\BSON\ObjectId;
 function presence(Context $ctx, string $cid, string $command, string ...$args): array|int
 {
-    $redis = $ctx->server->redis;
-    $key = "activities:chat:presence:" . ($ctx->demo ? "demo:" : "real:") . $cid;
+    return roomPresence($ctx->server->redis, $ctx->demo, $cid, $command, ...$args);
+}
+
+function roomPresence(\Redis $redis, bool $demo, string $cid, string $command, string ...$args): array|int
+{
+    $key = "activities:chat:presence:" . ($demo ? "demo:" : "real:") . $cid;
     if ($command === "leave") {
         return $redis->zRem($key, implode(":", $args));
     }

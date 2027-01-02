@@ -4,7 +4,7 @@ import { Firebase } from '../platform/firebase.mjs';
 import { unseal } from '../platform/credentials.mjs';
 import { prod } from '../../common/bootstrap.mjs';
 import { removeRejectedDevice } from '../accounts/devices.mjs';
-import { devices, deliveryUsers } from './chat.mjs';
+import { devices, deliveryUsers, roomPresence } from './chat.mjs';
 const option = (key, n) => Number(process.env['NOTIFICATIONS_OUTBOX_' + key] ?? n);
 const stamp = (ms) => new Date(ms).toISOString();
 async function messaging(db) {
@@ -60,7 +60,7 @@ async function huawei(token, item) {
   if (!['80000000', '80300007'].includes(code)) throw Error('Huawei rejected delivery');
   return code === '80000000';
 }
-async function dispatch(db, item, claim) {
+async function dispatch(db, item, claim, redis) {
   const data = Object.fromEntries(
     Object.entries({ ...item.payload, type: item.notificationType, title: item.title, body: item.body })
       .filter(([, v]) => v)
@@ -71,11 +71,15 @@ async function dispatch(db, item, claim) {
     await (await messaging(db)).send({ topic, data });
     return [1, 0];
   }
-  const snapshot = item.firebaseDevices ?? (item.firebaseDeliveryRequested == null ? null : {}),
-    ids = snapshot
-      ? Object.keys(snapshot).filter(id => Object.keys(snapshot[id] ?? {}).length)
-      : item.recipientUserIds || [],
-    done = new Set(item.completedPushHashes || []);
+  const snapshot = item.firebaseDevices ?? (item.firebaseDeliveryRequested == null ? null : {});
+  let ids = snapshot
+    ? Object.keys(snapshot).filter(id => Object.keys(snapshot[id] ?? {}).length)
+    : [...new Set((item.recipientUserIds || []).filter(id => typeof id === 'string').map(id => id.trim()).filter(Boolean))];
+  if (!snapshot && item.notificationType === 'chat-message' && ids.length) {
+    const room = item.entityId?.trim() || data.chatId?.trim();
+    if (room && redis) ids = await roomPresence(redis, false, room, 'offline', ...ids);
+  }
+  const done = new Set(item.completedPushHashes || []);
   let success = item.tokenSuccessCount || 0,
     failure = item.tokenFailureCount || 0,
     fcm;
@@ -116,7 +120,7 @@ async function dispatch(db, item, claim) {
   }
   return [success, failure];
 }
-export async function deliver(db, demo, at) {
+export async function deliver(db, demo, at, redis) {
   const rows = db.collection('notificationOutbox'),
     ts = stamp(at);
   await rows.updateMany(
@@ -150,7 +154,7 @@ export async function deliver(db, demo, at) {
     const fields = { pendingCounterTracked: false },
       unset = { lockedUntil: '' };
     try {
-      const [ok, bad] = demo || item.firebaseDeliveryRequested === false ? [0, 0] : await dispatch(db, item, claim);
+      const [ok, bad] = demo || item.firebaseDeliveryRequested === false ? [0, 0] : await dispatch(db, item, claim, redis);
       Object.assign(fields, {
         status: 'sent',
         sentDate: stamp(Date.now()),

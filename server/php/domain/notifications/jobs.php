@@ -145,6 +145,10 @@ function scheduleJobs(array $handlers): void
         $server = new Server();
         $server->start();
         $databases = $server->demo === $server->real ? [$server->real] : [$server->real, $server->demo];
+        if (isset($handlers["notification-outbox"])) {
+            $deliver = $handlers["notification-outbox"];
+            $handlers["notification-outbox"] = static fn($db, $demo, $at) => $deliver($db, $demo, $at, $server->redis);
+        }
         $other = $handlers;
         unset($other["integration-webhooks"]);
         $realm = demoRealm() ? $server->demo : $server->real;

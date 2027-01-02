@@ -5,6 +5,7 @@ namespace MyScoutee;
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
 require __DIR__ . "/support/ChatDatabase.php";
+require __DIR__ . "/support/ChatPresence.php";
 
 $db = new ChatDatabase([]);
 $db->users = new class {
@@ -55,6 +56,23 @@ if (deliverNotifications($db, false, $at) !== 5 || $queue->claims !== array_keys
 foreach ($queue->updates as $update) {
     if ($update['$set']["status"] !== "sent" || $update['$set']["pendingCounterTracked"]
         || !isset($update['$unset']["completedPushHashes"])) throw new \RuntimeException("Invalid completion");
+}
+$redis = new class extends \Redis {
+    use ChatPresence;
+    public function __construct() {}
+};
+$redis->sockets["online:" . str_repeat("x", 36)] = true;
+$db->users->reads = [];
+$chat = ["notificationType" => "chat-message", "recipientUserIds" => ["online", " offline ", "offline", null, ""]];
+$queue->items = [
+    "fallback" => ["payload" => ["chatId" => "room"]] + $chat,
+    "explicit" => ["entityId" => "other", "recipientUserIds" => ["online"]] + $chat,
+    "missing" => $chat,
+    "saved" => ["entityId" => "room", "firebaseDeliveryRequested" => true, "firebaseDevices" => ["online" => ["d" => "saved"]]] + $chat,
+];
+if (deliverNotifications($db, false, $at, $redis) !== 4
+    || $db->users->reads !== [["offline"], ["online", "offline"], ["online"]]) {
+    throw new \RuntimeException("Legacy presence filtering failed");
 }
 $partial = ["tokenSuccessCount" => 1, "recipientUserIds" => ["u"], "pendingCounterTracked" => true];
 $queue->items = ["first" => $partial, "last" => $partial + ["retryCount" => 4]];

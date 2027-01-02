@@ -12,12 +12,12 @@ from base.common.bootstrap import db, is_demo, text
 from bson import ObjectId
 from pymongo import UpdateOne
 
-def key(req, cid):
-    return "activities:chat:presence:" + ("demo:" if is_demo(req) else "real:") + cid
+def key(demo, cid):
+    return "activities:chat:presence:" + ("demo:" if demo else "real:") + cid
 
 
 async def presence(ws, cid, uid, connection, op):
-    redis, room = ws.app.state.redis, key(ws, cid)
+    redis, room = ws.app.state.redis, key(is_demo(ws), cid)
     member = f"{uid}:{connection}"
     if op == "leave":
         await redis.zrem(room, member)
@@ -31,7 +31,11 @@ async def presence(ws, cid, uid, connection, op):
 
 
 async def offline(req, cid, members):
-    redis, room = req.app.state.redis, key(req, cid)
+    return await offline_members(req.app.state.redis, is_demo(req), cid, members)
+
+
+async def offline_members(redis, demo, cid, members):
+    room = key(demo, cid)
     now, _ = await redis.time()
     tx = redis.pipeline(transaction=True)
     tx.zremrangebyscore(room, "-inf", now)

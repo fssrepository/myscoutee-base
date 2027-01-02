@@ -40,6 +40,22 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(update["$set"]["pendingCounterTracked"])
             self.assertEqual(update["$unset"], {"lockedUntil": "", "lastError": "", "completedPushHashes": ""})
 
+    async def test_only_legacy_chat_rechecks_current_presence(self):
+        redis = MagicMock()
+        redis.time = AsyncMock(return_value=(1000, 0))
+        tx = redis.pipeline.return_value
+        tx.execute = AsyncMock(return_value=[0, [b"online:" + b"x" * 36]])
+        chat = dict(notificationType="chat-message", recipientUserIds=["online", " offline ", "offline", None, ""])
+        self.queue(fallback=dict(chat, payload={"chatId": "room"}),
+                   explicit=dict(chat, entityId="other", recipientUserIds=["online"]),
+                   missing=chat,
+                   saved=dict(chat, entityId="room", firebaseDeliveryRequested=True, firebaseDevices={"online": {"d": "saved"}}))
+        self.assertEqual(await deliver(self.db, False, self.at, redis), 4)
+        self.assertEqual([call.args[0] for call in tx.zrange.call_args_list],
+                         ["activities:chat:presence:real:room", "activities:chat:presence:real:other"])
+        self.assertEqual([call.args[0]["userId"]["$in"] for call in self.db.users.find.call_args_list],
+                         [["offline"], ["online", "offline"], ["online"]])
+
     async def test_missing_checkpoints_retry_and_storage_errors_propagate(self):
         partial = dict(tokenSuccessCount=1, recipientUserIds=["u"], pendingCounterTracked=True)
         self.queue(first=partial, last=dict(partial, retryCount=4))

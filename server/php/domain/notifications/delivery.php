@@ -74,7 +74,7 @@ function huaweiPush(string $token, array $item): bool
     }
     return $code === "80000000";
 }
-function dispatchPush(Database $db, array $item, array $claim): array
+function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = null): array
 {
     $data = array_map(
         "strval",
@@ -93,7 +93,16 @@ function dispatchPush(Database $db, array $item, array $claim): array
         return [1, 0];
     }
     $snapshot = $item["firebaseDevices"] ?? (isset($item["firebaseDeliveryRequested"]) ? [] : null);
-    $ids = $snapshot === null ? $item["recipientUserIds"] ?? [] : array_map("strval", array_keys(array_filter($snapshot)));
+    if ($snapshot !== null) {
+        $ids = array_map("strval", array_keys(array_filter($snapshot)));
+    } else {
+        $ids = array_values(array_unique(profileStrings($item["recipientUserIds"] ?? [])));
+        if ($ids && ($item["notificationType"] ?? "") === "chat-message") {
+            $room = text($item, "entityId");
+            if ($room === "") $room = text($item["payload"] ?? [], "chatId");
+            if ($room !== "" && $redis !== null) $ids = roomPresence($redis, false, $room, "offline", ...$ids);
+        }
+    }
     $done = array_fill_keys($item["completedPushHashes"] ?? [], true);
     $success = $item["tokenSuccessCount"] ?? 0;
     $failure = $item["tokenFailureCount"] ?? 0;
@@ -151,7 +160,7 @@ function dispatchPush(Database $db, array $item, array $claim): array
     }
     return [$success, $failure];
 }
-function deliverNotifications(Database $db, bool $demo, float $at): int
+function deliverNotifications(Database $db, bool $demo, float $at, ?\Redis $redis = null): int
 {
     $rows = $db->notificationOutbox;
     $ts = jobStamp($at);
@@ -204,7 +213,7 @@ function deliverNotifications(Database $db, bool $demo, float $at): int
             [$ok, $bad] =
                 $demo || ($item["firebaseDeliveryRequested"] ?? true) === false
                     ? [0, 0]
-                    : dispatchPush($db, $item, $claim);
+                    : dispatchPush($db, $item, $claim, $redis);
             $fields += [
                 "status" => "sent",
                 "sentDate" => now(),
