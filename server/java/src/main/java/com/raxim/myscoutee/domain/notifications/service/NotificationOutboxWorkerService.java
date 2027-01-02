@@ -597,11 +597,11 @@ public class NotificationOutboxWorkerService {
                 continue;
             }
             String userId = safeText(user.userId());
-            if (!StringUtils.hasText(userId) || user.devices() == null) {
+            if (!StringUtils.hasText(userId)) {
                 continue;
             }
             for (Device device : user.devices()) {
-                if (device == null || !device.enabled()) {
+                if (!device.enabled()) {
                     continue;
                 }
                 String token = safeText(device.token());
@@ -609,8 +609,7 @@ public class NotificationOutboxWorkerService {
                     // Older outbox records predate Huawei and can only target Firebase registrations.
                     if (PushDestination.fromAddress(token).provider() != PushDestination.Provider.FIREBASE) continue;
                 } else {
-                    Map<String, String> planned = item.getFirebaseDevices() == null ? Map.of()
-                            : item.getFirebaseDevices().getOrDefault(userId, Map.of());
+                    var planned = item.getFirebaseDevices().getOrDefault(userId, Map.of());
                     // Resolve only the saved registration; a revoke/rotation cannot retarget old work.
                     if (!NotificationOutbox.sha256(token).equals(planned.get(safeText(device.deviceId())))) continue;
                 }
@@ -623,7 +622,7 @@ public class NotificationOutboxWorkerService {
     }
 
     private void removeInvalidTokens(List<Recipient> recipients, Set<String> invalidTokens) {
-        if (recipients == null || recipients.isEmpty() || invalidTokens == null || invalidTokens.isEmpty()) return;
+        if (invalidTokens.isEmpty()) return;
         var cleanup = accounts.removeInvalidPushTokens(recipients.stream().map(Recipient::userId).toList(), invalidTokens);
         if (cleanup.changedUsers() > 0) {
             adminTelemetryService.record("notification.tokens.removed", "notifications", "", "system",
@@ -632,9 +631,6 @@ public class NotificationOutboxWorkerService {
     }
 
     private boolean isInvalidToken(String code) {
-        if (code == null) {
-            return false;
-        }
         return "UNREGISTERED".equals(code) || "INVALID_ARGUMENT".equals(code);
     }
 
@@ -771,13 +767,13 @@ public class NotificationOutboxWorkerService {
 
     private void putIfText(Map<String, String> payload, String key, String value) {
         String normalized = safeText(value);
-        if (StringUtils.hasText(key) && StringUtils.hasText(normalized)) {
+        if (StringUtils.hasText(normalized)) {
             payload.put(key, normalized);
         }
     }
 
     private String firstNonBlank(String... values) {
-        for (String value : values == null ? new String[0] : values) {
+        for (String value : values) {
             String normalized = safeText(value);
             if (StringUtils.hasText(normalized)) {
                 return normalized;

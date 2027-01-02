@@ -38,6 +38,12 @@ import com.raxim.myscoutee.common.redis.RedisStreamRetentionService;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
+import java.util.Set;
+import com.raxim.myscoutee.domain.accounts.api.AccountNotifications.Device;
+import com.raxim.myscoutee.domain.accounts.api.AccountNotifications.Recipient;
+import com.raxim.myscoutee.domain.accounts.api.AccountNotifications.TokenCleanup;
+import com.raxim.myscoutee.domain.platform.api.FirebasePushDelivery.FirebaseBatchSendResult;
+import com.raxim.myscoutee.domain.platform.api.FirebasePushDelivery.FirebaseTokenSendResult;
 import java.util.Map;
 import java.util.Optional;
 
@@ -422,6 +428,8 @@ class NotificationOutboxWorkerServiceTest {
     private static final class Queue {
         final MongoTemplate mongo = mock(MongoTemplate.class);
         final NotificationRuleRegistry registry = mock(NotificationRuleRegistry.class);
+        final AccountNotifications accounts = mock(AccountNotifications.class);
+        final AdminTelemetryService telemetry = mock(AdminTelemetryService.class);
         final NotificationPolicy policy = mock(NotificationPolicy.class);
         final FirebasePushDelivery gateway = mock(FirebasePushDelivery.class);
         final NotificationRuleConfig rule = new NotificationRuleConfig();
@@ -439,8 +447,8 @@ class NotificationOutboxWorkerServiceTest {
             when(client.getIfAvailable()).thenReturn(redis);
             stream = mock(StreamOperations.class);
             when(redis.opsForStream()).thenReturn(stream);
-            worker = new NotificationOutboxWorkerService(config, null, mock(AccountNotifications.class),
-                    mock(ChatWebSocketSessionRegistry.class), mongo, client, policy, null, gateway,
+            worker = new NotificationOutboxWorkerService(config, null, accounts,
+                    mock(ChatWebSocketSessionRegistry.class), mongo, client, policy, telemetry, gateway,
                     50, 500, 5, 300000L, 60000L, -1, 25, retention);
             provider = mock(ObjectProvider.class);
             when(provider.getIfAvailable()).thenReturn(registry);
@@ -471,6 +479,29 @@ class NotificationOutboxWorkerServiceTest {
             row.setNotificationType("news");
             row.setLockedUntil("held");
             return row;
+        }
+
+        NotificationOutboxItem multicast(String... addresses) {
+            var row = row("notice", true);
+            row.setDeliveryStrategy("multicast");
+            var plan = new java.util.LinkedHashMap<String, String>();
+            var devices = new java.util.ArrayList<Device>();
+            for (String token : addresses) {
+                String id = "d" + devices.size();
+                plan.put(id, NotificationOutbox.sha256(token));
+                devices.add(new Device(id, token, true));
+            }
+            row.setFirebaseDevices(Map.of("owner", plan));
+            when(accounts.recipients(List.of("owner")))
+                    .thenReturn(List.of(new Recipient("owner", null, null, true, devices)));
+            due(row);
+            return row;
+        }
+
+        Document completion() {
+            var update = ArgumentCaptor.forClass(Update.class);
+            verify(mongo, org.mockito.Mockito.atLeastOnce()).updateFirst(any(Query.class), update.capture(), eq(NotificationOutboxItem.class));
+            return update.getValue().getUpdateObject().get("$set", Document.class);
         }
 
         void due(NotificationOutboxItem... rows) {
@@ -610,6 +641,94 @@ class NotificationOutboxWorkerServiceTest {
                 eq(NotificationOutboxItem.class));
         assertThat(q.active).hasValue(0);
         verify(q.registry).recordRun(eq(RULE), eq(0), eq("failed"), eq("Notification outbox delivery failed."), eq(RULE), any());
+    }
+
+    @Test
+    void firebaseOnlyRemovesConfirmedInvalidAddressesAndCountsChangedUsers() {
+        var q = new Queue();
+        q.multicast("ios:ok", "ios:gone", "ios:invalid", "ios:other", "ios:ok");
+        var tokens = List.of("ios:ok", "ios:gone", "ios:invalid", "ios:other");
+        when(q.gateway.sendMulticast(any(), eq(tokens))).thenReturn(new FirebaseBatchSendResult(1, 3, List.of(
+                FirebaseTokenSendResult.success(), new FirebaseTokenSendResult(false, "UNREGISTERED"),
+                new FirebaseTokenSendResult(false, "INVALID_ARGUMENT"), new FirebaseTokenSendResult(false, "OTHER"))));
+        when(q.accounts.removeInvalidPushTokens(List.of("owner"), Set.of("ios:gone", "ios:invalid")))
+                .thenReturn(new TokenCleanup(2, 1));
+        q.worker.processDueNotifications();
+        verify(q.telemetry).record("notification.tokens.removed", "notifications", "", "system", 2L, Map.of("users", "1"));
+        assertThat(q.completion()).containsEntry("status", "sent").containsEntry("tokenSuccessCount", 1)
+                .containsEntry("tokenFailureCount", 3);
+    }
+
+    @Test
+    void huaweiRestoresTheProviderPrefixForCleanupAndSkipsTelemetryWhenTokenChanged() {
+        var q = new Queue();
+        q.multicast("hms:gone");
+        var huawei = mock(HuaweiPushDelivery.class);
+        when(huawei.send(eq(List.of("gone")), any(), any())).thenReturn(Set.of("gone"));
+        q.worker.setHuaweiPushDelivery(huawei);
+        when(q.accounts.removeInvalidPushTokens(List.of("owner"), Set.of("hms:gone"))).thenReturn(new TokenCleanup(0, 0));
+        q.worker.processDueNotifications();
+        verify(q.accounts).removeInvalidPushTokens(List.of("owner"), Set.of("hms:gone"));
+        verifyNoInteractions(q.telemetry, q.gateway);
+        assertThat(q.completion()).containsEntry("tokenFailureCount", 1);
+    }
+
+    @Test
+    void lostCheckpointLeaseStopsCleanupAndOtherProviders() {
+        var q = new Queue();
+        q.multicast("invalid", "hms:later");
+        when(q.gateway.sendMulticast(any(), eq(List.of("invalid")))).thenReturn(new FirebaseBatchSendResult(0, 1,
+                List.of(new FirebaseTokenSendResult(false, "UNREGISTERED"))));
+        var huawei = mock(HuaweiPushDelivery.class);
+        q.worker.setHuaweiPushDelivery(huawei);
+        org.mockito.Mockito.doReturn(UpdateResult.acknowledged(0, 0L, null)).when(q.mongo)
+                .updateFirst(any(Query.class), any(Update.class), eq(NotificationOutboxItem.class));
+        q.worker.processDueNotifications();
+        verify(q.accounts, never()).removeInvalidPushTokens(any(), any());
+        verifyNoInteractions(huawei);
+        assertThat(q.completion()).containsEntry("status", "pending");
+    }
+
+    @Test
+    void missingProgressOrUnconfirmedRepliesCannotBeTreatedAsSuccess() {
+        for (Document checkpoint : java.util.Arrays.asList(null, new Document())) {
+            var q = new Queue();
+            var row = q.multicast("one");
+            row.setTokenSuccessCount(1);
+            when(q.mongo.getCollectionName(NotificationOutboxItem.class)).thenReturn("notificationOutbox");
+            when(q.mongo.findOne(any(Query.class), eq(Document.class), eq("notificationOutbox"))).thenReturn(checkpoint);
+            q.worker.processDueNotifications();
+            verifyNoInteractions(q.gateway);
+            assertThat(q.completion()).containsEntry("status", "pending");
+        }
+        var q = new Queue();
+        var row = q.multicast("one");
+        row.setDeliveryStrategy("topic");
+        row.setTopicName(" ");
+        when(q.gateway.sendMulticast(any(), any())).thenReturn(new FirebaseBatchSendResult(0, 1,
+                List.of(new FirebaseTokenSendResult(false, null))));
+        q.worker.processDueNotifications();
+        verify(q.gateway).sendMulticast(any(), eq(List.of("one")));
+        verify(q.accounts, never()).removeInvalidPushTokens(any(), any());
+        assertThat(q.completion()).containsEntry("status", "pending");
+    }
+
+    @Test
+    void interruptedProviderStopsTheRemainingGroups() {
+        var q = new Queue();
+        q.multicast("one", "hms:next");
+        var huawei = mock(HuaweiPushDelivery.class);
+        q.worker.setHuaweiPushDelivery(huawei);
+        when(q.gateway.sendMulticast(any(), any())).thenAnswer(call -> {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted");
+        });
+        try {
+            q.worker.processDueNotifications();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally { Thread.interrupted(); }
+        verifyNoInteractions(huawei);
+        assertThat(q.completion()).containsEntry("status", "pending");
     }
 
     @Test
