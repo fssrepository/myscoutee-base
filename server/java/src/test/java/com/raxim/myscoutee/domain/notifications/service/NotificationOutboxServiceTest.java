@@ -105,6 +105,24 @@ class NotificationOutboxServiceTest {
     }
 
     @Test
+    void workspaceQueryKeepsTheFragmentAndLeavesMalformedLinksForInboxValidation() {
+        var repo = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        var accounts = org.mockito.Mockito.mock(AccountNotifications.class);
+        when(repo.insert(any(NotificationOutboxItem.class))).thenAnswer(call -> call.getArgument(0));
+        when(accounts.recipients(any())).thenReturn(List.of(new Recipient("child", "", "a +~*", false, List.of())));
+        var service = new NotificationOutboxService(repo);
+        service.configureDelivery(null, accounts, null);
+        Map.of("%zz", "%zz", "/game?chatId=room%2B&workspaceGroupId=old#part",
+                "/game?chatId=room%2B&workspaceGroupId=a+%2B~%2A#part").forEach((raw, expected) -> {
+            var request = new NotificationIntent("chat-message", "chat", "room", "users", List.of("child"),
+                    "Chat", "Body", raw, null, null, null, Map.of(), "worker");
+            var item = service.enqueueOnce("op", request).orElseThrow();
+            assertThat(item.getClickUrl()).isEqualTo(expected);
+            assertThat(item.getPayload()).containsEntry("workspaceGroupId", "a +~*");
+        });
+    }
+
+    @Test
     void multipleWorkspacesDoNotChooseOneArbitrarilyOrDuplicateTheParent() {
         var repository = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
         when(repository.save(any(NotificationOutboxItem.class))).thenAnswer(invocation -> invocation.getArgument(0));

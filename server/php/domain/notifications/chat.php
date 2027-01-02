@@ -133,7 +133,7 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
     $body = $preview !== ""
         ? ($name === "" ? $preview : $name . ": " . $preview)
         : ($name === "" ? "New chat message" : $name . " sent a message.");
-    $url = "/game?" . http_build_query(["chatId" => $cid, "messageId" => $mid]);
+    $url = "/game?" . chatQuery(["chatId" => $cid, "messageId" => $mid]);
     $logo = text($brand, "logoUrl");
     $icon = text($v, "senderImageUrl") ?: $logo;
     $payload = [
@@ -248,6 +248,11 @@ function notifyAccess(Context $ctx, array $opts, array $row, string $actor, arra
     storeChatAlert($ctx, $settings, $ids, $actor, $row["_id"], $ts, $payload, $opts, $operation);
 }
 
+function chatQuery(array $values): string
+{
+    return str_replace("%7E", "~", http_build_query($values, "", "&"));
+}
+
 function mergePendingChatAlert(
     object $rows, string $collapse, int $threshold, array $ids, array $snapshot, string $sender, string $now,
 ): ?array {
@@ -289,7 +294,7 @@ function storeChatAlert(
     [, $snapshot, $enabled] = $settings;
     if (isset($payload["workspaceGroupId"])) {
         $payload["url"] .= (str_contains($payload["url"], "?") ? "&" : "?")
-            . http_build_query(["workspaceGroupId" => $payload["workspaceGroupId"]]);
+            . chatQuery(["workspaceGroupId" => $payload["workspaceGroupId"]]);
     }
     $entity = $payload["entityType"] ?? "chat";
     ["title" => $title, "body" => $body, "url" => $url, "icon" => $icon, "badge" => $logo] = $payload;

@@ -60,6 +60,9 @@ export function deliveryDevices(user, firebase, huawei) {
     .filter(([id, token]) => id && (token.startsWith('hms:') ? huawei : firebase))
     .map(([id, token]) => [id, digest(token)]));
 }
+function queryString(values) {
+  return new URLSearchParams(values).toString().replaceAll('*', '%2A').replaceAll('%7E', '~');
+}
 export async function notify(req, cid, copies, v) {
   const sender = text(v, 'senderId');
   if (text(v, 'senderGender').toLowerCase() === 'system') return;
@@ -79,7 +82,7 @@ export async function notify(req, cid, copies, v) {
   const preview = content.length > 140 ? content.slice(0, 137).toWellFormed() + '...' : content;
   const body = preview ? (name ? name + ': ' + preview : preview) : (name ? name + ' sent a message.' : 'New chat message');
   const millis = chatDate(ts, true)?.time;
-  const url = '/game?' + new URLSearchParams({ chatId: cid, messageId: mid }),
+  const url = '/game?' + queryString({ chatId: cid, messageId: mid }),
     logo = brand.logoUrl || '',
     icon = text(v, 'senderImageUrl') || logo;
   const payload = {
@@ -214,7 +217,7 @@ async function mergePending(rows, collapseKey, threshold, ids, snapshot, sender,
 
 async function store(db, { snapshot, firebase, huawei }, ids, sender, cid, ts, payload, session, operation) {
   if (payload.workspaceGroupId) {
-    const query = new URLSearchParams({ workspaceGroupId: payload.workspaceGroupId });
+    const query = queryString({ workspaceGroupId: payload.workspaceGroupId });
     payload.url += (payload.url.includes('?') ? '&' : '?') + query;
   }
   const { title, body, url, icon, badge: logo, entityType = 'chat' } = payload;

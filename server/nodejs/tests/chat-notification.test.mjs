@@ -105,7 +105,7 @@ test('push previews trim UTF-16 safely and preserve full text, delivery scope an
     ['x'.repeat(141), 'x'.repeat(137) + '...'],
     ['x'.repeat(136) + '😀abc', 'x'.repeat(136) + '�...'],
   ]) {
-    await notify(req, 'room +', rooms, { ...event, text, senderImageUrl: ' icon ' });
+    await notify(req, 'room +~*', rooms, { ...event, text, senderImageUrl: ' icon ' });
     const row = inserted.at(-1);
     assert.deepEqual(row.recipientUserIds, ['parent']);
     assert.equal(row.body, 'Ada: ' + preview);
@@ -113,7 +113,7 @@ test('push previews trim UTF-16 safely and preserve full text, delivery scope an
     assert.equal(row.payload.text, text);
     assert.equal(row.payload.timestampMillis, '1767225600000');
     assert.equal(row.iconUrl, 'icon');
-    assert.equal(row.clickUrl, '/game?chatId=room+%2B&messageId=m+1');
+    assert.equal(row.clickUrl, '/game?chatId=room+%2B~%2A&messageId=m+1');
     assert.equal(inbox.at(-1).recipientUserId, 'parent');
     assert.deepEqual(updates.at(-1), ['parent']);
   }
@@ -143,12 +143,12 @@ test('missing preview fields, invalid timestamps, empty audiences and storage fa
 test('workspace links follow the child profile before resolving its inbox account', async () => {
   const { req, inserted, inbox, users } = fixture();
   const child = users.find(u => u.userId === 'offline');
-  child.workspaceGroupId = ' team + ';
+  child.workspaceGroupId = ' team +~* ';
   await notify(req, 'room', rooms, event);
-  const target = '/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B';
+  const target = '/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B~%2A';
   assert.equal(inserted[0].clickUrl, target);
   assert.equal(inbox[0].actionPath, target);
-  assert.equal(inbox[0].payload.workspaceGroupId, 'team +');
+  assert.equal(inbox[0].payload.workspaceGroupId, 'team +~*');
   assert.equal(inbox[0].recipientUserId, 'parent');
   users.push({ userId: 'sibling', accountUserId: 'parent', workspaceGroupId: 'another' });
   await notify(req, 'room', [{ ownerUserId: 'sibling', memberIds: ['offline'] }], event);
@@ -157,7 +157,7 @@ test('workspace links follow the child profile before resolving its inbox accoun
   assert.deepEqual(inserted[1].recipientUserIds, ['parent']);
   const row = { _id: 'pair', version: 0, status: 'pending', requestedAtIso: 'request' };
   await notifyAccess(req, {}, row, 'me', child);
-  assert.equal(inserted[2].clickUrl, '/game?workspaceGroupId=team+%2B');
+  assert.equal(inserted[2].clickUrl, '/game?workspaceGroupId=team+%2B~%2A');
   assert.equal(inbox[2].actionPath, inserted[2].clickUrl);
   assert.equal(inbox[2].kind, 'contact-chat-requested');
   await notifyAccess(req, {}, { ...row, version: 1, status: 'approved', decidedAtIso: 'decision' }, 'me', { userId: 'parent' });

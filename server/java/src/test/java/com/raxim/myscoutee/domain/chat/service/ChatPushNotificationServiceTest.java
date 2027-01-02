@@ -31,7 +31,7 @@ class ChatPushNotificationServiceTest {
     private final ChatPushNotificationService notifications = new ChatPushNotificationService(profiles, outbox, sockets);
 
     private ChatStreamEvent message(String name, String text, String instant) {
-        return ChatStreamEvent.message("room +", "m 1", "c", "sender", name, "", "", "", text, instant,
+        return ChatStreamEvent.message("room +~*", "m 1", "c", "sender", name, "", "", "", text, instant,
                 List.of(), null, null, null, null, null, null, null, List.of(), List.of());
     }
 
@@ -68,7 +68,7 @@ class ChatPushNotificationServiceTest {
                 "Ada: " + "x".repeat(137) + "...", "Ada: " + "x".repeat(136) + "\uFFFD...");
         var last = all.getLast();
         assertThat(last.payload()).containsEntry("text", split).containsEntry("timestampMillis", "1767225600000");
-        assertThat(last.clickUrl()).isEqualTo("/game?chatId=room+%2B&messageId=m+1");
+        assertThat(last.clickUrl()).isEqualTo("/game?chatId=room+%2B~%2A&messageId=m+1");
         assertThat(last.iconUrl()).isEqualTo("icon");
         assertThat(last.title()).isEqualTo("Ada");
         assertThat(last.recipientUserIds()).containsExactly("offline");

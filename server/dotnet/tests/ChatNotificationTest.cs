@@ -215,7 +215,7 @@ public sealed class ChatNotificationTest
             frame["senderImageUrl"] = time == stamp ? " icon " : "";
             frame["sentAtIso"] = time;
             frame["text"] = text;
-            await ChatAlerts.Notify(ctx, "room +", rooms, frame);
+            await ChatAlerts.Notify(ctx, "room +~*", rooms, frame);
             var row = inserted[^1];
             Assert.AreEqual("parent", row["recipientUserIds"].AsBsonArray.Single().AsString);
             Assert.AreEqual(name == "" ? "Chat" : "Ada", row.Text("title"));
@@ -223,16 +223,16 @@ public sealed class ChatNotificationTest
             Assert.AreEqual(text, row["payload"]["text"].AsString);
             Assert.AreEqual(time == stamp ? "1767225600000" : "", row.Object("payload").Text("timestampMillis"));
             Assert.AreEqual(time == stamp ? "icon" : "logo", row.Text("iconUrl"));
-            Assert.AreEqual("/game?chatId=room+%2B&messageId=m+1", row.Text("clickUrl"));
+            Assert.AreEqual("/game?chatId=room+%2B~%2A&messageId=m+1", row.Text("clickUrl"));
         }
         Assert.AreEqual(6, inserted.Count);
         var child = users.Rows.Single(u => u.Text("userId") == "offline");
-        child["workspaceGroupId"] = " team + ";
+        child["workspaceGroupId"] = " team +~* ";
         await ChatAlerts.Notify(ctx, "room", rooms, frame);
-        const string target = "/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B";
+        const string target = "/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B~%2A";
         Assert.AreEqual(target, inserted[^1].Text("clickUrl"));
         Assert.AreEqual(target, latest.Text("actionPath"));
-        Assert.AreEqual("team +", latest.Object("payload").Text("workspaceGroupId"));
+        Assert.AreEqual("team +~*", latest.Object("payload").Text("workspaceGroupId"));
         users.Rows.Add(new Doc("userId", "sibling").Add("accountUserId", "parent").Add("workspaceGroupId", "another"));
         await ChatAlerts.Notify(ctx, "room", [new Doc("ownerUserId", "sibling").Add("memberIds", new BsonArray { "offline" })], frame);
         Assert.IsFalse(latest.Object("payload").Contains("workspaceGroupId"));
@@ -242,7 +242,7 @@ public sealed class ChatNotificationTest
             .CreateDelegate<Func<HttpContext, IClientSessionHandle, Doc, string, Doc, Task>>();
         var invite = new Doc("_id", "pair").Add("version", 0).Add("status", "pending").Add("requestedAtIso", "request");
         await notifyAccess(ctx, null, invite, "me", child);
-        Assert.AreEqual("/game?workspaceGroupId=team+%2B", latest.Text("actionPath"));
+        Assert.AreEqual("/game?workspaceGroupId=team+%2B~%2A", latest.Text("actionPath"));
         Assert.AreEqual("contact-chat-requested", latest.Text("kind"));
         invite["status"] = "approved";
         invite["version"] = 1;

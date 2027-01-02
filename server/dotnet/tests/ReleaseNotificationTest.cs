@@ -17,9 +17,9 @@ public sealed class ReleaseNotificationTest
     public async Task OnlyPrimaryOperatorsAreCheckedForPriorDelivery()
     {
         var previous = Environment.GetEnvironmentVariable("OPERATOR_USER");
+        var bootstrap = Environment.GetEnvironmentVariable("OPERATOR_BOOTSTRAP_EMAIL");
         try
         {
-            Environment.SetEnvironmentVariable("OPERATOR_USER", "operator@example.org");
             var users = new MongoRead.Script("users") {
                 Rows = [new BsonDocument("userId", "child").Add("workspaceGroupId", "g"),
                     new BsonDocument(), new BsonDocument("userId", "owner").Add("workspaceGroupId", " ")]
@@ -29,6 +29,10 @@ public sealed class ReleaseNotificationTest
             };
             var notify = typeof(ChatAlerts).Assembly.GetType("MyScoutee.ReleaseAlerts").GetMethod("Notify")
                 .CreateDelegate<Func<Bootstrap.Store, Catalog, IMongoDatabase, string, Task>>();
+            Environment.SetEnvironmentVariable("OPERATOR_USER", " ; ");
+            Environment.SetEnvironmentVariable("OPERATOR_BOOTSTRAP_EMAIL", null);
+            await notify(null, null, null, "no-recipients");
+            Environment.SetEnvironmentVariable("OPERATOR_USER", "operator@example.org");
             await notify(null, null, null, " ");
             await notify(null, null, users.Database(), "v2");
             Assert.IsTrue(users.Filter["operator"].AsBoolean);
@@ -116,6 +120,10 @@ public sealed class ReleaseNotificationTest
             }
             finally { Environment.SetEnvironmentVariable("FIREBASE_ENABLED", firebase); }
         }
-        finally { Environment.SetEnvironmentVariable("OPERATOR_USER", previous); }
+        finally
+        {
+            Environment.SetEnvironmentVariable("OPERATOR_USER", previous);
+            Environment.SetEnvironmentVariable("OPERATOR_BOOTSTRAP_EMAIL", bootstrap);
+        }
     }
 }

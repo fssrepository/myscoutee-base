@@ -234,6 +234,10 @@ fn value<'a>(p: &'a Payload, key: &str) -> &'a str {
     p.get(key).map(|s| s.trim()).unwrap_or_default()
 }
 
+pub(crate) fn notification_query(encoded: String) -> String {
+    encoded.replace('*', "%2A").replace("%7E", "~")
+}
+
 fn saved_branding(payload: &Payload) -> Option<ResolvedDeploymentBranding> {
     let field = |key: &str, legacy: &str| {
         let current = payload.get(key);
@@ -363,17 +367,19 @@ impl Outbox<'_> {
                 payload.insert("workspaceGroupName".into(), space.name.clone());
             }
             let raw = value(&payload, "url");
-            let (link, fragment) = raw.split_at(raw.find('#').unwrap_or(raw.len()));
-            let (path, query) = link.split_once('?').unwrap_or((link, ""));
-            let mut pairs = url::form_urlencoded::parse(query.as_bytes())
-                .filter(|(k, _)| k != "workspaceGroupId")
-                .collect::<Vec<_>>();
-            pairs.push(("workspaceGroupId".into(), group.into()));
-            pairs.sort_by(|a, b| a.0.cmp(&b.0));
-            let q = url::form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(pairs)
-                .finish();
-            payload.insert("url".into(), format!("{path}?{q}{fragment}"));
+            if crate::common::valid_percent_escapes(raw) {
+                let (link, fragment) = raw.split_at(raw.find('#').unwrap_or(raw.len()));
+                let (path, query) = link.split_once('?').unwrap_or((link, ""));
+                let mut pairs = url::form_urlencoded::parse(query.as_bytes())
+                    .filter(|(k, _)| k != "workspaceGroupId")
+                    .collect::<Vec<_>>();
+                pairs.push(("workspaceGroupId".into(), group.into()));
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                let q = notification_query(url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(pairs)
+                    .finish());
+                payload.insert("url".into(), format!("{path}?{q}{fragment}"));
+            }
         }
         ids = distinct_ids(ids.iter().map(String::as_str));
         if !missing.is_empty() {
@@ -893,6 +899,53 @@ mod tests {
             assert_eq!(payload.get_str("productLogoUrl").unwrap(), "/logo");
             assert_eq!(payload.contains_key("roleTarget"), user == "both");
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_and_default_groups_keep_distinct_receipts_and_invalid_links() {
+        let users = cursor("users", vec![doc!{"userId":"one","workspaceGroupId":"space"}, doc!{"userId":"two"}]);
+        let mut replies = vec![users, branding(), queued("first")];
+        replies.extend(pending());
+        replies.extend([branding(), queued("second")]);
+        replies.extend(pending());
+        let mongo = Mongo::new(replies).await;
+        let routing = Routing {
+            workspaces: Some(|_, keys| {
+                assert_eq!(keys, ["space"]);
+                Box::pin(async { Ok(HashMap::from([("space".into(), Workspace {
+                    base_id: Some("group".into()), ..Default::default()
+                })])) })
+            }), ..Default::default()
+        };
+        let queue = Outbox { db: &mongo.db, routing, demo: true, firebase: false, group: None };
+        let mut request = NotificationIntent { r#type: "alert".into(), created_user: "one".into(),
+            recipient_user_ids: vec!["one".into(), "two".into()], click_url: "%zz".into(), ..Default::default() };
+        assert_eq!(queue.enqueue_once("op", &request).await.unwrap().unwrap().id, "first");
+        request.recipient_user_ids.clear();
+        assert!(queue.enqueue_once("op", &request).await.unwrap().is_none());
+        let commands = mongo.commands();
+        for (index, op) in [(2, "group:op"), (6, "op")] {
+            assert_eq!(commands[index].get_document("query").unwrap(), &doc!{"_id":format!("operation:{}", hash(op))});
+            assert_eq!(inserted(&commands[index]).get_str("clickUrl").unwrap(), "%zz");
+        }
+    }
+
+    #[tokio::test]
+    async fn already_loaded_parent_is_reused_and_an_unresolved_workspace_keeps_its_id() {
+        let users = cursor("users", vec![doc!{"userId":"child","workspaceGroupId":"a +~*","accountUserId":"parent"},
+            doc!{"userId":"parent"}]);
+        let mut replies = vec![users, branding(), doc!{"ok":1,"value":{"_id":"saved","entityType":"operator"}}];
+        replies.extend(pending());
+        let mongo = Mongo::new(replies).await;
+        let routing = Routing { workspaces: Some(|_, _| Box::pin(async { Ok(HashMap::new()) })), ..Default::default() };
+        let queue = Outbox { db: &mongo.db, routing, demo: false, firebase: true, group: None };
+        let request = NotificationIntent { r#type: "release-available".into(), entity_type: "operator".into(),
+            recipient_user_ids: vec!["child".into(), "parent".into()], click_url: "/game#part".into(), ..Default::default() };
+        assert_eq!(queue.enqueue_once("op", &request).await.unwrap().unwrap().id, "saved");
+        let commands = mongo.commands();
+        let row = inserted(&commands[2]);
+        assert_eq!(row.get_str("clickUrl").unwrap(), "/game?workspaceGroupId=a+%2B~%2A#part");
+        assert_eq!(row.get_array("recipientUserIds").unwrap(), &[Bson::String("parent".into())]);
     }
 
     #[tokio::test]

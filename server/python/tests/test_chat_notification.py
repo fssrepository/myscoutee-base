@@ -106,16 +106,16 @@ class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_workspace_links_follow_child_profile_before_resolving_parent(self):
         profiles = self.db.users.find.return_value.__aiter__.return_value
         child = next(u for u in profiles if u["userId"] == "offline")
-        child["workspaceGroupId"] = " team + "
+        child["workspaceGroupId"] = " team +~* "
         await notify(self.req, "room", self.rooms, self.event)
-        target = "/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B"
+        target = "/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B~%2A"
 
         def inbox():
             return self.db.userNotifications.bulk_write.await_args.args[0][0]._doc["$setOnInsert"]
 
         self.assertEqual(self.insert.await_args.args[0]["clickUrl"], target)
         self.assertEqual(inbox()["actionPath"], target)
-        self.assertEqual(inbox()["payload"]["workspaceGroupId"], "team +")
+        self.assertEqual(inbox()["payload"]["workspaceGroupId"], "team +~*")
         self.assertEqual(inbox()["recipientUserId"], "parent")
         profiles.append(dict(userId="sibling", accountUserId="parent", workspaceGroupId="another"))
         await notify(self.req, "room", [dict(ownerUserId="sibling", memberIds=["offline"])], self.event)
@@ -127,7 +127,7 @@ class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
         await notify_access(self.req, session, row, "me", child)
         self.assertIs(self.db.deploymentConfigurations.find_one.await_args.kwargs["session"], session)
         self.assertIs(self.insert.await_args.kwargs["session"], session)
-        self.assertEqual(inbox()["actionPath"], "/game?workspaceGroupId=team+%2B")
+        self.assertEqual(inbox()["actionPath"], "/game?workspaceGroupId=team+%2B~%2A")
         self.assertEqual(inbox()["kind"], "contact-chat-requested")
         row.update(version=1, status="approved", decidedAtIso="decision")
         await notify_access(self.req, object(), row, "me", dict(userId="parent"))
@@ -166,7 +166,7 @@ class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
             ("x" * 141, "x" * 137 + "..."),
             ("x" * 136 + "😀abc", "x" * 136 + "�..."),
         ]:
-            await notify(self.req, "room +", self.rooms, dict(self.event, text=text, senderImageUrl=" icon "))
+            await notify(self.req, "room +~*", self.rooms, dict(self.event, text=text, senderImageUrl=" icon "))
             row = self.insert.await_args.args[0]
             self.assertEqual(row["recipientUserIds"], ["parent"])
             self.assertEqual(row["title"], "Ada")
@@ -174,7 +174,7 @@ class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["payload"]["text"], text)
             self.assertEqual(row["payload"]["timestampMillis"], "1767225600000")
             self.assertEqual(row["iconUrl"], "icon")
-            self.assertEqual(row["clickUrl"], "/game?chatId=room+%2B&messageId=m+1")
+            self.assertEqual(row["clickUrl"], "/game?chatId=room+%2B~%2A&messageId=m+1")
             self.assertEqual(self.db.users.update_many.await_args.args[0]["userId"]["$in"], ["parent"])
         self.assertEqual(self.insert.await_count, 3)
         self.assertEqual(self.db.userNotifications.bulk_write.await_count, 3)

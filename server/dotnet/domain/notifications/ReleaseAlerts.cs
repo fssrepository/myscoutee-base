@@ -4,11 +4,13 @@ namespace MyScoutee;
 static class ReleaseAlerts
 {
     static readonly Doc Fields = Doc.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "../../resources/platform/release-notification.json")));
-    static readonly string[] Emails = Regex.Split((Env("OPERATOR_USER") + " " + Env("OPERATOR_BOOTSTRAP_EMAIL")).ToLowerInvariant(), @"[,;\s]+").Where(s => s.Length > 0).ToArray();
     public static async Task Notify(Store store, Catalog catalog, IMongoDatabase db, string tag)
     {
-        if (Emails.Length == 0 || string.IsNullOrWhiteSpace(tag)) return;
-        var where = new Doc { { "email", new Doc("$in", new BsonArray(Emails)) }, { "operator", true }, { "status", new Doc("$ne", "D") } };
+        if (string.IsNullOrWhiteSpace(tag)) return;
+        var addresses = Env("OPERATOR_USER") + " " + Env("OPERATOR_BOOTSTRAP_EMAIL");
+        var emails = Regex.Split(addresses.ToLowerInvariant(), @"[,;\s]+").Where(s => s.Length > 0).ToArray();
+        if (emails.Length == 0) return;
+        var where = new Doc { { "email", new Doc("$in", new BsonArray(emails)) }, { "operator", true }, { "status", new Doc("$ne", "D") } };
         var projection = new Doc { { "userId", 1 }, { "workspaceGroupId", 1 }, { "devices", 1 }, { "locationCoordinates", 1 }, { "integrationAccess", 1 } };
         Dictionary<string, string>? labels = null;
         var rows = db.Table("notificationOutbox");

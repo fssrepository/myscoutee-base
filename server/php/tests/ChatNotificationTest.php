@@ -14,7 +14,7 @@ $ctx->server->redis = new class extends \Redis {
     use ChatPresence;
     public function __construct() {}
 };
-presence($ctx, "room +", "join", "online", uuid());
+presence($ctx, "room +~*", "join", "online", uuid());
 $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox = $db->userNotifications = new class {
     public array $inserted = [];
     public bool $fail = false;
@@ -79,8 +79,8 @@ $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox =
 };
 $rooms = [["ownerUserId" => "me", "memberIds" => [" offline ", "offline", "online", "other", "blocked", null, ""]]];
 $frame = ["senderId" => "me", "id" => "m 1"];
-foreach (["me", "online", "blocked", "other"] as $uid) notifyChat($ctx, "room +", [["ownerUserId" => $uid]], $frame);
-notifyChat($ctx, "room +", $rooms, ["senderGender" => " SYSTEM "] + $frame);
+foreach (["me", "online", "blocked", "other"] as $uid) notifyChat($ctx, "room +~*", [["ownerUserId" => $uid]], $frame);
+notifyChat($ctx, "room +~*", $rooms, ["senderGender" => " SYSTEM "] + $frame);
 if ($tables->inserted) throw new \RuntimeException("Notified hidden or connected member");
 $stamp = "2026-01-01T01:00:00+01:00";
 $prefix = str_repeat("x", 136);
@@ -92,22 +92,22 @@ foreach ([
     ["", "hello", "1970-01-01T00:00:00.000999Z", "hello"],
     ["", "", "", "New chat message"],
 ] as [$name, $content, $ts, $expected]) {
-    notifyChat($ctx, "room +", $rooms, $frame + ["senderName" => $name, "text" => $content, "sentAtIso" => $ts,
+    notifyChat($ctx, "room +~*", $rooms, $frame + ["senderName" => $name, "text" => $content, "sentAtIso" => $ts,
         "senderImageUrl" => $ts === $stamp ? " icon " : ""]);
     $row = end($tables->inserted);
     if ($row["recipientUserIds"] !== ["parent"] || $row["title"] !== ($name === "" ? "Chat" : "Ada")
         || $row["body"] !== $expected || $row["payload"]["text"] !== $content
         || ($row["payload"]["timestampMillis"] ?? null) !== ($ts === $stamp ? "1767225600000" : null)
-        || $row["iconUrl"] !== ($ts === $stamp ? "icon" : "logo") || $row["clickUrl"] !== "/game?chatId=room+%2B&messageId=m+1") {
+        || $row["iconUrl"] !== ($ts === $stamp ? "icon" : "logo") || $row["clickUrl"] !== "/game?chatId=room+%2B~%2A&messageId=m+1") {
         throw new \RuntimeException("Incorrect notification preview or metadata");
     }
 }
 if (count($tables->inserted) !== 6) throw new \RuntimeException("Missed or duplicated notification");
-$tables->space = " team + ";
+$tables->space = " team +~* ";
 notifyChat($ctx, "room", $rooms, $frame);
-$target = "/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B";
+$target = "/game?chatId=room&messageId=m+1&workspaceGroupId=team+%2B~%2A";
 if ($tables->inbox["actionPath"] !== $target || end($tables->inserted)["clickUrl"] !== $target
-    || $tables->inbox["payload"]["workspaceGroupId"] !== "team +") {
+    || $tables->inbox["payload"]["workspaceGroupId"] !== "team +~*") {
     throw new \RuntimeException("Lost recipient workspace");
 }
 notifyChat($ctx, "room", [["ownerUserId" => "sibling", "memberIds" => ["offline"]]], $frame);
@@ -115,7 +115,7 @@ if (isset($tables->inbox["payload"]["workspaceGroupId"]) || $tables->inbox["acti
     throw new \RuntimeException("Selected one of multiple workspaces");
 }
 $invite = ["_id" => "pair", "version" => 0, "status" => "pending", "requestedAtIso" => "request"];
-foreach ([" team + " => "team+%2B", "0" => "0"] as $space => $encoded) {
+foreach ([" team +~* " => "team+%2B~%2A", "0" => "0"] as $space => $encoded) {
     notifyAccess($ctx, [], $invite, "me", ["userId" => "offline", "accountUserId" => "parent", "workspaceGroupId" => (string) $space]);
     if ($tables->inbox["actionPath"] !== "/game?workspaceGroupId=" . $encoded || $tables->inbox["kind"] !== "contact-chat-requested") {
         throw new \RuntimeException("Missing workspace on invitation");
@@ -137,14 +137,14 @@ if ((array) deliveryDevices($tables->parent, false, true) !== ["0" => hash("sha2
 $real = snapshotContext(["userId" => "me"], "/chat", null, $db);
 $real->server->redis = $ctx->server->redis;
 foreach ([$rooms, [["ownerUserId" => "parent"]]] as $audience) {
-    notifyChat($real, "room +", $audience, $frame);
+    notifyChat($real, "room +~*", $audience, $frame);
     $row = end($tables->inserted);
     if (!$row["firebaseDeliveryRequested"] || (array) $row["firebaseDevices"]->parent !== ["web" => hash("sha256", "two")]) {
         throw new \RuntimeException("Invalid device snapshot for account");
     }
 }
 $tables->active = "false";
-notifyChat($real, "room +", $rooms, $frame);
+notifyChat($real, "room +~*", $rooms, $frame);
 if (end($tables->inserted)["firebaseDeliveryRequested"]) throw new \RuntimeException("String flag enabled chat push");
 $before = count($tables->inserted);
 $tables->counted = [];
@@ -194,7 +194,7 @@ try {
 } catch (\MongoDB\Driver\Exception\RuntimeException) {}
 $tables->old = null;
 try {
-    notifyChat($ctx, "room +", $rooms, $frame);
+    notifyChat($ctx, "room +~*", $rooms, $frame);
     throw new \RuntimeException("Suppressed storage failure");
 } catch (\MongoDB\Driver\Exception\RuntimeException) {}
 echo "PASS offline chat recipients, notification preview and timestamp\n";

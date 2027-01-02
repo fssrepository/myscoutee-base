@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text;
 using System.Security.Cryptography;
 using StackExchange.Redis;
@@ -85,6 +84,8 @@ public static class ChatAlerts
         return devices;
     }
 
+    static string QueryValue(string value) => Uri.EscapeDataString(value).Replace("%20", "+");
+
     public static async Task Notify(HttpContext ctx, string cid, List<Doc> copies, View v)
     {
         string Field(string k) => (v.GetValueOrDefault(k)?.ToString() ?? "").Trim();
@@ -108,7 +109,7 @@ public static class ChatAlerts
         var body = preview != ""
             ? (name == "" ? preview : name + ": " + preview)
             : (name == "" ? "New chat message" : name + " sent a message.");
-        var url = "/game?chatId=" + WebUtility.UrlEncode(cid) + "&messageId=" + WebUtility.UrlEncode(mid);
+        var url = "/game?chatId=" + QueryValue(cid) + "&messageId=" + QueryValue(mid);
         var logo = brand.Text("logoUrl"); var icon = Field("senderImageUrl") == "" ? logo : Field("senderImageUrl");
         var payload = new Doc(NotificationBrand(brand)) { { "chatId", cid }, { "messageId", mid }, { "senderId", sender }, { "senderName", name }, { "chatTitle", title }, { "text", content }, { "notification_title_key", "notification.kind.chat-message.title" }, { "notification_message_key", "notification.kind.chat-message.message" }, { "type", "chat-message" }, { "title", title }, { "body", body }, { "url", url }, { "tag", "chat-" + cid }, { "icon", icon }, { "badge", logo } };
         if (settings.space != "") payload["workspaceGroupId"] = settings.space;
@@ -237,7 +238,7 @@ public static class ChatAlerts
         var space = payload.Text("workspaceGroupId");
         if (space != "")
         {
-            url += (url.Contains('?') ? "&" : "?") + "workspaceGroupId=" + WebUtility.UrlEncode(space);
+            url += (url.Contains('?') ? "&" : "?") + "workspaceGroupId=" + QueryValue(space);
             payload["url"] = url;
         }
         var hash = Digest(string.Join("\n", payload.Names.Order(StringComparer.Ordinal).Select(k => k + "=" + payload.Text(k))));

@@ -174,10 +174,11 @@ public class ChatPushNotificationService {
         if (!StringUtils.hasText(chatId)) {
             return DEFAULT_CLICK_URL;
         }
-        return DEFAULT_CLICK_URL + "?chatId="
-                + java.net.URLEncoder.encode(chatId, java.nio.charset.StandardCharsets.UTF_8)
-                + "&messageId=" + java.net.URLEncoder.encode(
-                        safeText(event.id()), java.nio.charset.StandardCharsets.UTF_8);
+        return DEFAULT_CLICK_URL + "?chatId=" + queryValue(chatId) + "&messageId=" + queryValue(safeText(event.id()));
+    }
+
+    private String queryValue(String value) {
+        return org.springframework.web.util.UriUtils.encode(value, java.nio.charset.StandardCharsets.UTF_8).replace("%20", "+");
     }
 
     private String buildNotificationTag(ChatStreamEvent event) {

@@ -127,10 +127,12 @@ impl Chats<'_> {
                 (sent.unix_timestamp_nanos() / 1000000).to_string(),
             );
         }
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("chatId", id)
-            .append_pair("messageId", key)
-            .finish();
+        let query = crate::domain::notifications::service::notification_query(
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("chatId", id)
+                .append_pair("messageId", key)
+                .finish(),
+        );
         Some(NotificationIntent {
             r#type: "chat-message".into(),
             entity_type: "chat".into(),
@@ -190,7 +192,7 @@ mod tests {
             member_ids: vec!["me".into(), " offline ".into(), "online".into()],
             ..Default::default()
         }];
-        let (_, _live) = service.sessions.register(false, "room +", "online");
+        let (_, _live) = service.sessions.register(false, "room +~*", "online");
         let timestamp = "2026-01-01T01:00:00+01:00";
         for (name, text, at, body, ms) in [
             ("Ada", "x".repeat(140), timestamp, format!("Ada: {}", "x".repeat(140)), Some("1767225600000")),
@@ -201,14 +203,14 @@ mod tests {
             ("", "".into(), "", "New chat message".into(), None),
         ] {
             let event = json!({"senderId":"me","senderName":name,"id":"m 1","text":text,"sentAtIso":at,"senderImageUrl":" icon "});
-            let intent = service.chat_notification(&rooms, "room +", &event).unwrap();
+            let intent = service.chat_notification(&rooms, "room +~*", &event).unwrap();
             assert_eq!(intent.body, body);
             assert_eq!(intent.title, if name.is_empty() { "Chat" } else { name });
             assert_eq!(intent.payload["text"], text);
             assert_eq!(intent.payload.get("timestampMillis").map(String::as_str), ms);
             assert_eq!(intent.recipient_user_ids, ["offline"]);
             assert_eq!(intent.icon_url, "icon");
-            assert_eq!(intent.click_url, "/game?chatId=room+%2B&messageId=m+1");
+            assert_eq!(intent.click_url, "/game?chatId=room+%2B~%2A&messageId=m+1");
         }
         assert!(mongo.commands().is_empty());
     }
