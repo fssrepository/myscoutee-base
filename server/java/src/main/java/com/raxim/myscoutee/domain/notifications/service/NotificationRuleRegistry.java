@@ -96,7 +96,16 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
                 && safeText(key).equals(rule.getRuleKey())).findFirst().orElse(null);
     }
 
-    private record IntervalSpec(int amount, String unit, int seconds, int minutes) {}
+    private static final Map<String, Integer> UNIT_SECONDS = Map.of(
+            INTERVAL_UNIT_YEARS, 31536000, INTERVAL_UNIT_MONTHS, 2592000,
+            INTERVAL_UNIT_WEEKS, 604800, INTERVAL_UNIT_DAYS, 86400,
+            INTERVAL_UNIT_HOURS, 3600, INTERVAL_UNIT_MINUTES, 60, INTERVAL_UNIT_SECONDS, 1);
+
+    private record IntervalSpec(int amount, String unit, long durationSeconds) {
+        // Clamp independently so overflowing seconds cannot shorten a valid minute interval.
+        int seconds() { return (int) Math.min(Integer.MAX_VALUE, durationSeconds); }
+        int minutes() { return (int) Math.min(Integer.MAX_VALUE, 1 + (durationSeconds - 1) / 60); }
+    }
 
     protected NotificationRuleRegistry(
             NotificationRuleConfigsRepository notificationRuleConfigsRepository,
@@ -942,81 +951,23 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private IntervalSpec intervalSpec(NotificationRuleConfig.Timing timing) {
-        return intervalSpec(
-                timing == null ? null : timing.getIntervalAmount(),
-                timing == null ? null : timing.getIntervalUnit(),
-                timing == null ? null : timing.getIntervalSeconds(),
-                timing == null ? null : timing.getIntervalMinutes());
+        return intervalSpec(timing.getIntervalAmount(), timing.getIntervalUnit(),
+                timing.getIntervalSeconds(), timing.getIntervalMinutes());
     }
 
     private IntervalSpec intervalSpec(Integer amountValue, String unitValue, Integer secondsValue, Integer minutesValue) {
-        int amount = Math.max(1, valueOrDefault(amountValue, 0));
-        String unit = normalizeIntervalUnit(unitValue);
-        if (valueOrDefault(amountValue, 0) > 0 && StringUtils.hasText(unit)) {
-            int seconds = Math.max(1, amount * intervalUnitSeconds(unit));
-            return new IntervalSpec(amount, unit, seconds, Math.max(1, (int) Math.ceil(seconds / 60.0d)));
+        int amount = valueOrDefault(amountValue, 0);
+        String unit = safeText(unitValue);
+        if (amount > 0 && UNIT_SECONDS.containsKey(unit)) {
+            return new IntervalSpec(amount, unit, (long) amount * UNIT_SECONDS.get(unit));
         }
-        int fallbackMinutes = intervalMinutesFromValues(secondsValue, minutesValue);
-        int seconds = Math.max(1, valueOrDefault(secondsValue, fallbackMinutes * 60));
-        String fallbackUnit = fixedIntervalUnit(seconds);
-        int fallbackAmount = Math.max(1, seconds / intervalUnitSeconds(fallbackUnit));
-        return new IntervalSpec(fallbackAmount, fallbackUnit, seconds, Math.max(1, (int) Math.ceil(seconds / 60.0d)));
-    }
-
-    private int intervalMinutesFromValues(Integer secondsValue, Integer minutesValue) {
-        if (secondsValue != null && secondsValue > 0) {
-            return Math.max(1, (int) Math.ceil(secondsValue / 60.0d));
-        }
-        return Math.max(1, valueOrDefault(minutesValue, 60));
-    }
-
-    private String normalizeIntervalUnit(String value) {
-        return switch (safeText(value)) {
-            case INTERVAL_UNIT_SECONDS,
-                    INTERVAL_UNIT_MINUTES,
-                    INTERVAL_UNIT_HOURS,
-                    INTERVAL_UNIT_DAYS,
-                    INTERVAL_UNIT_WEEKS,
-                    INTERVAL_UNIT_MONTHS,
-                    INTERVAL_UNIT_YEARS -> safeText(value);
-            default -> "";
-        };
-    }
-
-    private int intervalUnitSeconds(String unit) {
-        return switch (normalizeIntervalUnit(unit)) {
-            case INTERVAL_UNIT_SECONDS -> 1;
-            case INTERVAL_UNIT_MINUTES -> 60;
-            case INTERVAL_UNIT_HOURS -> 3600;
-            case INTERVAL_UNIT_DAYS -> 86400;
-            case INTERVAL_UNIT_WEEKS -> 604800;
-            case INTERVAL_UNIT_MONTHS -> 2592000;
-            case INTERVAL_UNIT_YEARS -> 31536000;
-            default -> 60;
-        };
-    }
-
-    private String fixedIntervalUnit(int seconds) {
-        int value = Math.max(1, seconds);
-        if (value % intervalUnitSeconds(INTERVAL_UNIT_YEARS) == 0) {
-            return INTERVAL_UNIT_YEARS;
-        }
-        if (value % intervalUnitSeconds(INTERVAL_UNIT_MONTHS) == 0) {
-            return INTERVAL_UNIT_MONTHS;
-        }
-        if (value % intervalUnitSeconds(INTERVAL_UNIT_WEEKS) == 0) {
-            return INTERVAL_UNIT_WEEKS;
-        }
-        if (value % intervalUnitSeconds(INTERVAL_UNIT_DAYS) == 0) {
-            return INTERVAL_UNIT_DAYS;
-        }
-        if (value % intervalUnitSeconds(INTERVAL_UNIT_HOURS) == 0) {
-            return INTERVAL_UNIT_HOURS;
-        }
-        if (value % intervalUnitSeconds(INTERVAL_UNIT_MINUTES) == 0) {
-            return INTERVAL_UNIT_MINUTES;
-        }
-        return INTERVAL_UNIT_SECONDS;
+        long seconds = secondsValue == null
+                ? Math.max(1, valueOrDefault(minutesValue, 60)) * 60L
+                : Math.max(1, secondsValue);
+        var fallback = UNIT_SECONDS.entrySet().stream()
+                .filter(entry -> seconds % entry.getValue() == 0)
+                .max(Map.Entry.comparingByValue()).orElseThrow();
+        return new IntervalSpec(Math.toIntExact(seconds / fallback.getValue()), fallback.getKey(), seconds);
     }
 
     private ZonedDateTime plusInterval(ZonedDateTime base, IntervalSpec interval) {
@@ -1033,8 +984,8 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private String toIntervalExpression(IntervalSpec interval, String time) {
-        int amount = Math.max(1, interval == null ? 60 : interval.amount());
-        String unit = interval == null ? INTERVAL_UNIT_MINUTES : normalizeIntervalUnit(interval.unit());
+        int amount = interval.amount();
+        String unit = interval.unit();
         String[] timeParts = normalizeTime(time).split(":");
         int hour = Integer.parseInt(timeParts[0]);
         int minute = Integer.parseInt(timeParts[1]);
@@ -1048,37 +999,18 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private String toSlotCron(NotificationRuleConfig.ScheduleSlot slot) {
-        String[] timeParts = normalizeTime(slot == null ? null : slot.getTime()).split(":");
-        int hour = Integer.parseInt(timeParts[0]);
-        int minute = Integer.parseInt(timeParts[1]);
-        String frequency = normalizeFrequency(slot == null ? null : slot.getFrequency());
-        if ("one-time".equals(frequency)) {
-            LocalDate date = parseLocalDate(slot == null ? null : slot.getDate());
-            if (date == null) {
-                return "0 " + minute + " " + hour + " * * ?";
-            }
-            return "0 " + minute + " " + hour + " " + date.getDayOfMonth() + " " + date.getMonthValue() + " ?";
-        }
-        if ("weekly".equals(frequency)) {
-            int quartzDay = (clamp(valueOrDefault(slot == null ? null : slot.getDayOfWeek(), 1), 1, 7) % 7) + 1;
-            return "0 " + minute + " " + hour + " ? * " + quartzDay;
-        }
-        if ("bi-weekly".equals(frequency)) {
-            int quartzDay = (clamp(valueOrDefault(slot == null ? null : slot.getDayOfWeek(), 1), 1, 7) % 7) + 1;
-            return "0 " + minute + " " + hour + " ? * " + quartzDay;
-        }
-        if ("monthly".equals(frequency)) {
-            LocalDate date = parseLocalDate(slot == null ? null : slot.getDate());
-            int dayOfMonth = date == null ? 1 : date.getDayOfMonth();
-            return "0 " + minute + " " + hour + " " + dayOfMonth + " * ?";
-        }
-        if ("yearly".equals(frequency)) {
-            LocalDate date = parseLocalDate(slot == null ? null : slot.getDate());
-            int month = date == null ? 1 : date.getMonthValue();
-            int dayOfMonth = date == null ? 1 : date.getDayOfMonth();
-            return "0 " + minute + " " + hour + " " + dayOfMonth + " " + month + " ?";
-        }
-        return "0 " + minute + " " + hour + " * * ?";
+        String[] parts = slot.getTime().split(":");
+        String prefix = "0 " + Integer.parseInt(parts[1]) + " " + Integer.parseInt(parts[0]);
+        LocalDate date = parseLocalDate(slot.getDate());
+        int day = date == null ? 1 : date.getDayOfMonth();
+        int month = date == null ? 1 : date.getMonthValue();
+        return switch (slot.getFrequency()) {
+            case "weekly", "bi-weekly" -> prefix + " ? * " + (slot.getDayOfWeek() % 7 + 1);
+            case "monthly" -> prefix + " " + day + " * ?";
+            case "yearly" -> prefix + " " + day + " " + month + " ?";
+            case "one-time" -> date == null ? prefix + " * * ?" : prefix + " " + day + " " + month + " ?";
+            default -> prefix + " * * ?";
+        };
     }
 
     private LocalDate parseLocalDate(String value) {

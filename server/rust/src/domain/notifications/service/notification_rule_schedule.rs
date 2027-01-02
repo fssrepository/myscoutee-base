@@ -93,7 +93,7 @@ fn slot_occurrence(slot: &ScheduleSlot, now: DateTime<Utc>) -> Option<DateTime<U
     }
 }
 
-pub(super) fn interval_spec(t: &Timing) -> (i64, &'static str, i32) {
+pub(super) fn interval_spec(t: &Timing) -> (i64, &'static str, i64) {
     const UNITS: [(&str, i64); 7] = [
         ("years", 31536000),
         ("months", 2592000),
@@ -108,11 +108,7 @@ pub(super) fn interval_spec(t: &Timing) -> (i64, &'static str, i32) {
             .iter()
             .find(|(name, _)| *name == t.interval_unit.trim())
         {
-            return (
-                amount.into(),
-                name,
-                amount.wrapping_mul(*size as i32).max(1),
-            );
+            return (amount.into(), name, i64::from(amount) * size);
         }
     }
     let seconds = t
@@ -123,10 +119,10 @@ pub(super) fn interval_spec(t: &Timing) -> (i64, &'static str, i32) {
     // Seconds are the fallback when no larger unit divides the interval.
     for (name, size) in UNITS.into_iter().take(UNITS.len() - 1) {
         if seconds % size == 0 {
-            return (seconds / size, name, (seconds as i32).max(1));
+            return (seconds / size, name, seconds);
         }
     }
-    (seconds, "seconds", (seconds as i32).max(1))
+    (seconds, "seconds", seconds)
 }
 fn next_interval(t: &Timing, last: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>> {
     let (amount, unit, _) = interval_spec(t);

@@ -27,6 +27,44 @@ import com.raxim.myscoutee.domain.administration.service.AdminTelemetryService;
 @org.junit.jupiter.api.Tag("standard")
 class NotificationRuleRegistryServiceTest {
     @Test
+    void savingLargeIntervalsPreservesBothLegacyDurationsIndependently() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var mongo = mock(MongoTemplate.class);
+        var service = new NotificationRuleRegistryService(repository, null, mongo, null);
+        var current = new NotificationRuleConfig();
+        current.setRuleKey("digest");
+        when(repository.findByBaseGroupId(null)).thenReturn(java.util.List.of(current));
+        record Sample(Integer amount, String unit, Integer seconds, Integer minutes,
+                String expectedUnit, int expectedSeconds, int expectedMinutes, String cron) {}
+        for (var test : java.util.List.of(
+                new Sample(100, "years", null, null, "years", Integer.MAX_VALUE, 52_560_000, "@every 100 years @ 07:05"),
+                new Sample(Integer.MAX_VALUE, "years", null, null, "years", Integer.MAX_VALUE, Integer.MAX_VALUE,
+                        "@every 2147483647 years @ 07:05"),
+                new Sample(null, null, null, Integer.MAX_VALUE, "minutes", Integer.MAX_VALUE, Integer.MAX_VALUE,
+                        "0 0/2147483647 * * * ?"),
+                new Sample(1, "invalid", 13, null, "seconds", 13, 1, "0/13 * * * * ?"),
+                new Sample(null, null, 172800, null, "days", 172800, 2880, "0 5 7 1/2 * ?"),
+                new Sample(null, null, 7200, null, "hours", 7200, 120, "0 5 0/2 * * ?"))) {
+            var timing = new NotificationRuleConfig.Timing();
+            timing.setTime("07:05");
+            timing.setIntervalUnit(test.unit());
+            timing.setIntervalAmount(test.amount());
+            timing.setIntervalSeconds(test.seconds());
+            timing.setIntervalMinutes(test.minutes());
+            var edit = new NotificationRuleConfig();
+            edit.setRuleKey("digest");
+            edit.setTriggerKind("scheduled_process");
+            edit.setTiming(timing);
+            service.saveRules(java.util.List.of(edit), "operator");
+            var normalized = current.getTiming();
+            assertThat(normalized.getIntervalUnit()).isEqualTo(test.expectedUnit());
+            assertThat(normalized.getIntervalSeconds()).isEqualTo(test.expectedSeconds());
+            assertThat(normalized.getIntervalMinutes()).isEqualTo(test.expectedMinutes());
+            assertThat(normalized.getCronExpression()).isEqualTo(test.cron());
+        }
+    }
+
+    @Test
     void intervalPreviewAndAdmissionUseTheSameCalendarBoundaries() {
         var repository = mock(NotificationRuleConfigsRepository.class);
         var service = new NotificationRuleRegistryService(repository, null, mock(MongoTemplate.class), null);

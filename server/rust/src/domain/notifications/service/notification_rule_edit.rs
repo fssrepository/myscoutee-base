@@ -41,8 +41,9 @@ fn normalized_timing(mut t: Timing, trigger: &str) -> Timing {
     let (amount, unit, seconds) = interval_spec(&t);
     t.interval_amount = Some(amount as i32);
     t.interval_unit = unit.into();
-    t.interval_seconds = Some(seconds);
-    t.interval_minutes = Some(1 + (seconds - 1) / 60);
+    // Clamp independently so overflowing seconds cannot shorten a valid minute interval.
+    t.interval_seconds = Some(seconds.min(i64::from(i32::MAX)) as i32);
+    t.interval_minutes = Some((1 + (seconds - 1) / 60).min(i64::from(i32::MAX)) as i32);
     t.month = Some(t.month.unwrap_or(1).clamp(1, 12));
     t.day_of_month = Some(t.day_of_month.unwrap_or(1).clamp(1, 31));
     t.time = normalized_time(&t.time).into();
@@ -200,6 +201,73 @@ pub(super) fn editable_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_intervals_preserve_each_legacy_unit_independently() {
+        for (amount, unit, expected_minutes) in [
+            (100, "years", 52_560_000), (i32::MAX, "years", i32::MAX),
+            (i32::MAX, "minutes", i32::MAX)
+        ] {
+            let t = normalized_timing(Timing {
+                interval_amount: Some(amount), interval_unit: unit.into(), ..Default::default()
+            }, "scheduled_process");
+            assert_eq!(t.interval_amount, Some(amount));
+            assert_eq!(t.interval_seconds, Some(i32::MAX));
+            assert_eq!(t.interval_minutes, Some(expected_minutes));
+        }
+        let t = normalized_timing(Timing { interval_minutes: Some(i32::MAX), ..Default::default() }, "");
+        assert_eq!(t.interval_minutes, Some(i32::MAX));
+        assert_eq!(t.interval_seconds, Some(i32::MAX));
+    }
+
+    #[test]
+    fn timing_defaults_and_slot_expressions() {
+        let timing = normalized_timing(Timing::default(), "other");
+        assert_eq!(timing.mode, "immediate");
+        let fallback = normalized_slots(vec![], &timing);
+        assert_eq!(fallback[0].id, "run-window-default");
+        let undated = ScheduleSlot { frequency: "one-time".into(), ..Default::default() };
+        assert_eq!(normalized_slots(vec![Some(undated)], &timing)[0].cron_expression, "0 0 9 * * ?");
+        assert!(normalized_slots(vec![], &Timing { mode: "manual".into(), ..Default::default() }).is_empty());
+        for (unit, expected) in [
+            ("seconds", "0/2 * * * * ?"), ("minutes", "0 0/2 * * * ?"),
+            ("hours", "0 5 0/2 * * ?"), ("days", "0 5 7 1/2 * ?"),
+        ] {
+            let input = Timing { mode:"interval".into(), interval_amount:Some(2),
+                interval_unit:unit.into(), time:"07:05".into(), ..Default::default() };
+            assert_eq!(normalized_timing(input, "").cron_expression, expected);
+        }
+        for (frequency, expected) in [
+            ("monthly", "0 0 9 23 * ?"), ("one-time", "0 0 9 23 2 ?"),
+            ("yearly", "0 0 9 23 2 ?"), ("unknown", "0 0 9 * * ?"),
+        ] {
+            let slot = ScheduleSlot { frequency:frequency.into(), date:"2026-02-23".into(), ..Default::default() };
+            let slots = normalized_slots(vec![Some(slot)], &timing);
+            assert_eq!(slots[0].cron_expression, expected);
+        }
+    }
+
+    #[test]
+    fn edits_normalize_parameter_keys_options_and_types() {
+        let src: Rule = serde_json::from_value(serde_json::json!({"parameters":[
+            {"key":" "},
+            {"key":" field ","group":" #HTTP  Status2Code-- ", "valueType":" text ", "textValue":" value ",
+             "options":[{"value":"v","label":"V","labelKey":"option.v"}]},
+            {"key":"n", "group":"dailyLimit", "readOnly":true}
+        ]})).unwrap();
+        let fields = editable_fields(&Rule::default(), src, false).unwrap();
+        let parameters = fields.get_array("parameters").unwrap();
+        assert_eq!(parameters.len(), 2);
+        let text = parameters[0].as_document().unwrap();
+        assert_eq!(text.get_str("labelKey"), Ok("admin.params.field.field"));
+        assert_eq!(text.get_str("groupKey"), Ok("admin.params.group.http.status2.code"));
+        assert_eq!(text.get_str("textValue"), Ok("value"));
+        assert_eq!(text.get_array("options").unwrap()[0].as_document().unwrap().get_str("labelKey"), Ok("option.v"));
+        let number = parameters[1].as_document().unwrap();
+        assert_eq!(number.get_str("groupKey"), Ok("admin.params.group.daily.limit"));
+        assert_eq!(number.get_f64("numberValue"), Ok(0.0));
+        assert_eq!(number.get_bool("readOnly"), Ok(true));
+    }
 
     #[test]
     fn rule_edit() {
