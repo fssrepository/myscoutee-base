@@ -3,6 +3,10 @@ package com.raxim.myscoutee.domain.notifications.service;
 import com.raxim.myscoutee.domain.platform.api.FirebasePushDelivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -12,6 +16,17 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import com.raxim.myscoutee.common.config.mongo.MongoSessionMode;
+import com.raxim.myscoutee.common.config.mongo.MongoSessionModeContext;
+import com.raxim.myscoutee.common.config.mongo.ScheduledMongoSessionRunner;
+import com.raxim.myscoutee.domain.platform.api.JobGroupContext;
+import com.raxim.myscoutee.domain.platform.api.NotificationPolicy;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.bson.Document;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
@@ -392,6 +407,145 @@ class NotificationOutboxWorkerServiceTest {
         item.setIconUrl("/media/sender.webp");
         assertThat(service.payloadFor(item)).containsEntry("icon", "/media/sender.webp")
                 .doesNotContainKey("badge");
+    }
+
+    private static final String RULE = NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX;
+
+    private static final class Queue {
+        final MongoTemplate mongo = mock(MongoTemplate.class);
+        final NotificationRuleRegistry registry = mock(NotificationRuleRegistry.class);
+        final NotificationPolicy policy = mock(NotificationPolicy.class);
+        final FirebasePushDelivery gateway = mock(FirebasePushDelivery.class);
+        final NotificationRuleConfig rule = new NotificationRuleConfig();
+        final ConfigProperties config = new ConfigProperties();
+        final NotificationOutboxWorkerService worker;
+        final AtomicInteger active = new AtomicInteger();
+
+        @SuppressWarnings("unchecked")
+        Queue() {
+            worker = new NotificationOutboxWorkerService(config, null, mock(AccountNotifications.class),
+                    mock(ChatWebSocketSessionRegistry.class), mongo, null, policy, null, gateway,
+                    50, 500, 5, 300000L, 60000L, -1, 25, null);
+            ObjectProvider<NotificationRuleRegistry> provider = mock(ObjectProvider.class);
+            when(provider.getIfAvailable()).thenReturn(registry);
+            worker.setNotificationRuleRegistryServiceProvider(provider);
+            doAnswer(call -> {
+                JobGroupContext.run("work", call.getArgument(1, Runnable.class));
+                return null;
+            }).when(registry).forEachGroup(eq(RULE), any(Runnable.class));
+            rule.setEnabled(true);
+            when(registry.findRule(RULE)).thenReturn(Optional.of(rule));
+            when(registry.shouldRunScheduledRule(eq(RULE), any())).thenReturn(true);
+            when(registry.beginScheduledRun(eq(RULE), any(), any(), any())).thenReturn(rule);
+            when(mongo.exists(any(Query.class), eq(NotificationOutboxItem.class))).thenReturn(true);
+            when(policy.notificationMaxWorkers(1)).thenReturn(2);
+            when(policy.notificationMaxRetries(5)).thenReturn(2);
+            when(policy.notificationInitialBackoff(any())).thenReturn(Duration.ofSeconds(3));
+        }
+
+        NotificationOutboxItem row(String id, boolean push) {
+            var row = new NotificationOutboxItem();
+            row.setId(id);
+            row.setBaseGroupId("work");
+            row.setFirebaseDeliveryRequested(push);
+            row.setPendingCounterTracked(true);
+            row.setDeliveryStrategy("topic");
+            row.setTopicName("news");
+            row.setPayload(Map.of());
+            row.setNotificationType("news");
+            row.setLockedUntil("held");
+            return row;
+        }
+
+        void due(NotificationOutboxItem... rows) {
+            when(mongo.find(any(Query.class), eq(NotificationOutboxItem.class))).thenReturn(List.of(rows));
+            when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                    eq(NotificationOutboxItem.class))).thenAnswer(call -> {
+                String id = call.getArgument(0, Query.class).getQueryObject().getString("_id");
+                if ("lost".equals(id)) return null;
+                if ("error".equals(id)) throw new IllegalStateException("private storage details");
+                assertThat(active.incrementAndGet()).isLessThanOrEqualTo(2);
+                return java.util.Arrays.stream(rows).filter(r -> id.equals(r.getId())).findFirst().orElseThrow();
+            });
+            when(mongo.updateFirst(any(Query.class), any(Update.class), eq(NotificationOutboxItem.class)))
+                    .thenAnswer(call -> {
+                        active.decrementAndGet();
+                        return UpdateResult.acknowledged(1, 1L, null);
+                    });
+        }
+    }
+
+    @Test
+    void parallelClaimsWaitForCapacityAndKeepDemoAndGroupScope() {
+        var q = new Queue();
+        q.due(q.row("one", true), q.row("two", true), q.row("lost", true), q.row("three", true));
+        var both = new CountDownLatch(2);
+        doAnswer(call -> {
+            assertThat(MongoSessionModeContext.currentMode()).isEqualTo(MongoSessionMode.DEMO);
+            assertThat(JobGroupContext.groupId()).isEqualTo("work");
+            both.countDown();
+            assertThat(both.await(5, TimeUnit.SECONDS)).isTrue();
+            return null;
+        }).when(q.gateway).send(any());
+        var runner = mock(ScheduledMongoSessionRunner.class);
+        q.worker.setScheduledMongoSessionRunner(runner);
+        doAnswer(call -> {
+            var previous = MongoSessionModeContext.currentMode();
+            try {
+                MongoSessionModeContext.set(MongoSessionMode.DEMO);
+                call.getArgument(0, Runnable.class).run();
+            } finally { MongoSessionModeContext.set(previous); }
+            return null;
+        }).when(runner).runAcrossConfiguredDatabases(any(Runnable.class));
+        q.worker.processDueNotifications();
+        assertThat(q.active).hasValue(0);
+        verify(q.gateway, times(3)).send(any());
+        verify(q.registry).recordRun(eq(RULE), eq(3), eq("completed"), any(), eq(RULE), any());
+        assertThat(JobGroupContext.isActive()).isFalse();
+    }
+
+    @Test
+    void failedClaimDrainsEarlierWorkAndStopsNewClaimsWithoutPersistingStorageDetails() {
+        var q = new Queue();
+        q.due(q.row("one", false), q.row("error", false), q.row("never", false));
+        assertThatThrownBy(q.worker::processDueNotifications).hasMessage("private storage details");
+        verify(q.mongo, times(2)).findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(NotificationOutboxItem.class));
+        assertThat(q.active).hasValue(0);
+        verify(q.registry).recordRun(eq(RULE), eq(0), eq("failed"), eq("Notification outbox delivery failed."), eq(RULE), any());
+    }
+
+    @Test
+    void completionWriteFailureIsNotRetriedAsAProviderFailure() {
+        var q = new Queue();
+        q.due(q.row("one", true));
+        org.mockito.Mockito.doThrow(new IllegalStateException("write failed")).when(q.mongo)
+                .updateFirst(any(Query.class), any(Update.class), eq(NotificationOutboxItem.class));
+        assertThatThrownBy(q.worker::processDueNotifications).hasRootCauseMessage("write failed");
+        verify(q.gateway).send(any());
+        verify(q.mongo).updateFirst(any(Query.class), any(Update.class), eq(NotificationOutboxItem.class));
+        verify(q.registry).recordRun(eq(RULE), eq(0), eq("failed"), any(), eq(RULE), any());
+    }
+
+    @Test
+    void retryBackoffAndExhaustionKeepProviderDetailsOutOfStorage() {
+        var q = new Queue();
+        var last = q.row("last", true);
+        last.setRetryCount(1);
+        q.due(q.row("first", true), last);
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("private token")).when(q.gateway).send(any());
+        org.mockito.Mockito.doThrow(new IllegalStateException()).when(q.registry).refreshOutboxPendingCount();
+        q.worker.processDueNotifications();
+        var changes = ArgumentCaptor.forClass(Update.class);
+        verify(q.mongo, times(2)).updateFirst(any(Query.class), changes.capture(), eq(NotificationOutboxItem.class));
+        var values = changes.getAllValues().stream().map(u -> u.getUpdateObject().get("$set", Document.class)).toList();
+        assertThat(values).allSatisfy(v -> assertThat(v.getString("lastError")).isEqualTo("Push delivery failed."));
+        assertThat(values).anySatisfy(v -> {
+            assertThat(v).containsEntry("status", "pending").containsEntry("pendingCounterTracked", true);
+            assertThat(Instant.parse(v.getString("nextRetryAt"))).isEqualTo(Instant.parse(v.getString("updatedDate")).plusSeconds(3));
+        }).anySatisfy(v -> assertThat(v).containsEntry("status", "failed").containsEntry("pendingCounterTracked", false)
+                .containsEntry("nextRetryAt", null));
+        verify(q.registry, times(2)).refreshOutboxPendingCount();
     }
 
     private NotificationOutboxWorkerService service(ChatWebSocketSessionRegistry sessionRegistry) {

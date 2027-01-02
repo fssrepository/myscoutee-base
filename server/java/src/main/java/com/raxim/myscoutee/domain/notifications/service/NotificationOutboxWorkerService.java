@@ -12,9 +12,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -240,7 +241,7 @@ public class NotificationOutboxWorkerService {
                         NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX,
                         0,
                         "failed",
-                        safeText(exception.getMessage()),
+                        "Notification outbox delivery failed.",
                         "notification-outbox",
                         startedAt);
             }
@@ -251,49 +252,36 @@ public class NotificationOutboxWorkerService {
     private int processDueNotificationsNow() {
         boolean insideDeliveryWindow = isInsideDeliveryWindow();
         String nowIso = Instant.now().toString();
-        List<NotificationOutboxItem> leasedItems = new ArrayList<>();
-        for (NotificationOutboxItem item : dueItems(nowIso, effectiveBatchSize())) {
-            if (!insideDeliveryWindow && !Boolean.FALSE.equals(item.getFirebaseDeliveryRequested())) continue;
-            // Only pre-snapshot records retain the former live-config gate.
-            if (item.getFirebaseDeliveryRequested() == null && !configProperties.isFirebaseEnabled()) continue;
-            NotificationOutboxItem leased = lease(item, nowIso);
-            if (leased == null) {
-                continue;
-            }
-            leasedItems.add(leased);
-        }
-        processLeasedItems(leasedItems);
-        return leasedItems.size();
-    }
-
-    private void processLeasedItems(List<NotificationOutboxItem> leasedItems) {
-        if (leasedItems == null || leasedItems.isEmpty()) {
-            return;
-        }
-        int workerCount = Math.min(effectiveMaxWorkers(), leasedItems.size());
-        if (workerCount <= 1) {
-            leasedItems.forEach(this::processLeasedItem);
-            return;
-        }
-
-        MongoSessionMode sessionMode = MongoSessionModeContext.currentMode();
-        try (ExecutorService executorService = Executors.newFixedThreadPool(workerCount)) {
-            List<Future<?>> futures = new ArrayList<>();
-            for (NotificationOutboxItem leased : leasedItems) {
-                futures.add(executorService.submit(
-                        () -> withMongoSessionMode(sessionMode, () -> processLeasedItem(leased))));
-            }
-            for (Future<?> future : futures) {
-                try {
-                    future.get();
-                } catch (InterruptedException exception) {
-                    Thread.currentThread().interrupt();
-                    return;
-                } catch (Exception exception) {
-                    LOGGER.warn("Notification outbox worker task failed.", exception);
+        var items = dueItems(nowIso, insideDeliveryWindow);
+        if (items.isEmpty()) return 0;
+        int workers = Math.max(1, Math.min(effectiveMaxWorkers(), items.size()));
+        var slots = new Semaphore(workers);
+        var deliveries = new ArrayList<CompletableFuture<Void>>();
+        var mode = MongoSessionModeContext.currentMode();
+        try (var pool = workers > 1 ? Executors.newFixedThreadPool(workers) : null) {
+            Executor executor = pool == null ? Runnable::run : pool;
+            for (var item : items) {
+                if (!insideDeliveryWindow && !Boolean.FALSE.equals(item.getFirebaseDeliveryRequested())) continue;
+                if (item.getFirebaseDeliveryRequested() == null && !configProperties.isFirebaseEnabled()) continue;
+                // Start the lease only when a worker is available to send the notification.
+                slots.acquireUninterruptibly();
+                var leased = lease(item, nowIso);
+                if (leased == null) {
+                    slots.release();
+                    continue;
                 }
+                deliveries.add(CompletableFuture.runAsync(() -> {
+                    try {
+                        withMongoSessionMode(mode, () -> JobGroupContext.run(leased.getBaseGroupId(),
+                                () -> processLeasedItemInGroup(leased)));
+                    } finally {
+                        slots.release();
+                    }
+                }, executor));
             }
+            CompletableFuture.allOf(deliveries.toArray(CompletableFuture[]::new)).join();
         }
+        return deliveries.size();
     }
 
     private void withMongoSessionMode(MongoSessionMode sessionMode, Runnable action) {
@@ -306,20 +294,15 @@ public class NotificationOutboxWorkerService {
         }
     }
 
-    private void processLeasedItem(NotificationOutboxItem leased) {
-        if (leased != null) JobGroupContext.run(leased.getBaseGroupId(), () -> processLeasedItemInGroup(leased));
-    }
-
     private void processLeasedItemInGroup(NotificationOutboxItem leased) {
-        if (leased == null) {
-            return;
-        }
+        DeliveryResult result;
         try {
-            DeliveryResult result = deliver(leased);
-            markSent(leased, result, Instant.now().toString());
+            result = deliver(leased);
         } catch (Exception exception) {
             markFailed(leased, exception, Instant.now());
+            return;
         }
+        markSent(leased, result, Instant.now().toString());
     }
 
     @SuppressWarnings("unchecked")
@@ -386,7 +369,7 @@ public class NotificationOutboxWorkerService {
                         NotificationRuleRegistry.RULE_NOTIFICATION_OUTBOX,
                         0,
                         "failed",
-                        safeText(exception.getMessage()),
+                        "Notification outbox delivery failed.",
                         "notification-outbox",
                         startedAt);
             }
@@ -419,11 +402,13 @@ public class NotificationOutboxWorkerService {
                 Criteria.where("baseGroupId").is(JobGroupContext.groupId())));
     }
 
-    private List<NotificationOutboxItem> dueItems(String nowIso, int limit) {
+    private List<NotificationOutboxItem> dueItems(String nowIso, boolean insideDeliveryWindow) {
         Query query = dueQuery(nowIso)
                 .with(Sort.by(Sort.Direction.ASC, "createdDate"))
-                .limit(Math.max(1, limit));
-        if (!configProperties.isFirebaseEnabled()) {
+                .limit(batchSize);
+        if (!insideDeliveryWindow) {
+            query.addCriteria(Criteria.where("firebaseDeliveryRequested").is(false));
+        } else if (!configProperties.isFirebaseEnabled()) {
             query.addCriteria(Criteria.where("firebaseDeliveryRequested").ne(null));
         }
         return mongoTemplate.find(query, NotificationOutboxItem.class);
@@ -638,7 +623,7 @@ public class NotificationOutboxWorkerService {
             if (!user.hasDeliveryLocation()) {
                 continue;
             }
-            String userId = normalizeId(user.userId());
+            String userId = safeText(user.userId());
             if (!StringUtils.hasText(userId) || user.devices() == null) {
                 continue;
             }
@@ -701,10 +686,6 @@ public class NotificationOutboxWorkerService {
     }
 
     private void markFailed(NotificationOutboxItem item, Exception exception, Instant now) {
-        if (item == null) {
-            LOGGER.warn("Notification outbox delivery failed before item could be loaded.", exception);
-            return;
-        }
         int retryCount = Math.max(0, item.getRetryCount() == null ? 0 : item.getRetryCount()) + 1;
         boolean exhausted = retryCount >= effectiveMaxRetries();
         String nowIso = now.toString();
@@ -714,7 +695,7 @@ public class NotificationOutboxWorkerService {
                 .set("pendingCounterTracked", exhausted ? false : Boolean.TRUE.equals(item.getPendingCounterTracked()))
                 .set("retryCount", retryCount)
                 .set("nextRetryAt", exhausted ? null : nextRetryAt)
-                .set("lastError", truncateError(exception))
+                .set("lastError", "Push delivery failed.")
                 .set("updatedDate", nowIso)
                 .unset("lockedUntil");
         UpdateResult updateResult = mongoTemplate.updateFirst(
@@ -724,7 +705,7 @@ public class NotificationOutboxWorkerService {
         if (exhausted && updateResult.getModifiedCount() > 0 && Boolean.TRUE.equals(item.getPendingCounterTracked())) {
             refreshPendingCount();
         }
-        LOGGER.warn("Notification outbox item {} delivery failed.", item.getId(), exception);
+        LOGGER.warn("Notification outbox item {} delivery failed ({})", item.getId(), exception.getClass().getSimpleName());
     }
 
     private void refreshPendingCount() {
@@ -813,7 +794,7 @@ public class NotificationOutboxWorkerService {
             return List.of();
         }
         return values.stream()
-                .map(this::normalizeId)
+                .map(this::safeText)
                 .filter(StringUtils::hasText)
                 .distinct()
                 .toList();
@@ -834,18 +815,6 @@ public class NotificationOutboxWorkerService {
             }
         }
         return "";
-    }
-
-    private String truncateError(Exception exception) {
-        String message = exception == null ? "" : safeText(exception.getMessage());
-        if (message.length() <= 1000) {
-            return message;
-        }
-        return message.substring(0, 1000);
-    }
-
-    private String normalizeId(String value) {
-        return value == null ? "" : value.trim();
     }
 
     private String safeText(String value) {
