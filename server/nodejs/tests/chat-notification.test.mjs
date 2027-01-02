@@ -61,7 +61,8 @@ test('pending chat retries preserve delivery decisions and count only newly inse
       assert.equal(fields.nextRetryAt, fields.updatedDate);
     } else {
       assert.equal(fields.nextRetryAt, 'later');
-      assert.deepEqual(fields.firebaseDevices.$mergeObjects[0].$literal, { second: {} });
+      const extra = old.recipientUserIds ? { second: {} } : { parent: {}, second: {} };
+      assert.deepEqual(fields.firebaseDevices.$mergeObjects[0].$literal, extra);
       assert.deepEqual(steps[1].$set.deliveryStrategy.$cond, [
         { $gte: [{ $size: '$recipientUserIds' }, 3] }, 'multicast', 'direct',
       ]);
@@ -74,6 +75,7 @@ test('pending chat retries preserve delivery decisions and count only newly inse
     return { upsertedIds: batches.length === 1 ? { 1: 'new' } : {} };
   };
   await notify(req, 'room', copies, event);
+  delete old.recipientUserIds;
   delete old.firebaseDeliveryRequested;
   delete old.nextRetryAt;
   old.deliveryStrategy = 'topic';
@@ -82,6 +84,10 @@ test('pending chat retries preserve delivery decisions and count only newly inse
   assert.deepEqual(batches, [['prior:parent', 'prior:second'], ['old:parent', 'old:second']]);
   assert.deepEqual(updates, [['second']]);
   assert.equal(inserted.length, 0);
+  delete old.deliveryStrategy;
+  old.firebaseDeliveryRequested = true;
+  old.nextRetryAt = 'later';
+  await notify(req, 'room', copies, event);
   saved = null;
   await notify(req, 'room', copies, event);
   assert.equal(inserted.length, 1);

@@ -70,6 +70,17 @@ public sealed class ChatNotificationTest
         cancel.Cancel();
         await loop;
         CollectionAssert.AreEqual(new[] { "SortedSetRemoveAsync", "ExecuteAsync", "SortedSetRemoveAsync" }, attempts);
+
+        attempts.Clear();
+        var interrupted = MongoRead.Mock<IDatabase>((method, _) => {
+            attempts.Add(method.Name);
+            if (method.Name == "SortedSetRemoveAsync") return Task.FromResult(true);
+            throw new OperationCanceledException("external timeout");
+        });
+        using var interruptedServices = RedisFixture.Services(interrupted);
+        ctx = new DefaultHttpContext { RequestServices = interruptedServices };
+        await Assert.ThrowsAsync<OperationCanceledException>(() => track(ctx, "room", "owner", CancellationToken.None, clock));
+        CollectionAssert.AreEqual(new[] { "ExecuteAsync", "SortedSetRemoveAsync" }, attempts);
     }
 
     [TestMethod]

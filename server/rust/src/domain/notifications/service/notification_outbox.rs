@@ -16,7 +16,6 @@ use futures_util::future::BoxFuture;
 use mongodb::{
     Database,
     bson::{self, Bson, Document, doc, oid::ObjectId},
-    error::{ErrorKind, WriteFailure},
     options::ReturnDocument,
 };
 use ring::digest::{SHA256, digest};
@@ -529,8 +528,7 @@ impl Outbox<'_> {
             } else {
                 match write.await {
                     Ok(row) => row,
-                    Err(e) if matches!(e.kind.as_ref(), ErrorKind::Write(WriteFailure::WriteError(w)) if w.code==11000) =>
-                        outbox.find_one(filter).await?,
+                    Err(e) if crate::common::duplicate_key(&e) => outbox.find_one(filter).await?,
                     Err(e) => return Err(e.into())
                 }
             }.ok_or("missing outbox receipt")?
@@ -654,6 +652,132 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn topic_routing_requires_stability_and_honors_both_thresholds() {
+        for (scope, topic, stable, n, expected) in [
+            ("topic: news ", "ignored", "", 0, "topic"),
+            ("", "platform-news", "", 0, "topic"),
+            ("", "admin-news", "", 0, "topic"),
+            ("", "global-news", "", 0, "topic"),
+            ("", "news", "TRUE", 2, "topic"),
+            ("", "news", "true", 1, "direct"),
+            ("", "news", "", 0, ""),
+            ("topic: ", "", "", 0, ""),
+            ("", "news", "false", 2, "multicast"),
+        ] {
+            let mut replies = Vec::new();
+            if n > 0 {
+                replies.push(cursor("users", vec![]));
+            }
+            replies.push(branding());
+            if !expected.is_empty() {
+                replies.extend([cursor("notificationOutbox", vec![]), queued("saved")]);
+                replies.extend(pending());
+            }
+            let mongo = Mongo::new(replies).await;
+            let queue = Outbox { db: &mongo.db, routing: Default::default(), firebase: true, demo: false, group: None };
+            let request = NotificationIntent {
+                r#type: "news".into(), recipient_scope: scope.into(), icon_url: " /icon ".into(),
+                recipient_user_ids: (0..n).map(|i| i.to_string()).collect(),
+                payload: Payload::from([("topicName".into(), topic.into()), ("stableTopic".into(), stable.into()),
+                    ("topicThreshold".into(), "2".into()), ("multicastThreshold".into(), "2".into()),
+                    (" ".into(), "drop".into()), (" badge ".into(), " /custom ".into())]),
+                ..Default::default()
+            };
+            let result = queue.enqueue(&request).await.unwrap();
+            let commands = mongo.commands();
+            if expected.is_empty() {
+                assert!(result.is_none());
+                assert_eq!(commands.len(), 1);
+                continue;
+            }
+            assert_eq!(result.unwrap().id, "saved");
+            let row = inserted(&commands[2 + usize::from(n > 0)]);
+            assert_eq!(row.get_str("deliveryStrategy").unwrap(), expected);
+            assert_eq!(row.get_str("badgeUrl").unwrap(), "/custom");
+            assert_eq!(row.get_str("iconUrl").unwrap(), "/icon");
+            assert!(!row.get_document("payload").unwrap().contains_key(""));
+            if expected == "topic" {
+                assert_eq!(row.get_str("topicName").unwrap(), if scope.is_empty() { topic } else { "news" });
+            } else {
+                assert!(!row.contains_key("topicName"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn insert_race_reads_the_same_operation_but_other_failures_stop_before_the_inbox() {
+        let request = NotificationIntent {
+            r#type: "alert".into(), recipient_user_ids: vec!["a".into()], ..Default::default()
+        };
+        for code in [11000, 13] {
+            let mut replies = vec![cursor("users", vec![]), branding(), doc!{"ok":0,"code":code,"errmsg":"write"}];
+            if code == 11000 {
+                replies.push(cursor("notificationOutbox", vec![doc!{"_id":"saved","syncKey":"prior"}]));
+                replies.extend(pending());
+            }
+            let mongo = Mongo::new(replies).await;
+            let queue = Outbox { db: &mongo.db, routing: Default::default(), firebase: true, demo: false, group: None };
+            let result = queue.enqueue_once("op", &request).await;
+            let commands = mongo.commands();
+            if code == 11000 {
+                assert_eq!(result.unwrap().unwrap().sync_key, "prior");
+                assert_eq!(commands[2].get_document("query").unwrap(), commands[3].get_document("filter").unwrap());
+            } else {
+                assert!(result.is_err());
+                assert_eq!(commands.len(), 3);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_contact_receipts_join_the_transaction_and_the_worker_owns_pending_counts() {
+        let mongo = Mongo::new(vec![cursor("users", vec![]), cursor("users", vec![]),
+            cursor("users", vec![]), branding(), queued("saved"), doc!{"ok":1}]).await;
+        let queue = Outbox { db: &mongo.db, routing: Default::default(), firebase: false, demo: true, group: None };
+        let mut tx = mongo.db.client().start_session().await.unwrap();
+        tx.start_transaction().await.unwrap();
+        let account = false.into();
+        let mut request = NotificationIntent { r#type: "invite".into(), ..Default::default() };
+        assert!(queue.enqueue_once("op", &request).await.unwrap().is_none());
+        request.recipient_user_ids.push("peer".into());
+        assert!(queue.enqueue_in_session(None, &request, &account, Some(&mut tx)).await.is_err());
+        assert!(queue.enqueue_in_session(Some("op"), &request, &account, Some(&mut tx)).await.is_err());
+        request.entity_type = "contact".into();
+        let receipt = queue.enqueue_in_session(Some("op"), &request, &account, Some(&mut tx)).await.unwrap();
+        assert_eq!(receipt.unwrap().id, "saved");
+        tx.commit_transaction().await.unwrap();
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 6);
+        assert!(commands[4].get_bool("startTransaction").unwrap());
+        assert_eq!(commands[4].get("lsid"), commands[5].get("lsid"));
+        assert!(commands[5].contains_key("commitTransaction"));
+    }
+
+    #[tokio::test]
+    async fn group_parameters_reject_out_of_range_values_and_missing_workspace_names() {
+        let mut replies = vec![cursor("users", vec![doc!{"userId":"a","workspaceGroupId":"team"}]), branding(), queued("ok")];
+        replies.extend(pending());
+        let mongo = Mongo::new(replies).await;
+        let routing = Routing {
+            workspaces: Some(|_, _| Box::pin(async { Ok(HashMap::from([("team".into(), Workspace::default())])) })),
+            parameters: Some(|_, _| Box::pin(async { Ok(doc!{"count":3, "delay":4.0, "invalid":51}) })),
+        };
+        let get = push_settings(routing.parameters, &mongo.db, None).await.unwrap();
+        for (field, value) in [("count",3),("delay",4),("invalid",2),("missing",2)] {
+            assert_eq!(get(field, "unused", 2, 1, 50), value);
+        }
+        let queue = Outbox { db: &mongo.db, routing, firebase: false, demo: false, group: None };
+        let request = NotificationIntent {
+            r#type: "news".into(), recipient_user_ids: vec!["a".into()], ..Default::default()
+        };
+        assert_eq!(queue.enqueue_once("op", &request).await.unwrap().unwrap().id, "ok");
+        let commands = mongo.commands();
+        let payload = inserted(&commands[2]).get_document("payload").unwrap();
+        assert_eq!(payload.get_str("workspaceGroupId").unwrap(), "team");
+        assert!(!payload.contains_key("workspaceGroupName"));
+    }
+
+    #[tokio::test]
     async fn pending_merge_preserves_decisions_and_retries_and_handles_lost_claims() {
         let retry = "2026-03-04T10:00:00Z";
         for outcome in ["old", "new", "error", "topic"] {
@@ -729,7 +853,8 @@ mod tests {
             replies.push(queued(user));
             replies.extend(pending());
         }
-        replies.extend([failure.clone(), roles.clone(), failure, cursor("users", vec![]), cursor("users", vec![])]);
+        let former = cursor("users", vec![doc!{"userId":"former","email":"former@test"}]);
+        replies.extend([failure.clone(), roles.clone(), failure, former.clone(), former]);
         let mongo = Mongo::new(replies).await;
         let settings = Settings::start(mongo.db.clone(), &Default::default()).await;
         let mut config = Runtime::load();
