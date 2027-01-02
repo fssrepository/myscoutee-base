@@ -53,7 +53,7 @@ fn payload(item: &Item) -> (BTreeMap<String, String>, WebPush) {
             .unwrap_or_default()
             .to_owned()
     };
-    let icon = |v: String| match v.trim_start_matches('/').to_ascii_lowercase().as_str() {
+    let icon = |v: String| match v.strip_prefix('/').unwrap_or(&v).to_ascii_lowercase().as_str() {
         "" | "assets/logo/heart.webp" | "assets/logo/heart.png" => {
             first(&[get("productLogoUrl"), get("product_logo_url")])
         }
@@ -808,6 +808,44 @@ mod tests {
     fn alert() -> Item {
         Item { id: "alert".into(), locked_until: "lease".into(), pending_counter_tracked: Some(true),
             recipient_user_ids: vec!["later".into()], firebase_delivery_requested: Some(true), ..Default::default() }
+    }
+
+    #[test]
+    fn push_uses_saved_brand_without_mutating_the_outbox() {
+        let mut item = alert();
+        item.notification_type = "chat-message".into();
+        item.payload = [
+            ("product_name", " Community "), ("product_logo_url", "/brand.png"),
+            ("badge", "assets/logo/heart.png"), ("icon", "/assets/logo/heart.webp"),
+            ("custom", "kept"),
+        ].map(|(key, value)| (key.to_owned(), value.to_owned())).into();
+        let saved = item.payload.clone();
+        let (data, web) = payload(&item);
+        assert_eq!(item.payload, saved);
+        assert_eq!(data["custom"], "kept");
+        assert_eq!(web.title, "Community");
+        assert_eq!(web.body, "You have a new notification.");
+        assert_eq!(web.tag, "chat-message");
+        assert_eq!(web.urgency, "high");
+        assert_eq!(web.link, "/game");
+        assert_eq!(web.icon, "/brand.png");
+        assert_eq!(web.badge, "/brand.png");
+        assert!(web.timestamp_millis > 0);
+        item.title = "News".into();
+        item.notification_type = "news".into();
+        item.body = "Message".into();
+        item.icon_url = "/article.webp".into();
+        item.click_url = "/news".into();
+        let (data, web) = payload(&item);
+        assert_eq!(web.title, "News");
+        assert_eq!(data["body"], "Message");
+        assert_eq!(web.icon, "/article.webp");
+        assert_eq!(web.link, "/news");
+        assert_eq!(web.urgency, "normal");
+        item.payload.clear();
+        item.icon_url.clear();
+        let (data, _) = payload(&item);
+        assert!(!data.contains_key("icon") && !data.contains_key("badge"));
     }
 
     #[tokio::test]

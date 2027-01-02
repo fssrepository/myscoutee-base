@@ -7,6 +7,27 @@ require __DIR__ . "/../common/modules.php";
 require __DIR__ . "/support/ChatDatabase.php";
 require __DIR__ . "/support/ChatPresence.php";
 
+$payload = ["product_name" => " Community ", "product_logo_url" => "/brand.png", "custom" => "kept",
+    "icon" => "/assets/logo/heart.webp", "badge" => "assets/logo/heart.png"];
+$item = ["notificationType" => "chat-message", "payload" => $payload];
+$message = pushPayload($item);
+$web = $message["webpush"];
+$data = $message["data"];
+if ($item["payload"] !== $payload || $data["custom"] !== "kept" || isset($data["body"]) ||
+    $data["icon"] !== "/brand.png" || $data["badge"] !== "/brand.png" || $web["headers"]["Urgency"] !== "high" ||
+    $web["fcm_options"]["link"] !== "/game" || $web["notification"]["timestamp"] <= 0 ||
+    $web["notification"]["tag"] !== "chat-message") throw new \RuntimeException("Lost saved notification branding");
+$apple = appleAlert($message, "device")["apns"];
+if ($apple["headers"]["apns-priority"] !== "10" ||
+    $apple["payload"]["aps"]["alert"] !== ["title" => "Community", "body" => "You have a new notification."])
+    throw new \RuntimeException("Incorrect APNs alert");
+$news = pushPayload(["notificationType" => "news", "title" => "News", "body" => "0", "iconUrl" => "/article.webp",
+    "clickUrl" => "/news", "tag" => "release"]);
+if ($news["webpush"]["headers"]["Urgency"] !== "normal" || $news["data"]["title"] !== "News" ||
+    $news["data"]["body"] !== "0" || $news["data"]["icon"] !== "/article.webp" ||
+    $news["data"]["tag"] !== "release" || $news["data"]["url"] !== "/news" ||
+    pushPayload([])["data"] !== ["url" => "/game"]) throw new \RuntimeException("Incorrect explicit push content");
+
 $db = new ChatDatabase([]);
 $db->users = new class {
     public array $reads = [];

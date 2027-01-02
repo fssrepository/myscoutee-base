@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -77,13 +78,50 @@ async def huawei(client, token, item):
     return code == "80000000"
 
 
+def push_payload(item):
+    data = {k: v for k, v in (item.get("payload") or {}).items() if isinstance(v, str)}
+    kind = text(item, "notificationType")
+    logo = text(data, "productLogoUrl") or text(data, "product_logo_url")
+
+    def image(key):
+        value = text(item, key + "Url") or text(data, key)
+        if value.removeprefix("/").lower() in ("", "assets/logo/heart.png", "assets/logo/heart.webp"):
+            return logo
+        return value
+
+    title = text(item, "title") or text(data, "title") or text(data, "productName") or text(data, "product_name")
+    body = text(item, "body") or text(data, "body") or "You have a new notification."
+    url = text(item, "clickUrl") or text(data, "url") or "/game"
+    tag = text(item, "tag") or text(data, "tag") or kind
+    icon, badge = image("icon"), image("badge")
+    data.pop("icon", None)
+    data.pop("badge", None)
+    fields = dict(type=kind, title=title, body=text(item, "body"), url=url, tag=tag, icon=icon, badge=badge)
+    data.update({k: v for k, v in fields.items() if v})
+    urgent = any(key in kind for key in ("chat", "invite", "asset-review"))
+    return {"data": data, "webpush": {
+        "data": data,
+        "headers": {"Urgency": "high" if urgent else "normal"},
+        "fcm_options": {"link": url},
+        "notification": dict(title=title, body=body, icon=icon, badge=badge, tag=tag, timestamp=time.time_ns() // 1_000_000),
+    }}
+
+
+def apple_alert(message, token):
+    alert = message["webpush"]["notification"]
+    return {"token": token, "data": message["data"], "apns": {
+        "headers": {"apns-push-type": "alert", "apns-priority": "10"},
+        "payload": {"aps": {"alert": {"title": alert["title"], "body": alert["body"]}, "sound": "default"}},
+    }}
+
+
 async def dispatch(db, item, claim, redis=None):
-    data = {str(k): str(v) for k, v in (item.get("payload") or {}).items() if v}
-    data.update(type=text(item, "notificationType"), title=text(item, "title"), body=text(item, "body"))
+    message = push_payload(item)
+    data = message["data"]
     topic = text(item, "topicName") if item.get("deliveryStrategy") == "topic" else ""
     if topic:
         async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-            await (await messaging(db)).send(client, {"topic": topic, "data": data})
+            await (await messaging(db)).send(client, {"topic": topic.removeprefix("/topics/"), **message})
         return 1, 0
     snapshot = item.get("firebaseDevices")
     if snapshot is None and item.get("firebaseDeliveryRequested") is not None:
@@ -118,13 +156,11 @@ async def dispatch(db, item, claim, redis=None):
                 token = addr[4:] if addr.startswith(("ios:", "hms:")) else addr
                 valid = True
                 if addr.startswith("hms:"):
-                    valid = await huawei(client, token, item)
+                    valid = await huawei(client, token, message["webpush"]["notification"])
                 else:
                     if fcm is None:
                         fcm = await messaging(db)
-                    payload = {"token": token, "data": data}
-                    if addr.startswith("ios:"):
-                        payload["notification"] = {"title": data["title"], "body": data["body"]}
+                    payload = apple_alert(message, token) if addr.startswith("ios:") else {"token": token, **message}
                     try:
                         await fcm.send(client, payload)
                     except httpx.HTTPStatusError as failure_response:

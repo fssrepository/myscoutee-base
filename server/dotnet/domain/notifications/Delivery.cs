@@ -17,7 +17,7 @@ public static class Delivery
         var raw = await File.ReadAllTextAsync(Env("FIREBASE_SERVICE_ACCOUNT_PATH", Production ? "/run/secrets/firebase-service-account.json" : "../../secrets/firebase-service-account.json"));
         return new Firebase(Doc.Parse(raw).Text("project_id"), raw);
     }
-    static async Task<bool> Huawei(string token, Doc item)
+    static async Task<bool> Huawei(string token, PushContent content)
     {
         var id = Env("HUAWEI_PUSH_CLIENT_ID"); if (id.Length == 0 || !id.All(char.IsAsciiDigit)) throw Reject(503);
         using var auth = await Client.PostAsync("https://oauth-login.cloud.huawei.com/oauth2/v3/token", new FormUrlEncodedContent(new Dictionary<string, string> { { "grant_type", "client_credentials" }, { "client_id", id }, { "client_secret", Env("HUAWEI_PUSH_CLIENT_SECRET") } }));
@@ -25,18 +25,79 @@ public static class Delivery
         var access = (await auth.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("access_token").GetString();
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://push-api.cloud.huawei.com/v1/" + id + "/messages:send");
         request.Headers.Authorization = new("Bearer", access);
-        request.Content = JsonContent.Create(new { validate_only = false, message = new { token = new[] { token }, android = new { notification = new { title = item.Text("title"), body = item.Text("body"), click_action = new { type = 3 }, foreground_show = false } } } });
+        request.Content = JsonContent.Create(new { validate_only = false, message = new { token = new[] { token }, android = new { notification = new { title = content.Title, body = content.Body, click_action = new { type = 3 }, foreground_show = false } } } });
         using var response = await Client.SendAsync(request);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString() switch { "80000000" => true, "80300007" => false, _ => throw Reject(503) };
     }
+    sealed class PushContent
+    {
+        public readonly Dictionary<string, string> Data;
+        public readonly string Title, Body;
+        readonly object webpush;
+
+        public PushContent(Doc item)
+        {
+            var saved = item.Object("payload");
+            Data = saved.Where(e => e.Value.IsString).ToDictionary(e => e.Name, e => e.Value.AsString);
+            static string First(params string[] values) => values.FirstOrDefault(value => value != "", "");
+            var kind = item.Text("notificationType");
+            var logo = First(saved.Text("productLogoUrl"), saved.Text("product_logo_url"));
+            string Image(string key)
+            {
+                var value = First(item.Text(key + "Url"), saved.Text(key));
+                var path = value.StartsWith('/') ? value[1..] : value;
+                return path.ToLowerInvariant() is "" or "assets/logo/heart.png" or "assets/logo/heart.webp" ? logo : value;
+            }
+            Title = First(item.Text("title"), saved.Text("title"), saved.Text("productName"), saved.Text("product_name"));
+            Body = First(item.Text("body"), saved.Text("body"), "You have a new notification.");
+            var url = First(item.Text("clickUrl"), saved.Text("url"), "/game");
+            var tag = First(item.Text("tag"), saved.Text("tag"), kind);
+            var icon = Image("icon");
+            var badge = Image("badge");
+            Data.Remove("icon");
+            Data.Remove("badge");
+            void Put(string key, string value) { if (value != "") Data[key] = value; }
+            Put("type", kind);
+            Put("title", Title);
+            Put("body", item.Text("body"));
+            Put("url", url);
+            Put("tag", tag);
+            Put("icon", icon);
+            Put("badge", badge);
+            var urgent = kind.Contains("chat") || kind.Contains("invite") || kind.Contains("asset-review");
+            webpush = new
+            {
+                data = Data,
+                headers = new Dictionary<string, string> { ["Urgency"] = urgent ? "high" : "normal" },
+                fcm_options = new { link = url },
+                notification = new { title = Title, body = Body, icon, badge, tag, timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+            };
+        }
+
+        public object Topic(string topic) => new { topic = topic.StartsWith("/topics/", StringComparison.Ordinal) ? topic[8..] : topic, data = Data, webpush };
+        public object Device(string token, bool ios)
+        {
+            if (!ios) return new { token, data = Data, webpush };
+            return new
+            {
+                token, data = Data,
+                apns = new
+                {
+                    headers = new Dictionary<string, string> { ["apns-push-type"] = "alert", ["apns-priority"] = "10" },
+                    payload = new { aps = new { alert = new { title = Title, body = Body }, sound = "default" } }
+                }
+            };
+        }
+    }
+
     static async Task<(int, int)> Dispatch(IMongoDatabase db, Doc item, Doc claim, IConnectionMultiplexer? redis)
     {
-        var data = item.Object("payload").Where(e => e.Value.IsString && e.Value.AsString != "").ToDictionary(e => e.Name, e => e.Value.AsString);
-        data["type"] = item.Text("notificationType"); data["title"] = item.Text("title"); data["body"] = item.Text("body");
+        var content = new PushContent(item);
+        var data = content.Data;
         if (item.Text("deliveryStrategy") == "topic" && item.Text("topicName") != "")
         {
-            await (await Messaging(db)).Send(new { topic = item.Text("topicName"), data }, CancellationToken.None); return (1, 0);
+            await (await Messaging(db)).Send(content.Topic(item.Text("topicName")), CancellationToken.None); return (1, 0);
         }
         var snapshot = item.GetValue("firebaseDevices", BsonNull.Value) as Doc;
         if (!item.GetValue("firebaseDeliveryRequested", BsonNull.Value).IsBsonNull) snapshot ??= new Doc();
@@ -46,7 +107,7 @@ public static class Delivery
         else
         {
             ids = item.List("recipientUserIds").OfType<BsonString>().Select(v => v.Value.Trim()).Where(v => v != "").Distinct().ToArray();
-            if (ids.Length > 0 && data["type"] == "chat-message")
+            if (ids.Length > 0 && item.Text("notificationType") == "chat-message")
             {
                 var room = item.Text("entityId");
                 if (room == "") room = item.Object("payload").Text("chatId");
@@ -70,11 +131,11 @@ public static class Delivery
                 if (done.Contains(key) || (snapshot != null ? snapshot.Object(u.Text("userId")).Text(device) != key : huawei || ios)) continue;
                 var token = huawei || ios ? addr[4..] : addr;
                 var valid = true;
-                if (huawei) valid = await Huawei(token, item);
+                if (huawei) valid = await Huawei(token, content);
                 else
                 {
                     fcm ??= await Messaging(db);
-                    object payload = ios ? new { token, data, notification = new { title = data["title"], body = data["body"] } } : new { token, data };
+                    var payload = content.Device(token, ios);
                     try { await fcm.Send(payload, CancellationToken.None); } catch (UnregisteredDevice) { valid = false; }
                 }
                 if (valid) success++;

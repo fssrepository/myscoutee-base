@@ -323,6 +323,40 @@ class NotificationOutboxWorkerServiceTest {
     }
 
     @Test
+    void topicUsesSavedBrandWithoutChangingTheStoredPayload() {
+        var service = service(org.mockito.Mockito.mock(ChatWebSocketSessionRegistry.class));
+        var item = item("chat-message", List.of());
+        var saved = Map.of("product_name", " Community ", "product_logo_url", "/brand.png",
+                "badge", "assets/logo/heart.png", "icon", "/assets/logo/heart.webp", "custom", "kept");
+        item.setPayload(saved);
+        var message = service.buildTopicMessage(item, "updates");
+        assertThat(item.getPayload()).isEqualTo(saved);
+        assertThat(message.data()).containsEntry("custom", "kept");
+        var web = message.webPush();
+        assertThat(web.title()).isEqualTo("Community");
+        assertThat(web.body()).isEqualTo("You have a new notification.");
+        assertThat(web.tag()).isEqualTo("chat-message");
+        assertThat(web.urgency()).isEqualTo("high");
+        assertThat(web.link()).isEqualTo("/game");
+        assertThat(web.icon()).isEqualTo("/brand.png");
+        assertThat(web.badge()).isEqualTo("/brand.png");
+        assertThat(web.timestampMillis()).isPositive();
+        item.setTitle("News");
+        item.setClickUrl("/news");
+        item.setIconUrl("/article.webp");
+        item.setBody("Message");
+        for (String type : List.of("news", "invite", "asset-review")) {
+            item.setNotificationType(type);
+            web = service.buildTopicMessage(item, "updates").webPush();
+            assertThat(web.urgency()).isEqualTo(type.equals("news") ? "normal" : "high");
+            assertThat(web.title()).isEqualTo("News");
+            assertThat(web.body()).isEqualTo("Message");
+            assertThat(web.icon()).isEqualTo("/article.webp");
+            assertThat(web.link()).isEqualTo("/news");
+        }
+    }
+
+    @Test
     void emptySavedLogoDoesNotReappearInAnExistingPushPayload() {
         var service = service(org.mockito.Mockito.mock(ChatWebSocketSessionRegistry.class));
         var item = item("chat-message", List.of("viewer-1"));

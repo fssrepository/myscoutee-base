@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -13,6 +15,46 @@ namespace MyScoutee.Tests;
 [TestClass]
 public sealed class NotificationDeliveryTest
 {
+    [TestMethod]
+    public void PushUsesSavedBrandWithoutChangingTheStoredRecord()
+    {
+        var type = typeof(Delivery).GetNestedType("PushContent", BindingFlags.NonPublic)!;
+        JsonElement Render(Doc item, string target, params object[] args) =>
+            JsonSerializer.SerializeToElement(type.GetMethod(target)!.Invoke(Activator.CreateInstance(type, item), args), JsonSerializerOptions.Web);
+        var payload = new Doc { { "product_name", " Community " }, { "product_logo_url", "/brand.png" },
+            { "icon", "/assets/logo/heart.webp" }, { "badge", "assets/logo/heart.png" }, { "custom", "kept" } };
+        var item = new Doc { { "notificationType", "chat-message" }, { "payload", payload } };
+        var saved = item.DeepClone();
+        var message = Render(item, "Device", "device", false);
+        var data = message.GetProperty("data");
+        var web = message.GetProperty("webpush");
+        Assert.AreEqual(saved, item);
+        Assert.AreEqual("kept", data.GetProperty("custom").GetString());
+        Assert.IsFalse(data.TryGetProperty("body", out _));
+        Assert.AreEqual("/brand.png", data.GetProperty("icon").GetString());
+        Assert.AreEqual("/brand.png", data.GetProperty("badge").GetString());
+        Assert.AreEqual("high", web.GetProperty("headers").GetProperty("Urgency").GetString());
+        Assert.AreEqual("/game", web.GetProperty("fcm_options").GetProperty("link").GetString());
+        Assert.AreEqual("chat-message", web.GetProperty("notification").GetProperty("tag").GetString());
+        Assert.IsTrue(web.GetProperty("notification").GetProperty("timestamp").GetInt64() > 0);
+        var apple = Render(item, "Device", "device", true).GetProperty("apns");
+        Assert.AreEqual("10", apple.GetProperty("headers").GetProperty("apns-priority").GetString());
+        var alert = apple.GetProperty("payload").GetProperty("aps").GetProperty("alert");
+        Assert.AreEqual("Community", alert.GetProperty("title").GetString());
+        Assert.AreEqual("You have a new notification.", alert.GetProperty("body").GetString());
+        var news = Render(new Doc { { "notificationType", "news" }, { "title", "News" }, { "body", "Message" },
+            { "iconUrl", "/article.webp" }, { "clickUrl", "/news" }, { "tag", "release" } }, "Topic", "/topics/news");
+        Assert.AreEqual("news", news.GetProperty("topic").GetString());
+        Assert.AreEqual("normal", news.GetProperty("webpush").GetProperty("headers").GetProperty("Urgency").GetString());
+        data = news.GetProperty("data");
+        Assert.AreEqual("News", data.GetProperty("title").GetString());
+        Assert.AreEqual("Message", data.GetProperty("body").GetString());
+        Assert.AreEqual("/article.webp", data.GetProperty("icon").GetString());
+        Assert.AreEqual("/news", data.GetProperty("url").GetString());
+        Assert.AreEqual("release", data.GetProperty("tag").GetString());
+        Assert.AreEqual("other", Render(new Doc(), "Topic", "other").GetProperty("topic").GetString());
+    }
+
     static readonly DateTime At = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
 
     sealed class Queue

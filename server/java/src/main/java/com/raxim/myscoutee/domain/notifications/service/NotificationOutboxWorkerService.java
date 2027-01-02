@@ -608,15 +608,16 @@ public class NotificationOutboxWorkerService {
         return new PushMessage(token, null, payload, webpushConfig(item, payload));
     }
 
-    private PushMessage buildTopicMessage(NotificationOutboxItem item, String topicName) {
+    PushMessage buildTopicMessage(NotificationOutboxItem item, String topicName) {
         Map<String, String> payload = payloadFor(item);
         return new PushMessage(null, topicName, payload, webpushConfig(item, payload));
     }
 
     Map<String, String> payloadFor(NotificationOutboxItem item) {
         Map<String, String> payload = new LinkedHashMap<>(item.getPayload() == null ? Map.of() : item.getPayload());
-        ResolvedDeploymentBranding branding =
-                snapshottedBranding(payload);
+        var branding = new ResolvedDeploymentBranding(
+                firstNonBlank(payload.get("productName"), payload.get("product_name")),
+                firstNonBlank(payload.get("productLogoUrl"), payload.get("product_logo_url")), 0L);
         putIfText(payload, "type", item.getNotificationType());
         putIfText(payload, "title", firstNonBlank(
                 item.getTitle(),
@@ -639,37 +640,6 @@ public class NotificationOutboxWorkerService {
                 firstNonBlank(item.getBody(), payload.get("body"), "You have a new notification."),
                 payload.get("icon"), payload.get("badge"), payload.get("tag"), Instant.now().toEpochMilli(),
                 urgencyFor(item.getNotificationType()), payload.get("url"));
-    }
-
-    private ResolvedDeploymentBranding snapshottedBranding(
-            Map<String, String> payload) {
-        String revisionValue = firstNonBlank(
-                payload == null
-                        ? null
-                        : payload.get("productBrandingRevision"),
-                payload == null
-                        ? null
-                        : payload.get("product_branding_revision"));
-        long revision = 0L;
-        try {
-            revision = Math.max(
-                    0L,
-                    Long.parseLong(firstNonBlank(revisionValue, "0")));
-        } catch (NumberFormatException ignored) {
-            revision = 0L;
-        }
-        return new ResolvedDeploymentBranding(
-                firstNonBlank(
-                        payload == null ? null : payload.get("productName"),
-                        payload == null ? null : payload.get("product_name")),
-                firstNonBlank(
-                        payload == null
-                                ? null
-                                : payload.get("productLogoUrl"),
-                        payload == null
-                                ? null
-                                : payload.get("product_logo_url")),
-                revision);
     }
 
     private List<TokenRegistration> tokenRegistrations(NotificationOutboxItem item, List<Recipient> users) {

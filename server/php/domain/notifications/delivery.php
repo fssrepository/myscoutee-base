@@ -74,22 +74,53 @@ function huaweiPush(string $token, array $item): bool
     }
     return $code === "80000000";
 }
+function pushPayload(array $item): array
+{
+    $data = array_filter($item["payload"] ?? [], "is_string");
+    $kind = text($item, "notificationType");
+    $first = static function (string ...$values): string {
+        foreach ($values as $value) {
+            if ($value !== "") return $value;
+        }
+        return "";
+    };
+    $logo = $first(text($data, "productLogoUrl"), text($data, "product_logo_url"));
+    $image = static function (string $key) use ($item, $data, $first, $logo): string {
+        $value = $first(text($item, $key . "Url"), text($data, $key));
+        return $value === "" || preg_match("~^/?assets/logo/heart\\.(png|webp)$~iD", $value) ? $logo : $value;
+    };
+    $title = $first(text($item, "title"), text($data, "title"), text($data, "productName"), text($data, "product_name"));
+    $body = $first(text($item, "body"), text($data, "body"), "You have a new notification.");
+    $url = $first(text($item, "clickUrl"), text($data, "url"), "/game");
+    $tag = $first(text($item, "tag"), text($data, "tag"), $kind);
+    $icon = $image("icon");
+    $badge = $image("badge");
+    unset($data["icon"], $data["badge"]);
+    $fields = compact("title", "url", "tag", "icon", "badge") + ["type" => $kind, "body" => text($item, "body")];
+    $data = array_filter($fields, static fn($value) => $value !== "") + $data;
+    $webpush = [
+        "data" => $data,
+        "headers" => ["Urgency" => preg_match("/chat|invite|asset-review/", $kind) ? "high" : "normal"],
+        "fcm_options" => ["link" => $url],
+        "notification" => compact("title", "body", "icon", "badge", "tag") + ["timestamp" => (int)(microtime(true) * 1000)],
+    ];
+    return compact("data", "webpush");
+}
+function appleAlert(array $message, string $token): array
+{
+    $alert = $message["webpush"]["notification"];
+    return ["token" => $token, "data" => $message["data"], "apns" => [
+        "headers" => ["apns-push-type" => "alert", "apns-priority" => "10"],
+        "payload" => ["aps" => ["alert" => ["title" => $alert["title"], "body" => $alert["body"]], "sound" => "default"]],
+    ]];
+}
 function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = null): array
 {
-    $data = array_map(
-        "strval",
-        array_filter(
-            [
-                "type" => text($item, "notificationType"),
-                "title" => text($item, "title"),
-                "body" => text($item, "body"),
-            ] +
-                ($item["payload"] ?? []),
-        ),
-    );
+    $message = pushPayload($item);
+    $data = $message["data"];
     $topic = text($item, "topicName");
     if (($item["deliveryStrategy"] ?? "") === "topic" && $topic !== "") {
-        messaging($db)->send(["topic" => $topic, "data" => $data]);
+        messaging($db)->send(["topic" => preg_replace("~^/topics/~", "", $topic)] + $message);
         return [1, 0];
     }
     $snapshot = $item["firebaseDevices"] ?? (isset($item["firebaseDeliveryRequested"]) ? [] : null);
@@ -126,13 +157,10 @@ function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = 
             $token = preg_replace("/^(hms|ios):/", "", $addr);
             $valid = true;
             if (str_starts_with($addr, "hms:")) {
-                $valid = huaweiPush($token, $item);
+                $valid = huaweiPush($token, $message["webpush"]["notification"]);
             } else {
                 $fcm ??= messaging($db);
-                $payload = ["token" => $token, "data" => $data];
-                if (str_starts_with($addr, "ios:")) {
-                    $payload["notification"] = ["title" => text($data, "title"), "body" => text($data, "body")];
-                }
+                $payload = str_starts_with($addr, "ios:") ? appleAlert($message, $token) : ["token" => $token] + $message;
                 try {
                     $fcm->send($payload);
                 } catch (UnregisteredDevice) {

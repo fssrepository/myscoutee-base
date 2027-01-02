@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { Firebase } from '../platform/firebase.mjs';
 import { unseal } from '../platform/credentials.mjs';
-import { prod } from '../../common/bootstrap.mjs';
+import { prod, text } from '../../common/bootstrap.mjs';
 import { removeRejectedDevice } from '../accounts/devices.mjs';
 import { devices, deliveryUsers, roomPresence } from './chat.mjs';
 const option = (key, n) => Number(process.env['NOTIFICATIONS_OUTBOX_' + key] ?? n);
@@ -60,15 +60,47 @@ async function huawei(token, item) {
   if (!['80000000', '80300007'].includes(code)) throw Error('Huawei rejected delivery');
   return code === '80000000';
 }
+export function pushPayload(item) {
+  const data = Object.fromEntries(Object.entries(item.payload ?? {}).filter(([, v]) => typeof v === 'string'));
+  const kind = text(item, 'notificationType');
+  const logo = text(data, 'productLogoUrl') || text(data, 'product_logo_url');
+  const image = (key) => {
+    const value = text(item, key + 'Url') || text(data, key);
+    return !value || /^\/?assets\/logo\/heart\.(png|webp)$/i.test(value) ? logo : value;
+  };
+  const title = text(item, 'title') || text(data, 'title') || text(data, 'productName') || text(data, 'product_name');
+  const body = text(item, 'body') || text(data, 'body') || 'You have a new notification.';
+  const url = text(item, 'clickUrl') || text(data, 'url') || '/game';
+  const tag = text(item, 'tag') || text(data, 'tag') || kind;
+  const icon = image('icon'), badge = image('badge');
+  delete data.icon;
+  delete data.badge;
+  const fields = { type: kind, title, body: text(item, 'body'), url, tag, icon, badge };
+  for (const [k, v] of Object.entries(fields)) if (v) data[k] = v;
+  const webpush = {
+    data,
+    headers: { Urgency: /chat|invite|asset-review/.test(kind) ? 'high' : 'normal' },
+    fcm_options: { link: url },
+    notification: { title, body, icon, badge, tag, timestamp: Date.now() },
+  };
+  return { data, webpush };
+}
+export function appleAlert({ data, webpush }, token) {
+  const { title, body } = webpush.notification;
+  return {
+    token, data,
+    apns: {
+      headers: { 'apns-push-type': 'alert', 'apns-priority': '10' },
+      payload: { aps: { alert: { title, body }, sound: 'default' } },
+    },
+  };
+}
 async function dispatch(db, item, claim, redis) {
-  const data = Object.fromEntries(
-    Object.entries({ ...item.payload, type: item.notificationType, title: item.title, body: item.body })
-      .filter(([, v]) => v)
-      .map(([k, v]) => [k, String(v)]),
-  );
+  const message = pushPayload(item);
+  const { data, webpush } = message;
   const topic = item.topicName?.trim();
   if (item.deliveryStrategy === 'topic' && topic) {
-    await (await messaging(db)).send({ topic, data });
+    await (await messaging(db)).send({ topic: topic.replace(/^\/topics\//, ''), ...message });
     return [1, 0];
   }
   const snapshot = item.firebaseDevices ?? (item.firebaseDeliveryRequested == null ? null : {});
@@ -93,11 +125,10 @@ async function dispatch(db, item, claim, redis) {
       if (done.has(key) || (snapshot ? snapshot[u.userId]?.[device] !== key : /^(hms|ios):/.test(addr))) continue;
       const token = addr.replace(/^(hms|ios):/, '');
       let valid = true;
-      if (addr.startsWith('hms:')) valid = await huawei(token, item);
+      if (addr.startsWith('hms:')) valid = await huawei(token, webpush.notification);
       else {
         fcm ??= await messaging(db);
-        const payload = { token, data };
-        if (addr.startsWith('ios:')) payload.notification = { title: data.title, body: data.body };
+        const payload = addr.startsWith('ios:') ? appleAlert(message, token) : { token, ...message };
         try {
           await fcm.send(payload);
         } catch (e) {

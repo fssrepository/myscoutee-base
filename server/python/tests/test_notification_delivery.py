@@ -2,10 +2,35 @@ import unittest
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
-from base.domain.notifications.delivery import deliver
+from base.domain.notifications.delivery import apple_alert, deliver, push_payload
 
 
 class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
+    def test_push_uses_saved_brand_without_modifying_the_record(self):
+        payload = dict(product_name=" Community ", product_logo_url="/brand.png", custom="kept",
+                       icon="/assets/logo/heart.webp", badge="assets/logo/heart.png")
+        saved = payload.copy()
+        message = push_payload(dict(notificationType="chat-message", payload=payload))
+        self.assertEqual(payload, saved)
+        data, web = message["data"], message["webpush"]
+        self.assertEqual(data["custom"], "kept")
+        self.assertNotIn("body", data)
+        self.assertEqual((data["icon"], data["badge"]), ("/brand.png", "/brand.png"))
+        self.assertEqual(web["headers"]["Urgency"], "high")
+        self.assertEqual(web["fcm_options"]["link"], "/game")
+        self.assertEqual(web["notification"]["tag"], "chat-message")
+        self.assertGreater(web["notification"]["timestamp"], 0)
+        apple = apple_alert(message, "device")["apns"]
+        self.assertEqual(apple["headers"]["apns-priority"], "10")
+        self.assertEqual(apple["payload"]["aps"]["alert"],
+                         {"title": "Community", "body": "You have a new notification."})
+        news = push_payload(dict(notificationType="news", title="News", body="Message", iconUrl="/article.webp",
+                                 clickUrl="/news", tag="release"))
+        self.assertEqual(news["webpush"]["headers"]["Urgency"], "normal")
+        self.assertEqual(news["data"], dict(type="news", title="News", body="Message", icon="/article.webp",
+                                            url="/news", tag="release"))
+        self.assertEqual(push_payload({})["data"], {"url": "/game"})
+
     def setUp(self):
         self.at = datetime(2026, 1, 1, 12, tzinfo=UTC)
         self.db = MagicMock()

@@ -1,8 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deliver } from '../domain/notifications/delivery.mjs';
+import { appleAlert, deliver, pushPayload } from '../domain/notifications/delivery.mjs';
 
 const at = new Date('2026-01-01T12:00:00Z');
+
+test('push content uses the saved brand and leaves the original intact', () => {
+  const payload = Object.freeze({ product_name: ' Community ', product_logo_url: '/brand.png',
+    badge: 'assets/logo/heart.png', icon: '/assets/logo/heart.webp', custom: 'kept' });
+  const item = { notificationType: 'chat-message', payload };
+  const message = pushPayload(item);
+  const { data, webpush } = message;
+  assert.equal(data.custom, 'kept');
+  assert.equal(data.title, 'Community');
+  assert.equal(data.body, undefined);
+  assert.equal(data.icon, '/brand.png');
+  assert.equal(data.badge, '/brand.png');
+  assert.equal(webpush.headers.Urgency, 'high');
+  assert.equal(webpush.fcm_options.link, '/game');
+  assert.equal(webpush.notification.tag, 'chat-message');
+  assert.ok(webpush.notification.timestamp > 0);
+  const apple = appleAlert(message, 'device');
+  assert.equal(apple.apns.headers['apns-priority'], '10');
+  assert.deepEqual(apple.apns.payload.aps.alert, { title: 'Community', body: 'You have a new notification.' });
+  const news = pushPayload({ ...item, title: 'News', iconUrl: '/article.webp', notificationType: 'news',
+    body: 'Message', tag: 'release', clickUrl: '/news' });
+  assert.equal(news.webpush.headers.Urgency, 'normal');
+  assert.equal(news.data.title, 'News');
+  assert.equal(news.data.body, 'Message');
+  assert.equal(news.data.icon, '/article.webp');
+  assert.equal(news.data.url, '/news');
+  assert.equal(news.data.tag, 'release');
+  assert.deepEqual(pushPayload({}).data, { url: '/game' });
+});
 
 function queue(items) {
   const claims = [], updates = [], reads = [];
