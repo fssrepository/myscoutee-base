@@ -1,6 +1,26 @@
 <?php
 declare(strict_types=1);
+namespace Workerman;
+
+final class Worker
+{
+    public static array $instances = [];
+    public string $name;
+    public $onWorkerStart;
+    public function __construct() { self::$instances[] = $this; }
+}
+
+final class Timer
+{
+    public static array $timers = [];
+    public static function add(int $interval, callable $callback): void { self::$timers[] = [$interval, $callback]; }
+}
+
 namespace MyScoutee;
+
+function time(): int { return JobClock::$now; }
+final class JobClock { public static int $now = 1000; }
+
 
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
@@ -77,7 +97,9 @@ $jobs = $db->notificationRuleConfigs = $db->notificationOutbox = $db->integratio
             throw new \RuntimeException("Missing schedule projection");
         $rule = ["_id" => 1, "ruleKey" => "work", "timing" => ["mode" => "interval", "time" => "00:00"]];
         return [["timing" => ["mode" => "manual"]] + $rule, ["ruleKey" => "integration-webhooks"] + $rule,
-            ["ruleKey" => "notification-outbox"] + $rule, $rule, $rule, $rule];
+            ["ruleKey" => "notification-outbox"] + $rule, $rule,
+            ["runState" => ["lastRunAtIso" => "2020-01-01T00:00:00Z"]] + $rule,
+            ["runState" => ["lastRunAtIso" => "0"]] + $rule];
     }
     public function findOne(): ?array { return null; }
     public function updateOne(array $match, array $change): self
@@ -93,6 +115,10 @@ $work = static function () use (&$runs): int {
     throw new \RuntimeException("private");
 };
 runScheduledJobs($db, true, array_fill_keys(["work", "integration-webhooks", "notification-outbox"], $work));
+if ($jobs->writes[1][0]["runState.lastRunAtIso"] !== "2020-01-01T00:00:00Z")
+    throw new \RuntimeException("Missing previous run guard");
+if ($jobs->writes[3][0]["runState.lastRunAtIso"] !== "0")
+    throw new \RuntimeException("Lost nonempty legacy guard");
 if ($runs !== 2) throw new \RuntimeException("Ran unclaimed job");
 foreach ([[2, "completed", 3], [4, "failed", 0]] as [$index, $status, $count]) {
     [$guard, $update] = $jobs->writes[$index];
@@ -100,3 +126,70 @@ foreach ([[2, "completed", 3], [4, "failed", 0]] as [$index, $status, $count]) {
         || $update['$set']["runState.lastRunStatus"] !== $status || $update['$set']["runState.lastRunCount"] !== $count)
         throw new \RuntimeException("Incorrect lease or completion");
 }
+
+scheduleJobs([]);
+if (\Workerman\Worker::$instances) throw new \RuntimeException("Started empty scheduler");
+$redis = new class extends \Redis {
+    public int $connections = 0;
+    public function __construct() {}
+    public function connect(string $host, int $port = 6379, float $timeout = 0, ?string $persistent_id = null,
+        int $retry_interval = 0, float $read_timeout = 0, ?array $context = null): bool
+    {
+        if ($host === "stub" && $port === 4321 && $timeout === 3.0) $this->connections++;
+        return true;
+    }
+};
+putenv("MONGODB_DATABASE=real");
+putenv("MONGODB_DEMO_DATABASE=demo");
+putenv("SPRING_DATA_REDIS_HOST=stub");
+putenv("SPRING_DATA_REDIS_PORT=4321");
+$checks = 0;
+$delivered = [];
+$setup = static function (string $name): ChatDatabase {
+    $db = new ChatDatabase([]);
+    $db->notificationRuleConfigs = $db->notificationOutbox = new class($name) {
+        public function __construct(private string $name) {}
+        public function find(array $query): array
+        {
+            if ($this->name === "real" && JobClock::$now > 1000) throw new \RuntimeException("unavailable");
+            $keys = $query["ruleKey"]['$in'];
+            if (in_array("integration-webhooks", $keys, true) !== (($this->name === "demo") === demoRealm()))
+                throw new \RuntimeException("Incorrect realm");
+            return [["_id" => 1, "ruleKey" => "notification-outbox",
+                "timing" => ["mode" => "interval", "time" => "00:00"]]];
+        }
+        public function findOne(): array { return ["_id" => 1]; }
+        public function updateOne(): self { return $this; }
+        public function getMatchedCount(): int { return 1; }
+    };
+    return $db;
+};
+$check = static function (Server $server, array $dbs) use (&$checks): void {
+    if ($dbs === [$server->real, $server->demo]) $checks++;
+    throw new \RuntimeException("unavailable");
+};
+$deliver = static function ($db, $demo, $at, $connection) use (&$delivered, $redis): int {
+    if ($connection === $redis) $delivered[] = $demo;
+    return 1;
+};
+scheduleJobs(["notification-outbox" => $deliver, "integration-webhooks" => $work], $setup, $redis, $check);
+(\Workerman\Worker::$instances[0]->onWorkerStart)();
+[$period, $callback] = \Workerman\Timer::$timers[0];
+if ($period !== 1 || $checks !== 0 || $delivered !== [false, true]) throw new \RuntimeException("Scheduler startup");
+JobClock::$now += 120;
+$callback();
+$callback();
+if ($checks !== 1 || $delivered !== [false, true, true, true]) throw new \RuntimeException("Scheduler recovery");
+
+putenv("MONGODB_DEMO_DATABASE=real");
+$opened = 0;
+scheduleJobs(["work" => $work], static function () use (&$opened): ChatDatabase {
+    $opened++;
+    $db = new ChatDatabase([]);
+    $db->notificationRuleConfigs = new class {
+        public function find(): array { return []; }
+    };
+    return $db;
+}, $redis);
+(\Workerman\Worker::$instances[1]->onWorkerStart)();
+if ($opened !== 1 || $redis->connections !== 2 || \Workerman\Timer::$timers[1][0] !== 10) throw new \RuntimeException("Unexpected polling period");

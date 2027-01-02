@@ -12,7 +12,7 @@ using Doc = MongoDB.Bson.BsonDocument;
 
 namespace MyScoutee.Tests;
 
-[TestClass]
+[TestClass, DoNotParallelize]
 public sealed class NotificationJobsTest
 {
     static readonly Func<Doc, DateTime, bool> Due = typeof(Jobs).Assembly.GetType("MyScoutee.Schedule")!
@@ -131,6 +131,140 @@ public sealed class NotificationJobsTest
         Assert.IsTrue(Due(daily, at));
         daily["runState"] = new Doc("scheduleStartsAtIso", Jobs.Stamp(at));
         Assert.IsFalse(Due(daily, at));
+    }
+
+    sealed class Clock : TimeProvider
+    {
+        int calls;
+        public Action Fire;
+        public TimeSpan Delay;
+        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        {
+            Delay = dueTime;
+            Fire = () => callback(state);
+            return new Timer(_ => { });
+        }
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddMinutes(3 * calls++);
+    }
+
+    [TestMethod]
+    public async Task SchedulerPollsAgainWithoutRepeatingReleaseChecks()
+    {
+        foreach (bool hooks in new[] { true, false })
+        {
+            using var stop = new CancellationTokenSource();
+            int polls = 0, checks = 0;
+            var jobs = new MongoRead.Script("notificationRuleConfigs") {
+                SelectRows = _ => {
+                    if (++polls == 2) {
+                        stop.Cancel();
+                        throw new OperationCanceledException(stop.Token);
+                    }
+                    return [];
+                }
+            };
+            var db = jobs.Database();
+            using var services = RedisFixture.Services(null, db, db);
+            var handlers = new Dictionary<string, Job>();
+            if (hooks) handlers.Add("integration-webhooks", (_, _, _) => Task.FromResult(0));
+            using var worker = new Jobs(services.GetRequiredService<Bootstrap.Store>(), null, handlers,
+                NullLogger<Jobs>.Instance);
+            var clock = new Clock();
+            Func<Bootstrap.Store, Catalog, CancellationToken, Task> check = (_, _, _) => {
+                checks++;
+                return Task.CompletedTask;
+            };
+            var loop = (Task)typeof(Jobs).GetMethod("Run", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(worker, [clock, check, stop.Token])!;
+            Assert.AreEqual(TimeSpan.FromSeconds(hooks ? 1 : 10), clock.Delay);
+            clock.Fire();
+            await loop.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.AreEqual(2, polls);
+            Assert.AreEqual(hooks ? 1 : 0, checks);
+        }
+    }
+
+    [TestMethod]
+    public async Task SchedulerHandlesReleaseAndDatabaseFailuresAndStopsDuringShutdown()
+    {
+        using var cancel = new CancellationTokenSource();
+        var real = new MongoRead.Script("notificationRuleConfigs") { Failure = "find" };
+        var demo = new MongoRead.Script("notificationRuleConfigs") {
+            SelectRows = _ => { cancel.Cancel(); throw new OperationCanceledException(cancel.Token); }
+        };
+        using var services = RedisFixture.Services(null, real.Database(), demo.Database());
+        var store = services.GetRequiredService<Bootstrap.Store>();
+        Job job = (_, _, _) => throw new AssertFailedException("No jobs expected");
+        using var worker = new Jobs(store, null, new() { ["integration-webhooks"] = job }, NullLogger<Jobs>.Instance);
+        int checks = 0;
+        var run = typeof(Jobs).GetMethod("Run", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Func<Bootstrap.Store, Catalog, CancellationToken, Task> fail = (_, _, _) => {
+            checks++;
+            throw new InvalidOperationException("private");
+        };
+        await (Task)run.Invoke(worker, [new Clock(), fail, cancel.Token])!;
+        Assert.AreEqual(1, checks);
+        Assert.AreEqual(1, real.Finds);
+        Assert.AreEqual(1, demo.Finds);
+        using var stop = new CancellationTokenSource();
+        Func<Bootstrap.Store, Catalog, CancellationToken, Task> shutdown = (_, _, token) => {
+            stop.Cancel();
+            return Task.FromCanceled(token);
+        };
+        await (Task)run.Invoke(worker, [new Clock(), shutdown, stop.Token])!;
+        Assert.AreEqual(1, real.Finds);
+        await (Task)typeof(Jobs).GetMethod("ExecuteAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(worker, [cancel.Token])!;
+    }
+
+    [TestMethod]
+    public async Task SchedulerChecksWebhooksInTheSelectedRealmAndCancelsThePollingDelay()
+    {
+        var previous = Environment.GetEnvironmentVariable("CONFIG_MCP_DEMO_ENABLED");
+        var firebase = Environment.GetEnvironmentVariable("FIREBASE_ENABLED");
+        try
+        {
+            Environment.SetEnvironmentVariable("FIREBASE_ENABLED", "false");
+            foreach (bool hooks in new[] { true, false })
+            foreach (bool demoRealm in new[] { true, false })
+            {
+                Environment.SetEnvironmentVariable("CONFIG_MCP_DEMO_ENABLED", demoRealm.ToString());
+                using var stop = new CancellationTokenSource();
+                MongoRead.Script Script(bool demo) => new("notificationRuleConfigs") {
+                    Related = new MongoRead.Script("integrationWebhookDeliveries") {
+                        SelectRows = _ => {
+                            if (demo) stop.Cancel();
+                            return [];
+                        }
+                    },
+                    SelectRows = _ => {
+                        if (demo && !(hooks && demoRealm)) stop.Cancel();
+                        return hooks ? [new Doc { { "ruleKey", "integration-webhooks" },
+                            { "timing", new Doc { { "mode", "interval" }, { "time", "00:00" } } } }] : [];
+                    }
+                };
+                var real = Script(false);
+                var demo = Script(true);
+                using var services = RedisFixture.Services(null, real.Database(), demo.Database());
+                var store = services.GetRequiredService<Bootstrap.Store>();
+                var handlers = new Dictionary<string, Job>();
+                if (hooks) handlers.Add("integration-webhooks", (_, _, _) => Task.FromResult(0));
+                using var worker = new Jobs(store, null, handlers, NullLogger<Jobs>.Instance);
+                var loop = (Task)typeof(Jobs).GetMethod("ExecuteAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(worker, [stop.Token])!;
+                try { await loop; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+                Assert.IsTrue(stop.IsCancellationRequested);
+                Assert.AreEqual(1, real.Finds);
+                Assert.AreEqual(1, demo.Finds);
+                Assert.AreEqual(hooks && !demoRealm ? 1 : 0, real.Related.Finds);
+                Assert.AreEqual(hooks && demoRealm ? 1 : 0, demo.Related.Finds);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CONFIG_MCP_DEMO_ENABLED", previous);
+            Environment.SetEnvironmentVariable("FIREBASE_ENABLED", firebase);
+        }
     }
 
     [TestMethod]

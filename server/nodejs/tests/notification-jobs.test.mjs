@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { tick } from '../domain/notifications/jobs.mjs';
+import { demoRealm } from '../domain/integrations/settings.mjs';
+import { schedule, tick } from '../domain/notifications/jobs.mjs';
 import { scheduledDue } from '../domain/notifications/schedule.mjs';
 
 test('calendar intervals open exactly on their boundary', () => {
@@ -120,4 +121,53 @@ test('only claimed jobs run and finish under their own lease', async (t) => {
     assert.equal(update.$set['runState.lastRunStatus'], status);
     assert.equal(update.$set['runState.lastRunCount'], count);
   }
+});
+
+test('scheduler scopes integrations, survives outages and stops waiting on close', async (t) => {
+  const saved = process.env.MYSCOUTEE_WORKER_SLOT;
+  t.after(() => {
+    if (saved == null) delete process.env.MYSCOUTEE_WORKER_SLOT;
+    else process.env.MYSCOUTEE_WORKER_SLOT = saved;
+  });
+  const errors = t.mock.method(console, 'error', () => {});
+  const now = t.mock.method(Date, 'now', () => 121000);
+  const scopes = [];
+  let close;
+  const database = (name) => ({
+    collection: () => ({
+      find({ ruleKey }) {
+        scopes.push([name, ruleKey.$in]);
+        if (name === 'real') throw new Error('unavailable');
+        return [];
+      },
+    }),
+  });
+  const app = {
+    realDB: database('real'), demoDB: database('demo'),
+    addHook(event, callback) {
+      assert.equal(event, 'preClose');
+      close = callback;
+    },
+  };
+  const handlers = { 'integration-webhooks': async () => 0, work: async () => 0 };
+  process.env.MYSCOUTEE_WORKER_SLOT = '1';
+  schedule(app, handlers);
+  delete process.env.MYSCOUTEE_WORKER_SLOT;
+  schedule(app, {});
+  assert.equal(close, undefined);
+  now.mock.mockImplementationOnce(() => 0);
+  const check = t.mock.fn(async () => { throw new Error('private'); });
+  schedule(app, handlers, check);
+  await close();
+  assert.equal(check.mock.callCount(), 1);
+  assert.deepEqual(scopes, [['real', demoRealm ? ['work'] : Object.keys(handlers)],
+    ['demo', demoRealm ? Object.keys(handlers) : ['work']]]);
+  assert.deepEqual(errors.mock.calls.map((c) => c.arguments),
+    [['Release check failed', 'Error'], ['Scheduler unavailable', 'Error']]);
+  process.env.MYSCOUTEE_WORKER_SLOT = '0';
+  app.realDB = app.demoDB;
+  schedule(app, { work: handlers.work }, check);
+  await close();
+  assert.equal(scopes.length, 3);
+  assert.equal(check.mock.callCount(), 1);
 });

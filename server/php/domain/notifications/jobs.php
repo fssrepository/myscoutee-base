@@ -24,7 +24,7 @@ function runScheduledJobs(Database $db, bool $demo, array $handlers): void
     ) {
         $key = $rule["ruleKey"];
         $now = microtime(true);
-        $last = $rule["runState"]["lastRunAtIso"] ?? null;
+        $last = trim($rule["runState"]["lastRunAtIso"] ?? "");
         if (!scheduledDue($rule, $now)) continue;
         if (
             $key === "integration-webhooks" &&
@@ -54,7 +54,7 @@ function runScheduledJobs(Database $db, bool $demo, array $handlers): void
         $match = [
             "_id" => $rule["_id"],
             "enabled" => true,
-            "runState.lastRunAtIso" => $last ?: ['$in' => [null, ""]],
+            "runState.lastRunAtIso" => $last === "" ? ['$in' => [null, ""]] : $last,
             '$or' => [
                 ["runState.currentStatus" => ['$ne' => "running"]],
                 ["runState.startedAtIso" => null],
@@ -120,16 +120,20 @@ function runScheduledJobs(Database $db, bool $demo, array $handlers): void
         );
     }
 }
-function scheduleJobs(array $handlers): void
-{
+function scheduleJobs(
+    array $handlers,
+    ?callable $openDatabase = null,
+    ?\Redis $redis = null,
+    ?callable $check = null,
+): void {
     if (!$handlers) {
         return;
     }
     $worker = new Worker();
     $worker->name = "MyScoutee jobs";
-    $worker->onWorkerStart = function () use ($handlers) {
+    $worker->onWorkerStart = function () use ($handlers, $openDatabase, $redis, $check) {
         $server = new Server();
-        $server->start();
+        $server->start($openDatabase, $redis);
         $databases = $server->demo === $server->real ? [$server->real] : [$server->real, $server->demo];
         if (isset($handlers["notification-outbox"])) {
             $deliver = $handlers["notification-outbox"];
@@ -138,11 +142,12 @@ function scheduleJobs(array $handlers): void
         $other = $handlers;
         unset($other["integration-webhooks"]);
         $realm = demoRealm() ? $server->demo : $server->real;
+        $check ??= checkReleases(...);
         $nextCheck = time() + 120;
-        $tick = function () use ($server, $handlers, $other, $realm, $databases, &$nextCheck) {
+        $tick = function () use ($server, $handlers, $other, $realm, $databases, $check, &$nextCheck) {
             if (isset($handlers["integration-webhooks"]) && time() >= $nextCheck) {
                 try {
-                    checkReleases($server, $databases);
+                    $check($server, $databases);
                 } catch (\Throwable $error) {
                     error_log("Release check failed " . $error::class);
                 }

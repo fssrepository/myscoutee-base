@@ -1,7 +1,9 @@
+import asyncio
 import unittest
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 
+from base.domain.notifications import jobs as scheduler
 from base.domain.notifications.jobs import tick
 from base.domain.notifications.schedule import scheduled_due
 
@@ -105,3 +107,35 @@ class NotificationJobsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(guard["runState.startedAtIso"], calls[index - 1].args[1]["$set"]["runState.startedAtIso"])
             self.assertEqual(update["$set"]["runState.lastRunStatus"], status)
             self.assertEqual(update["$set"]["runState.lastRunCount"], count)
+
+    async def test_scheduler_retries_the_lease_and_scopes_integrations_to_one_database(self):
+        app = MagicMock()
+        real, demo = app.state.real, app.state.demo
+        app.state.catalogs = [real, demo]
+        app.state.release_check = AsyncMock(side_effect=RuntimeError("private"))
+        handlers = {"integration-webhooks": AsyncMock(), "work": AsyncMock()}
+        for realm in (True, False):
+            with (
+                patch.object(scheduler, "open", mock_open()),
+                patch.object(scheduler, "fcntl") as locks,
+                patch.object(scheduler, "time") as clock,
+                patch.object(scheduler, "demo_realm", realm),
+                patch.object(scheduler, "asyncio") as loop,
+                patch.object(scheduler, "tick", new_callable=AsyncMock) as run,
+                self.assertLogs(scheduler.log, level="WARNING") as logs,
+            ):
+                locks.flock.side_effect = [BlockingIOError(), None]
+                clock.monotonic.side_effect = [0, 121, 122, 123]
+                loop.sleep = AsyncMock(side_effect=[None, None, asyncio.CancelledError()])
+                run.side_effect = [RuntimeError("private"), None, None, None]
+                with self.assertRaises(asyncio.CancelledError):
+                    await scheduler.schedule(app, handlers)
+                self.assertEqual([call.args[0] for call in loop.sleep.await_args_list], [10, 1, 1])
+                self.assertEqual(len(logs.output), 2)
+                self.assertNotIn("private", str(logs.output))
+                for i, db in enumerate((real, demo)):
+                    target, is_demo, jobs = run.await_args_list[i].args
+                    self.assertIs(target, db)
+                    self.assertEqual(is_demo, bool(i))
+                    self.assertEqual("integration-webhooks" in jobs, realm == is_demo)
+        self.assertEqual(app.state.release_check.await_count, 2)

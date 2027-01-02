@@ -128,16 +128,17 @@ final class Server
         }
         $this->routes[$method . " " . $path] = $handler;
     }
-    public function start(): void
+    public function start(?callable $openDatabase = null, ?\Redis $redis = null): void
     {
         $prod = getenv("SPRING_PROFILES_ACTIVE") === "prod";
         $name = getenv("MONGODB_DATABASE") ?: ($prod ? "production_db" : "demo_db");
         $uri = getenv("SPRING_MONGODB_URI") ?: "";
         $demo = getenv("MONGODB_DEMO_DATABASE") ?: $name;
         $demoUri = getenv("MONGODB_DEMO_URI") ?: "";
-        $this->real = database($name, $uri);
-        $this->demo = $name === $demo && $uri === $demoUri ? $this->real : database($demo, $demoUri);
-        $this->redis = new \Redis();
+        $openDatabase ??= database(...);
+        $this->real = $openDatabase($name, $uri);
+        $this->demo = $name === $demo && $uri === $demoUri ? $this->real : $openDatabase($demo, $demoUri);
+        $this->redis = $redis ?? new \Redis();
         $this->redis->connect(
             getenv("SPRING_DATA_REDIS_HOST") ?: ($prod ? "redis" : "localhost"),
             (int) (getenv("SPRING_DATA_REDIS_PORT") ?: 6379),

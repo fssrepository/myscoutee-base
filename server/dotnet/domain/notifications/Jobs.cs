@@ -6,17 +6,20 @@ public delegate Task<int> Job(IMongoDatabase db, bool demo, DateTime now);
 public sealed class Jobs(Store store, Catalog catalog, Dictionary<string, Job> handlers, ILogger<Jobs> logger) : BackgroundService
 {
     public static string Stamp(DateTime at) => at.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Run(TimeProvider.System, Updates.Check, stoppingToken);
+
+    async Task Run(TimeProvider clock, Func<Store, Catalog, CancellationToken, Task> check, CancellationToken stoppingToken)
     {
-        var nextCheck = DateTime.UtcNow.AddMinutes(2);
+        var nextCheck = clock.GetUtcNow().AddMinutes(2);
         while (!stoppingToken.IsCancellationRequested)
         {
-            if (handlers.ContainsKey("integration-webhooks") && DateTime.UtcNow >= nextCheck)
+            if (handlers.ContainsKey("integration-webhooks") && clock.GetUtcNow() >= nextCheck)
             {
-                try { await Updates.Check(store, catalog, stoppingToken); }
+                try { await check(store, catalog, stoppingToken); }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
                 catch (Exception e) { logger.LogWarning("Release check failed ({Kind})", e.GetType().Name); }
-                nextCheck = DateTime.UtcNow.AddHours(6);
+                nextCheck = clock.GetUtcNow().AddHours(6);
             }
             foreach (var db in new[] { store.Real, store.Demo }.Distinct())
             {
@@ -24,7 +27,7 @@ public sealed class Jobs(Store store, Catalog catalog, Dictionary<string, Job> h
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
                 catch (Exception e) { logger.LogWarning("Scheduler unavailable ({Kind})", e.GetType().Name); }
             }
-            await Task.Delay(TimeSpan.FromSeconds(handlers.ContainsKey("integration-webhooks") ? 1 : 10), stoppingToken);
+            await Task.Delay(TimeSpan.FromSeconds(handlers.ContainsKey("integration-webhooks") ? 1 : 10), clock, stoppingToken);
         }
     }
     async Task Tick(IMongoDatabase db, CancellationToken cancel)
