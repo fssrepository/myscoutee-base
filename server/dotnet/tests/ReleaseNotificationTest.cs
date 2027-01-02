@@ -103,6 +103,14 @@ public sealed class ReleaseNotificationTest
             Assert.AreEqual("role:release-available:v3:owner", inbox[0]["outboxId"].AsString);
             CollectionAssert.AreEqual(new[] { 1, 1, 1 }, counters);
             CollectionAssert.Contains(events, "owner");
+            var firebase = Environment.GetEnvironmentVariable("FIREBASE_ENABLED");
+            try
+            {
+                Environment.SetEnvironmentVariable("FIREBASE_ENABLED", "TRUE");
+                await notify(store, catalog, real, "startup");
+                Assert.AreEqual(item["firebaseDevices"]["owner"]["phone"], items[^1]["firebaseDevices"]["owner"]["phone"]);
+            }
+            finally { Environment.SetEnvironmentVariable("FIREBASE_ENABLED", firebase); }
         }
         finally { Environment.SetEnvironmentVariable("OPERATOR_USER", previous); }
     }

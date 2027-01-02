@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { fail, text, nameUUID } from '../../common/bootstrap.mjs';
 import { settings } from '../localization/bundle.mjs';
-import { unseal } from '../platform/credentials.mjs';
+import { firebaseAccountPath, firebaseEnabled, unseal } from '../platform/credentials.mjs';
 
 const env = process.env,
   prod = env.SPRING_PROFILES_ACTIVE === 'prod';
@@ -51,10 +51,8 @@ async function verify(req) {
       const c = JSON.parse(await unseal('firebase-authentication-credential', f.authenticationCredentialEnvelope));
       project = text(f, 'projectId');
       if (c.project_id !== project) fail(401);
-    } else if (flag('FIREBASE_ENABLED', prod)) {
-      const path =
-        env.FIREBASE_SERVICE_ACCOUNT_PATH ||
-        (prod ? '/run/secrets/firebase-service-account.json' : '../../secrets/firebase-service-account.json');
+    } else if (firebaseEnabled()) {
+      const path = firebaseAccountPath();
       project = text(JSON.parse(await readFile(path, 'utf8')), 'project_id');
     }
     if (!project) fail(401);

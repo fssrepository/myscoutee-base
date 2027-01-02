@@ -1,8 +1,34 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { firebaseAccountPath, firebaseEnabled } from '../domain/platform/credentials.mjs';
 import { proof } from '../domain/accounts/identity.mjs';
 import { localization } from '../domain/localization/bundle.mjs';
+
+test('Firebase uses production defaults, explicit overrides and rejects a missing project before login', async t => {
+  const prior = process.env;
+  const dir = await mkdtemp(tmpdir() + '/login-');
+  t.after(async () => { process.env = prior; await rm(dir, { recursive: true }); });
+  process.env = { ...prior, SPRING_PROFILES_ACTIVE: 'prod' };
+  delete process.env.FIREBASE_ENABLED;
+  delete process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
+  assert.equal(firebaseEnabled(), true);
+  assert.equal(firebaseAccountPath(), '/run/secrets/firebase-service-account.json');
+  process.env.SPRING_PROFILES_ACTIVE = 'dev';
+  assert.equal(firebaseEnabled(), false);
+  assert.equal(firebaseAccountPath(), '../../secrets/firebase-service-account.json');
+  process.env.FIREBASE_SERVICE_ACCOUNT_PATH = dir + '/mock.json';
+  await writeFile(firebaseAccountPath(), '{}');
+  const req = { body: {}, db: { collection: () => ({ findOne: async () => null }) },
+    headers: { authorization: 'Bearer fixture' } };
+  for (const enabled of ['false', 'TRUE']) {
+    process.env.FIREBASE_ENABLED = enabled;
+    assert.equal(firebaseEnabled(), enabled === 'TRUE');
+    await assert.rejects(proof(req), { statusCode: 401 });
+  }
+});
 
 test('operator failures keep a fixed one-minute window and success clears the counter', async t => {
   const email = 'operator-0123456789abcdef01234567@deployment.invalid';

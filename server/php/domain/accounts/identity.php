@@ -65,7 +65,6 @@ function firebaseProof(Context $ctx): object
         ["projection" => ["firebase" => 1]],
     );
     $config = $doc["firebase"] ?? [];
-    $prod = getenv("SPRING_PROFILES_ACTIVE") === "prod";
     try {
         if (($config["active"] ?? false) === true) {
             $credentials = json_decode(
@@ -78,12 +77,8 @@ function firebaseProof(Context $ctx): object
             if (($credentials["project_id"] ?? "") !== $project) {
                 reject(401);
             }
-        } elseif (accountFlag("FIREBASE_ENABLED", $prod)) {
-            $path =
-                getenv("FIREBASE_SERVICE_ACCOUNT_PATH") ?:
-                ($prod
-                    ? "/run/secrets/firebase-service-account.json"
-                    : "../../secrets/firebase-service-account.json");
+        } elseif (firebaseEnabled()) {
+            $path = firebaseAccountPath();
             $project = text(json_decode(@file_get_contents($path) ?: "", true, 64, JSON_THROW_ON_ERROR), "project_id");
         }
         if (empty($project)) {

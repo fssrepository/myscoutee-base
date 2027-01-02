@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { ObjectId } from 'mongodb';
 import { destination } from '../accounts/devices.mjs';
 import { chatDate } from '../chat/preview.mjs';
+import { firebaseEnabled } from '../platform/credentials.mjs';
 import { text } from '../../common/bootstrap.mjs';
 const digest = (s) => createHash('sha256').update(s).digest('hex');
 export function presence(req, cid, command, ...args) {
@@ -114,7 +115,7 @@ async function delivery(req, ids, session, sender) {
     .collection('deploymentConfigurations')
     .findOne({ _id: 'deployment-configuration' }, { session, projection: { branding: 1, 'firebase.active': 1 } });
   const brand = cfg?.branding || {};
-  const firebase = !req.demo && (cfg?.firebase?.active === true || process.env.FIREBASE_ENABLED === 'true');
+  const firebase = !req.demo && (cfg?.firebase?.active === true || firebaseEnabled());
   const huawei = !req.demo && !!huaweiCredentials();
   const enabled = firebase || huawei;
   const profiles =

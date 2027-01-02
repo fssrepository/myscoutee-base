@@ -8,6 +8,18 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from starlette.exceptions import HTTPException
 
 
+def firebase_enabled():
+    return os.getenv("FIREBASE_ENABLED", str(os.getenv("SPRING_PROFILES_ACTIVE") == "prod")).lower() == "true"
+
+
+def firebase_account_path():
+    return os.getenv(
+        "FIREBASE_SERVICE_ACCOUNT_PATH",
+        "/run/secrets/firebase-service-account.json" if os.getenv("SPRING_PROFILES_ACTIVE") == "prod"
+        else "../../secrets/firebase-service-account.json",
+    )
+
+
 def key():
     path = os.getenv("OPERATOR_CONFIGURATION_MASTER_KEY_PATH", "/etc/myscoutee/configuration/deployment-master-key")
     try:

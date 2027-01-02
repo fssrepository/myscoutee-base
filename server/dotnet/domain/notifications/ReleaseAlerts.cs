@@ -28,7 +28,7 @@ static class ReleaseAlerts
             };
             payload.AddRange(ChatAlerts.NotificationBrand(cfg.Object("branding")));
             if (payload.Text("productLogoUrl") != "") payload["icon"] = payload["badge"] = payload["productLogoUrl"];
-            var firebase = db == store.Real && (cfg.Object("firebase").Flag("active") || Env("FIREBASE_ENABLED") == "true");
+            var firebase = db == store.Real && (cfg.Object("firebase").Flag("active") || Credentials.FirebaseEnabled);
             var huawei = db == store.Real && Delivery.HuaweiCredentials() != null;
             var snapshot = ChatAlerts.DeliveryDevices(user, firebase, huawei);
             var common = new Doc { { "title", title }, { "payload", payload }, { "createdDate", ts }, { "updatedDate", ts }, { "createdUser", "operator" }, { "updatedUser", "operator" } };

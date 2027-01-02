@@ -3,6 +3,7 @@ import os
 import re
 from pathlib import Path
 
+from base.domain.platform.credentials import firebase_enabled
 from base.common.bootstrap import text
 from base.domain.integrations import events, settings
 
@@ -48,7 +49,7 @@ async def notify(state, db, tag):
         if payload["productLogoUrl"]:
             payload["icon"] = payload["badge"] = payload["productLogoUrl"]
         firebase = db is state.real and (
-            (cfg.get("firebase") or {}).get("active") or os.getenv("FIREBASE_ENABLED") == "true"
+            (cfg.get("firebase") or {}).get("active") or firebase_enabled()
         )
         huawei = db is state.real and huawei_credentials() is not None
         snapshot = delivery_devices(user, firebase, huawei)

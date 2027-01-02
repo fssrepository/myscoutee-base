@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
@@ -14,6 +15,48 @@ namespace MyScoutee.Tests;
 [DoNotParallelize]
 public sealed class OperatorLoginTest
 {
+    [TestMethod]
+    public async Task FirebaseUsesProfileDefaultsAndRequiresAProjectBeforeLogin()
+    {
+        const string enabled = "FIREBASE_ENABLED", path = "FIREBASE_SERVICE_ACCOUNT_PATH", profile = "SPRING_PROFILES_ACTIVE";
+        var prior = new Dictionary<string, string?>();
+        var file = Path.GetTempFileName();
+        try
+        {
+            foreach (var name in new[] { enabled, path, profile })
+            {
+                prior[name] = Environment.GetEnvironmentVariable(name);
+                Environment.SetEnvironmentVariable(name, null);
+            }
+            Environment.SetEnvironmentVariable(profile, "prod");
+            Assert.IsTrue(Credentials.FirebaseEnabled);
+            Assert.AreEqual("/run/secrets/firebase-service-account.json", Credentials.FirebaseAccountPath);
+            Environment.SetEnvironmentVariable(profile, "dev");
+            Assert.IsFalse(Credentials.FirebaseEnabled);
+            Assert.AreEqual("../../secrets/firebase-service-account.json", Credentials.FirebaseAccountPath);
+            await File.WriteAllTextAsync(file, "{}");
+            Environment.SetEnvironmentVariable(path, file);
+            var ctx = new DefaultHttpContext();
+            ctx.Items[typeof(Clients)] = new MongoRead.Script("deploymentConfigurations") { Rows = [] }.Database();
+            ctx.Request.Headers.Authorization = "Bearer fixture";
+            var login = typeof(Bootstrap).Assembly.GetType("MyScoutee.Identity", true)
+                .GetMethod("Firebase", BindingFlags.NonPublic | BindingFlags.Static);
+            foreach (var value in new[] { "false", "TRUE" })
+            {
+                Environment.SetEnvironmentVariable(enabled, value);
+                Assert.AreEqual(value == "TRUE", Credentials.FirebaseEnabled);
+                Assert.AreEqual(file, Credentials.FirebaseAccountPath);
+                var error = await Assert.ThrowsAsync<BadHttpRequestException>(() => (Task)login.Invoke(null, [ctx])!);
+                Assert.AreEqual(401, error.StatusCode);
+            }
+        }
+        finally
+        {
+            File.Delete(file);
+            foreach (var (name, value) in prior) Environment.SetEnvironmentVariable(name, value);
+        }
+    }
+
     [TestMethod]
     public async Task LoginFailuresKeepTheInitialExpiryAndSuccessResetsTheWindow()
     {

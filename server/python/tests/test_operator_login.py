@@ -4,10 +4,31 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from starlette.exceptions import HTTPException
-from base.domain.accounts.identity import password, proof
+from base.domain.accounts.identity import password, proof, verify
+from base.domain.platform.credentials import firebase_account_path, firebase_enabled
 
 
 class OperatorLoginTests(unittest.IsolatedAsyncioTestCase):
+    @patch.dict(os.environ, SPRING_PROFILES_ACTIVE="prod")
+    def test_firebase_defaults_and_login_without_project(self):
+        for name in ("FIREBASE_ENABLED", "FIREBASE_SERVICE_ACCOUNT_PATH"):
+            os.environ.pop(name, None)
+        self.assertTrue(firebase_enabled())
+        self.assertEqual(firebase_account_path(), "/run/secrets/firebase-service-account.json")
+        os.environ["SPRING_PROFILES_ACTIVE"] = "dev"
+        self.assertFalse(firebase_enabled())
+        self.assertEqual(firebase_account_path(), "../../secrets/firebase-service-account.json")
+        os.environ["FIREBASE_SERVICE_ACCOUNT_PATH"] = "/mock.json"
+        with patch("base.domain.accounts.identity.Path.read_text", return_value="{}") as read:
+            for enabled in ("false", "TRUE"):
+                os.environ["FIREBASE_ENABLED"] = enabled
+                self.assertEqual(firebase_enabled(), enabled == "TRUE")
+                self.assertEqual(firebase_account_path(), "/mock.json")
+                with self.assertRaises(HTTPException) as error:
+                    verify("fixture", {})
+                self.assertEqual(error.exception.status_code, 401)
+            read.assert_called_once()
+
     async def test_fixed_window_expires_and_success_resets_failures(self):
         email = "operator-0123456789abcdef01234567@deployment.invalid"
         digest = hashlib.sha256(b"fixture").hexdigest()

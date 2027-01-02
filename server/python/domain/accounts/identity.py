@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import jwt
 from base.common.bootstrap import db, is_demo, name_uuid, prod, text
-from base.domain.platform.credentials import unseal
+from base.domain.platform.credentials import firebase_account_path, firebase_enabled, unseal
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from starlette.exceptions import HTTPException
@@ -68,11 +68,8 @@ def verify(token, config):
             project = text(config, "projectId")
             if credentials.get("project_id") != project:
                 raise ValueError()
-        elif flag("FIREBASE_ENABLED", prod):
-            path = os.getenv(
-                "FIREBASE_SERVICE_ACCOUNT_PATH",
-                "/run/secrets/firebase-service-account.json" if prod else "../../secrets/firebase-service-account.json",
-            )
+        elif firebase_enabled():
+            path = firebase_account_path()
             project = text(json.loads(Path(path).read_text()), "project_id")
         else:
             raise ValueError()

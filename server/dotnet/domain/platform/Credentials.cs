@@ -4,6 +4,12 @@ namespace MyScoutee;
 
 public static class Credentials
 {
+    public static bool FirebaseEnabled =>
+        Environment.GetEnvironmentVariable("FIREBASE_ENABLED")?.Equals("true", StringComparison.OrdinalIgnoreCase) ?? Production;
+
+    public static string FirebaseAccountPath => Environment.GetEnvironmentVariable("FIREBASE_SERVICE_ACCOUNT_PATH") ??
+        (Production ? "/run/secrets/firebase-service-account.json" : "../../secrets/firebase-service-account.json");
+
     static (AesGcm Cipher, string Id) Master()
     {
         var path = Env("OPERATOR_CONFIGURATION_MASTER_KEY_PATH", "/etc/myscoutee/configuration/deployment-master-key");

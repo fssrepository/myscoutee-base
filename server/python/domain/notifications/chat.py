@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from base.domain.accounts.devices import destination
 from base.domain.chat.preview import chat_date
+from base.domain.platform.credentials import firebase_enabled
 from base.common.bootstrap import db, is_demo, text
 from bson import ObjectId
 from pymongo import UpdateOne
@@ -174,7 +175,7 @@ async def delivery_settings(req, ids, session=None, sender=None):
     )
     brand = doc.get("branding") or {}
     firebase = not is_demo(req) and (
-        (doc.get("firebase") or {}).get("active") or os.getenv("FIREBASE_ENABLED") == "true"
+        (doc.get("firebase") or {}).get("active") or firebase_enabled()
     )
     huawei = not is_demo(req) and huawei_credentials() is not None
     enabled = firebase or huawei

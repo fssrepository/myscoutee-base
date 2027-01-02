@@ -19,8 +19,8 @@ public static class Delivery
         var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc("firebase", 1)).FirstOrDefaultAsync();
         var f = cfg.Object("firebase");
         if (f.Flag("active")) return new Firebase(f.Text("projectId"), Credentials.Unseal("firebase-messaging-credential", f.Object("messagingCredentialEnvelope")));
-        if (Env("FIREBASE_ENABLED", Production ? "true" : "false") != "true") throw Reject(503);
-        var raw = await File.ReadAllTextAsync(Env("FIREBASE_SERVICE_ACCOUNT_PATH", Production ? "/run/secrets/firebase-service-account.json" : "../../secrets/firebase-service-account.json"));
+        if (!Credentials.FirebaseEnabled) throw Reject(503);
+        var raw = await File.ReadAllTextAsync(Credentials.FirebaseAccountPath);
         return new Firebase(Doc.Parse(raw).Text("project_id"), raw);
     }
     internal static (string Id, string Secret)? HuaweiCredentials()

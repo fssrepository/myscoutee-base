@@ -2,6 +2,16 @@ import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:
 import { open, constants } from 'node:fs/promises';
 import { fail } from '../../common/bootstrap.mjs';
 
+export function firebaseEnabled() {
+  const value = process.env.FIREBASE_ENABLED;
+  return value == null ? process.env.SPRING_PROFILES_ACTIVE === 'prod' : value.toLowerCase() === 'true';
+}
+
+export function firebaseAccountPath() {
+  return process.env.FIREBASE_SERVICE_ACCOUNT_PATH ??
+    (process.env.SPRING_PROFILES_ACTIVE === 'prod' ? '/run/secrets/firebase-service-account.json' : '../../secrets/firebase-service-account.json');
+}
+
 async function master() {
   const path =
     process.env.OPERATOR_CONFIGURATION_MASTER_KEY_PATH || '/etc/myscoutee/configuration/deployment-master-key';

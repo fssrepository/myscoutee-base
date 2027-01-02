@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { Firebase } from '../platform/firebase.mjs';
-import { unseal } from '../platform/credentials.mjs';
-import { prod, text } from '../../common/bootstrap.mjs';
+import { firebaseAccountPath, firebaseEnabled, unseal } from '../platform/credentials.mjs';
+import { text } from '../../common/bootstrap.mjs';
 import { removeRejectedDevice } from '../accounts/devices.mjs';
 import { devices, deliveryUsers, huaweiCredentials, roomPresence } from './chat.mjs';
 function option(key, fallback, low = -2147483648, high = 2147483647, prefix = 'NOTIFICATIONS_OUTBOX_') {
@@ -21,12 +21,8 @@ async function messaging(db) {
   const f = cfg?.firebase;
   if (f?.active)
     return new Firebase(f.projectId, await unseal('firebase-messaging-credential', f.messagingCredentialEnvelope));
-  if ((process.env.FIREBASE_ENABLED ?? String(prod)) !== 'true') throw Error('Messaging is disabled');
-  const raw = await readFile(
-    process.env.FIREBASE_SERVICE_ACCOUNT_PATH ||
-      (prod ? '/run/secrets/firebase-service-account.json' : '../../secrets/firebase-service-account.json'),
-    'utf8',
-  );
+  if (!firebaseEnabled()) throw Error('Messaging is disabled');
+  const raw = await readFile(firebaseAccountPath(), 'utf8');
   return new Firebase(JSON.parse(raw).project_id, raw);
 }
 let grant;

@@ -4,6 +4,7 @@ import { localization } from '../domain/localization/bundle.mjs';
 
 test('release notices only check existing deliveries for primary operator accounts', async () => {
   const prior = process.env.OPERATOR_USER;
+  const firebase = process.env.FIREBASE_ENABLED;
   process.env.OPERATOR_USER = ' Operator@Example.org ';
   try {
     const { notify } = await import('../domain/notifications/releases.mjs');
@@ -75,7 +76,12 @@ test('release notices only check existing deliveries for primary operator accoun
     assert.equal(inbox[0].outboxId, 'role:release-available:v3:owner');
     assert.deepEqual(counters, Array(3).fill([{ userId: 'owner' }, { $inc: { 'activities.notifications': 1 } }]));
     assert.ok(attention.length && attention.every(id => id === 'owner'));
+    process.env.FIREBASE_ENABLED = 'TRUE';
+    await notify(app, db, 'startup');
+    assert.equal(queued.at(-1).firebaseDevices.owner.phone, first.firebaseDevices.owner.phone);
   } finally {
+    if (firebase === undefined) delete process.env.FIREBASE_ENABLED;
+    else process.env.FIREBASE_ENABLED = firebase;
     if (prior === undefined) delete process.env.OPERATOR_USER;
     else process.env.OPERATOR_USER = prior;
   }

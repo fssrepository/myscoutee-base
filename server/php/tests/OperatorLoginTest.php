@@ -7,6 +7,45 @@ require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
 require __DIR__ . "/support/ChatRooms.php";
 
+$file = tempnam(sys_get_temp_dir(), "login-");
+$env = [];
+foreach (["FIREBASE_ENABLED", "FIREBASE_SERVICE_ACCOUNT_PATH", "SPRING_PROFILES_ACTIVE"] as $k) {
+    $env[$k] = getenv($k);
+    putenv($k);
+}
+try {
+    putenv("SPRING_PROFILES_ACTIVE=prod");
+    if (!firebaseEnabled() || firebaseAccountPath() !== "/run/secrets/firebase-service-account.json")
+        throw new \RuntimeException("Production Firebase defaults");
+    putenv("SPRING_PROFILES_ACTIVE=dev");
+    if (firebaseEnabled() || firebaseAccountPath() !== "../../secrets/firebase-service-account.json")
+        throw new \RuntimeException("Development Firebase defaults");
+    putenv("FIREBASE_SERVICE_ACCOUNT_PATH=$file");
+    file_put_contents($file, "{}");
+    $server = new Server();
+    $server->real = new class extends \MongoDB\Database {
+        public object $deploymentConfigurations;
+        public function __construct() { $this->deploymentConfigurations = $this; }
+        public function findOne(): ?array { return null; }
+    };
+    $request = new Request("POST /login HTTP/1.1\r\nAuthorization: Bearer fixture\r\n\r\n");
+    $login = new Context($server, $request, snapshotContext([])->connection);
+    foreach (["false", "TRUE"] as $value) {
+        putenv("FIREBASE_ENABLED=$value");
+        if (firebaseAccountPath() !== $file || firebaseEnabled() !== ($value === "TRUE"))
+            throw new \RuntimeException("Firebase override ignored");
+        try {
+            firebaseProof($login);
+            throw new \RuntimeException("Login without a project");
+        } catch (Rejected $e) {
+            if ($e->getCode() !== 401) throw $e;
+        }
+    }
+} finally {
+    unlink($file);
+    foreach ($env as $k => $v) putenv($v === false ? $k : "$k=$v");
+}
+
 $email = "operator-0123456789abcdef01234567@deployment.invalid";
 $digest = hash("sha256", "fixture");
 $ctx = snapshotContext([]);

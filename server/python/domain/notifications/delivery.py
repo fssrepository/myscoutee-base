@@ -7,9 +7,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
-from base.common.bootstrap import prod, text
+from base.common.bootstrap import text
 from base.domain.accounts.devices import remove_rejected_device
-from base.domain.platform.credentials import unseal
+from base.domain.platform.credentials import firebase_account_path, firebase_enabled, unseal
 from base.domain.platform.firebase import Firebase
 from pymongo import ReturnDocument
 
@@ -35,14 +35,9 @@ async def messaging(db):
     ) or {}
     if cfg.get("active"):
         return Firebase(cfg["projectId"], unseal("firebase-messaging-credential", cfg["messagingCredentialEnvelope"]))
-    if os.getenv("FIREBASE_ENABLED", "true" if prod else "false").lower() != "true":
+    if not firebase_enabled():
         raise RuntimeError("messaging is disabled")
-    raw = Path(
-        os.getenv(
-            "FIREBASE_SERVICE_ACCOUNT_PATH",
-            "/run/secrets/firebase-service-account.json" if prod else "../../secrets/firebase-service-account.json",
-        )
-    ).read_text()
+    raw = Path(firebase_account_path()).read_text()
     return Firebase(json.loads(raw)["project_id"], raw)
 
 

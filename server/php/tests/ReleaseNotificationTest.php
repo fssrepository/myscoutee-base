@@ -23,6 +23,7 @@ $db = new class extends \MongoDB\Database {
     }
 };
 $previous = getenv("OPERATOR_USER");
+$firebase = getenv("FIREBASE_ENABLED");
 try {
     putenv("OPERATOR_USER=operator@example.org");
     $server = new Server();
@@ -103,7 +104,12 @@ try {
         $inbox->items[0]["outboxId"] !== "role:release-available:v3:owner" ||
         $real->counters !== [1, 1] || $demo->counters !== [1] ||
         !(demoRealm() ? $demo : $real)->attention) throw new \RuntimeException("Duplicate release counter or missing event");
+    putenv("FIREBASE_ENABLED=TRUE");
+    notifyRelease($server, $real, "startup");
+    if (end($queue->items)["firebaseDevices"]["owner"]->phone !== $item["firebaseDevices"]["owner"]->phone)
+        throw new \RuntimeException("Missing startup Firebase device");
 } finally {
+    putenv($firebase === false ? "FIREBASE_ENABLED" : "FIREBASE_ENABLED=" . $firebase);
     putenv($previous === false ? "OPERATOR_USER" : "OPERATOR_USER=" . $previous);
 }
 echo "PASS primary operator release audience\n";

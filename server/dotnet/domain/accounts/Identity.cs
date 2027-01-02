@@ -68,9 +68,9 @@ static class Identity
                 var cfg = Doc.Parse(Credentials.Unseal("firebase-authentication-credential", f.Object("authenticationCredentialEnvelope")));
                 if (cfg.Text("project_id") != project) throw Reject(401);
             }
-            else if (Flag("FIREBASE_ENABLED", Production))
+            else if (Credentials.FirebaseEnabled)
             {
-                var path = Env("FIREBASE_SERVICE_ACCOUNT_PATH", Production ? "/run/secrets/firebase-service-account.json" : "../../secrets/firebase-service-account.json");
+                var path = Credentials.FirebaseAccountPath;
                 project = Doc.Parse(await File.ReadAllTextAsync(path, ctx.RequestAborted)).Text("project_id");
             }
             else throw Reject(401);

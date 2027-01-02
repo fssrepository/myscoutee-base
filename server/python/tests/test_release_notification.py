@@ -70,3 +70,7 @@ class ReleaseNotificationTest(unittest.IsolatedAsyncioTestCase):
         item = demo.notificationOutbox.update_one.await_args.args[1]["$setOnInsert"]
         self.assertFalse(item["firebaseDeliveryRequested"])
         self.assertEqual(item["firebaseDevices"]["owner"], {})
+        with patch.dict("os.environ", FIREBASE_ENABLED="TRUE"):
+            await releases.notify(state, db, "startup")
+        item = db.notificationOutbox.update_one.await_args.args[1]["$setOnInsert"]
+        self.assertRegex(item["firebaseDevices"]["owner"]["phone"], "^[a-f0-9]{64}$")

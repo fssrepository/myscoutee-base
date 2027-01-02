@@ -30,16 +30,8 @@ function messaging(Database $db): Firebase
             unseal("firebase-messaging-credential", $f["messagingCredentialEnvelope"]),
         );
     }
-    $prod = getenv("SPRING_PROFILES_ACTIVE") === "prod";
-    if ((getenv("FIREBASE_ENABLED") ?: ($prod ? "true" : "false")) !== "true") {
-        throw new \RuntimeException("Messaging is disabled");
-    }
-    $raw = file_get_contents(
-        getenv("FIREBASE_SERVICE_ACCOUNT_PATH") ?:
-        ($prod
-            ? "/run/secrets/firebase-service-account.json"
-            : "../../secrets/firebase-service-account.json"),
-    );
+    if (!firebaseEnabled()) throw new \RuntimeException("Messaging is disabled");
+    $raw = file_get_contents(firebaseAccountPath());
     return new Firebase(json_decode($raw, true, flags: JSON_THROW_ON_ERROR)["project_id"], $raw);
 }
 function huaweiResponse(\Psr\Http\Message\ResponseInterface $response): array

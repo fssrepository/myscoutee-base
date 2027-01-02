@@ -2,6 +2,21 @@
 declare(strict_types=1);
 namespace MyScoutee;
 
+function firebaseEnabled(): bool
+{
+    $value = getenv("FIREBASE_ENABLED");
+    return $value === false ? getenv("SPRING_PROFILES_ACTIVE") === "prod" : strtolower($value) === "true";
+}
+
+function firebaseAccountPath(): string
+{
+    $path = getenv("FIREBASE_SERVICE_ACCOUNT_PATH");
+    if ($path !== false) return $path;
+    return getenv("SPRING_PROFILES_ACTIVE") === "prod"
+        ? "/run/secrets/firebase-service-account.json"
+        : "../../secrets/firebase-service-account.json";
+}
+
 function deploymentKey(): array
 {
     $path = getenv("OPERATOR_CONFIGURATION_MASTER_KEY_PATH") ?: "/etc/myscoutee/configuration/deployment-master-key";
