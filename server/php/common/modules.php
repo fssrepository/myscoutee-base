@@ -29,6 +29,7 @@ require __DIR__ . "/../domain/email/mail.php";
 require __DIR__ . "/../domain/platform/tls.php";
 require __DIR__ . "/../domain/platform/updates.php";
 require __DIR__ . "/../domain/platform/email_secrets.php";
+require __DIR__ . "/../domain/notifications/schedule.php";
 require __DIR__ . "/../domain/notifications/jobs.php";
 require __DIR__ . "/../domain/notifications/delivery.php";
 require __DIR__ . "/../domain/accounts/purge.php";

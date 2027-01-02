@@ -4,9 +4,9 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from base.domain.integrations.settings import demo_realm
+from base.domain.notifications.schedule import scheduled_due
 
 log = logging.getLogger(__name__)
 
@@ -23,23 +23,12 @@ async def tick(db, demo, handlers):
         "ruleKey": {"$in": list(handlers)},
         "triggerKind": {"$in": ["timed", "scheduled_process"]},
     }
-    async for rule in jobs.find(where, {"ruleKey": 1, "timing": 1, "runState.lastRunAtIso": 1}):
+    async for rule in jobs.find(where, {"ruleKey": 1, "timing": 1, "scheduleSlots": 1,
+                                        "runState.lastRunAtIso": 1, "runState.scheduleStartsAtIso": 1}):
         key = rule["ruleKey"]
-        timing = rule.get("timing") or {}
-        seconds = timing.get("intervalSeconds") or 60
         now = datetime.now(UTC)
         last = (rule.get("runState") or {}).get("lastRunAtIso")
-        if (
-            timing.get("mode") != "interval"
-            or seconds < 1
-            or last
-            and datetime.fromisoformat(last) + timedelta(seconds=seconds) > now
-        ):
-            continue
-        if (
-            timing.get("time")
-            and now.astimezone(ZoneInfo(timing.get("timezone") or "UTC")).strftime("%H:%M") < timing["time"]
-        ):
+        if not scheduled_due(rule, now):
             continue
         if key == "integration-webhooks" and not await db.integrationWebhookDeliveries.find_one(
             {"status": {"$in": ["PENDING", "RETRY", "SENDING"]}}, {"_id": 1}

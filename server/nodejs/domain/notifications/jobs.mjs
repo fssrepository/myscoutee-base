@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { scheduledDue } from './schedule.mjs';
+
 const iso = (ms) => new Date(ms).toISOString();
-async function tick(db, demo, handlers) {
+export async function tick(db, demo, handlers) {
   const jobs = db.collection('notificationRuleConfigs');
   const where = {
     enabled: true,
@@ -9,23 +11,12 @@ async function tick(db, demo, handlers) {
     ruleKey: { $in: Object.keys(handlers) },
     triggerKind: { $in: ['timed', 'scheduled_process'] },
   };
-  for await (const rule of jobs.find(where, { projection: { ruleKey: 1, timing: 1, 'runState.lastRunAtIso': 1 } })) {
-    const key = rule.ruleKey,
-      timing = rule.timing || {},
-      seconds = timing.intervalSeconds || 60,
-      now = Date.now(),
-      last = rule.runState?.lastRunAtIso;
-    if (timing.mode !== 'interval' || seconds < 1 || (last && Date.parse(last) + seconds * 1000 > now)) continue;
-    if (
-      timing.time &&
-      timing.time !== '00:00' &&
-      new Date(now).toLocaleTimeString('en-GB', {
-        timeZone: timing.timezone || 'UTC',
-        hour: '2-digit',
-        minute: '2-digit',
-      }) < timing.time
-    )
-      continue;
+  const projection = {
+    ruleKey: 1, timing: 1, scheduleSlots: 1, 'runState.lastRunAtIso': 1, 'runState.scheduleStartsAtIso': 1,
+  };
+  for await (const rule of jobs.find(where, { projection })) {
+    const key = rule.ruleKey, now = Date.now(), last = rule.runState?.lastRunAtIso;
+    if (!scheduledDue(rule, now)) continue;
     if (
       key === 'integration-webhooks' &&
       !(await db

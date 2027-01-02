@@ -18,28 +18,14 @@ function runScheduledJobs(Database $db, bool $demo, array $handlers): void
         "triggerKind" => ['$in' => ["timed", "scheduled_process"]],
     ];
     foreach (
-        $jobs->find($where, ["projection" => ["ruleKey" => 1, "timing" => 1, "runState.lastRunAtIso" => 1]])
+        $jobs->find($where, ["projection" => ["ruleKey" => 1, "timing" => 1, "scheduleSlots" => 1,
+            "runState.lastRunAtIso" => 1, "runState.scheduleStartsAtIso" => 1]])
         as $rule
     ) {
         $key = $rule["ruleKey"];
-        $timing = $rule["timing"] ?? [];
-        $seconds = $timing["intervalSeconds"] ?? 60;
         $now = microtime(true);
         $last = $rule["runState"]["lastRunAtIso"] ?? null;
-        if (
-            ($timing["mode"] ?? "") !== "interval" ||
-            $seconds < 1 ||
-            ($last && (float) new \DateTimeImmutable($last)->format("U.u") + $seconds > $now)
-        ) {
-            continue;
-        }
-        if (
-            !empty($timing["time"]) &&
-            new \DateTimeImmutable("now", new \DateTimeZone($timing["timezone"] ?: "UTC"))->format("H:i") <
-                $timing["time"]
-        ) {
-            continue;
-        }
+        if (!scheduledDue($rule, $now)) continue;
         if (
             $key === "integration-webhooks" &&
             !$db->integrationWebhookDeliveries->findOne(

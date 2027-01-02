@@ -5,6 +5,7 @@ namespace MyScoutee;
 final class ChatDatabase extends \MongoDB\Database
 {
     public object $chats, $chatAccess, $users, $userNotifications, $chatMessages, $deploymentConfigurations, $notificationOutbox;
+    public object $notificationRuleConfigs, $integrationWebhookDeliveries;
     public object $integrationTokens, $accessPolicyDefinitions;
     public bool $failSession = false;
     public ?array $snapshot = null;

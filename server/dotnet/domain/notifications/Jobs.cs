@@ -31,12 +31,14 @@ public sealed class Jobs(Store store, Catalog catalog, Dictionary<string, Job> h
     {
         var jobs = db.Table("notificationRuleConfigs");
         var where = new Doc { { "enabled", true }, { "baseGroupId", BsonNull.Value }, { "ruleKey", new Doc("$in", new BsonArray(handlers.Keys)) }, { "triggerKind", new Doc("$in", new BsonArray { "timed", "scheduled_process" }) } };
-        foreach (var rule in await jobs.Find(where).Project<Doc>(new Doc { { "ruleKey", 1 }, { "timing", 1 }, { "runState.lastRunAtIso", 1 } }).ToListAsync(cancel))
+        var projection = new Doc { { "ruleKey", 1 }, { "timing", 1 }, { "scheduleSlots", 1 },
+            { "runState.lastRunAtIso", 1 }, { "runState.scheduleStartsAtIso", 1 } };
+        foreach (var rule in await jobs.Find(where).Project<Doc>(projection).ToListAsync(cancel))
         {
-            var key = rule.Text("ruleKey"); var timing = rule.Object("timing"); var seconds = timing.CountOf("intervalSeconds"); var now = DateTime.UtcNow;
+            var key = rule.Text("ruleKey");
+            var now = DateTime.UtcNow;
             var last = rule.Object("runState").Text("lastRunAtIso");
-            if (timing.Text("mode") != "interval" || seconds < 1 || DateTimeOffset.TryParse(last, out var prev) && prev.UtcDateTime.AddSeconds(seconds) > now) continue;
-            if (TimeOnly.TryParse(timing.Text("time"), out var first) && first != TimeOnly.MinValue && TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.FindSystemTimeZoneById(timing.Text("timezone")))) < first) continue;
+            if (!Schedule.Due(rule, now)) continue;
             if (key == "integration-webhooks" && db != (IntegrationSettings.DemoRealm ? store.Demo : store.Real)) continue;
             if (key == "integration-webhooks" && !await db.Table("integrationWebhookDeliveries").Find(new Doc("status", new Doc("$in", new BsonArray { "PENDING", "RETRY", "SENDING" }))).AnyAsync(cancel)) continue;
             if (key == "notification-outbox" && !await db.Table("notificationOutbox").Find(new Doc { { "baseGroupId", BsonNull.Value }, { "$or", new BsonArray { new Doc("status", "pending"), new Doc { { "status", "running" }, { "lockedUntil", new Doc("$lte", Stamp(now)) } } } } }).AnyAsync(cancel)) continue;
