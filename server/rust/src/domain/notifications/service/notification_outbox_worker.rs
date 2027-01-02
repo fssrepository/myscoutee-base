@@ -838,6 +838,139 @@ mod tests {
             recipient_user_ids: vec!["later".into()], firebase_delivery_requested: Some(true), ..Default::default() }
     }
 
+    fn scheduled(group: &str) -> Document {
+        doc!{"ruleKey":RULE,"enabled":true,"baseGroupId":group,"triggerKind":"scheduled_process",
+            "timing":{"time":"00:00","timezone":"UTC"}}
+    }
+
+    fn pending_count(n: i32) -> [Document; 2] {
+        [cursor("notificationOutbox", vec![doc!{"n":n}]), written(1)]
+    }
+
+    #[tokio::test]
+    async fn watches_real_and_demo_outboxes_and_reports_schedule_read_errors() {
+        use crate::common::bootstrap::Databases;
+        let mongo = Mongo::new(vec![
+            cursor("deploymentConfigurations", vec![]), cursor("appSettings", vec![]),
+            cursor("notificationRuleConfigs", vec![]), doc!{"ok":0,"code":13,"errmsg":"denied"},
+        ]).await;
+        let db = Databases {
+            real: mongo.db.clone(), demo: mongo.db.clone(), shared: true,
+            changes: Default::default(), demo_changes: Default::default(),
+            redis: Client::new("127.0.0.1:0").unwrap(),
+        };
+        let login = AccountLogin::start(&db).await.unwrap();
+        let registries = [false, true].map(|demo| {
+            let changes = if demo { &db.demo_changes } else { &db.changes };
+            NotificationRuleRegistry::watch(mongo.db.clone(), changes, db.redis.clone(), demo, false)
+        });
+        start(&registries, &login, Arc::new(|_, _, _| false));
+        for (changes, demo) in [(&db.changes, false), (&db.demo_changes, true)] {
+            let sub = changes.subscription(RULE).unwrap();
+            assert_eq!(sub.collections, ["notificationOutbox", "notificationRuleConfigs"]);
+            assert!(sub.fields.contains(&"lockedUntil") && sub.fields.contains(&"timing"));
+            let wake = (sub.run)().await;
+            if demo { assert!(wake.is_err()); } else { assert!(wake.unwrap().is_none()); }
+        }
+        assert_eq!(mongo.commands().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn empty_and_disabled_groups_skip_remote_policy_and_only_the_earliest_retry_wakes() {
+        let rules: Vec<_> = ["disabled","empty","later","first","last"].map(scheduled).into();
+        let mut replies = vec![cursor("notificationRuleConfigs", rules.clone())];
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        for (mut rule, delay) in rules.into_iter().zip([-1, 0, 3600, 60, 120]) {
+            replies.extend(pending_count(0));
+            if delay < 0 { rule.insert("enabled", false); }
+            replies.push(cursor("notificationRuleConfigs", vec![rule]));
+            if delay < 0 { continue; }
+            if delay == 0 {
+                replies.push(cursor("notificationOutbox", vec![]));
+                continue;
+            }
+            replies.extend([
+                cursor("notificationOutbox", vec![doc!{"_id":"alert"}]),
+                cursor("notificationOutbox", vec![]),
+                cursor("notificationOutbox", vec![]),
+                cursor("notificationOutbox", vec![doc!{"due":mongodb::bson::DateTime::from_millis((now+delay)*1000)}]),
+            ]);
+        }
+        let (mongo, mut w) = worker(replies).await;
+        w.config.set_deployment_firebase(true);
+        w.parameters = Some(|_, group| Box::pin(async move {
+            assert!(matches!(group, Some("later" | "first" | "last")));
+            Ok(doc!{})
+        }));
+        let tick = w.wake().await.unwrap().unwrap();
+        assert!((55..=60).contains(&tick.saturating_duration_since(Instant::now()).as_secs()));
+        let commands = mongo.commands();
+        let push = commands.last().unwrap().get_array("pipeline").unwrap()[0].as_document().unwrap()
+            .get_document("$match").unwrap();
+        assert_eq!(push, &doc!{"baseGroupId":"last","status":"pending","firebaseDeliveryRequested":{"$ne":false}});
+    }
+
+    #[tokio::test]
+    async fn scheduled_runs_record_the_claim_owner_counts_and_sanitized_failures() {
+        let rule = scheduled("work");
+        let rules = cursor("notificationRuleConfigs", vec![rule.clone()]);
+        let claim = doc!{"ok":1,"value":rule};
+        let candidate = cursor("notificationOutbox", vec![doc!{"_id":"alert"}]);
+        let empty = cursor("notificationOutbox", vec![]);
+        for scenario in ["delivered", "empty", "failed", "busy"] {
+            let mut replies = vec![rules.clone()];
+            replies.extend(pending_count(1));
+            replies.extend([rules.clone(), candidate.clone(), candidate.clone(), rules.clone()]);
+            if scenario == "busy" {
+                replies.push(doc!{"ok":1,"value":null});
+            } else {
+                replies.push(claim.clone());
+                match scenario {
+                    "delivered" => {
+                        replies.extend([candidate.clone(), doc!{"ok":1,"value":{
+                            "_id":"alert","lockedUntil":"lease","firebaseDeliveryRequested":false}}, written(1)]);
+                        replies.extend(pending_count(0));
+                    }
+                    "empty" => replies.push(empty.clone()),
+                    _ => replies.push(doc!{"ok":0,"code":13,"errmsg":"private storage details"}),
+                }
+                replies.push(claim.clone());
+            }
+            if scenario != "failed" { replies.extend([empty.clone(), empty.clone()]); }
+            let (redis, events) = crate::redis_test::recording(vec!["+1-0\r\n",":0\r\n","+2-0\r\n",":0\r\n"]).await;
+            let (mongo, w) = with_redis(replies, redis).await;
+            let result = w.wake().await;
+            assert_eq!(result.is_err(), scenario == "failed", "{scenario}: {result:?}");
+            let commands = mongo.commands();
+            let writes: Vec<_> = commands.iter().filter(|cmd| {
+                cmd.get_str("findAndModify") == Ok("notificationRuleConfigs")
+            }).collect();
+            let admission = writes[0];
+            assert_eq!(admission.get_document("query").unwrap().get_bool("enabled"), Ok(true));
+            if scenario == "busy" {
+                assert_eq!(writes.len(), 1);
+                events.abort();
+                continue;
+            }
+            let started = admission.get_document("update").unwrap().get_document("$set").unwrap()
+                .get_str("runState.startedAtIso").unwrap();
+            let owner = writes[1].get_document("query").unwrap();
+            assert_eq!(owner.get_str("runState.startedAtIso"), Ok(started));
+            assert_eq!(owner.get_str("baseGroupId"), Ok("work"));
+            let fields = writes[1].get_document("update").unwrap().get_document("$set").unwrap();
+            let status = if scenario == "failed" { "failed" } else { "completed" };
+            assert_eq!(fields.get_str("runState.lastRunStatus"), Ok(status));
+            assert_eq!(fields.get_i32("runState.lastRunCount"), Ok(i32::from(scenario == "delivered")));
+            assert!(!fields.get_str("runState.lastRunDetail").unwrap().contains("private"));
+            if crate::domain::administration::Stats::telemetry_settings().enabled {
+                let sent = tokio::time::timeout(std::time::Duration::from_secs(2), events).await.unwrap().unwrap();
+                assert!(sent[2].iter().any(|arg| arg.contains(&format!("jobs.run.{status}"))));
+            } else {
+                events.abort();
+            }
+        }
+    }
+
     #[test]
     fn push_uses_saved_brand_without_mutating_the_outbox() {
         let mut item = alert();
@@ -929,6 +1062,27 @@ mod tests {
                 assert_eq!(update.get_document("$set").unwrap().get_str("status").unwrap(), "sent");
                 assert!(update.get_document("$unset").unwrap().contains_key("completedPushHashes"));
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn serial_worker_finishes_before_claiming_the_next_item() {
+        let won = |id: &str| doc!{"ok":1,"value":{"_id":id,"lockedUntil":"lease","firebaseDeliveryRequested":false}};
+        let (mongo, w) = worker(vec![
+            cursor("notificationOutbox", vec![doc!{"_id":"a"}, doc!{"_id":"b"}]),
+            won("a"), written(1), won("b"), written(1),
+        ]).await;
+        w.config.set_deployment_firebase(true);
+        let mut policy = w.policy().await.unwrap();
+        assert!(policy.start < 24 && policy.end <= 24);
+        policy.workers = 1;
+        policy.end = policy.start;
+        assert_eq!(w.send_due(w.pending(), policy, OffsetDateTime::UNIX_EPOCH).await.unwrap(), 2);
+        let commands = mongo.commands();
+        assert!(!commands[1].get_document("filter").unwrap().contains_key("firebaseDeliveryRequested"));
+        for (index, id) in [(2, "a"), (4, "b")] {
+            assert_eq!(commands[index].get_document("query").unwrap().get_str("_id"), Ok(id));
+            assert_eq!(update(&commands[index+1]).get_document("$set").unwrap().get_str("status"), Ok("sent"));
         }
     }
 
@@ -1078,6 +1232,17 @@ mod tests {
         assert_eq!(commands[5].get_document("filter").unwrap(), &lease(&item));
         assert_eq!(update(&commands[2]).get_document("$addToSet").unwrap(),
             &doc!{"completedPushHashes":{"$each":[hash("sent")]}});
+    }
+
+    #[tokio::test]
+    async fn replacement_before_invalid_device_cleanup_does_not_trigger_a_write() {
+        let (item, old) = planned(&["gone"]);
+        let (_, new) = planned(&["replacement"]);
+        let (mongo, w) = worker(vec![cursor("users", vec![old]), cursor("users", vec![new])]).await;
+        let f = Provider::default();
+        f.reply(&["UNREGISTERED"], false);
+        assert_eq!(w.deliver_with(&item, &f).await.unwrap(), (0, 1));
+        assert_eq!(mongo.commands().len(), 3);
     }
 
     #[tokio::test]

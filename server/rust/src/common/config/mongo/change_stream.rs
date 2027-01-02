@@ -109,6 +109,11 @@ pub struct Changes(
     Arc<Mutex<Vec<DocumentObserver>>>,
 );
 impl Changes {
+    #[cfg(test)]
+    pub(crate) fn subscription(&self, name: &str) -> Option<Subscription> {
+        self.0.lock().unwrap().iter().find(|s| s.name == name).cloned()
+    }
+
     /// Unlike refresh wakeups, individual document writes must stay ordered.
     pub fn documents(
         &self,
