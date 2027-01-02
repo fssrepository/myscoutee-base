@@ -19,6 +19,7 @@ $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox =
     public array $inserted = [];
     public bool $fail = false;
     public bool|string $active = true;
+    public array $branding = ["logoUrl" => "logo"];
     public array $parent = ["userId" => "parent"];
     public string $space = "";
     public array $inbox = [];
@@ -42,7 +43,7 @@ $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox =
                 throw new \RuntimeException("Wrong pending lookup");
             return $this->old;
         }
-        return ["branding" => ["logoUrl" => "logo"], "firebase" => ["active" => $this->active]];
+        return $this->branding ? ["branding" => $this->branding, "firebase" => ["active" => $this->active]] : null;
     }
     public function find(array $q): array
     {
@@ -146,6 +147,13 @@ foreach ([$rooms, [["ownerUserId" => "parent"]]] as $audience) {
 $tables->active = "false";
 notifyChat($real, "room +~*", $rooms, $frame);
 if (end($tables->inserted)["firebaseDeliveryRequested"]) throw new \RuntimeException("String flag enabled chat push");
+$tables->branding = ["productName" => " Saved "];
+notifyAccess($real, [], $invite, "me", ["userId" => "parent"]);
+if ($tables->inbox["title"] !== "Saved") throw new \RuntimeException("Missing brand on invitation");
+$tables->branding = [];
+notifyChat($real, "room", [["ownerUserId" => "parent", "title" => " Team "]], $frame);
+if ($tables->inbox["title"] !== "Team" || end($tables->inserted)["firebaseDeliveryRequested"])
+    throw new \RuntimeException("Missing configuration changed chat title or enabled push");
 $before = count($tables->inserted);
 $tables->counted = [];
 $tables->old = ["_id" => "prior", "nextRetryAt" => "later", "recipientUserIds" => ["parent"], "firebaseDeliveryRequested" => false];
@@ -199,6 +207,9 @@ try {
 } catch (\MongoDB\Driver\Exception\RuntimeException) {}
 echo "PASS offline chat recipients, notification preview and timestamp\n";
 
+if (iterator_to_array(pushDevices([])) || iterator_to_array(pushDevices([
+    "locationCoordinates" => ["latitude" => 1, "longitude" => 2],
+]))) throw new \RuntimeException("Missing locations or devices are not eligible");
 $enabled = ["notificationsEnabled" => true];
 $targets = [
     null, false, [], $enabled + ["huaweiToken" => "h", "firebaseToken" => "f"],
