@@ -31,6 +31,12 @@ export function* devices(user) {
     if (token) yield [text(d, 'deviceId'), token];
   }
 }
+export function huaweiCredentials() {
+  const id = text(process.env, 'HUAWEI_PUSH_CLIENT_ID');
+  const secret = text(process.env, 'HUAWEI_PUSH_CLIENT_SECRET');
+  return /^\d+$/.test(id) && secret ? { id, secret } : null;
+}
+
 export function deliveryDevices(user, firebase, huawei) {
   return Object.fromEntries([...devices(user)]
     .filter(([id, token]) => id && (token.startsWith('hms:') ? huawei : firebase))
@@ -103,8 +109,7 @@ async function delivery(req, ids, session, sender) {
     .findOne({ _id: 'deployment-configuration' }, { session, projection: { branding: 1, 'firebase.active': 1 } });
   const brand = cfg?.branding || {};
   const firebase = !req.demo && (cfg?.firebase?.active === true || process.env.FIREBASE_ENABLED === 'true');
-  const huawei =
-    !req.demo && /^\d+$/.test(process.env.HUAWEI_PUSH_CLIENT_ID) && !!process.env.HUAWEI_PUSH_CLIENT_SECRET;
+  const huawei = !req.demo && !!huaweiCredentials();
   const enabled = firebase || huawei;
   const profiles =
     sender || enabled ? await deliveryUsers(db, ids, sender, enabled, session) : ids.map((userId) => ({ userId }));

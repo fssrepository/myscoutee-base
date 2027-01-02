@@ -62,6 +62,13 @@ function pushDevices(array $user): \Generator
         }
     }
 }
+function huaweiCredentials(): ?array
+{
+    $id = trim((string) getenv("HUAWEI_PUSH_CLIENT_ID"));
+    $secret = trim((string) getenv("HUAWEI_PUSH_CLIENT_SECRET"));
+    return ctype_digit($id) && $secret !== "" ? [$id, $secret] : null;
+}
+
 function deliveryDevices(array $user, bool $firebase, bool $huawei): object
 {
     $snapshot = [];
@@ -177,10 +184,7 @@ function chatDeliverySettings(Context $ctx, array $ids, array $opts, string $sen
     );
     $brand = $cfg["branding"] ?? [];
     $firebase = !$ctx->demo && (!empty($cfg["firebase"]["active"]) || getenv("FIREBASE_ENABLED") === "true");
-    $huawei =
-        !$ctx->demo &&
-        preg_match('/^\d+$/D', getenv("HUAWEI_PUSH_CLIENT_ID") ?: "") &&
-        getenv("HUAWEI_PUSH_CLIENT_SECRET");
+    $huawei = !$ctx->demo && huaweiCredentials() !== null;
     $enabled = $firebase || $huawei;
     $profiles = $sender !== "" || $enabled ? deliveryUsers($db, $ids, $sender, $enabled, $opts) : [];
     if ($sender !== "") {

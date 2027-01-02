@@ -51,10 +51,7 @@ function notifyRelease(Server $server, Database $db, string $tag): void
         );
         $firebase =
             $db === $server->real && (!empty($cfg["firebase"]["active"]) || getenv("FIREBASE_ENABLED") === "true");
-        $huawei =
-            $db === $server->real &&
-            ctype_digit((string) getenv("HUAWEI_PUSH_CLIENT_ID")) &&
-            getenv("HUAWEI_PUSH_CLIENT_SECRET");
+        $huawei = $db === $server->real && huaweiCredentials() !== null;
         $snapshot = deliveryDevices($user, $firebase, $huawei);
         $common = [
             "title" => $title,

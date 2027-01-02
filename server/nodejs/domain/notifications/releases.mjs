@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { text } from '../../common/bootstrap.mjs';
-import { deliveryDevices } from './chat.mjs';
+import { deliveryDevices, huaweiCredentials } from './chat.mjs';
 import { load } from '../localization/bundle.mjs';
 import { enqueue } from '../integrations/events.mjs';
 import { demoRealm } from '../integrations/settings.mjs';
@@ -33,8 +33,7 @@ export async function notify(app, db, tag) {
       .collection('deploymentConfigurations')
       .findOne({ _id: 'deployment-configuration' }, { projection: { 'firebase.active': 1 } });
     const firebase = db === app.realDB && (cfg?.firebase?.active || process.env.FIREBASE_ENABLED === 'true');
-    const huawei =
-      db === app.realDB && /^\d+$/.test(process.env.HUAWEI_PUSH_CLIENT_ID) && !!process.env.HUAWEI_PUSH_CLIENT_SECRET;
+    const huawei = db === app.realDB && !!huaweiCredentials();
     const snapshot = deliveryDevices(user, firebase, huawei);
     const common = {
       title,

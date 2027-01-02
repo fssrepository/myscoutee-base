@@ -6,7 +6,7 @@ from pathlib import Path
 from base.common.bootstrap import text
 from base.domain.integrations import events, settings
 
-from .chat import delivery_devices
+from .chat import delivery_devices, huawei_credentials
 
 fields = json.loads((Path(__file__).resolve().parents[3] / "resources/platform/release-notification.json").read_text())
 emails = list(
@@ -46,11 +46,7 @@ async def notify(state, db, tag):
         firebase = db is state.real and (
             (cfg.get("firebase") or {}).get("active") or os.getenv("FIREBASE_ENABLED") == "true"
         )
-        huawei = (
-            db is state.real
-            and os.getenv("HUAWEI_PUSH_CLIENT_ID", "").isdigit()
-            and bool(os.getenv("HUAWEI_PUSH_CLIENT_SECRET"))
-        )
+        huawei = db is state.real and huawei_credentials() is not None
         snapshot = delivery_devices(user, firebase, huawei)
         common = dict(
             title=title, payload=payload, createdDate=ts, updatedDate=ts, createdUser="operator", updatedUser="operator"

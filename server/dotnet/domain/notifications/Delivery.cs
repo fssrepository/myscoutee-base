@@ -7,7 +7,8 @@ namespace MyScoutee;
 public static class Delivery
 {
     static int Option(string key, int value) => int.TryParse(Env("NOTIFICATIONS_OUTBOX_" + key), out var n) ? n : value;
-    static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
+    static readonly HuaweiClient Huawei = new(new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 1048576 });
     static async Task<Firebase> Messaging(IMongoDatabase db)
     {
         var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc("firebase", 1)).FirstAsync();
@@ -17,19 +18,82 @@ public static class Delivery
         var raw = await File.ReadAllTextAsync(Env("FIREBASE_SERVICE_ACCOUNT_PATH", Production ? "/run/secrets/firebase-service-account.json" : "../../secrets/firebase-service-account.json"));
         return new Firebase(Doc.Parse(raw).Text("project_id"), raw);
     }
-    static async Task<bool> Huawei(string token, PushContent content)
+    internal static (string Id, string Secret)? HuaweiCredentials()
     {
-        var id = Env("HUAWEI_PUSH_CLIENT_ID"); if (id.Length == 0 || !id.All(char.IsAsciiDigit)) throw Reject(503);
-        using var auth = await Client.PostAsync("https://oauth-login.cloud.huawei.com/oauth2/v3/token", new FormUrlEncodedContent(new Dictionary<string, string> { { "grant_type", "client_credentials" }, { "client_id", id }, { "client_secret", Env("HUAWEI_PUSH_CLIENT_SECRET") } }));
-        auth.EnsureSuccessStatusCode();
-        var access = (await auth.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("access_token").GetString();
-        using var request = new HttpRequestMessage(HttpMethod.Post, "https://push-api.cloud.huawei.com/v1/" + id + "/messages:send");
-        request.Headers.Authorization = new("Bearer", access);
-        request.Content = JsonContent.Create(new { validate_only = false, message = new { token = new[] { token }, android = new { notification = new { title = content.Title, body = content.Body, click_action = new { type = 3 }, foreground_show = false } } } });
-        using var response = await Client.SendAsync(request);
-        response.EnsureSuccessStatusCode();
-        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString() switch { "80000000" => true, "80300007" => false, _ => throw Reject(503) };
+        var id = Env("HUAWEI_PUSH_CLIENT_ID").Trim();
+        var secret = Env("HUAWEI_PUSH_CLIENT_SECRET").Trim();
+        return id.Length > 0 && id.All(char.IsAsciiDigit) && secret.Length > 0 ? (id, secret) : null;
     }
+
+    sealed class HuaweiClient(HttpClient client)
+    {
+        sealed class Grant((string Id, string Secret) credentials, string access, DateTimeOffset renew)
+        {
+            public readonly (string Id, string Secret) Credentials = credentials;
+            public readonly string Access = access;
+            public readonly DateTimeOffset Renew = renew;
+        }
+        Grant? grant;
+
+        static async Task<JsonElement> Response(HttpResponseMessage response)
+        {
+            if (response.StatusCode != System.Net.HttpStatusCode.OK) throw Reject(503);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        async Task<Grant> Access()
+        {
+            var credentials = HuaweiCredentials() ?? throw Reject(503);
+            var now = DateTimeOffset.UtcNow;
+            var saved = grant;
+            if (saved != null && saved.Credentials == credentials && now < saved.Renew) return saved;
+            using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["grant_type"] = "client_credentials", ["client_id"] = credentials.Id, ["client_secret"] = credentials.Secret
+            });
+            using var response = await client.PostAsync("https://oauth-login.cloud.huawei.com/oauth2/v3/token", form);
+            var auth = await Response(response);
+            var token = auth.GetProperty("access_token").GetString();
+            if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl) ||
+                !int.TryParse(auth.GetProperty("expires_in").ToString(), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var expires) || expires <= 0) throw Reject(503);
+            return grant = new(credentials, token, now.AddSeconds(Math.Max(0, expires - 60)));
+        }
+
+        public async Task<bool> Send(string token, string title, string body)
+        {
+            var current = await Access();
+            using var request = new HttpRequestMessage(HttpMethod.Post,
+                "https://push-api.cloud.huawei.com/v1/" + current.Credentials.Id + "/messages:send");
+            request.Headers.Authorization = new("Bearer", current.Access);
+            var notification = new { title, body, click_action = new { type = 3 }, foreground_show = false };
+            request.Content = JsonContent.Create(new { validate_only = false, message = new { token = new[] { token }, android = new { notification } } });
+            using var response = await client.SendAsync(request);
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+                Interlocked.CompareExchange(ref grant, null, current);
+            var result = await Response(response);
+            switch (result.GetProperty("code").GetString())
+            {
+                case "80000000": return true;
+                case "80300007": return false;
+                case "80200001":
+                    Interlocked.CompareExchange(ref grant, null, current);
+                    break;
+                case "80100000":
+                    using (var report = JsonDocument.Parse(result.GetProperty("msg").GetString()!))
+                    {
+                        var root = report.RootElement;
+                        var invalid = root.GetProperty("illegal_tokens");
+                        if (root.GetProperty("failure").GetInt32() == 1 && root.GetProperty("success").GetInt32() == 0 &&
+                            invalid.GetArrayLength() > 0 && invalid.EnumerateArray().All(value => value.GetString() == token))
+                            return false;
+                    }
+                    break;
+            }
+            throw Reject(503);
+        }
+    }
+
     sealed class PushContent
     {
         public readonly Dictionary<string, string> Data;
@@ -131,7 +195,7 @@ public static class Delivery
                 if (done.Contains(key) || (snapshot != null ? snapshot.Object(u.Text("userId")).Text(device) != key : huawei || ios)) continue;
                 var token = huawei || ios ? addr[4..] : addr;
                 var valid = true;
-                if (huawei) valid = await Huawei(token, content);
+                if (huawei) valid = await Huawei.Send(token, content.Title, content.Body);
                 else
                 {
                     fcm ??= await Messaging(db);

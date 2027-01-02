@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { appleAlert, deliver, pushPayload } from '../domain/notifications/delivery.mjs';
+import { appleAlert, deliver, huawei, pushPayload } from '../domain/notifications/delivery.mjs';
 
 const at = new Date('2026-01-01T12:00:00Z');
 
@@ -31,6 +31,61 @@ test('push content uses the saved brand and leaves the original intact', () => {
   assert.equal(news.data.url, '/news');
   assert.equal(news.data.tag, 'release');
   assert.deepEqual(pushPayload({}).data, { url: '/game' });
+});
+
+test('Huawei verifies grants and only removes a device named in a consistent report', async t => {
+  const env = { ...process.env };
+  t.after(() => { process.env = env; });
+  const requests = [], replies = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url, ...options });
+    const reply = replies.shift();
+    return reply instanceof Response ? reply : Response.json(reply);
+  });
+  const send = () => huawei('phone', { title: 'News', body: 'Hello' });
+  process.env.HUAWEI_PUSH_CLIENT_ID = '-';
+  process.env.HUAWEI_PUSH_CLIENT_SECRET = ' ';
+  await assert.rejects(send);
+  process.env.HUAWEI_PUSH_CLIENT_ID = ' 123 ';
+  await assert.rejects(send);
+  assert.equal(requests.length, 0);
+  process.env.HUAWEI_PUSH_CLIENT_SECRET = ' private&secret ';
+  const auth = { access_token: 'old', expires_in: '3600' };
+  const ok = { code: '80000000' };
+  for (const bad of [{}, { ...auth, access_token: ' ' }, { ...auth, access_token: 'x\n' },
+    ...[[], 'x', 0, 2147483648].map(expires_in => ({ ...auth, expires_in })),
+    new Response('x'.repeat(1048577)), new Response('', { status: 201 })]) {
+    replies.push(bad);
+    await assert.rejects(send);
+  }
+  requests.length = 0;
+  replies.push({ ...auth, expires_in: 60 }, ok, auth, ok, { code: '80300007' });
+  assert.equal(await send(), true);
+  assert.equal(await send(), true);
+  assert.equal(await send(), false);
+  assert.equal(requests.length, 5);
+  assert.equal(requests[0].body.toString(), 'grant_type=client_credentials&client_id=123&client_secret=private%26secret');
+  assert.equal(requests[1].headers.Authorization, 'Bearer old');
+  assert.deepEqual(JSON.parse(requests[1].body).message, { token: ['phone'], android: {
+    notification: { title: 'News', body: 'Hello', click_action: { type: 3 }, foreground_show: false },
+  } });
+  const report = { failure: 1, success: 0, illegal_tokens: ['phone'] };
+  for (const change of [{ failure: 2 }, { success: 1 }, { illegal_tokens: null }, { illegal_tokens: [] },
+    { illegal_tokens: ['other'] }]) {
+    replies.push({ code: '80100000', msg: JSON.stringify({ ...report, ...change }) });
+    await assert.rejects(send);
+  }
+  replies.push({ code: '80100000', msg: JSON.stringify(report) });
+  assert.equal(await send(), false);
+  for (const rejected of [{ code: '80200001' }, new Response('', { status: 401 })]) {
+    replies.push(rejected, { ...auth, access_token: 'new' }, ok);
+    await assert.rejects(send);
+    assert.equal(await send(), true);
+    assert.equal(requests.at(-1).headers.Authorization, 'Bearer new');
+  }
+  replies.push(new Response('', { status: 401 }));
+  await assert.rejects(send);
+  assert.deepEqual(replies, []);
 });
 
 function queue(items) {

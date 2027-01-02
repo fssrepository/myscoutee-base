@@ -1,6 +1,7 @@
 import json
 import os
 import time
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from base.domain.platform.credentials import unseal
 from base.domain.platform.firebase import Firebase
 from pymongo import ReturnDocument
 
-from .chat import devices, digest, delivery_users, offline_members
+from .chat import devices, digest, delivery_users, huawei_credentials, offline_members
 from .jobs import stamp
 
 
@@ -39,19 +40,34 @@ async def messaging(db):
     return Firebase(json.loads(raw)["project_id"], raw)
 
 
+_grant = None
+
+
+def huawei_response(response):
+    if response.status_code != 200 or len(response.content) > 1048576:
+        raise ValueError("Invalid Huawei response")
+    return response.json()
+
+
 async def huawei(client, token, item):
-    app = os.environ["HUAWEI_PUSH_CLIENT_ID"]
-    if not app.isdigit():
-        raise ValueError()
-    response = await client.post(
-        "https://oauth-login.cloud.huawei.com/oauth2/v3/token",
-        data={
-            "grant_type": "client_credentials",
-            "client_id": app,
-            "client_secret": os.environ["HUAWEI_PUSH_CLIENT_SECRET"],
-        },
-    )
-    response.raise_for_status()
+    global _grant
+    credentials = huawei_credentials()
+    if not credentials:
+        raise ValueError("Huawei unavailable")
+    app, secret = credentials
+    now = time.monotonic()
+    if not _grant or _grant[0] != credentials or now >= _grant[1]:
+        auth = huawei_response(await client.post(
+            "https://oauth-login.cloud.huawei.com/oauth2/v3/token",
+            data={"grant_type": "client_credentials", "client_id": app, "client_secret": secret},
+        ))
+        access = auth.get("access_token")
+        lifetime = str(auth.get("expires_in"))
+        if (not isinstance(access, str) or not access.strip() or any(unicodedata.category(c) == "Cc" for c in access)
+                or not lifetime.isascii() or not lifetime.isdigit() or not 1 <= int(lifetime) <= 2147483647):
+            raise ValueError("Invalid Huawei grant")
+        _grant = credentials, now + max(0, int(lifetime) - 60), access
+    grant = _grant
     payload = {
         "validate_only": False,
         "message": {
@@ -68,14 +84,27 @@ async def huawei(client, token, item):
     }
     sent = await client.post(
         "https://push-api.cloud.huawei.com/v1/" + app + "/messages:send",
-        headers={"Authorization": "Bearer " + response.json()["access_token"]},
+        headers={"Authorization": "Bearer " + grant[2]},
         json=payload,
     )
-    sent.raise_for_status()
-    code = sent.json().get("code")
-    if code not in ("80000000", "80300007"):
-        raise ValueError()
-    return code == "80000000"
+    if sent.status_code == 401 and grant is _grant:
+        _grant = None
+    result = huawei_response(sent)
+    code = result.get("code")
+    if code == "80000000":
+        return True
+    if code == "80300007":
+        return False
+    if code == "80200001" and grant is _grant:
+        _grant = None
+    if code == "80100000":
+        report = json.loads(result["msg"])
+        invalid = report.get("illegal_tokens")
+        if (type(report.get("failure")) is int and report["failure"] == 1
+                and type(report.get("success")) is int and report["success"] == 0
+                and isinstance(invalid, list) and invalid and all(value == token for value in invalid)):
+            return False
+    raise ValueError("Huawei rejected delivery")
 
 
 def push_payload(item):

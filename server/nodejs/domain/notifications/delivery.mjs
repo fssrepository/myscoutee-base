@@ -4,7 +4,7 @@ import { Firebase } from '../platform/firebase.mjs';
 import { unseal } from '../platform/credentials.mjs';
 import { prod, text } from '../../common/bootstrap.mjs';
 import { removeRejectedDevice } from '../accounts/devices.mjs';
-import { devices, deliveryUsers, roomPresence } from './chat.mjs';
+import { devices, deliveryUsers, huaweiCredentials, roomPresence } from './chat.mjs';
 const option = (key, n) => Number(process.env['NOTIFICATIONS_OUTBOX_' + key] ?? n);
 const stamp = (ms) => new Date(ms).toISOString();
 async function messaging(db) {
@@ -21,28 +21,35 @@ async function messaging(db) {
   );
   return new Firebase(JSON.parse(raw).project_id, raw);
 }
-async function huawei(token, item) {
-  const app = process.env.HUAWEI_PUSH_CLIENT_ID;
-  if (!/^\d+$/.test(app)) throw Error('Huawei unavailable');
-  const post = async (url, body, headers = {}) => {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body,
-      redirect: 'error',
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) throw Error('Huawei rejected delivery');
-    return response.json();
-  };
-  const auth = await post(
-    'https://oauth-login.cloud.huawei.com/oauth2/v3/token',
-    new URLSearchParams({
-      grant_type: 'client_credentials',
-      client_id: app,
-      client_secret: process.env.HUAWEI_PUSH_CLIENT_SECRET,
-    }),
-  );
+let grant;
+async function huaweiPost(url, body, access) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: access ? { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' } : {},
+    body, redirect: 'error', signal: AbortSignal.timeout(10000),
+  });
+  if (response.status === 401 && grant?.token === access) grant = undefined;
+  if (response.status !== 200) throw Error('Huawei rejected delivery');
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength > 1048576) throw Error('Invalid Huawei response');
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+export async function huawei(token, item) {
+  const credentials = huaweiCredentials();
+  if (!credentials) throw Error('Huawei unavailable');
+  const { id, secret } = credentials;
+  const now = Date.now();
+  if (grant?.id !== id || grant.secret !== secret || now >= grant.renew) {
+    const auth = await huaweiPost('https://oauth-login.cloud.huawei.com/oauth2/v3/token',
+      new URLSearchParams({ grant_type: 'client_credentials', client_id: id, client_secret: secret }));
+    const lifetime = auth.expires_in;
+    if (typeof auth.access_token !== 'string' || !auth.access_token.trim() || /\p{Cc}/u.test(auth.access_token) ||
+        !['number', 'string'].includes(typeof lifetime) || !/^\d+$/.test(lifetime) || lifetime < 1 || lifetime > 2147483647)
+      throw Error('Invalid Huawei grant');
+    grant = { id, secret, token: auth.access_token, renew: now + Math.max(0, lifetime - 60) * 1000 };
+  }
+  const access = grant.token;
   const payload = {
     validate_only: false,
     message: {
@@ -52,13 +59,17 @@ async function huawei(token, item) {
       },
     },
   };
-  const { code } = await post(
-    'https://push-api.cloud.huawei.com/v1/' + app + '/messages:send',
-    JSON.stringify(payload),
-    { Authorization: 'Bearer ' + auth.access_token, 'Content-Type': 'application/json' },
-  );
-  if (!['80000000', '80300007'].includes(code)) throw Error('Huawei rejected delivery');
-  return code === '80000000';
+  const { code, msg } = await huaweiPost('https://push-api.cloud.huawei.com/v1/' + id + '/messages:send',
+    JSON.stringify(payload), access);
+  if (code === '80000000') return true;
+  if (code === '80300007') return false;
+  if (code === '80200001' && grant?.token === access) grant = undefined;
+  if (code === '80100000') {
+    const report = JSON.parse(msg);
+    if (report.failure === 1 && report.success === 0 && Array.isArray(report.illegal_tokens) &&
+        report.illegal_tokens.length && report.illegal_tokens.every(value => value === token)) return false;
+  }
+  throw Error('Huawei rejected delivery');
 }
 export function pushPayload(item) {
   const data = Object.fromEntries(Object.entries(item.payload ?? {}).filter(([, v]) => typeof v === 'string'));

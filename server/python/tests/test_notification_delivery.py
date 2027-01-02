@@ -1,8 +1,12 @@
+import json
+import os
 import unittest
-from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
 
-from base.domain.notifications.delivery import apple_alert, deliver, push_payload
+import httpx
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from base.domain.notifications.delivery import apple_alert, deliver, huawei, push_payload
 
 
 class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
@@ -30,6 +34,59 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(news["data"], dict(type="news", title="News", body="Message", icon="/article.webp",
                                             url="/news", tag="release"))
         self.assertEqual(push_payload({})["data"], {"url": "/game"})
+
+    @patch.dict(os.environ, HUAWEI_PUSH_CLIENT_ID="-", HUAWEI_PUSH_CLIENT_SECRET=" ")
+    @patch("base.domain.notifications.delivery._grant", None)
+    async def test_huawei_requires_valid_grant_and_consistent_report(self):
+        requests, replies = [], []
+
+        def post(request):
+            requests.append(request)
+            reply = replies.pop(0)
+            return reply if isinstance(reply, httpx.Response) else httpx.Response(200, json=reply)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(post)) as client:
+            async def send():
+                return await huawei(client, "phone", {"title": "News", "body": "Hello"})
+
+            for app in ("-", "١", " 123 "):
+                os.environ["HUAWEI_PUSH_CLIENT_ID"] = app
+                with self.assertRaises(ValueError):
+                    await send()
+            self.assertFalse(requests)
+            os.environ["HUAWEI_PUSH_CLIENT_SECRET"] = " private&secret "
+            auth, ok = dict(access_token="old", expires_in="3600"), dict(code="80000000")
+            for bad in [{}, dict(auth, access_token=" "), dict(auth, access_token="x\n"),
+                        *[dict(auth, expires_in=v) for v in ("x", 0, "١", 2147483648)],
+                        httpx.Response(200, content=b"x" * 1048577), httpx.Response(201)]:
+                replies.append(bad)
+                with self.assertRaises(ValueError):
+                    await send()
+            requests.clear()
+            replies.extend([dict(auth, expires_in=60), ok, auth, ok, dict(code="80300007")])
+            self.assertTrue(await send())
+            self.assertTrue(await send())
+            self.assertFalse(await send())
+            self.assertEqual(len(requests), 5)
+            self.assertEqual(requests[0].content, b"grant_type=client_credentials&client_id=123&client_secret=private%26secret")
+            self.assertEqual(requests[1].headers["Authorization"], "Bearer old")
+            self.assertEqual(json.loads(requests[1].content)["message"], {"token": ["phone"], "android": {
+                "notification": dict(title="News", body="Hello", click_action={"type": 3}, foreground_show=False)}})
+            report = dict(failure=1, success=0, illegal_tokens=["phone"])
+            for change in (dict(failure=True), dict(failure=2), dict(success=False), dict(success=1),
+                           dict(illegal_tokens=None), dict(illegal_tokens=[]), dict(illegal_tokens=["other"])):
+                replies.append(dict(code="80100000", msg=json.dumps(dict(report, **change))))
+                with self.assertRaises(ValueError):
+                    await send()
+            replies.append(dict(code="80100000", msg=json.dumps(report)))
+            self.assertFalse(await send())
+            for rejected in (dict(code="80200001"), httpx.Response(401)):
+                replies.extend([rejected, dict(auth, access_token="new"), ok])
+                with self.assertRaises(ValueError):
+                    await send()
+                self.assertTrue(await send())
+                self.assertEqual(requests[-1].headers["Authorization"], "Bearer new")
+            self.assertFalse(replies)
 
     def setUp(self):
         self.at = datetime(2026, 1, 1, 12, tzinfo=UTC)

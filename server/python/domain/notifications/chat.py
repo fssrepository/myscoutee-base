@@ -72,6 +72,12 @@ def devices(user):
             yield text(d, "deviceId"), token
 
 
+def huawei_credentials():
+    app = os.getenv("HUAWEI_PUSH_CLIENT_ID", "").strip()
+    secret = os.getenv("HUAWEI_PUSH_CLIENT_SECRET", "").strip()
+    return (app, secret) if app.isascii() and app.isdigit() and secret else None
+
+
 def delivery_devices(user, firebase, huawei):
     return {
         key: digest(token)
@@ -164,11 +170,7 @@ async def delivery_settings(req, ids, session=None, sender=None):
     firebase = not is_demo(req) and (
         (doc.get("firebase") or {}).get("active") or os.getenv("FIREBASE_ENABLED") == "true"
     )
-    huawei = (
-        not is_demo(req)
-        and os.getenv("HUAWEI_PUSH_CLIENT_ID", "").isdigit()
-        and bool(os.getenv("HUAWEI_PUSH_CLIENT_SECRET"))
-    )
+    huawei = not is_demo(req) and huawei_credentials() is not None
     enabled = firebase or huawei
     profiles = await delivery_users(database, ids, sender, enabled, session) if sender or enabled else [{"userId": uid} for uid in ids]
     spaces = {space for u in profiles if (space := text(u, "workspaceGroupId"))}

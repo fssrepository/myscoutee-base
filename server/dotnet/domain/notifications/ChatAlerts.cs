@@ -130,7 +130,7 @@ public static class ChatAlerts
         var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc { { "branding", 1 }, { "firebase.active", 1 } }).FirstOrDefaultAsync();
         var brand = cfg.Object("branding");
         var firebase = !ctx.IsDemo() && (cfg.Object("firebase").Flag("active") || Env("FIREBASE_ENABLED") == "true");
-        var huawei = !ctx.IsDemo() && Env("HUAWEI_PUSH_CLIENT_ID") is { Length: > 0 } client && client.All(char.IsAsciiDigit) && Env("HUAWEI_PUSH_CLIENT_SECRET") != "";
+        var huawei = !ctx.IsDemo() && Delivery.HuaweiCredentials() != null;
         var enabled = firebase || huawei;
         Dictionary<string, Doc> profiles = sender != "" || enabled ? await DeliveryUsers(db, ids, sender, enabled) : [];
         if (sender != "") ids = profiles.Values.Select(u => u.Text("accountUserId") is { Length: > 0 } a ? a : u.Text("userId")).Distinct().ToArray();

@@ -35,21 +35,36 @@ function messaging(Database $db): Firebase
     );
     return new Firebase(json_decode($raw, true, flags: JSON_THROW_ON_ERROR)["project_id"], $raw);
 }
-function huaweiPush(string $token, array $item): bool
+function huaweiResponse(\Psr\Http\Message\ResponseInterface $response): array
 {
-    $app = getenv("HUAWEI_PUSH_CLIENT_ID") ?: "";
-    if (!preg_match('/^\d+$/D', $app)) {
-        throw new \RuntimeException("Huawei unavailable");
+    $body = $response->getBody()->read(1048577);
+    if ($response->getStatusCode() !== 200 || strlen($body) > 1048576) {
+        throw new \RuntimeException("Invalid Huawei response");
     }
-    $client = new Client(["allow_redirects" => false, "timeout" => 10]);
-    $auth = $client->post("https://oauth-login.cloud.huawei.com/oauth2/v3/token", [
-        "form_params" => [
-            "grant_type" => "client_credentials",
-            "client_id" => $app,
-            "client_secret" => getenv("HUAWEI_PUSH_CLIENT_SECRET"),
-        ],
-    ]);
-    $access = json_decode((string) $auth->getBody(), true, flags: JSON_THROW_ON_ERROR)["access_token"];
+    return json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+}
+function huaweiPush(string $token, array $item, ?Client $client = null): bool
+{
+    static $grant = null;
+    $credentials = huaweiCredentials();
+    if ($credentials === null) throw new \RuntimeException("Huawei unavailable");
+    [$app, $secret] = $credentials;
+    $client ??= new Client(["allow_redirects" => false, "timeout" => 10]);
+    $now = time();
+    if ($grant === null || $grant["credentials"] !== $credentials || $grant["renew"] <= $now) {
+        $auth = huaweiResponse($client->post("https://oauth-login.cloud.huawei.com/oauth2/v3/token", [
+            "form_params" => ["grant_type" => "client_credentials", "client_id" => $app, "client_secret" => $secret],
+        ]));
+        $access = $auth["access_token"] ?? null;
+        $expires = $auth["expires_in"] ?? null;
+        if (!is_string($access) || trim($access) === "" || preg_match('/\p{Cc}/u', $access) ||
+            !(is_int($expires) || is_string($expires)) || !ctype_digit((string) $expires) ||
+            $expires < 1 || $expires > 2147483647) {
+            throw new \RuntimeException("Invalid Huawei grant");
+        }
+        $grant = ["credentials" => $credentials, "access" => $access, "renew" => $now + max(0, $expires - 60)];
+    }
+    $access = $grant["access"];
     $payload = [
         "validate_only" => false,
         "message" => [
@@ -66,13 +81,23 @@ function huaweiPush(string $token, array $item): bool
     ];
     $sent = $client->post("https://push-api.cloud.huawei.com/v1/" . $app . "/messages:send", [
         "headers" => ["Authorization" => "Bearer " . $access],
+        "http_errors" => false,
         "json" => $payload,
     ]);
-    $code = json_decode((string) $sent->getBody(), true, flags: JSON_THROW_ON_ERROR)["code"];
-    if (!in_array($code, ["80000000", "80300007"], true)) {
-        throw new \RuntimeException("Huawei rejected delivery");
+    if ($sent->getStatusCode() === 401) $grant = null;
+    $result = huaweiResponse($sent);
+    $code = $result["code"] ?? null;
+    if ($code === "80000000") return true;
+    if ($code === "80300007") return false;
+    if ($code === "80200001") $grant = null;
+    if ($code === "80100000") {
+        $report = json_decode(text($result, "msg"), false, flags: JSON_THROW_ON_ERROR);
+        $invalid = $report->illegal_tokens ?? null;
+        if (($report->failure ?? null) === 1 && ($report->success ?? null) === 0 &&
+            is_array($invalid) && $invalid &&
+            array_all($invalid, static fn($value) => $value === $token)) return false;
     }
-    return $code === "80000000";
+    throw new \RuntimeException("Huawei rejected delivery");
 }
 function pushPayload(array $item): array
 {

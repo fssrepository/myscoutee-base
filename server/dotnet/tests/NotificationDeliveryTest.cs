@@ -1,6 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Microsoft.AspNetCore.Http;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Threading;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -15,6 +20,93 @@ namespace MyScoutee.Tests;
 [TestClass]
 public sealed class NotificationDeliveryTest
 {
+    sealed class Provider : HttpMessageHandler
+    {
+        public readonly Queue<object> Replies = new();
+        public readonly List<(string Body, string? Authorization)> Requests = new();
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+        {
+            Requests.Add((await request.Content!.ReadAsStringAsync(cancel), request.Headers.Authorization?.ToString()));
+            var reply = Replies.Dequeue();
+            return reply is HttpStatusCode status ? new(status) : new(HttpStatusCode.OK) { Content = JsonContent.Create(reply) };
+        }
+    }
+
+    [TestMethod]
+    public async Task HuaweiVerifiesGrantsAndRequiresConsistentDeviceReports()
+    {
+        const string id = "HUAWEI_PUSH_CLIENT_ID", secret = "HUAWEI_PUSH_CLIENT_SECRET";
+        var oldId = Environment.GetEnvironmentVariable(id);
+        var oldSecret = Environment.GetEnvironmentVariable(secret);
+        using var provider = new Provider();
+        using var client = new HttpClient(provider);
+        var type = typeof(Delivery).GetNestedType("HuaweiClient", BindingFlags.NonPublic)!;
+        var worker = Activator.CreateInstance(type, client);
+        Task<bool> Send() => (Task<bool>)type.GetMethod("Send")!.Invoke(worker, ["phone", "News", "Hello"])!;
+        var replies = provider.Replies;
+        var requests = provider.Requests;
+        var ok = new { code = "80000000" };
+        try
+        {
+            Environment.SetEnvironmentVariable(secret, " ");
+            foreach (var app in new[] { " ", "-", " 123 " })
+            {
+                Environment.SetEnvironmentVariable(id, app);
+                await Assert.ThrowsAsync<BadHttpRequestException>(Send);
+            }
+            Assert.IsEmpty(requests);
+            Environment.SetEnvironmentVariable(secret, " private&secret ");
+            foreach (var bad in new object[] { new { access_token = " " }, new { access_token = "x\n" },
+                new { access_token = "x", expires_in = 0 }, new { access_token = "x", expires_in = 2147483648L },
+                HttpStatusCode.Created })
+            {
+                replies.Enqueue(bad);
+                await Assert.ThrowsAsync<BadHttpRequestException>(Send);
+            }
+            requests.Clear();
+            replies.Enqueue(new { access_token = "short", expires_in = 60 });
+            replies.Enqueue(ok);
+            replies.Enqueue(new { access_token = "old", expires_in = "3600" });
+            replies.Enqueue(ok);
+            replies.Enqueue(new { code = "80300007" });
+            Assert.IsTrue(await Send());
+            Assert.IsTrue(await Send());
+            Assert.IsFalse(await Send());
+            Assert.HasCount(5, requests);
+            Assert.AreEqual("grant_type=client_credentials&client_id=123&client_secret=private%26secret", requests[0].Body);
+            Assert.AreEqual("Bearer old", requests[4].Authorization);
+            using var sent = JsonDocument.Parse(requests[1].Body);
+            var message = sent.RootElement.GetProperty("message");
+            Assert.AreEqual("phone", message.GetProperty("token")[0].GetString());
+            Assert.AreEqual("News", message.GetProperty("android").GetProperty("notification").GetProperty("title").GetString());
+            foreach (var (failure, success, illegal_tokens) in new[] { (2, 0, new[] { "phone" }), (1, 1, new[] { "phone" }),
+                (1, 0, Array.Empty<string>()), (1, 0, new[] { "other" }) })
+            {
+                replies.Enqueue(new { code = "80100000", msg = JsonSerializer.Serialize(new { failure, success, illegal_tokens }) });
+                await Assert.ThrowsAsync<BadHttpRequestException>(Send);
+            }
+            replies.Enqueue(new { code = "80100000", msg = """{"failure":1,"success":0,"illegal_tokens":["phone"]}""" });
+            Assert.IsFalse(await Send());
+            foreach (var failure in new object[] { new { code = "80200001" }, HttpStatusCode.Unauthorized })
+            {
+                replies.Enqueue(failure);
+                replies.Enqueue(new { access_token = "new", expires_in = 300 });
+                replies.Enqueue(ok);
+                await Assert.ThrowsAsync<BadHttpRequestException>(Send);
+                Assert.IsTrue(await Send());
+                Assert.AreEqual("Bearer new", requests[^1].Authorization);
+            }
+            replies.Enqueue(new { code = "unknown" });
+            await Assert.ThrowsAsync<BadHttpRequestException>(Send);
+            Assert.IsEmpty(replies);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(id, oldId);
+            Environment.SetEnvironmentVariable(secret, oldSecret);
+        }
+    }
+
     [TestMethod]
     public void PushUsesSavedBrandWithoutChangingTheStoredRecord()
     {

@@ -1,6 +1,9 @@
 <?php
 declare(strict_types=1);
 namespace MyScoutee;
+use GuzzleHttp\{Client, HandlerStack, Middleware};
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\Psr7\Response;
 
 require __DIR__ . "/../../vendor/autoload.php";
 require __DIR__ . "/../common/modules.php";
@@ -27,6 +30,62 @@ if ($news["webpush"]["headers"]["Urgency"] !== "normal" || $news["data"]["title"
     $news["data"]["body"] !== "0" || $news["data"]["icon"] !== "/article.webp" ||
     $news["data"]["tag"] !== "release" || $news["data"]["url"] !== "/news" ||
     pushPayload([])["data"] !== ["url" => "/game"]) throw new \RuntimeException("Incorrect explicit push content");
+
+$mock = new MockHandler();
+$stack = HandlerStack::create($mock);
+$requests = [];
+$stack->push(Middleware::history($requests));
+$client = new Client(["handler" => $stack]);
+$send = static fn() => huaweiPush("phone", ["title" => "News", "body" => "Hello"], $client);
+$rejected = static function () use ($send) {
+    try {
+        $send();
+    } catch (\RuntimeException) {
+        return;
+    }
+    throw new \RuntimeException("Accepted invalid Huawei response");
+};
+$reply = static fn(array $data) => new Response(200, [], json_encode($data, JSON_THROW_ON_ERROR));
+putenv("HUAWEI_PUSH_CLIENT_SECRET= ");
+foreach (["-", " 123 "] as $app) {
+    putenv("HUAWEI_PUSH_CLIENT_ID=" . $app);
+    $rejected();
+}
+if ($requests) throw new \RuntimeException("Unconfigured Huawei client contacted provider");
+putenv("HUAWEI_PUSH_CLIENT_SECRET= private&secret ");
+$auth = ["access_token" => "old", "expires_in" => "3600"];
+$ok = static fn() => $reply(["code" => "80000000"]);
+foreach ([[], ["access_token" => " "], ["access_token" => "x\n"], ["expires_in" => true],
+    ["expires_in" => "x"], ["expires_in" => 0], ["expires_in" => 2147483648]] as $bad) {
+    $mock->append($reply($bad ? $bad + $auth : []));
+    $rejected();
+}
+$mock->append(new Response(200, [], str_repeat("x", 1048577)), new Response(201));
+$rejected();
+$rejected();
+$requests = [];
+$mock->append($reply(["expires_in" => 60] + $auth), $ok(), $reply($auth), $ok(), $reply(["code" => "80300007"]));
+if (!$send() || !$send() || $send() || count($requests) !== 5 ||
+    (string)$requests[0]["request"]->getBody() !== "grant_type=client_credentials&client_id=123&client_secret=private%26secret" ||
+    $requests[1]["request"]->getHeaderLine("Authorization") !== "Bearer old" ||
+    json_decode((string)$requests[1]["request"]->getBody(), true)["message"]["token"] !== ["phone"])
+    throw new \RuntimeException("Incorrect Huawei grant or device");
+$report = ["failure" => 1, "success" => 0, "illegal_tokens" => ["phone"]];
+foreach ([["failure" => 2], ["success" => 1], ["illegal_tokens" => null], ["illegal_tokens" => []],
+          ["illegal_tokens" => ["other"]]] as $bad) {
+    $mock->append($reply(["code" => "80100000", "msg" => json_encode($bad + $report)]));
+    $rejected();
+}
+$mock->append($reply(["code" => "80100000", "msg" => json_encode($report)]));
+if ($send()) throw new \RuntimeException("Rejected token accepted");
+foreach ([$reply(["code" => "80200001"]), new Response(401)] as $failure) {
+    $mock->append($failure, $reply(["access_token" => "new"] + $auth), $ok());
+    $rejected();
+    if (!$send() || end($requests)["request"]->getHeaderLine("Authorization") !== "Bearer new")
+        throw new \RuntimeException("Huawei grant not renewed");
+}
+putenv("HUAWEI_PUSH_CLIENT_ID");
+putenv("HUAWEI_PUSH_CLIENT_SECRET");
 
 $db = new ChatDatabase([]);
 $db->users = new class {
