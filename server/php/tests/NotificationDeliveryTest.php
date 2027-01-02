@@ -96,6 +96,37 @@ foreach (["client" => new Client(["handler" => $stack]), "token" => "mock", "exp
     (new \ReflectionProperty($fcm, $field))->setValue($fcm, $value);
 }
 $firebase = new ChatDatabase([]);
+$config = $firebase->deploymentConfigurations = new class {
+    public ?array $value = null;
+    public function findOne(): ?array { return $this->value; }
+};
+$key = tempnam(sys_get_temp_dir(), "notification-key-");
+$account = tempnam(sys_get_temp_dir(), "notification-fcm-");
+try {
+    putenv("OPERATOR_CONFIGURATION_MASTER_KEY_PATH=$key");
+    file_put_contents($key, str_repeat("a", 64));
+    $raw = '{"type":"service_account","project_id":"mock","client_email":"mock@example.org"}';
+    file_put_contents($account, $raw);
+    putenv("FIREBASE_SERVICE_ACCOUNT_PATH=$account");
+    putenv("FIREBASE_ENABLED=true");
+    messaging($firebase);
+    putenv("FIREBASE_ENABLED=false");
+    try {
+        messaging($firebase);
+        throw new \RuntimeException("Disabled messaging accepted");
+    } catch (\RuntimeException $error) {
+        if ($error->getMessage() !== "Messaging is disabled") throw $error;
+    }
+    $config->value = ["firebase" => ["active" => true, "projectId" => "mock",
+        "messagingCredentialEnvelope" => seal("firebase-messaging-credential", $raw)]];
+    messaging($firebase);
+} finally {
+    unlink($key);
+    unlink($account);
+    putenv("OPERATOR_CONFIGURATION_MASTER_KEY_PATH");
+    putenv("FIREBASE_SERVICE_ACCOUNT_PATH");
+    putenv("FIREBASE_ENABLED");
+}
 $users = $firebase->users = new class {
     public array $user = ["userId" => "owner", "locationCoordinates" => ["latitude" => 1, "longitude" => 2]];
     public array $removed = [];
@@ -123,7 +154,8 @@ foreach (["ok", "gone", "invalid", "other", "ok", "retry"] as $i => $value) {
 }
 $snapshot = (array)deliveryDevices($users->user, true, false);
 $item = ["firebaseDeliveryRequested" => true, "firebaseDevices" => ["owner" => $snapshot]];
-$dispatch = static fn($item) => dispatchPush($firebase, $item, ["lockedUntil" => "lease"], null, $fcm);
+$huawei = new Client(["handler" => $stack]);
+$dispatch = static fn($item) => dispatchPush($firebase, $item, ["lockedUntil" => "lease"], null, $fcm, $huawei);
 $error = static fn($code) => new Response(400, [], json_encode(["error" => ["details" => [["errorCode" => $code]]]]));
 $mock->append($reply(["name" => "projects/mock/messages/m"]), $error("UNREGISTERED"), $error("INVALID_ARGUMENT"),
     $error("OTHER"), new Response(503, [], "{}"));
@@ -173,6 +205,15 @@ foreach ([[], ["tokenSuccessCount" => 1, "completedPushHashes" => [$plan["phone"
 $sent = array_map(fn($r) => json_decode((string)$r["request"]->getBody(), true)["message"]["token"], $requests);
 if ($sent !== ["retry", "apple", "retry"] || end($records->updates)['$addToSet']["completedPushHashes"] !== $plan["phone"])
     throw new \RuntimeException("A provider failure skipped or replayed another provider");
+
+putenv("HUAWEI_PUSH_CLIENT_ID=456");
+putenv("HUAWEI_PUSH_CLIENT_SECRET=mock");
+$mock->append($reply($auth), $reply(["code" => "80300007"]));
+$onlyHuawei = ["firebaseDeliveryRequested" => true, "firebaseDevices" => ["owner" => ["hms" => $plan["hms"]]]];
+if ($dispatch($onlyHuawei) !== [0, 1] || end($users->removed)["huaweiToken"] !== "offline")
+    throw new \RuntimeException("Rejected Huawei destination not removed");
+putenv("HUAWEI_PUSH_CLIENT_ID");
+putenv("HUAWEI_PUSH_CLIENT_SECRET");
 
 $mock->append($reply(["name" => "projects/mock/messages/m"]));
 if ($dispatch(["deliveryStrategy" => "topic", "topicName" => " /topics/news "]) !== [1, 0] ||

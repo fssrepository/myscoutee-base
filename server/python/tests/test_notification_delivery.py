@@ -1,14 +1,16 @@
 import json
 import os
 import unittest
+from tempfile import NamedTemporaryFile
 
 import httpx
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from base.domain.notifications.chat import delivery_devices
+from base.domain.platform.credentials import seal
 from base.domain.platform.firebase import Firebase
-from base.domain.notifications.delivery import apple_alert, deliver, huawei, push_payload
+from base.domain.notifications.delivery import apple_alert, deliver, huawei, messaging, push_payload
 
 
 class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
@@ -133,6 +135,19 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
         cursor.__aiter__.return_value = [{}, {"_id": None}, {"_id": ""}, *[{"_id": key} for key in items]]
         self.rows.find_one_and_update = AsyncMock(side_effect=lambda f, *a, **k: items[f["_id"]])
 
+    @patch.dict(os.environ, FIREBASE_ENABLED="false")
+    async def test_active_deployment_supplies_messaging_even_with_file_access_disabled(self):
+        with NamedTemporaryFile() as key:
+            os.environ["OPERATOR_CONFIGURATION_MASTER_KEY_PATH"] = key.name
+            key.write(b"a" * 64)
+            key.flush()
+            account = json.dumps(dict(type="service_account", project_id="mock", client_email="mock@example.org"))
+            config = dict(active=True, projectId="mock",
+                          messagingCredentialEnvelope=seal("firebase-messaging-credential", account))
+            self.db.deploymentConfigurations.find_one = AsyncMock(return_value=dict(firebase=config))
+            self.assertEqual((await messaging(self.db)).project, "mock")
+
+    @patch("base.domain.notifications.delivery._grant", None)
     @patch.dict(os.environ, FIREBASE_ENABLED="true")
     @patch("base.domain.notifications.delivery.Path.read_text", return_value=json.dumps(
         dict(type="service_account", project_id="mock", client_email="mock@example.org")))
@@ -142,7 +157,12 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
         errors = dict(gone="UNREGISTERED", invalid="INVALID_ARGUMENT", other="OTHER")
 
         def post(request):
+            if request.url.host == "oauth-login.cloud.huawei.com":
+                return httpx.Response(200, json=dict(access_token="hms", expires_in=300))
             message = json.loads(request.content)["message"]
+            if request.url.host == "push-api.cloud.huawei.com":
+                self.assertEqual(message["token"], ["offline"])
+                return httpx.Response(200, json=dict(code="80300007"))
             sent.append(message)
             token = message.get("token")
             if token == "retry":
@@ -203,6 +223,11 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
             mixed.update(tokenSuccessCount=1, completedPushHashes=[plan["phone"]])
             await deliver(self.db, False, self.at)
             self.assertEqual([msg["token"] for msg in sent], ["retry", "apple", "retry"])
+            os.environ.update(HUAWEI_PUSH_CLIENT_ID="456", HUAWEI_PUSH_CLIENT_SECRET="mock")
+            self.queue(direct=dict(firebaseDeliveryRequested=True, firebaseDevices={"owner": {"hms": plan["hms"]}}))
+            await deliver(self.db, False, self.at)
+            self.assertEqual(self.rows.update_one.await_args.args[1]["$set"]["tokenFailureCount"], 1)
+            self.assertEqual(self.db.users.update_one.await_args.args[1]["$pull"]["devices"]["huaweiToken"], "offline")
             self.queue(topic=dict(deliveryStrategy="topic", topicName=" /topics/news "))
             await deliver(self.db, False, self.at)
             self.assertEqual(sent[-1]["topic"], "news")

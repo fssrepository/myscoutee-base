@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { seal } from '../domain/platform/credentials.mjs';
 import { Firebase } from '../domain/platform/firebase.mjs';
 import { deliveryDevices } from '../domain/notifications/chat.mjs';
 import { appleAlert, deliver, huawei, pushPayload } from '../domain/notifications/delivery.mjs';
@@ -176,7 +177,12 @@ test('Firebase retries skip confirmed tokens and remove only verified failures w
   const sent = [], removed = [], records = [];
   const errors = { gone: 'UNREGISTERED', invalid: 'INVALID_ARGUMENT', other: 'OTHER' };
   t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    if (url.startsWith('https://oauth-login.')) return Response.json({ access_token: 'hms', expires_in: 300 });
     const { message } = JSON.parse(body);
+    if (url.startsWith('https://push-api.')) {
+      assert.deepEqual(message.token, ['offline']);
+      return Response.json({ code: '80300007' });
+    }
     sent.push(message);
     if (message.token === 'retry') return Response.json({}, { status: 503 });
     const errorCode = errors[message.token];
@@ -232,6 +238,12 @@ test('Firebase retries skip confirmed tokens and remove only verified failures w
   Object.assign(items.direct, { tokenSuccessCount: 1, completedPushHashes: [plan.phone] });
   await deliver(db, false, at);
   assert.deepEqual(sent.map(v => v.token), ['retry', 'apple', 'retry']);
+  process.env.HUAWEI_PUSH_CLIENT_ID = '456';
+  process.env.HUAWEI_PUSH_CLIENT_SECRET = 'mock';
+  items.direct = { firebaseDeliveryRequested: true, firebaseDevices: { owner: { hms: plan.hms } } };
+  await deliver(db, false, at);
+  assert.equal(records.at(-1).$set.tokenFailureCount, 1);
+  assert.equal(removed.at(-1).huaweiToken, 'offline');
   items.direct = { deliveryStrategy: 'topic', topicName: ' /topics/news ' };
   await deliver(db, false, at);
   assert.equal(sent.at(-1).topic, 'news');
@@ -239,6 +251,16 @@ test('Firebase retries skip confirmed tokens and remove only verified failures w
   process.env.FIREBASE_ENABLED = 'false';
   await deliver(db, false, at);
   assert.equal(records.at(-1).$set.status, 'pending');
+  process.env.OPERATOR_CONFIGURATION_MASTER_KEY_PATH = path + '/key';
+  await writeFile(process.env.OPERATOR_CONFIGURATION_MASTER_KEY_PATH, 'a'.repeat(64));
+  const account = JSON.stringify({ type: 'service_account', project_id: 'mock', client_email: 'mock@example.org' });
+  const messagingCredentialEnvelope = await seal('firebase-messaging-credential', account);
+  db.collection('deploymentConfigurations').findOne = async () => ({
+    firebase: { active: true, projectId: 'mock', messagingCredentialEnvelope },
+  });
+  await deliver(db, false, at);
+  assert.equal(records.at(-1).$set.status, 'sent');
+  assert.equal(sent.at(-1).topic, 'news');
 });
 
 test('expired leases are reclaimed, lost claims are skipped and saved device choices are binding', async () => {

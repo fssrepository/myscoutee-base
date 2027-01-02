@@ -16,7 +16,7 @@ public static class Delivery
         { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 1048576 });
     static async Task<Firebase> Messaging(IMongoDatabase db)
     {
-        var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc("firebase", 1)).FirstAsync();
+        var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc("firebase", 1)).FirstOrDefaultAsync();
         var f = cfg.Object("firebase");
         if (f.Flag("active")) return new Firebase(f.Text("projectId"), Credentials.Unseal("firebase-messaging-credential", f.Object("messagingCredentialEnvelope")));
         if (Env("FIREBASE_ENABLED", Production ? "true" : "false") != "true") throw Reject(503);
@@ -160,7 +160,7 @@ public static class Delivery
         }
     }
 
-    static async Task<(int, int)> Dispatch(IMongoDatabase db, Doc item, Doc claim, IConnectionMultiplexer? redis, Firebase? fcm = null)
+    static async Task<(int, int)> Dispatch(IMongoDatabase db, Doc item, Doc claim, IConnectionMultiplexer? redis, HuaweiClient hms, Firebase? fcm = null)
     {
         var content = new PushContent(item);
         var data = content.Data;
@@ -207,7 +207,7 @@ public static class Delivery
                 {
                     if (huawei)
                     {
-                        accepted = await Huawei.Send(token, content.Title, content.Body);
+                        accepted = await hms.Send(token, content.Title, content.Body);
                         invalid = !accepted;
                     }
                     else
@@ -260,7 +260,7 @@ public static class Delivery
             var fields = new Doc("pendingCounterTracked", false); var unset = new Doc("lockedUntil", "");
             try
             {
-                var (ok, bad) = demo || item.GetValue("firebaseDeliveryRequested", true) == BsonBoolean.False ? (0, 0) : await Dispatch(db, item, claim, redis);
+                var (ok, bad) = demo || item.GetValue("firebaseDeliveryRequested", true) == BsonBoolean.False ? (0, 0) : await Dispatch(db, item, claim, redis, Huawei);
                 fields["status"] = "sent"; fields["sentDate"] = Iso(); fields["tokenSuccessCount"] = ok; fields["tokenFailureCount"] = bad;
                 unset["lastError"] = unset["completedPushHashes"] = "";
             }

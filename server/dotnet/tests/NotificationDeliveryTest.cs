@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using Microsoft.AspNetCore.Http;
 using System.Net;
 using System.Net.Http;
@@ -241,6 +242,47 @@ public sealed class NotificationDeliveryTest
     }
 
     [TestMethod]
+    public async Task MissingDeploymentUsesOnlyEnabledFileAndActiveDeploymentOverridesIt()
+    {
+        const string key = "OPERATOR_CONFIGURATION_MASTER_KEY_PATH", file = "FIREBASE_SERVICE_ACCOUNT_PATH";
+        const string enabled = "FIREBASE_ENABLED", profile = "SPRING_PROFILES_ACTIVE";
+        var prior = new[] { key, file, enabled, profile }.ToDictionary(k => k, Environment.GetEnvironmentVariable);
+        var path = Path.GetTempFileName();
+        var account = Path.GetTempFileName();
+        var config = new MongoRead.Script("deploymentConfigurations") { Rows = [] };
+        Task Messaging() => (Task)typeof(Delivery).GetMethod("Messaging", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [config.Database()])!;
+        try
+        {
+            const string raw = """{"project_id":"mock","type":"service_account","client_email":"mock@example.org"}""";
+            await File.WriteAllTextAsync(path, new string('a', 64));
+            await File.WriteAllTextAsync(account, raw);
+            Environment.SetEnvironmentVariable(key, path);
+            Environment.SetEnvironmentVariable(file, account);
+            Environment.SetEnvironmentVariable(enabled, null);
+            Environment.SetEnvironmentVariable(profile, "prod");
+            await Messaging();
+            Assert.AreEqual("deployment-configuration", config.Filter["_id"].AsString);
+            Environment.SetEnvironmentVariable(profile, "test");
+            var error = await Assert.ThrowsAsync<BadHttpRequestException>(Messaging);
+            Assert.AreEqual(503, error.StatusCode);
+            Environment.SetEnvironmentVariable(enabled, "true");
+            await Messaging();
+            Environment.SetEnvironmentVariable(enabled, "false");
+            File.Delete(account);
+            config.Rows = [new Doc("firebase", new Doc("active", true).Add("projectId", "mock")
+                .Add("messagingCredentialEnvelope", Credentials.Seal("firebase-messaging-credential", raw)))];
+            await Messaging();
+        }
+        finally
+        {
+            foreach (var (name, value) in prior) Environment.SetEnvironmentVariable(name, value);
+            File.Delete(path);
+            File.Delete(account);
+        }
+    }
+
+    [TestMethod]
     public async Task FirebaseRetrySkipsConfirmedHashesAndDeletesOnlyVerifiedDeviceFailures()
     {
         using var provider = new Provider();
@@ -276,9 +318,10 @@ public sealed class NotificationDeliveryTest
             updates.Add(update);
             return new UpdateResult.Acknowledged(held ? 1 : 0, held ? 1 : 0, null);
         };
+        var hms = Activator.CreateInstance(typeof(Delivery).GetNestedType("HuaweiClient", BindingFlags.NonPublic)!, transport);
         Task<(int, int)> Dispatch(Doc row) => (Task<(int, int)>)typeof(Delivery)
             .GetMethod("Dispatch", BindingFlags.Static | BindingFlags.NonPublic)!
-            .Invoke(null, [rows.Database(), row, new Doc("lockedUntil", "lease"), null, fcm])!;
+            .Invoke(null, [rows.Database(), row, new Doc("lockedUntil", "lease"), null, hms, fcm])!;
         static HttpResponseMessage Failure(string errorCode) => new(HttpStatusCode.BadRequest)
         {
             Content = JsonContent.Create(new { error = new { details = new[] { new { errorCode } } } })
@@ -316,6 +359,7 @@ public sealed class NotificationDeliveryTest
         var mixed = new Doc("firebaseDeliveryRequested", true).Add("firebaseDevices", new Doc("owner", plan));
         provider.Requests.Clear();
         var previousId = Environment.GetEnvironmentVariable("HUAWEI_PUSH_CLIENT_ID");
+        var previousSecret = Environment.GetEnvironmentVariable("HUAWEI_PUSH_CLIENT_SECRET");
         try
         {
             Environment.SetEnvironmentVariable("HUAWEI_PUSH_CLIENT_ID", "-");
@@ -328,9 +372,19 @@ public sealed class NotificationDeliveryTest
             await Assert.ThrowsAsync<HttpRequestException>(() => Dispatch(mixed));
             CollectionAssert.AreEqual(new[] { "retry", "apple", "retry" }, provider.Requests
                 .Select(r => Doc.Parse(r.Body)["message"]["token"].AsString).ToArray());
+
+            Environment.SetEnvironmentVariable("HUAWEI_PUSH_CLIENT_ID", "456");
+            Environment.SetEnvironmentVariable("HUAWEI_PUSH_CLIENT_SECRET", "mock");
+            provider.Replies.Enqueue(new { access_token = "hms", expires_in = 300 });
+            provider.Replies.Enqueue(new { code = "80300007" });
+            var onlyHuawei = new Doc("firebaseDeliveryRequested", true)
+                .Add("firebaseDevices", new Doc("owner", new Doc("hms", plan["hms"])));
+            Assert.AreEqual((0, 1), await Dispatch(onlyHuawei));
+            Assert.AreEqual("offline", removed[^1]["huaweiToken"].AsString);
         }
         finally
         {
+            Environment.SetEnvironmentVariable("HUAWEI_PUSH_CLIENT_SECRET", previousSecret);
             Environment.SetEnvironmentVariable("HUAWEI_PUSH_CLIENT_ID", previousId);
         }
 

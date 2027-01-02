@@ -146,7 +146,7 @@ function appleAlert(array $message, string $token): array
         "payload" => ["aps" => ["alert" => ["title" => $alert["title"], "body" => $alert["body"]], "sound" => "default"]],
     ]];
 }
-function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = null, ?Firebase $fcm = null): array
+function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = null, ?Firebase $fcm = null, ?Client $huawei = null): array
 {
     $message = pushPayload($item);
     $data = $message["data"];
@@ -192,7 +192,7 @@ function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = 
             if (isset($failed[$provider])) continue;
             try {
                 if ($provider === "hms") {
-                    $accepted = huaweiPush($token, $message["webpush"]["notification"]);
+                    $accepted = huaweiPush($token, $message["webpush"]["notification"], $huawei);
                     $invalid = !$accepted;
                 } else {
                     $fcm ??= messaging($db);
