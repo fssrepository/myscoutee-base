@@ -4,6 +4,15 @@ import { destination } from '../accounts/devices.mjs';
 import { chatDate } from '../chat/preview.mjs';
 import { firebaseEnabled } from '../platform/credentials.mjs';
 import { text } from '../../common/bootstrap.mjs';
+export function option(key, fallback, low = -2147483648, high = 2147483647, prefix = 'NOTIFICATIONS_OUTBOX_') {
+  const raw = process.env[prefix + key];
+  if (!/^[+-]?\d+$/.test(raw)) return fallback;
+  const n = Number(raw);
+  return n >= low && n <= high ? n : fallback;
+}
+export const parameter = (key, fallback, low, high) =>
+  option(key, Math.min(high, Math.max(low, fallback)), low, high, 'MYSCOUTEE_NOTIFICATIONS_');
+
 const digest = (s) => createHash('sha256').update(s).digest('hex');
 export function presence(req, cid, command, ...args) {
   return roomPresence(req.server.redis, req.demo, cid, command, ...args);
@@ -93,7 +102,7 @@ export async function notify(req, cid, copies, v) {
     icon,
     badge: logo,
   };
-  await store(db, settings, ids, sender, cid, ts, payload);
+  await store(db, settings, ids, sender, cid, new Date().toISOString(), payload);
 }
 
 export async function deliveryUsers(db, ids, sender, withDevices = true, session) {
@@ -178,6 +187,31 @@ export async function notifyAccess(req, session, row, actor, peer) {
   );
 }
 
+async function mergePending(rows, collapseKey, threshold, ids, snapshot, sender, now) {
+  const window = parameter('COLLAPSE_WINDOW_SECONDS', 300, 0, 86400);
+  const old = await rows.findOne(
+    { collapseKey, status: 'pending', createdDate: { $gte: new Date(Date.parse(now) - window * 1000).toISOString() } },
+    { sort: { createdDate: 1 } },
+  );
+  if (!old) return null;
+  const fields = {
+    updatedDate: now, updatedUser: { $literal: sender }, nextRetryAt: old.nextRetryAt || now,
+    pendingCounterTracked: true,
+    recipientUserIds: { $setUnion: [{ $ifNull: ['$recipientUserIds', []] }, { $literal: ids }] },
+  };
+  if (old.firebaseDeliveryRequested != null) {
+    // An empty saved device selection must survive later registrations.
+    const extra = { ...snapshot };
+    for (const id of old.recipientUserIds || []) delete extra[id];
+    fields.firebaseDevices = { $mergeObjects: [{ $literal: extra }, { $ifNull: ['$firebaseDevices', {}] }] };
+  }
+  const stages = [{ $set: fields }];
+  if (old.deliveryStrategy !== 'topic') stages.push({ $set: {
+    deliveryStrategy: { $cond: [{ $gte: [{ $size: '$recipientUserIds' }, threshold] }, 'multicast', 'direct'] },
+  } });
+  return rows.findOneAndUpdate({ _id: old._id, status: 'pending' }, stages, { returnDocument: 'after' });
+}
+
 async function store(db, { snapshot, firebase, huawei }, ids, sender, cid, ts, payload, session, operation) {
   if (payload.workspaceGroupId) {
     const query = new URLSearchParams({ workspaceGroupId: payload.workspaceGroupId });
@@ -190,11 +224,15 @@ async function store(db, { snapshot, firebase, huawei }, ids, sender, cid, ts, p
       .map((k) => k + '=' + payload[k])
       .join('\n'),
   );
-  const common = { payload, title, createdDate: ts, updatedDate: ts, createdUser: sender, updatedUser: sender },
-    _id = operation || new ObjectId(),
-    syncKey = operation || randomUUID();
-  await db.collection('notificationOutbox').insertOne(
-    {
+  const common = { payload, title, createdDate: ts, updatedDate: ts, createdUser: sender, updatedUser: sender };
+  const rows = db.collection('notificationOutbox');
+  const threshold = parameter('MULTICAST_THRESHOLD', 3, 1, 1000);
+  const collapseKey = operation || 'chat-message:chat:' + cid + ':chat-members:' + hash;
+  const merged = operation ? null : await mergePending(rows, collapseKey, threshold, ids, snapshot, sender, ts);
+  const _id = merged?._id ?? operation ?? new ObjectId();
+  const syncKey = merged ? merged.syncKey || String(_id) : operation || randomUUID();
+  if (!merged) {
+    await rows.insertOne({
       ...common,
       _id,
       syncKey,
@@ -203,7 +241,7 @@ async function store(db, { snapshot, firebase, huawei }, ids, sender, cid, ts, p
       entityId: cid,
       recipientScope: payload.recipientScope || 'chat-members',
       recipientUserIds: ids,
-      deliveryStrategy: ids.length >= 3 ? 'multicast' : 'direct',
+      deliveryStrategy: ids.length >= threshold ? 'multicast' : 'direct',
       firebaseDevices: snapshot,
       firebaseDeliveryRequested: firebase || huawei,
       body,
@@ -212,17 +250,16 @@ async function store(db, { snapshot, firebase, huawei }, ids, sender, cid, ts, p
       badgeUrl: logo,
       tag: payload.tag,
       payloadHash: hash,
-      collapseKey: operation || 'chat-message:chat:' + cid + ':chat-members:' + hash,
+      collapseKey,
       status: 'pending',
       pendingCounterTracked: true,
       retryCount: 0,
       nextRetryAt: ts,
       tokenSuccessCount: 0,
       tokenFailureCount: 0,
-    },
-    { session },
-  );
-  await db.collection('userNotifications').bulkWrite(
+    }, { session });
+  }
+  const result = await db.collection('userNotifications').bulkWrite(
     ids.map((uid) => ({
       updateOne: {
         filter: { syncKey: syncKey + ':' + uid },
@@ -247,7 +284,8 @@ async function store(db, { snapshot, firebase, huawei }, ids, sender, cid, ts, p
     })),
     { session, ordered: false },
   );
-  await db
+  const added = merged ? Object.keys(result.upsertedIds).map(index => ids[index]) : ids;
+  if (added.length) await db
     .collection('users')
-    .updateMany({ userId: { $in: ids } }, { $inc: { 'activities.notifications': 1 } }, { session });
+    .updateMany({ userId: { $in: added } }, { $inc: { 'activities.notifications': 1 } }, { session });
 }

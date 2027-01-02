@@ -2,6 +2,8 @@
 declare(strict_types=1);
 namespace MyScoutee;
 use MongoDB\BSON\ObjectId;
+use MongoDB\Operation\FindOneAndUpdate;
+
 function presence(Context $ctx, string $cid, string $command, string ...$args): array|int
 {
     return roomPresence($ctx->server->redis, $ctx->demo, $cid, $command, ...$args);
@@ -158,7 +160,7 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
         $millis = (int) (new \DateTimeImmutable(substr($instant, 0, 23) . "Z"))->format("Uv");
         if ($millis > 0) $payload["timestampMillis"] = (string) $millis;
     }
-    storeChatAlert($ctx, $settings, $ids, $sender, $cid, $ts, $payload);
+    storeChatAlert($ctx, $settings, $ids, $sender, $cid, jobStamp(microtime(true)), $payload);
 }
 
 function deliveryUsers(\MongoDB\Database $db, array $ids, string $sender, bool $devices = true, array $opts = []): array
@@ -246,6 +248,39 @@ function notifyAccess(Context $ctx, array $opts, array $row, string $actor, arra
     storeChatAlert($ctx, $settings, $ids, $actor, $row["_id"], $ts, $payload, $opts, $operation);
 }
 
+function mergePendingChatAlert(
+    object $rows, string $collapse, int $threshold, array $ids, array $snapshot, string $sender, string $now,
+): ?array {
+    $window = pushParameter("COLLAPSE_WINDOW_SECONDS", 300, 0, 86400);
+    $since = jobStamp((float) (new \DateTimeImmutable($now))->format("U.v") - $window);
+    $old = $rows->findOne(
+        ["collapseKey" => $collapse, "status" => "pending", "createdDate" => ['$gte' => $since]],
+        ["sort" => ["createdDate" => 1]],
+    );
+    if (!$old) return null;
+    $fields = [
+        "updatedDate" => $now, "updatedUser" => ['$literal' => $sender], "pendingCounterTracked" => true,
+        "nextRetryAt" => ($old["nextRetryAt"] ?? "") ?: $now,
+        "recipientUserIds" => ['$setUnion' => [['$ifNull' => ['$recipientUserIds', []]], ['$literal' => $ids]]],
+    ];
+    if (isset($old["firebaseDeliveryRequested"])) {
+        foreach ($old["recipientUserIds"] ?? [] as $uid) unset($snapshot[$uid]);
+        $fields["firebaseDevices"] = ['$mergeObjects' => [
+            ['$literal' => (object) $snapshot], ['$ifNull' => ['$firebaseDevices', (object) []]],
+        ]];
+    }
+    $stages = [['$set' => $fields]];
+    if (($old["deliveryStrategy"] ?? "") !== "topic") {
+        $stages[] = ['$set' => ["deliveryStrategy" => ['$cond' => [
+            ['$gte' => [['$size' => '$recipientUserIds'], $threshold]], "multicast", "direct",
+        ]]]];
+    }
+    return $rows->findOneAndUpdate(
+        ["_id" => $old["_id"], "status" => "pending"], $stages,
+        ["returnDocument" => FindOneAndUpdate::RETURN_DOCUMENT_AFTER],
+    );
+}
+
 function storeChatAlert(
     Context $ctx, array $settings, array $ids, string $sender, string $cid, string $ts,
     array $payload, array $opts = [], ?string $operation = null,
@@ -268,36 +303,46 @@ function storeChatAlert(
         "createdUser" => $sender,
         "updatedUser" => $sender,
     ];
-    $id = $operation ?? new ObjectId();
-    $sync = $operation ?? uuid();
-    $db->notificationOutbox->insertOne(
-        $common + [
-            "_id" => $id,
-            "syncKey" => $sync,
-            "notificationType" => $payload["type"],
-            "entityType" => $entity,
-            "entityId" => $cid,
-            "recipientScope" => $payload["recipientScope"] ?? "chat-members",
-            "recipientUserIds" => $ids,
-            "deliveryStrategy" => count($ids) >= 3 ? "multicast" : "direct",
-            "firebaseDevices" => (object) $snapshot,
-            "firebaseDeliveryRequested" => $enabled,
-            "body" => $body,
-            "clickUrl" => $url,
-            "iconUrl" => $icon,
-            "badgeUrl" => $logo,
-            "tag" => $payload["tag"],
-            "payloadHash" => $hash,
-            "collapseKey" => $operation ?? "chat-message:chat:" . $cid . ":chat-members:" . $hash,
-            "status" => "pending",
-            "pendingCounterTracked" => true,
-            "retryCount" => 0,
-            "nextRetryAt" => $ts,
-            "tokenSuccessCount" => 0,
-            "tokenFailureCount" => 0,
-        ],
-        $opts,
-    );
+    $threshold = pushParameter("MULTICAST_THRESHOLD", 3, 1, 1000);
+    $collapse = $operation ?? "chat-message:chat:" . $cid . ":chat-members:" . $hash;
+    $merged = $operation === null
+        ? mergePendingChatAlert($db->notificationOutbox, $collapse, $threshold, $ids, $snapshot, $sender, $ts)
+        : null;
+    if ($merged) {
+        $id = $merged["_id"];
+        $sync = ($merged["syncKey"] ?? "") ?: (string) $id;
+    } else {
+        $id = $operation ?? new ObjectId();
+        $sync = $operation ?? uuid();
+        $db->notificationOutbox->insertOne(
+            $common + [
+                "_id" => $id,
+                "syncKey" => $sync,
+                "notificationType" => $payload["type"],
+                "entityType" => $entity,
+                "entityId" => $cid,
+                "recipientScope" => $payload["recipientScope"] ?? "chat-members",
+                "recipientUserIds" => $ids,
+                "deliveryStrategy" => count($ids) >= $threshold ? "multicast" : "direct",
+                "firebaseDevices" => (object) $snapshot,
+                "firebaseDeliveryRequested" => $enabled,
+                "body" => $body,
+                "clickUrl" => $url,
+                "iconUrl" => $icon,
+                "badgeUrl" => $logo,
+                "tag" => $payload["tag"],
+                "payloadHash" => $hash,
+                "collapseKey" => $collapse,
+                "status" => "pending",
+                "pendingCounterTracked" => true,
+                "retryCount" => 0,
+                "nextRetryAt" => $ts,
+                "tokenSuccessCount" => 0,
+                "tokenFailureCount" => 0,
+            ],
+            $opts,
+        );
+    }
     $updates = [];
     foreach ($ids as $uid) {
         $updates[] = [
@@ -322,6 +367,8 @@ function storeChatAlert(
             ],
         ];
     }
-    $db->userNotifications->bulkWrite($updates, $opts + ["ordered" => false]);
+    $result = $db->userNotifications->bulkWrite($updates, $opts + ["ordered" => false]);
+    if ($merged) $ids = array_values(array_intersect_key($ids, $result->getUpsertedIds()));
+    if (!$ids) return;
     $db->users->updateMany(["userId" => ['$in' => $ids]], ['$inc' => ["activities.notifications" => 1]], $opts);
 }

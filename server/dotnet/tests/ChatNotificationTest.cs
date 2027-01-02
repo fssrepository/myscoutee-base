@@ -73,6 +73,78 @@ public sealed class ChatNotificationTest
     }
 
     [TestMethod]
+    public async Task PendingMergeKeepsPriorDevicesAndCountsOnlyNewInboxEntries()
+    {
+        var counters = new List<BsonArray>();
+        var deployment = new MongoRead.Script("deploymentConfigurations");
+        var users = deployment.Related = new MongoRead.Script("users") {
+            Rows = [new Doc("userId", "first"), new Doc("userId", "second")],
+            Update = (filter, _) => {
+                counters.Add(filter["userId"]["$in"].AsBsonArray);
+                return new UpdateResult.Acknowledged(1, 1, null);
+            }
+        };
+        var inserted = new List<Doc>();
+        var previous = new Doc("_id", "old").Add("recipientUserIds", new BsonArray { "first" })
+            .Add("firebaseDeliveryRequested", false).Add("nextRetryAt", "later");
+        var saved = new Doc("_id", "old").Add("syncKey", "prior");
+        var outbox = users.Related = new MongoRead.Script("notificationOutbox") {
+            Rows = [previous], Insert = inserted.Add,
+            FindAndUpdate = (filter, change, options) => {
+                Assert.AreEqual(new Doc("_id", "old").Add("status", "pending"), filter);
+                Assert.AreEqual(ReturnDocument.After, options.ReturnDocument);
+                var steps = change.AsBsonArray;
+                var fields = steps[0]["$set"].AsBsonDocument;
+                Assert.AreEqual("me", fields["updatedUser"]["$literal"].AsString);
+                Assert.AreEqual(new BsonArray { "first", "second" }, fields["recipientUserIds"]["$setUnion"][1]["$literal"].AsBsonArray);
+                if (previous.Contains("deliveryStrategy"))
+                {
+                    Assert.HasCount(1, steps);
+                    Assert.IsFalse(fields.Contains("firebaseDevices"));
+                    Assert.AreEqual(fields["updatedDate"], fields["nextRetryAt"]);
+                }
+                else
+                {
+                    Assert.AreEqual("later", fields["nextRetryAt"].AsString);
+                    Assert.AreEqual(new Doc("second", new Doc()), fields["firebaseDevices"]["$mergeObjects"][0]["$literal"].AsBsonDocument);
+                    var threshold = new Doc("$gte", new BsonArray { new Doc("$size", "$recipientUserIds"), 3 });
+                    Assert.AreEqual(new BsonArray { threshold, "multicast", "direct" }, steps[1]["$set"]["deliveryStrategy"]["$cond"].AsBsonArray);
+                }
+                return saved;
+            }
+        };
+        var keys = new List<string>();
+        var inbox = outbox.Related = new MongoRead.Script("userNotifications") { BulkUpserts = [1] };
+        inbox.Bulk = batch => keys.Add(((UpdateOneModel<Doc>)batch.First()).Filter.Render(inbox.Render)["syncKey"].AsString);
+        using var services = ChatStreamTest.RecordingRedis([]);
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        ctx.Items[typeof(Clients)] = deployment.Database();
+        ctx.Request.Headers["X-App-Session-Kind"] = "demo";
+        Task Retry() => ChatAlerts.Notify(ctx, "room", [new Doc("ownerUserId", "second").Add("memberIds", new BsonArray { "first" })],
+            new Dictionary<string, object> { ["senderId"] = "me", ["id"] = "m" });
+        await Retry();
+        StringAssert.StartsWith(outbox.Filter.Text("collapseKey"), "chat-message:chat:room:chat-members:");
+        Assert.AreEqual("pending", outbox.Filter.Text("status"));
+        Assert.AreEqual(new Doc("createdDate", 1), outbox.Options.Sort.Render(outbox.Render));
+        previous.Remove("firebaseDeliveryRequested");
+        previous.Remove("nextRetryAt");
+        previous.Add("deliveryStrategy", "topic");
+        saved.Remove("syncKey");
+        inbox.BulkUpserts = [];
+        await Retry();
+        Assert.AreEqual(new BsonArray { "second" }, counters.Single());
+        CollectionAssert.AreEqual(new[] { "prior:first", "old:first" }, keys);
+        Assert.IsEmpty(inserted);
+        saved = null;
+        await Retry();
+        Assert.HasCount(1, inserted);
+        Assert.AreEqual(new BsonArray { "first", "second" }, counters.Last());
+        outbox.FindAndUpdate = (_, _, _) => throw new MongoException("offline");
+        await Assert.ThrowsAsync<MongoException>(Retry);
+        Assert.HasCount(1, inserted);
+    }
+
+    [TestMethod]
     public async Task OnlyOfflineVisibleMembersReceiveThePreviewAndFullPayload()
     {
         var inserted = new List<Doc>();

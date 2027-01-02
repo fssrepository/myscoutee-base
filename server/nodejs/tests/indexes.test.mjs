@@ -43,11 +43,19 @@ test('a scoped unique rule key must be in place before removing the legacy key',
       },
     };
     const run = ensureRuleIndex({ collection(name) {
+      if (name === 'notificationOutbox') return {
+        async createIndex(key, options) {
+          assert.deepEqual(Object.entries(key), [['collapseKey', 1], ['status', 1]]);
+          assert.deepEqual(options, { name: 'notification_outbox_collapse_status' });
+          record('pending');
+        },
+      };
       assert.equal(name, 'notificationRuleConfigs');
       return rules;
     } });
     if (['create', 'inspect', 'drop'].includes(step)) await assert.rejects(run, failure);
     else await run;
+    assert.equal(calls.shift(), 'pending');
     assert.deepEqual(calls, ['create', 'inspect', 'drop'].slice(0, { create: 1, inspect: 2, migrated: 2 }[step] ?? 3));
   }
 });

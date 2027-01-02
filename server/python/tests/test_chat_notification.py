@@ -49,11 +49,59 @@ class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
             dict(userId="other", blockedUserIds=["me"]), dict(userId="offline", accountUserId="parent"),
             dict(userId="online"),
         ]
+        db.notificationOutbox.find_one = AsyncMock(return_value=None)
         self.insert = db.notificationOutbox.insert_one = AsyncMock()
         db.users.update_many = AsyncMock()
         db.userNotifications.bulk_write = AsyncMock()
         self.event = dict(senderId="me", senderName=" Ada ", id="m 1", sentAtIso="2026-01-01T01:00:00+01:00")
         self.rooms = [dict(ownerUserId="me", memberIds=[" offline ", "offline", "online", "other", "blocked", None, ""])]
+
+    @patch.dict("os.environ", MYSCOUTEE_NOTIFICATIONS_MULTICAST_THRESHOLD="4", MYSCOUTEE_NOTIFICATIONS_COLLAPSE_WINDOW_SECONDS="0")
+    async def test_pending_merge_keeps_retry_and_device_choices_and_counts_only_new_entries(self):
+        self.db.users.find.return_value.__aiter__.return_value.append(dict(userId="second"))
+        rooms = [dict(ownerUserId="offline", memberIds=["second"])]
+        outbox = self.db.notificationOutbox
+        outbox.find_one.return_value = dict(_id="old", recipientUserIds=["parent"], nextRetryAt="later",
+                                             firebaseDeliveryRequested=False)
+        merge = outbox.find_one_and_update = AsyncMock(return_value=dict(_id="old", syncKey="prior"))
+        bulk = self.db.userNotifications.bulk_write
+        bulk.return_value.upserted_ids = {1: "new"}
+        await notify(self.req, "room", rooms, self.event)
+        query = outbox.find_one.await_args.args[0]
+        self.assertRegex(query["collapseKey"], "^chat-message:chat:room:chat-members:[a-f0-9]{64}$")
+        self.assertEqual(query["status"], "pending")
+        self.assertEqual(outbox.find_one.await_args.kwargs["sort"], [("createdDate", 1)])
+        match, stages = merge.await_args.args
+        self.assertEqual(match, {"_id": "old", "status": "pending"})
+        self.assertTrue(merge.await_args.kwargs["return_document"])
+        fields = stages[0]["$set"]
+        self.assertEqual(fields["updatedDate"], query["createdDate"]["$gte"])
+        self.assertEqual(fields["updatedUser"], {"$literal": "me"})
+        self.assertEqual(fields["nextRetryAt"], "later")
+        self.assertEqual(fields["firebaseDevices"]["$mergeObjects"][0]["$literal"], {"second": {}})
+        self.assertEqual(fields["recipientUserIds"]["$setUnion"][1]["$literal"], ["parent", "second"])
+        self.assertEqual(stages[1]["$set"]["deliveryStrategy"]["$cond"], [
+            {"$gte": [{"$size": "$recipientUserIds"}, 4]}, "multicast", "direct",
+        ])
+        self.assertEqual(bulk.await_args.args[0][0]._filter, {"syncKey": "prior:parent"})
+        self.assertEqual(self.db.users.update_many.await_args.args[0]["userId"]["$in"], ["second"])
+        outbox.find_one.return_value = dict(_id="old", deliveryStrategy="topic")
+        merge.return_value = dict(_id="old")
+        bulk.return_value.upserted_ids = {}
+        await notify(self.req, "room", rooms, self.event)
+        stages = merge.await_args.args[1]
+        self.assertEqual(len(stages), 1)
+        self.assertNotIn("firebaseDevices", stages[0]["$set"])
+        self.assertEqual(bulk.await_args.args[0][0]._filter, {"syncKey": "old:parent"})
+        self.db.users.update_many.assert_awaited_once()
+        self.insert.assert_not_awaited()
+        merge.return_value = None
+        await notify(self.req, "room", rooms, self.event)
+        self.assertNotEqual(self.insert.await_args.args[0]["syncKey"], "prior")
+        merge.side_effect = RuntimeError("offline")
+        with self.assertRaisesRegex(RuntimeError, "offline"):
+            await notify(self.req, "room", rooms, self.event)
+        self.insert.assert_awaited_once()
 
     async def test_workspace_links_follow_child_profile_before_resolving_parent(self):
         profiles = self.db.users.find.return_value.__aiter__.return_value

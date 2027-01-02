@@ -4,6 +4,9 @@ public static class NotificationIndexes
 {
     public static async Task EnsureRules(IMongoDatabase db, CancellationToken token)
     {
+        var pending = Builders<Doc>.IndexKeys.Ascending("collapseKey").Ascending("status");
+        await db.Table("notificationOutbox").Indexes.CreateOneAsync(new CreateIndexModel<Doc>(
+            pending, new CreateIndexOptions { Name = "notification_outbox_collapse_status" }), cancellationToken: token);
         var indexes = db.Table("notificationRuleConfigs").Indexes;
         var keys = Builders<Doc>.IndexKeys.Ascending("baseGroupId").Ascending("ruleKey");
         var options = new CreateIndexOptions { Name = "notification_rule_group_key", Unique = true };

@@ -9,13 +9,13 @@ use MongoDB\Driver\Exception\CommandException;
 
 final class IndexDatabase extends \MongoDB\Database
 {
-    public $chatMessages, $notificationRuleConfigs;
+    public $notificationOutbox, $chatMessages, $notificationRuleConfigs;
     public array $calls = [];
     public const PREVIOUS = "notification_rule_config_rule_key";
 
     public function __construct(private string $step)
     {
-        $this->chatMessages = $this->notificationRuleConfigs = $this;
+        $this->notificationOutbox = $this->chatMessages = $this->notificationRuleConfigs = $this;
     }
     public function createIndexes(array $indexes): void
     {
@@ -36,6 +36,10 @@ final class IndexDatabase extends \MongoDB\Database
     }
     public function createIndex(array $key, array $options): void
     {
+        if ($key === ["collapseKey" => 1, "status" => 1] && $options === ["name" => "notification_outbox_collapse_status"]) {
+            $this->record("pending");
+            return;
+        }
         if ($key !== ["baseGroupId" => 1, "ruleKey" => 1] || $options !== ["name" => "notification_rule_group_key", "unique" => true]) {
             throw new \RuntimeException("Wrong rule index");
         }
@@ -75,7 +79,7 @@ foreach (["create" => 1, "inspect" => 2, "drop" => 3, "migrated" => 2, "concurre
         $failure = $error->getMessage();
     }
     if ($failure !== (in_array($step, ["create", "inspect", "drop"], true) ? $step : null)
-        || $db->calls !== array_slice(["create", "inspect", "drop"], 0, $count)) {
+        || array_shift($db->calls) !== "pending" || $db->calls !== array_slice(["create", "inspect", "drop"], 0, $count)) {
         throw new \RuntimeException("Unexpected rule migration $step");
     }
 }

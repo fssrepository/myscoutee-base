@@ -44,12 +44,21 @@ internal sealed class IndexDatabase(string step = "ok") : IAsyncCursor<BsonDocum
             return MongoRead.Mock<IMongoIndexManager<BsonDocument>>((method, parameters) =>
             {
                 var render = new MongoRead.Script(collection).Render;
-                var action = method.Name;
+                var action = collection == "notificationOutbox" ? "pending" : method.Name;
                 Calls.Add(action);
                 if (action == step || (step == "concurrent" && action == "DropOneAsync"))
                 {
                     var connection = new ConnectionId(new ServerId(new ClusterId(), new System.Net.DnsEndPoint("mock", 27017)));
                     throw new MongoCommandException(connection, action, new BsonDocument(), new BsonDocument("code", step == "concurrent" ? 27 : 13));
+                }
+                if (collection == "notificationOutbox")
+                {
+                    Assert.AreEqual("CreateOneAsync", method.Name);
+                    var pending = (CreateIndexModel<BsonDocument>)parameters[0];
+                    Assert.AreEqual(new BsonDocument("collapseKey", 1).Add("status", 1), pending.Keys.Render(render));
+                    Assert.AreEqual("notification_outbox_collapse_status", pending.Options.Name);
+                    Assert.IsFalse(pending.Options.Unique == true);
+                    return Task.FromResult(pending.Options.Name);
                 }
                 if (collection == "chatMessages")
                 {

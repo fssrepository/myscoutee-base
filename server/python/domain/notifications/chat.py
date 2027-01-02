@@ -2,7 +2,8 @@ import asyncio
 import hashlib
 import math
 import os
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 from uuid import uuid4
 
@@ -11,7 +12,22 @@ from base.domain.chat.preview import chat_date
 from base.domain.platform.credentials import firebase_enabled
 from base.common.bootstrap import db, is_demo, text
 from bson import ObjectId
-from pymongo import UpdateOne
+from pymongo import ReturnDocument, UpdateOne
+
+from .jobs import stamp
+
+
+def option(key, fallback, low=-2147483648, high=2147483647, prefix="NOTIFICATIONS_OUTBOX_"):
+    raw = os.getenv(prefix + key, "")
+    if not re.fullmatch(r"[+-]?[0-9]{1,10}", raw):
+        return fallback
+    n = int(raw)
+    return n if low <= n <= high else fallback
+
+
+def parameter(key, fallback, low, high):
+    return option(key, min(high, max(low, fallback)), low, high, "MYSCOUTEE_NOTIFICATIONS_")
+
 
 def key(demo, cid):
     return "activities:chat:presence:" + ("demo:" if demo else "real:") + cid
@@ -148,7 +164,7 @@ async def notify(req, cid, copies, v):
         millis = (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
         if millis > 0:
             data["timestampMillis"] = str(millis)
-    await store_alert(database, settings, ids, sender, cid, ts, data)
+    await store_alert(database, settings, ids, sender, cid, stamp(datetime.now(timezone.utc)), data)
 
 
 async def delivery_users(database, ids, sender, devices=True, session=None):
@@ -217,6 +233,33 @@ async def notify_access(req, session, row, actor, peer):
     await store_alert(db(req), settings, ids, actor, row["_id"], ts, payload, session, operation)
 
 
+async def merge_pending(rows, collapse, threshold, ids, snapshot, sender, now):
+    window = parameter("COLLAPSE_WINDOW_SECONDS", 300, 0, 86400)
+    since = stamp(datetime.fromisoformat(now) - timedelta(seconds=window))
+    old = await rows.find_one(
+        {"collapseKey": collapse, "status": "pending", "createdDate": {"$gte": since}}, sort=[("createdDate", 1)]
+    )
+    if not old:
+        return None
+    fields = {
+        "updatedDate": now, "updatedUser": {"$literal": sender}, "nextRetryAt": old.get("nextRetryAt") or now,
+        "pendingCounterTracked": True,
+        "recipientUserIds": {"$setUnion": [{"$ifNull": ["$recipientUserIds", []]}, {"$literal": ids}]},
+    }
+    if old.get("firebaseDeliveryRequested") is not None:
+        extra = snapshot.copy()
+        for uid in old.get("recipientUserIds") or []:
+            extra.pop(uid, None)
+        fields["firebaseDevices"] = {"$mergeObjects": [{"$literal": extra}, {"$ifNull": ["$firebaseDevices", {}]}]}
+    stages = [{"$set": fields}]
+    if old.get("deliveryStrategy") != "topic":
+        strategy = {"$cond": [{"$gte": [{"$size": "$recipientUserIds"}, threshold]}, "multicast", "direct"]}
+        stages.append({"$set": {"deliveryStrategy": strategy}})
+    return await rows.find_one_and_update(
+        {"_id": old["_id"], "status": "pending"}, stages, return_document=ReturnDocument.AFTER
+    )
+
+
 async def store_alert(database, settings, ids, sender, cid, ts, data, session=None, operation=None):
     _, snapshot, enabled, _ = settings
     if space := data.get("workspaceGroupId"):
@@ -235,37 +278,44 @@ async def store_alert(database, settings, ids, sender, cid, ts, data, session=No
         "createdUser": sender,
         "updatedUser": sender,
     }
-    outbox_id = operation or ObjectId()
-    sync = operation or str(uuid4())
-    await database.notificationOutbox.insert_one(
-        {
-            **common,
-            "_id": outbox_id,
-            "syncKey": sync,
-            "notificationType": data["type"],
-            "recipientScope": data.get("recipientScope", "chat-members"),
-            "recipientUserIds": ids,
-            "deliveryStrategy": "multicast" if len(ids) >= 3 else "direct",
-            "firebaseDevices": snapshot,
-            "firebaseDeliveryRequested": bool(enabled),
-            "body": body,
-            "clickUrl": url,
-            "iconUrl": icon,
-            "badgeUrl": logo,
-            "tag": data["tag"],
-            "payloadHash": hashed,
-            "collapseKey": operation or "chat-message:chat:" + cid + ":chat-members:" + hashed,
-            "status": "pending",
-            "pendingCounterTracked": True,
-            "retryCount": 0,
-            "nextRetryAt": ts,
-            "tokenSuccessCount": 0,
-            "tokenFailureCount": 0,
-        }, session=session,
-    )
+    threshold = parameter("MULTICAST_THRESHOLD", 3, 1, 1000)
+    collapse = operation or "chat-message:chat:" + cid + ":chat-members:" + hashed
+    merged = None if operation else await merge_pending(database.notificationOutbox, collapse, threshold, ids, snapshot, sender, ts)
+    if merged:
+        outbox_id = merged["_id"]
+        sync = merged.get("syncKey") or str(outbox_id)
+    else:
+        outbox_id = operation or ObjectId()
+        sync = operation or str(uuid4())
+        await database.notificationOutbox.insert_one(
+            {
+                **common,
+                "_id": outbox_id,
+                "syncKey": sync,
+                "notificationType": data["type"],
+                "recipientScope": data.get("recipientScope", "chat-members"),
+                "recipientUserIds": ids,
+                "deliveryStrategy": "multicast" if len(ids) >= threshold else "direct",
+                "firebaseDevices": snapshot,
+                "firebaseDeliveryRequested": bool(enabled),
+                "body": body,
+                "clickUrl": url,
+                "iconUrl": icon,
+                "badgeUrl": logo,
+                "tag": data["tag"],
+                "payloadHash": hashed,
+                "collapseKey": collapse,
+                "status": "pending",
+                "pendingCounterTracked": True,
+                "retryCount": 0,
+                "nextRetryAt": ts,
+                "tokenSuccessCount": 0,
+                "tokenFailureCount": 0,
+            }, session=session,
+        )
     common.pop("entityType")
     common.pop("entityId")
-    await database.userNotifications.bulk_write(
+    result = await database.userNotifications.bulk_write(
         [
             UpdateOne(
                 {"syncKey": sync + ":" + uid},
@@ -291,4 +341,6 @@ async def store_alert(database, settings, ids, sender, cid, ts, data, session=No
         ],
         ordered=False, session=session,
     )
-    await database.users.update_many({"userId": {"$in": ids}}, {"$inc": {"activities.notifications": 1}}, session=session)
+    added = [ids[index] for index in result.upserted_ids] if merged else ids
+    if added:
+        await database.users.update_many({"userId": {"$in": added}}, {"$inc": {"activities.notifications": 1}}, session=session)

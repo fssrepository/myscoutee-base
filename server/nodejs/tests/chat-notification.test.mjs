@@ -16,7 +16,7 @@ function fixture() {
       find: q => ({ toArray: async () => users.filter(u => q.userId.$in.includes(u.userId)) }),
       updateMany: async q => updates.push(q.userId.$in),
     },
-    notificationOutbox: { insertOne: async row => inserted.push(row) },
+    notificationOutbox: { findOne: async () => null, insertOne: async row => inserted.push(row) },
     userNotifications: { bulkWrite: async ops => inbox.push(...ops.map(o => o.updateOne.update.$setOnInsert)) },
   };
   const redis = {
@@ -32,6 +32,65 @@ function fixture() {
 
 const event = { senderId: 'me', senderName: ' Ada ', id: 'm 1', sentAtIso: '2026-01-01T01:00:00+01:00' };
 const rooms = [{ ownerUserId: 'me', memberIds: [' offline ', 'offline', 'online', 'other', 'blocked', null, ''] }];
+
+test('pending chat retries preserve delivery decisions and count only newly inserted inbox entries', async () => {
+  const { req, tables, users, updates, inserted } = fixture();
+  const outbox = tables.notificationOutbox;
+  const old = { _id: 'old', recipientUserIds: ['parent'], firebaseDeliveryRequested: false, nextRetryAt: 'later' };
+  const events = [];
+  users.push({ userId: 'second' });
+  const copies = [{ ownerUserId: 'offline', memberIds: ['second'] }];
+  outbox.findOne = async (q, opts) => {
+    assert.match(q.collapseKey, /^chat-message:chat:room:chat-members:[a-f0-9]{64}$/);
+    assert.equal(q.status, 'pending');
+    assert.deepEqual(opts.sort, { createdDate: 1 });
+    events.push(q.createdDate.$gte);
+    return old;
+  };
+  let saved = { _id: 'old', syncKey: 'prior' };
+  outbox.findOneAndUpdate = async (q, steps, opts) => {
+    assert.deepEqual(q, { _id: 'old', status: 'pending' });
+    assert.equal(opts.returnDocument, 'after');
+    const fields = steps[0].$set;
+    assert.equal(Date.parse(fields.updatedDate) - Date.parse(events.at(-1)), 300000);
+    assert.deepEqual(fields.updatedUser, { $literal: 'me' });
+    assert.deepEqual(fields.recipientUserIds.$setUnion[1].$literal, ['parent', 'second']);
+    if (old.deliveryStrategy === 'topic') {
+      assert.equal(steps.length, 1);
+      assert.equal(fields.firebaseDevices, undefined);
+      assert.equal(fields.nextRetryAt, fields.updatedDate);
+    } else {
+      assert.equal(fields.nextRetryAt, 'later');
+      assert.deepEqual(fields.firebaseDevices.$mergeObjects[0].$literal, { second: {} });
+      assert.deepEqual(steps[1].$set.deliveryStrategy.$cond, [
+        { $gte: [{ $size: '$recipientUserIds' }, 3] }, 'multicast', 'direct',
+      ]);
+    }
+    return saved;
+  };
+  const batches = [];
+  tables.userNotifications.bulkWrite = async ops => {
+    batches.push(ops.map(op => op.updateOne.filter.syncKey));
+    return { upsertedIds: batches.length === 1 ? { 1: 'new' } : {} };
+  };
+  await notify(req, 'room', copies, event);
+  delete old.firebaseDeliveryRequested;
+  delete old.nextRetryAt;
+  old.deliveryStrategy = 'topic';
+  saved = { _id: 'old' };
+  await notify(req, 'room', copies, event);
+  assert.deepEqual(batches, [['prior:parent', 'prior:second'], ['old:parent', 'old:second']]);
+  assert.deepEqual(updates, [['second']]);
+  assert.equal(inserted.length, 0);
+  saved = null;
+  await notify(req, 'room', copies, event);
+  assert.equal(inserted.length, 1);
+  assert.notEqual(inserted[0].syncKey, 'prior');
+  assert.deepEqual(updates.at(-1), ['parent', 'second']);
+  outbox.findOneAndUpdate = async () => { throw new Error('offline'); };
+  await assert.rejects(notify(req, 'room', copies, event), /offline/);
+  assert.equal(inserted.length, 1);
+});
 
 test('push previews trim UTF-16 safely and preserve full text, delivery scope and timestamps', async () => {
   const { req, inserted, inbox, updates } = fixture();

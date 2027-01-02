@@ -72,6 +72,7 @@ public class MongoRead : DispatchProxy
         public Action<BsonDocument> Insert;
         public Func<BsonDocument, BsonDocument, ReplaceOneResult> Replace;
         public Action<IEnumerable<WriteModel<BsonDocument>>> Bulk;
+        public int[] BulkUpserts;
         public Func<BsonDocument, List<BsonDocument>> SelectRows;
         public IList<BsonDocument> Pipeline;
         public int Finds;
@@ -96,8 +97,15 @@ public class MongoRead : DispatchProxy
                 case "ReplaceOneAsync" when Replace != null:
                     return Task.FromResult(Replace(((FilterDefinition<BsonDocument>)args[0]).Render(Render), (BsonDocument)args[1]));
                 case "BulkWriteAsync" when Bulk != null:
-                    Bulk((IEnumerable<WriteModel<BsonDocument>>)args[0]);
-                    return Task.FromResult<BulkWriteResult<BsonDocument>>(null);
+                    var writes = ((IEnumerable<WriteModel<BsonDocument>>)args[0]).ToList();
+                    Bulk(writes);
+                    if (BulkUpserts == null) return Task.FromResult<BulkWriteResult<BsonDocument>>(null);
+                    // The driver only constructs individual upsert receipts internally.
+                    var upserts = BulkUpserts.Select(index => (BulkWriteUpsert)Activator.CreateInstance(
+                        typeof(BulkWriteUpsert), BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+                        null, [index, new BsonString("new-" + index)], null)).ToList();
+                    return Task.FromResult<BulkWriteResult<BsonDocument>>(new BulkWriteResult<BsonDocument>.Acknowledged(
+                        writes.Count, writes.Count - upserts.Count, 0, 0, 0, writes, upserts));
                 case "UpdateManyAsync" when Update != null || PipelineUpdate != null:
                 case "UpdateOneAsync" when Update != null:
                 case "FindOneAndUpdateAsync" when FindAndUpdate != null:

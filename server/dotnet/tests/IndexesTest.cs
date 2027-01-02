@@ -27,7 +27,7 @@ public sealed class IndexesTest
             if (actions.Contains(step)) await Assert.ThrowsAsync<MongoCommandException>(() => operation);
             else await operation;
             var expected = step switch { "CreateOneAsync" => 1, "migrated" or "ListAsync" => 2, _ => 3 };
-            CollectionAssert.AreEqual(actions.Take(expected).ToArray(), mocks.Calls);
+            CollectionAssert.AreEqual(actions.Take(expected).Prepend("pending").ToArray(), mocks.Calls);
         }
     }
 }

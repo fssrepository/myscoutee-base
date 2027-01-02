@@ -22,7 +22,28 @@ $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox =
     public array $parent = ["userId" => "parent"];
     public string $space = "";
     public array $inbox = [];
-    public function findOne(array $q): array { return ["branding" => ["logoUrl" => "logo"], "firebase" => ["active" => $this->active]]; }
+    public ?array $old = null, $merged = null;
+    public array $steps = [], $upserts = [], $counted = [];
+    public string $sync;
+    public function findOneAndUpdate(array $q, array $steps, array $opts): ?array
+    {
+        if ($q !== ["_id" => "prior", "status" => "pending"] ||
+            $opts["returnDocument"] !== \MongoDB\Operation\FindOneAndUpdate::RETURN_DOCUMENT_AFTER)
+            throw new \RuntimeException("Missing pending guard");
+        if ($this->fail) throw new \MongoDB\Driver\Exception\RuntimeException("offline");
+        $this->steps = $steps;
+        return $this->merged;
+    }
+    public function findOne(array $q, array $opts = []): ?array
+    {
+        if (isset($q["collapseKey"])) {
+            if ($q["status"] !== "pending" || $opts["sort"] !== ["createdDate" => 1] ||
+                !isset($q["createdDate"]['$gte']) || !str_starts_with($q["collapseKey"], "chat-message:chat:"))
+                throw new \RuntimeException("Wrong pending lookup");
+            return $this->old;
+        }
+        return ["branding" => ["logoUrl" => "logo"], "firebase" => ["active" => $this->active]];
+    }
     public function find(array $q): array
     {
         return [
@@ -37,15 +58,20 @@ $tables = $db->users = $db->deploymentConfigurations = $db->notificationOutbox =
         if ($this->fail) throw new \MongoDB\Driver\Exception\RuntimeException("offline");
         $this->inserted[] = $doc;
     }
-    public function bulkWrite(array $ops): void
+    public function getUpsertedIds(): array { return $this->upserts; }
+    public function bulkWrite(array $ops): object
     {
+        $this->sync = $ops[0]["updateOne"][0]["syncKey"];
         $this->inbox = $ops[0]["updateOne"][1]['$setOnInsert'];
-        if (count($ops) !== 1 || $ops[0]["updateOne"][1]['$setOnInsert']["recipientUserId"] !== "parent") {
+        if (count($ops) !== ($this->old ? 2 : 1) || $ops[0]["updateOne"][1]['$setOnInsert']["recipientUserId"] !== "parent") {
             throw new \RuntimeException("Invalid notification inbox");
         }
+        return $this;
     }
     public function updateMany(array $query, array $update): void
     {
+        $this->counted[] = $query["userId"]['$in'];
+        if ($this->old) return;
         if ($query["userId"]['$in'] !== ["parent"] || $update['$inc']["activities.notifications"] !== 1) {
             throw new \RuntimeException("Invalid notification count");
         }
@@ -120,7 +146,41 @@ foreach ([$rooms, [["ownerUserId" => "parent"]]] as $audience) {
 $tables->active = "false";
 notifyChat($real, "room +", $rooms, $frame);
 if (end($tables->inserted)["firebaseDeliveryRequested"]) throw new \RuntimeException("String flag enabled chat push");
+$before = count($tables->inserted);
+$tables->counted = [];
+$tables->old = ["_id" => "prior", "nextRetryAt" => "later", "recipientUserIds" => ["parent"], "firebaseDeliveryRequested" => false];
+$tables->merged = ["_id" => "prior", "syncKey" => "saved"];
+$tables->upserts = [1 => "new"];
+$retry = static function () use ($real): void {
+    storeChatAlert($real, [[], ["parent" => (object) [], "second" => (object) ["phone" => "hash"]], true],
+        ["parent", "second"], '$actor', "room", jobStamp(microtime(true)),
+        ["type" => "chat-message", "title" => "Title", "body" => "Body", "url" => "/game", "tag" => "chat", "icon" => "", "badge" => ""]);
+};
+$retry();
+$fields = $tables->steps[0]['$set'];
+$extra = $fields["firebaseDevices"]['$mergeObjects'][0]['$literal'];
+if ($fields["updatedUser"] !== ['$literal' => '$actor'] || $fields["nextRetryAt"] !== "later"
+    || $fields["recipientUserIds"]['$setUnion'][1]['$literal'] !== ["parent", "second"]
+    || isset($extra->parent) || $extra->second->phone !== "hash" || $tables->sync !== "saved:parent"
+    || $tables->steps[1]['$set']["deliveryStrategy"]['$cond'] !== [['$gte' => [['$size' => '$recipientUserIds'], 3]], "multicast", "direct"])
+    throw new \RuntimeException("Lost saved decisions");
+$tables->old = ["_id" => "prior", "deliveryStrategy" => "topic"];
+$tables->merged = ["_id" => "prior"];
+$tables->upserts = [];
+$retry();
+if ($tables->sync !== "prior:parent" || $tables->counted !== [["second"]] || count($tables->steps) !== 1 ||
+    isset($tables->steps[0]['$set']["firebaseDevices"]) || count($tables->inserted) !== $before)
+    throw new \RuntimeException("Duplicate delivery or counter");
+$tables->merged = null;
+$retry();
+if (count($tables->inserted) !== $before + 1 || end($tables->counted) !== ["parent", "second"])
+    throw new \RuntimeException("Lost claim did not create a fresh row");
 $tables->fail = true;
+try {
+    $retry();
+    throw new \RuntimeException("Suppressed merge failure");
+} catch (\MongoDB\Driver\Exception\RuntimeException) {}
+$tables->old = null;
 try {
     notifyChat($ctx, "room +", $rooms, $frame);
     throw new \RuntimeException("Suppressed storage failure");

@@ -117,7 +117,7 @@ public static class ChatAlerts
             var millis = DateTimeOffset.Parse(instant[..23] + "Z", System.Globalization.CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
             if (millis > 0) payload["timestampMillis"] = millis.ToString();
         }
-        await Store(db, settings, ids, sender, cid, ts, payload);
+        await Store(db, settings, ids, sender, cid, Jobs.Stamp(DateTime.UtcNow), payload);
     }
 
     static IFindFluent<Doc, Doc> Find(IMongoCollection<Doc> collection, Doc filter, IClientSessionHandle? tx) =>
@@ -189,6 +189,42 @@ public static class ChatAlerts
         await Store(ctx.Db(), settings, ids, actor, pair, ts, payload, tx, operation);
     }
 
+    static async Task<Doc?> MergePending(IMongoCollection<Doc> rows, string collapse, int threshold,
+        string[] ids, Doc snapshot, string sender, string now)
+    {
+        var window = Delivery.Parameter("COLLAPSE_WINDOW_SECONDS", 300, 0, 86400);
+        var since = Jobs.Stamp(DateTime.UtcNow.AddSeconds(-window));
+        var match = new Doc("collapseKey", collapse).Add("status", "pending").Add("createdDate", new Doc("$gte", since));
+        var old = await rows.Find(match).Sort(new Doc("createdDate", 1)).FirstOrDefaultAsync();
+        if (old == null) return null;
+        var retry = old.Text("nextRetryAt");
+        var fields = new Doc {
+            { "updatedDate", now }, { "updatedUser", new Doc("$literal", sender) }, { "pendingCounterTracked", true },
+            { "nextRetryAt", retry == "" ? now : retry },
+            { "recipientUserIds", new Doc("$setUnion", new BsonArray {
+                new Doc("$ifNull", new BsonArray { "$recipientUserIds", new BsonArray() }), new Doc("$literal", new BsonArray(ids))
+            }) }
+        };
+        if (!old.GetValue("firebaseDeliveryRequested", BsonNull.Value).IsBsonNull)
+        {
+            var extra = new Doc(snapshot.Elements);
+            foreach (var id in ChatAccess.ProfileStrings(old, "recipientUserIds")) extra.Remove(id);
+            fields.Add("firebaseDevices", new Doc("$mergeObjects", new BsonArray {
+                new Doc("$literal", extra), new Doc("$ifNull", new BsonArray { "$firebaseDevices", new Doc() })
+            }));
+        }
+        var stages = new List<Doc> { new Doc("$set", fields) };
+        if (old.Text("deliveryStrategy") != "topic")
+        {
+            var enough = new Doc("$gte", new BsonArray { new Doc("$size", "$recipientUserIds"), threshold });
+            var strategy = new Doc("$cond", new BsonArray { enough, "multicast", "direct" });
+            stages.Add(new Doc("$set", new Doc("deliveryStrategy", strategy)));
+        }
+        PipelineDefinition<Doc, Doc> pipeline = stages.ToArray();
+        return await rows.FindOneAndUpdateAsync(new Doc("_id", old["_id"]).Add("status", "pending"),
+            Builders<Doc>.Update.Pipeline(pipeline), new FindOneAndUpdateOptions<Doc> { ReturnDocument = ReturnDocument.After });
+    }
+
     static async Task Store(IMongoDatabase db, (Doc brand, Doc snapshot, bool enabled, string space) settings,
         string[] ids, string sender, string cid, string ts, Doc payload, IClientSessionHandle? tx = null, string? operation = null)
     {
@@ -206,16 +242,33 @@ public static class ChatAlerts
         }
         var hash = Digest(string.Join("\n", payload.Names.Order(StringComparer.Ordinal).Select(k => k + "=" + payload.Text(k))));
         var common = new Doc { { "payload", payload }, { "title", title }, { "createdDate", ts }, { "updatedDate", ts }, { "createdUser", sender }, { "updatedUser", sender } };
-        BsonValue oid = operation == null ? new BsonObjectId(ObjectId.GenerateNewId()) : new BsonString(operation);
-        var sync = operation ?? Guid.NewGuid().ToString();
-        var outbox = new Doc {
-            { "_id", oid }, { "syncKey", sync }, { "notificationType", kind }, { "entityType", entity }, { "entityId", cid },
-            { "recipientScope", scope }, { "recipientUserIds", new BsonArray(ids) }, { "deliveryStrategy", ids.Length >= 3 ? "multicast" : "direct" },
-            { "firebaseDevices", settings.snapshot }, { "firebaseDeliveryRequested", settings.enabled }, { "body", body }, { "clickUrl", url },
-            { "iconUrl", payload["icon"] }, { "badgeUrl", payload["badge"] }, { "tag", payload["tag"] }, { "payloadHash", hash },
-            { "collapseKey", operation ?? "chat-message:chat:" + cid + ":chat-members:" + hash }, { "status", "pending" },
-            { "pendingCounterTracked", true }, { "retryCount", 0 }, { "nextRetryAt", ts }, { "tokenSuccessCount", 0 }, { "tokenFailureCount", 0 }
-        }.Merge(common);
+        var rows = db.Table("notificationOutbox");
+        var threshold = Delivery.Parameter("MULTICAST_THRESHOLD", 3, 1, 1000);
+        var collapse = operation ?? "chat-message:chat:" + cid + ":chat-members:" + hash;
+        var merged = operation == null ? await MergePending(rows, collapse, threshold, ids, settings.snapshot, sender, ts) : null;
+        BsonValue oid;
+        string sync;
+        if (merged != null)
+        {
+            oid = merged["_id"];
+            sync = merged.Text("syncKey");
+            if (sync == "") sync = oid.ToString()!;
+        }
+        else
+        {
+            oid = operation == null ? new BsonObjectId(ObjectId.GenerateNewId()) : new BsonString(operation);
+            sync = operation ?? Guid.NewGuid().ToString();
+            var outbox = new Doc {
+                { "_id", oid }, { "syncKey", sync }, { "notificationType", kind }, { "entityType", entity }, { "entityId", cid },
+                { "recipientScope", scope }, { "recipientUserIds", new BsonArray(ids) }, { "deliveryStrategy", ids.Length >= threshold ? "multicast" : "direct" },
+                { "firebaseDevices", settings.snapshot }, { "firebaseDeliveryRequested", settings.enabled }, { "body", body }, { "clickUrl", url },
+                { "iconUrl", payload["icon"] }, { "badgeUrl", payload["badge"] }, { "tag", payload["tag"] }, { "payloadHash", hash },
+                { "collapseKey", collapse }, { "status", "pending" },
+                { "pendingCounterTracked", true }, { "retryCount", 0 }, { "nextRetryAt", ts }, { "tokenSuccessCount", 0 }, { "tokenFailureCount", 0 }
+            }.Merge(common);
+            if (tx == null) await rows.InsertOneAsync(outbox);
+            else await rows.InsertOneAsync(tx, outbox);
+        }
         var updates = ids.Select(uid => new UpdateOneModel<Doc>(new Doc("syncKey", sync + ":" + uid),
             new Doc("$setOnInsert", new Doc {
                 { "outboxId", oid.ToString() }, { "recipientUserId", uid }, { "kind", kind }, { "category", "chat" },
@@ -223,19 +276,15 @@ public static class ChatAlerts
                 { "senderUserId", sender }, { "revision", 1 }, { "occurrenceCount", 1 }
             }.Merge(common))) { IsUpsert = true });
         var bulk = new BulkWriteOptions { IsOrdered = false };
+        var inbox = db.Table("userNotifications");
+        var result = tx == null
+            ? await inbox.BulkWriteAsync(updates, bulk)
+            : await inbox.BulkWriteAsync(tx, updates, bulk);
+        if (merged != null) ids = result.Upserts.Select(entry => ids[entry.Index]).ToArray();
+        if (ids.Length == 0) return;
         var recipients = new Doc("userId", new Doc("$in", new BsonArray(ids)));
         var increment = new Doc("$inc", new Doc("activities.notifications", 1));
-        if (tx != null)
-        {
-            await db.Table("notificationOutbox").InsertOneAsync(tx, outbox);
-            await db.Table("userNotifications").BulkWriteAsync(tx, updates, bulk);
-            await db.Table("users").UpdateManyAsync(tx, recipients, increment);
-        }
-        else
-        {
-            await db.Table("notificationOutbox").InsertOneAsync(outbox);
-            await db.Table("userNotifications").BulkWriteAsync(updates, bulk);
-            await db.Table("users").UpdateManyAsync(recipients, increment);
-        }
+        if (tx == null) await db.Table("users").UpdateManyAsync(recipients, increment);
+        else await db.Table("users").UpdateManyAsync(tx, recipients, increment);
     }
 }

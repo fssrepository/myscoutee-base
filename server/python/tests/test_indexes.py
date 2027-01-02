@@ -23,6 +23,7 @@ class IndexTests(unittest.IsolatedAsyncioTestCase):
         for step in ("create_index", "index_information", "drop_index", "migrated", "concurrent", "ok"):
             with self.subTest(step=step):
                 db = MagicMock()
+                db.notificationOutbox = AsyncMock()
                 rules = db.notificationRuleConfigs = AsyncMock()
                 rules.index_information.return_value = {} if step == "migrated" else {previous: {}}
                 if step in ("create_index", "index_information", "drop_index"):
@@ -33,6 +34,9 @@ class IndexTests(unittest.IsolatedAsyncioTestCase):
                     if step == "concurrent":
                         rules.drop_index.side_effect = OperationFailure("gone", code=27)
                     await ensure_rule_index(db)
+                db.notificationOutbox.create_index.assert_awaited_once_with(
+                    [("collapseKey", 1), ("status", 1)], name="notification_outbox_collapse_status"
+                )
                 rules.create_index.assert_awaited_once_with(
                     [("baseGroupId", 1), ("ruleKey", 1)], name="notification_rule_group_key", unique=True
                 )

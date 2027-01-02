@@ -4,15 +4,7 @@ import { Firebase } from '../platform/firebase.mjs';
 import { firebaseAccountPath, firebaseEnabled, unseal } from '../platform/credentials.mjs';
 import { text } from '../../common/bootstrap.mjs';
 import { removeRejectedDevice } from '../accounts/devices.mjs';
-import { devices, deliveryUsers, huaweiCredentials, roomPresence } from './chat.mjs';
-function option(key, fallback, low = -2147483648, high = 2147483647, prefix = 'NOTIFICATIONS_OUTBOX_') {
-  const raw = process.env[prefix + key];
-  if (!/^[+-]?\d+$/.test(raw)) return fallback;
-  const n = Number(raw);
-  return n >= low && n <= high ? n : fallback;
-}
-const parameter = (key, fallback, low, high) =>
-  option(key, Math.min(high, Math.max(low, fallback)), low, high, 'MYSCOUTEE_NOTIFICATIONS_');
+import { devices, deliveryUsers, huaweiCredentials, option, parameter, roomPresence } from './chat.mjs';
 const stamp = (ms) => new Date(ms).toISOString();
 async function messaging(db) {
   const cfg = await db

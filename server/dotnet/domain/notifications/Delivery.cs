@@ -10,7 +10,7 @@ public static class Delivery
         string prefix = "NOTIFICATIONS_OUTBOX_") =>
         int.TryParse(Env(prefix + key), System.Globalization.NumberStyles.AllowLeadingSign,
             System.Globalization.CultureInfo.InvariantCulture, out var n) && n >= low && n <= high ? n : fallback;
-    static int Parameter(string key, int fallback, int low, int high) =>
+    internal static int Parameter(string key, int fallback, int low, int high) =>
         Option(key, Math.Clamp(fallback, low, high), low, high, "MYSCOUTEE_NOTIFICATIONS_");
     static readonly HuaweiClient Huawei = new(new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 1048576 });

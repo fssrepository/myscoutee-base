@@ -1,6 +1,4 @@
 import json
-import os
-import re
 import time
 import unicodedata
 from datetime import UTC, datetime, timedelta
@@ -13,20 +11,8 @@ from base.domain.platform.credentials import firebase_account_path, firebase_ena
 from base.domain.platform.firebase import Firebase
 from pymongo import ReturnDocument
 
-from .chat import devices, digest, delivery_users, huawei_credentials, offline_members
+from .chat import devices, digest, delivery_users, huawei_credentials, offline_members, option, parameter
 from .jobs import stamp
-
-
-def option(key, fallback, low=-2147483648, high=2147483647, prefix="NOTIFICATIONS_OUTBOX_"):
-    raw = os.getenv(prefix + key, "")
-    if not re.fullmatch(r"[+-]?[0-9]{1,10}", raw):
-        return fallback
-    n = int(raw)
-    return n if low <= n <= high else fallback
-
-
-def parameter(key, fallback, low, high):
-    return option(key, min(high, max(low, fallback)), low, high, "MYSCOUTEE_NOTIFICATIONS_")
 
 
 async def messaging(db):
