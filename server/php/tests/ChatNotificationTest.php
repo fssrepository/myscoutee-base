@@ -171,8 +171,20 @@ $retry();
 if ($tables->sync !== "prior:parent" || $tables->counted !== [["second"]] || count($tables->steps) !== 1 ||
     isset($tables->steps[0]['$set']["firebaseDevices"]) || count($tables->inserted) !== $before)
     throw new \RuntimeException("Duplicate delivery or counter");
-$tables->merged = null;
+$tables->old = ["_id" => "prior", "firebaseDeliveryRequested" => true];
 $retry();
+if (!isset($tables->steps[0]['$set']["firebaseDevices"]['$mergeObjects'][0]['$literal']->parent))
+    throw new \RuntimeException("Missing recipient list suppressed new devices");
+$tables->merged = null;
+$threshold = getenv("MYSCOUTEE_NOTIFICATIONS_MULTICAST_THRESHOLD");
+try {
+    putenv("MYSCOUTEE_NOTIFICATIONS_MULTICAST_THRESHOLD=2");
+    $retry();
+    if (end($tables->inserted)["deliveryStrategy"] !== "multicast")
+        throw new \RuntimeException("Fresh delivery ignored the multicast threshold");
+} finally {
+    putenv("MYSCOUTEE_NOTIFICATIONS_MULTICAST_THRESHOLD" . ($threshold === false ? "" : "=" . $threshold));
+}
 if (count($tables->inserted) !== $before + 1 || end($tables->counted) !== ["parent", "second"])
     throw new \RuntimeException("Lost claim did not create a fresh row");
 $tables->fail = true;
