@@ -2,6 +2,7 @@ use crate::{
     common::{bootstrap::Error, distinct_ids, first_non_blank, iso, mongo_id},
     domain::{
         accounts::Recipient,
+        platform::ResolvedDeploymentBranding,
         integrations::{
             RoleAttention, RoleAttentionEvents, service::integration_webhook::Webhooks,
         },
@@ -234,9 +235,31 @@ fn value<'a>(p: &'a Payload, key: &str) -> &'a str {
     p.get(key).map(|s| s.trim()).unwrap_or_default()
 }
 
+fn saved_branding(payload: &Payload) -> Option<ResolvedDeploymentBranding> {
+    let field = |key: &str, legacy: &str| {
+        let current = payload.get(key);
+        let old = payload.get(legacy);
+        current.or(old)?;
+        Some(first_non_blank(current.into_iter().chain(old).map(String::as_str)).unwrap_or_default().to_owned())
+    };
+    let revision = field("productBrandingRevision", "product_branding_revision")?.parse::<i64>().ok()?;
+    if revision < 0 {
+        return None;
+    }
+    Some(ResolvedDeploymentBranding {
+        product_name: field("productName", "product_name")?,
+        // An explicitly empty logo is part of the snapshot.
+        logo_url: field("productLogoUrl", "product_logo_url")?,
+        revision,
+    })
+}
+
 impl Outbox<'_> {
     async fn payload(&self, i: &NotificationIntent) -> Result<Payload, Error> {
-        let brand = crate::domain::platform::service::branding(&self.db).await?;
+        let brand = match saved_branding(&i.payload) {
+            Some(brand) => brand,
+            None => crate::domain::platform::service::branding(self.db).await?,
+        };
         let product = brand.product_name.as_str();
         let logo = brand.logo_url.as_str();
         let revision = brand.revision;
@@ -569,6 +592,55 @@ mod tests {
         cursor("deploymentConfigurations", vec![doc!{"branding":{"productName":" Demo ","logoUrl":" /logo ","revision":3}}])
     }
 
+    #[tokio::test]
+    async fn complete_branding_snapshots_do_not_reload_or_restore_a_cleared_logo() {
+        let mongo = Mongo::new(vec![]).await;
+        let queue = Outbox { db: &mongo.db, routing: Default::default(), firebase: false, demo: false, group: None };
+        for (name, logo, revision, saved) in [
+            ("productName", "productLogoUrl", "productBrandingRevision", "/saved"),
+            ("product_name", "product_logo_url", "product_branding_revision", "/old"),
+            ("productName", "productLogoUrl", "productBrandingRevision", ""),
+        ] {
+            let request = NotificationIntent {
+                r#type: "news".into(), icon_url: "/assets/logo/heart.webp".into(),
+                badge_url: "/assets/logo/heart.png".into(),
+                payload: Payload::from([(name.into(), " Saved ".into()), (logo.into(), saved.into()),
+                    (revision.into(), " 0 ".into())]), ..Default::default()
+            };
+            let payload = queue.payload(&request).await.unwrap();
+            assert_eq!(payload["title"], "Saved");
+            assert_eq!(payload["productName"], "Saved");
+            assert_eq!(payload["productBrandingRevision"], "0");
+            assert_eq!(payload["productLogoUrl"], saved);
+            for k in ["icon", "badge"] {
+                assert_eq!(payload.get(k).map(String::as_str), (!saved.is_empty()).then_some(saved));
+            }
+        }
+        assert!(mongo.commands().is_empty());
+    }
+
+    #[tokio::test]
+    async fn incomplete_branding_and_invalid_revisions_resolve_once() {
+        for (omit, revision) in [
+            ("productLogoUrl", "1"), ("productName", "1"), ("productBrandingRevision", "1"),
+            ("", "-1"), ("", "9223372036854775808"),
+        ] {
+            let mongo = Mongo::new(vec![branding()]).await;
+            let queue = Outbox { db: &mongo.db, routing: Default::default(), firebase: false, demo: false, group: None };
+            let mut payload = Payload::from([("productName".into(), "Old".into()), ("productLogoUrl".into(), "/old".into()),
+                ("productBrandingRevision".into(), revision.into())]);
+            payload.remove(omit);
+            let request = NotificationIntent { r#type: "news".into(), icon_url: "/custom".into(), payload, ..Default::default() };
+            let payload = queue.payload(&request).await.unwrap();
+            assert_eq!(payload["productName"], "Demo");
+            assert_eq!(payload["productLogoUrl"], "/logo");
+            assert_eq!(payload["productBrandingRevision"], "3");
+            assert_eq!(payload["icon"], "/custom");
+            assert_eq!(payload["badge"], "/logo");
+            assert_eq!(mongo.commands().len(), 1);
+        }
+    }
+
     fn queued(id: &str) -> Document {
         doc!{"ok":1, "value":{"_id":id,"syncKey":"sync"}}
     }
@@ -579,6 +651,66 @@ mod tests {
 
     fn inserted(command: &Document) -> &Document {
         command.get_document("update").unwrap().get_document("$setOnInsert").unwrap()
+    }
+
+    #[tokio::test]
+    async fn pending_merge_preserves_decisions_and_retries_and_handles_lost_claims() {
+        let retry = "2026-03-04T10:00:00Z";
+        for outcome in ["old", "new", "error", "topic"] {
+            let users = ["first", "second"].into_iter().map(|id| doc!{"userId":id,
+                "locationCoordinates":{"latitude":1,"longitude":2},
+                "devices":[{"deviceId":"phone","firebaseToken":id,"notificationsEnabled":true}]}).collect();
+            let mut row = doc!{"_id":"old","recipientUserIds":["first"]};
+            if outcome == "topic" {
+                row.insert("deliveryStrategy", "topic");
+            } else {
+                row.insert("firebaseDeliveryRequested", true);
+                row.insert("nextRetryAt", retry);
+            }
+            let mut replies = vec![cursor("users", users), branding(), cursor("notificationOutbox", vec![row])];
+            match outcome {
+                "new" => replies.extend([doc!{"ok":1,"value":null}, queued("new")]),
+                "error" => replies.push(doc!{"ok":0,"code":2,"errmsg":"offline"}),
+                _ => replies.push(queued(outcome)),
+            }
+            if outcome != "error" {
+                replies.extend(pending());
+            }
+            let mongo = Mongo::new(replies).await;
+            let queue = Outbox { db: &mongo.db, routing: Default::default(), firebase: true, demo: false, group: Some("g") };
+            let request = NotificationIntent { r#type: "alert".into(), created_user: "$actor".into(),
+                recipient_user_ids: vec!["first".into(), "second".into()],
+                payload: Payload::from([("multicastThreshold".into(), "4".into())]), ..Default::default() };
+            let result = queue.enqueue(&request).await;
+            let commands = mongo.commands();
+            if outcome == "error" {
+                assert!(result.is_err());
+                assert_eq!(commands.len(), 4);
+                continue;
+            }
+            assert_eq!(result.unwrap().unwrap().id, outcome);
+            assert!(commands[2].get_document("filter").unwrap().get_str("collapseKey").unwrap().starts_with("g:alert:none:none:users:"));
+            assert_eq!(commands[2].get_document("sort").unwrap(), &doc!{"createdDate":1});
+            assert_eq!(commands[3].get_document("query").unwrap(), &doc!{"_id":"old","status":"pending"});
+            let steps = commands[3].get_array("update").unwrap();
+            let set = steps[0].as_document().unwrap().get_document("$set").unwrap();
+            assert_eq!(set.get_document("updatedUser").unwrap(), &doc!{"$literal":"$actor"});
+            if outcome == "topic" {
+                assert_eq!(steps.len(), 1);
+                assert!(!set.contains_key("firebaseDevices"));
+                assert_eq!(set.get_str("nextRetryAt"), set.get_str("updatedDate"));
+                continue;
+            }
+            assert_eq!(set.get_str("nextRetryAt").unwrap(), retry);
+            let additional = &set.get_document("firebaseDevices").unwrap().get_array("$mergeObjects").unwrap()[0];
+            assert_eq!(additional, &Bson::Document(doc!{"$literal":{"second":{"phone":hash("second")}}}));
+            assert_eq!(steps[1].as_document().unwrap(), &doc!{"$set":{"deliveryStrategy":{
+                "$cond":[{"$gte":[{"$size":"$recipientUserIds"},4i64]},"multicast","direct"]}}});
+            if outcome == "new" {
+                let fresh = inserted(&commands[4]).get_document("firebaseDevices").unwrap();
+                assert_eq!(fresh.get_document("first").unwrap(), &doc!{"phone":hash("first")});
+            }
+        }
     }
 
     #[tokio::test]
