@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using StackExchange.Redis;
 using Microsoft.AspNetCore.Http;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using MongoDB.Bson;
@@ -34,6 +36,40 @@ public sealed class ChatNotificationTest
         CollectionAssert.AreEqual(expected, select(User(2L)).ToArray());
         foreach (var invalid in new BsonValue[] { BsonNull.Value, "1", true, double.NaN, double.PositiveInfinity })
             Assert.AreEqual(0, select(User(invalid)).Count());
+    }
+
+    [TestMethod]
+    public async Task PresenceRenewsTheSameSocketAndLeavesEvenIfRedisFails()
+    {
+        var clock = new NotificationJobsTest.Clock();
+        var track = typeof(ChatAlerts).GetMethod("TrackPresence",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .CreateDelegate<Func<HttpContext, string, string, CancellationToken, TimeProvider, Task>>();
+        var presence = new List<string[]>();
+        using var services = ChatStreamTest.RecordingRedis([], presence: presence);
+        var ctx = new DefaultHttpContext { RequestServices = services };
+        using var stop = new CancellationTokenSource();
+        var loop = track(ctx, "room", "owner", stop.Token, clock);
+        Assert.AreEqual(TimeSpan.FromSeconds(30), clock.Delay);
+        clock.Fire();
+        stop.Cancel();
+        await loop.WaitAsync(TimeSpan.FromSeconds(2));
+        CollectionAssert.AreEqual(new[] { "join", "join", "leave" }, presence.Select(row => row[0]).ToArray());
+        Assert.AreEqual(1, presence.Select(row => row[2]).Distinct().Count());
+
+        var attempts = new List<string>();
+        var redis = MongoRead.Mock<IDatabase>((method, _) => {
+            attempts.Add(method.Name);
+            throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "offline", null, CommandStatus.Sent);
+        });
+        using var unavailable = RedisFixture.Services(redis);
+        ctx = new DefaultHttpContext { RequestServices = unavailable };
+        await ChatAlerts.Track(ctx, "room", "owner", stop.Token);
+        using var cancel = new CancellationTokenSource();
+        loop = track(ctx, "room", "owner", cancel.Token, clock);
+        cancel.Cancel();
+        await loop;
+        CollectionAssert.AreEqual(new[] { "SortedSetRemoveAsync", "ExecuteAsync", "SortedSetRemoveAsync" }, attempts);
     }
 
     [TestMethod]
@@ -75,7 +111,7 @@ public sealed class ChatNotificationTest
         List<Doc> rooms = [new Doc("ownerUserId", "me").Add("memberIds",
             new BsonArray { " offline ", "offline", "p", "other", "blocked", BsonNull.Value, "" })];
         var frame = new Dictionary<string, object> { ["senderId"] = "me", ["id"] = "m 1" };
-        foreach (var uid in new[] { "me", "p", "blocked", "other" })
+        foreach (var uid in new[] { "", "me", "p", "blocked", "other" })
             await ChatAlerts.Notify(ctx, "room", [new Doc("ownerUserId", uid)], frame);
         frame["senderGender"] = " SYSTEM ";
         await ChatAlerts.Notify(ctx, "room", rooms, frame);
@@ -156,7 +192,24 @@ public sealed class ChatNotificationTest
             Assert.IsTrue(inserted[^1]["firebaseDeliveryRequested"].AsBoolean);
             Assert.AreEqual(new Doc("parent", new Doc("web", Digest("two"))), inserted[^1].Object("firebaseDevices"));
         }
+        // The invite must snapshot both settings and registrations from its transaction.
+        deployment.Rows.Clear();
+        deployment.TransactionRows = [new Doc("branding", new Doc("productName", "Scoped"))
+            .Add("firebase", new Doc("active", true))];
+        users.TransactionRows = [parent];
+        users.Rows.Clear();
+        using var session = await ((IMongoDatabase)ctx.Items[typeof(Clients)]).Client.StartSessionAsync();
+        await notifyAccess(ctx, session, invite, "me", parent);
+        Assert.AreEqual("Scoped", inserted[^1].Text("title"));
+        Assert.AreEqual(new Doc("parent", new Doc("web", Digest("two"))), inserted[^1].Object("firebaseDevices"));
+        users.Rows.AddRange([parent, new Doc("userId", "b"), new Doc("userId", "c")]);
+        await ChatAlerts.Notify(ctx, "room", [new Doc("ownerUserId", "parent")], frame);
+        inbox.Bulk = batch => Assert.AreEqual(3, batch.Count());
+        users.Update = (filter, update) => new UpdateResult.Acknowledged(3, 3, null);
+        await ChatAlerts.Notify(ctx, "room", [new Doc("ownerUserId", "parent")
+            .Add("memberIds", new BsonArray { "b", "c" })], frame);
+        Assert.AreEqual("multicast", inserted[^1].Text("deliveryStrategy"));
         outbox.Insert = _ => throw new MongoException("offline");
-        await Assert.ThrowsAsync<MongoException>(() => ChatAlerts.Notify(ctx, "room", rooms, frame));
+        await Assert.ThrowsAsync<MongoException>(() => ChatAlerts.Notify(ctx, "room", [new Doc("ownerUserId", "parent")], frame));
     }
 }

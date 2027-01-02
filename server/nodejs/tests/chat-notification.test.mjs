@@ -101,6 +101,32 @@ test('workspace links follow the child profile before resolving its inbox accoun
   assert.equal(inbox[3].actionPath, '/game');
 });
 
+test('contact invite reads settings and devices from the write session, then supports multicast', async () => {
+  const { req, inserted, inbox, tables, users } = fixture();
+  const tx = {};
+  req.demo = false;
+  const peer = { userId: 'parent' };
+  const row = { _id: 'pair', version: 0, status: 'pending', requestedAtIso: 'request' };
+  tables.deploymentConfigurations.findOne = async (_, { session }) => {
+    assert.equal(session, tx);
+    return { firebase: { active: true }, branding: { productName: 'Scoped' } };
+  };
+  const find = tables.users.find;
+  tables.users.find = (query, { session }) => {
+    assert.equal(session, tx);
+    return find(query);
+  };
+  users.push(peer, { userId: 'b' }, { userId: 'c' });
+  await notifyAccess(req, tx, row, 'me', peer);
+  assert.equal(inserted[0].title, 'Scoped');
+  assert.equal(inserted[0].payload.icon, '');
+  tables.users.find = find;
+  tables.deploymentConfigurations.findOne = async () => null;
+  await notify(req, 'room', [{ ownerUserId: 'parent', memberIds: ['b', 'c'] }], event);
+  assert.equal(inserted[1].deliveryStrategy, 'multicast');
+  assert.deepEqual(inbox.slice(1).map(item => item.recipientUserId).sort(), ['b', 'c', 'parent']);
+});
+
 test('device snapshots select enabled providers and the parent registration, excluding blank IDs', async () => {
   const { req, inserted, users, tables } = fixture();
   const active = { notificationsEnabled: true };

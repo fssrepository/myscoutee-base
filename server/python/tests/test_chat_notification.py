@@ -1,11 +1,23 @@
+import asyncio
 import unittest
 import hashlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from base.domain.notifications.chat import delivery_devices, devices, notify, notify_access
+from base.domain.notifications.chat import delivery_devices, devices, notify, notify_access, refresh
 
 
 class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_refresh_renews_the_same_connection_until_cancelled(self):
+        with (
+            patch("base.domain.notifications.chat.asyncio") as loop,
+            patch("base.domain.notifications.chat.presence", new_callable=AsyncMock) as presence,
+        ):
+            loop.sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+            with self.assertRaises(asyncio.CancelledError):
+                await refresh(self.req, "room", "owner", "socket")
+            self.assertEqual([call.args for call in loop.sleep.await_args_list], [(30,), (30,)])
+            presence.assert_awaited_once_with(self.req, "room", "owner", "socket", "join")
+
     def test_only_valid_destinations_at_finite_coordinates_reach_delivery(self):
         active = {"notificationsEnabled": True}
         rows = [
@@ -63,7 +75,10 @@ class ChatNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("workspaceGroupId", inbox()["payload"])
         self.assertEqual(inbox()["actionPath"], "/game?chatId=room&messageId=m+1")
         row = dict(_id="pair", version=0, status="pending", requestedAtIso="request")
-        await notify_access(self.req, object(), row, "me", child)
+        session = object()
+        await notify_access(self.req, session, row, "me", child)
+        self.assertIs(self.db.deploymentConfigurations.find_one.await_args.kwargs["session"], session)
+        self.assertIs(self.insert.await_args.kwargs["session"], session)
         self.assertEqual(inbox()["actionPath"], "/game?workspaceGroupId=team+%2B")
         self.assertEqual(inbox()["kind"], "contact-chat-requested")
         row.update(version=1, status="approved", decidedAtIso="decision")

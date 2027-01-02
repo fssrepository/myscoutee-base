@@ -35,7 +35,10 @@ public static class ChatAlerts
             .Select(entry => entry[..^37]).ToHashSet();
         return args.Where(uid => !online.Contains(uid)).ToArray();
     }
-    public static async Task Track(HttpContext ctx, string id, string uid, CancellationToken cancel)
+    public static Task Track(HttpContext ctx, string id, string uid, CancellationToken cancel) =>
+        TrackPresence(ctx, id, uid, cancel, TimeProvider.System);
+
+    static async Task TrackPresence(HttpContext ctx, string id, string uid, CancellationToken cancel, TimeProvider clock)
     {
         var socket = Guid.NewGuid().ToString();
         try
@@ -43,7 +46,7 @@ public static class ChatAlerts
             while (!cancel.IsCancellationRequested)
             {
                 try { await Presence(ctx, id, "join", uid, socket); } catch (RedisException) { }
-                await Task.Delay(TimeSpan.FromSeconds(30), cancel);
+                await Task.Delay(TimeSpan.FromSeconds(30), clock, cancel);
             }
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
@@ -84,7 +87,7 @@ public static class ChatAlerts
 
     public static async Task Notify(HttpContext ctx, string cid, List<Doc> copies, View v)
     {
-        string Field(string k) => v.GetValueOrDefault(k)?.ToString()?.Trim() ?? "";
+        string Field(string k) => (v.GetValueOrDefault(k)?.ToString() ?? "").Trim();
         var sender = Field("senderId");
         var members = copies.SelectMany(c => ChatAccess.ProfileStrings(c, "memberIds").Append(c.Text("ownerUserId"))).Where(id => id != "" && id != sender).Distinct().ToArray();
         if (members.Length == 0 || Field("senderGender").Equals("system", StringComparison.OrdinalIgnoreCase)) return;
@@ -117,28 +120,32 @@ public static class ChatAlerts
         await Store(db, settings, ids, sender, cid, ts, payload);
     }
 
-    internal static async Task<Dictionary<string, Doc>> DeliveryUsers(IMongoDatabase db, string[] ids, string sender, bool devices = true)
+    static IFindFluent<Doc, Doc> Find(IMongoCollection<Doc> collection, Doc filter, IClientSessionHandle? tx) =>
+        tx == null ? collection.Find(filter) : collection.Find(tx, filter);
+
+    internal static async Task<Dictionary<string, Doc>> DeliveryUsers(IMongoDatabase db, string[] ids, string sender,
+        bool devices = true, IClientSessionHandle? tx = null)
     {
         var fields = new Doc { { "userId", 1 }, { "accountUserId", 1 }, { "workspaceGroupId", 1 }, { "blockedUserIds", 1 } };
         if (devices) fields.Add("devices", 1).Add("locationCoordinates", 1);
         var lookup = new BsonArray(ids);
         if (sender != "") lookup.Add(sender);
-        var users = (await db.Table("users").Find(new Doc("userId", new Doc("$in", lookup)))
+        var users = (await Find(db.Table("users"), new Doc("userId", new Doc("$in", lookup)), tx)
             .Project<Doc>(fields).ToListAsync()).ToDictionary(u => u.Text("userId"));
         var hidden = users.TryGetValue(sender, out var from) ? ChatAccess.BlockedIds(from).ToHashSet() : [];
         return ids.Where(id => !hidden.Contains(id) && users.TryGetValue(id, out var user) && !ChatAccess.BlockedIds(user).Contains(sender))
             .Distinct().ToDictionary(id => id, id => users[id]);
     }
 
-    static async Task<(Doc brand, Doc snapshot, bool enabled, string space)> Settings(HttpContext ctx, string[] ids, string sender = "")
+    static async Task<(Doc brand, Doc snapshot, bool enabled, string space)> Settings(HttpContext ctx, string[] ids, string sender = "", IClientSessionHandle? tx = null)
     {
         var db = ctx.Db();
-        var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc { { "branding", 1 }, { "firebase.active", 1 } }).FirstOrDefaultAsync();
+        var cfg = await Find(db.Table("deploymentConfigurations"), new Doc("_id", "deployment-configuration"), tx).Project<Doc>(new Doc { { "branding", 1 }, { "firebase.active", 1 } }).FirstOrDefaultAsync();
         var brand = cfg.Object("branding");
         var firebase = !ctx.IsDemo() && (cfg.Object("firebase").Flag("active") || Credentials.FirebaseEnabled);
         var huawei = !ctx.IsDemo() && Delivery.HuaweiCredentials() != null;
         var enabled = firebase || huawei;
-        Dictionary<string, Doc> profiles = sender != "" || enabled ? await DeliveryUsers(db, ids, sender, enabled) : [];
+        Dictionary<string, Doc> profiles = sender != "" || enabled ? await DeliveryUsers(db, ids, sender, enabled, tx) : [];
         if (sender != "") ids = profiles.Values.Select(u => u.Text("accountUserId") is { Length: > 0 } a ? a : u.Text("userId")).Distinct().ToArray();
         var spaces = profiles.Values.Select(u => u.Text("workspaceGroupId")).Where(id => id != "").Distinct().ToArray();
         var snapshot = new Doc();
@@ -147,20 +154,20 @@ public static class ChatAlerts
         {
             var missing = ids.Except(profiles.Keys).ToArray();
             if (missing.Length > 0)
-                foreach (var (id, account) in await DeliveryUsers(db, missing, sender)) profiles[id] = account;
+                foreach (var (id, account) in await DeliveryUsers(db, missing, sender, tx: tx)) profiles[id] = account;
             foreach (var u in profiles.Values)
             {
                 if (!snapshot.Contains(u.Text("userId"))) continue;
                 snapshot[u.Text("userId")] = DeliveryDevices(u, firebase, huawei);
             }
         }
-        return (brand, snapshot, firebase || huawei, spaces.Length == 1 ? spaces[0] : "");
+        return (brand, snapshot, enabled, spaces.Length == 1 ? spaces[0] : "");
     }
 
     internal static async Task NotifyAccess(HttpContext ctx, IClientSessionHandle tx, Doc row, string actor, Doc peer)
     {
         string[] ids = [peer.Text("accountUserId") is { Length: > 0 } account ? account : peer.Text("userId")];
-        var settings = await Settings(ctx, ids);
+        var settings = await Settings(ctx, ids, tx: tx);
         var brand = settings.brand;
         var logo = brand.Text("logoUrl");
         var pair = row.Text("_id");
@@ -191,7 +198,8 @@ public static class ChatAlerts
         var title = payload.Text("title");
         var body = payload.Text("body");
         var url = payload.Text("url");
-        if (payload.Text("workspaceGroupId") is { Length: > 0 } space)
+        var space = payload.Text("workspaceGroupId");
+        if (space != "")
         {
             url += (url.Contains('?') ? "&" : "?") + "workspaceGroupId=" + WebUtility.UrlEncode(space);
             payload["url"] = url;

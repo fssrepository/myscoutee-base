@@ -133,7 +133,7 @@ public sealed class NotificationJobsTest
         Assert.IsFalse(Due(daily, at));
     }
 
-    sealed class Clock : TimeProvider
+    internal sealed class Clock : TimeProvider
     {
         int calls;
         public Action Fire;

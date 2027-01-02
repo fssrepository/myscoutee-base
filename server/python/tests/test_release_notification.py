@@ -74,3 +74,9 @@ class ReleaseNotificationTest(unittest.IsolatedAsyncioTestCase):
             await releases.notify(state, db, "startup")
         item = db.notificationOutbox.update_one.await_args.args[1]["$setOnInsert"]
         self.assertRegex(item["firebaseDevices"]["owner"]["phone"], "^[a-f0-9]{64}$")
+
+        catalog.load.reset_mock()
+        db.users.find.return_value.__aiter__.return_value = [operator, dict(userId="other")]
+        await releases.notify(state, db, "two")
+        catalog.load.assert_awaited_once_with("en")
+        self.assertEqual(db.notificationOutbox.update_one.await_args.args[0]["_id"], "role:release-available:two:other")
