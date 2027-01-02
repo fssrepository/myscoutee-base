@@ -61,7 +61,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
         streamScheduling = true;
         distinctSchedulingDatabases = databases.hasDistinctDemoDatabase();
         changes.watch("job-schedules", Set.of("notificationRuleConfigs"),
-                Set.of("baseGroupId", "ruleKey", "enabled", "triggerKind", "timing", "scheduleSlots", "runState.lastRunAtIso"), () -> {
+                Set.of("baseGroupId", "ruleKey", "enabled", "triggerKind", "timing", "scheduleSlots", "runState.lastRunAtIso", "runState.scheduleStartsAtIso"), () -> {
                     refreshSchedulingSnapshot();
                     return null;
                 }, this::invalidateSchedulingSnapshot, this::invalidateSchedulingSnapshot);
@@ -179,10 +179,18 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
         Instant resolvedNow = now == null ? Instant.now() : now;
         List<NotificationRuleConfig.ScheduleSlot> slots = normalizeScheduleSlots(rule.getScheduleSlots(), timing);
         if (!slots.isEmpty()) {
-            Instant lastRunAt = parseInstant(rule.getRunState() == null ? null : rule.getRunState().getLastRunAtIso());
+            var state = rule.getRunState();
+            Instant lastRunAt = parseInstant(state == null ? null : state.getLastRunAtIso());
+            Instant start = null;
+            if (state != null && state.getScheduleStartsAtIso() != null) {
+                start = parseInstant(state.getScheduleStartsAtIso());
+                if (start == null) return false;
+            }
             for (NotificationRuleConfig.ScheduleSlot slot : slots) {
                 Instant occurrence = slotOccurrence(slot, resolvedNow);
-                if (occurrence != null && !resolvedNow.isBefore(occurrence) && (lastRunAt == null || lastRunAt.isBefore(occurrence))) {
+                if (occurrence != null && !resolvedNow.isBefore(occurrence)
+                        && (lastRunAt == null || lastRunAt.isBefore(occurrence))
+                        && (start == null || !occurrence.isBefore(start))) {
                     return true;
                 }
             }
@@ -584,6 +592,8 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
                 throw new org.springframework.web.server.ResponseStatusException(
                         org.springframework.http.HttpStatus.BAD_REQUEST, "Job is not seeded for this group.");
             }
+            boolean reactivated = Boolean.FALSE.equals(current.getEnabled()) && Boolean.TRUE.equals(incoming.getEnabled())
+                    && current.getRunState() != null && current.getRunState().getScheduleStartsAtIso() != null;
             NotificationRuleConfig merged = current;
             mergeEditableFields(merged, incoming);
             if (!StringUtils.hasText(merged.getCreatedDate())) {
@@ -594,12 +604,12 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
             }
             merged.setUpdatedDate(nowIso);
             merged.setUpdatedUser(firstNonBlank(actorUserId, SYSTEM_USER));
-            saveEditableFields(merged);
+            saveEditableFields(merged, reactivated);
         }
         return rules();
     }
 
-    private NotificationRuleConfig saveEditableFields(NotificationRuleConfig rule) {
+    private NotificationRuleConfig saveEditableFields(NotificationRuleConfig rule, boolean reactivated) {
         Update update = new Update()
                 .set("label", rule.getLabel())
                 .set("category", rule.getCategory())
@@ -617,6 +627,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
                 .set("message", rule.getMessage())
                 .set("updatedDate", rule.getUpdatedDate())
                 .set("updatedUser", rule.getUpdatedUser());
+        if (reactivated) update.set("runState.scheduleStartsAtIso", rule.getUpdatedDate());
         return mongoTemplate.findAndModify(
                 Query.query(ruleCriteria(safeText(rule.getRuleKey()))),
                 update,

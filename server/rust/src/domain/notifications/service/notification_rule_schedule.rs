@@ -209,9 +209,15 @@ pub fn is_scheduled_rule_due(rule: &NotificationRuleConfig, now: OffsetDateTime)
     let due = |occ: Option<DateTime<Utc>>| {
         occ.is_some_and(|at| at <= now && last.is_none_or(|last| last < at))
     };
+    let start = rule.run_state.as_ref().and_then(|state| state.schedule_starts_at_iso.as_deref())
+        .map(|s| parse_exact_instant(s).map(instant));
+    let slot_due = |slot: &ScheduleSlot| {
+        slot_occurrence(slot, now).is_some_and(|at| due(Some(at))
+            && start.is_none_or(|value| value.is_some_and(|start| at >= start)))
+    };
     let mut slots = rule.schedule_slots.iter().flatten().peekable();
     if slots.peek().is_some() {
-        return slots.any(|slot| due(slot_occurrence(slot, now)));
+        return slots.any(slot_due);
     }
     let default = Timing::default();
     let t = rule.timing.as_ref().unwrap_or(&default);
@@ -222,14 +228,11 @@ pub fn is_scheduled_rule_due(rule: &NotificationRuleConfig, now: OffsetDateTime)
         }),
         "yearly" => due(next_run(t, last, now)),
         "manual" => false,
-        _ => due(slot_occurrence(
-            &ScheduleSlot {
-                time: t.time.clone(),
-                timezone: t.timezone.clone(),
-                ..Default::default()
-            },
-            now,
-        )),
+        _ => slot_due(&ScheduleSlot {
+            time: t.time.clone(),
+            timezone: t.timezone.clone(),
+            ..Default::default()
+        }),
     }
 }
 
@@ -238,8 +241,40 @@ mod tests {
     use super::*;
     use crate::domain::notifications::RunState;
     #[test]
+    fn weekly_slots_respect_installation_and_last_run() {
+        let wednesday = "2026-12-30T03:00:00Z";
+        let at = parse_exact_instant(wednesday).unwrap();
+        let mut rule = NotificationRuleConfig {
+            enabled: Some(true),
+            trigger_kind: "scheduled_process".into(),
+            schedule_slots: vec![Some(ScheduleSlot {
+                frequency: "weekly".into(), day_of_week: Some(3), time: "03:00".into(),
+                ..Default::default()
+            })],
+            ..Default::default()
+        };
+        assert!(is_scheduled_rule_due(&rule, at));
+        for (start, due) in [("", false), ("bad", false), ("2026-12-30T03:00:00.001Z", false),
+                             ("2026-12-29T03:00:00Z", true), (wednesday, true)] {
+            rule.run_state = Some(RunState {
+                schedule_starts_at_iso: Some(start.into()), ..Default::default()
+            });
+            assert_eq!(is_scheduled_rule_due(&rule, at), due);
+        }
+        let state = rule.run_state.as_mut().unwrap();
+        assert!(serde_json::to_value(&*state).unwrap().get("scheduleStartsAtIso").is_none());
+        state.last_run_at_iso = wednesday.into();
+        assert!(!is_scheduled_rule_due(&rule, at + time::Duration::days(6)));
+        assert!(is_scheduled_rule_due(&rule, at + time::Duration::weeks(1)));
+    }
+
+    #[test]
     fn scheduled_run_boundary() {
         for (zone, unit, last, next) in [
+            ("UTC", "seconds", "2026-09-02T06:49:51Z", "2026-09-02T06:49:52Z"),
+            ("UTC", "hours", "2026-09-02T06:49:51Z", "2026-09-02T07:49:51Z"),
+            ("UTC", "weeks", "2026-09-02T06:49:51Z", "2026-09-09T06:49:51Z"),
+            ("UTC", "years", "2024-02-29T06:49:51Z", "2025-02-28T06:49:51Z"),
             (
                 "UTC",
                 "minutes",

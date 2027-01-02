@@ -27,6 +27,70 @@ import com.raxim.myscoutee.domain.administration.service.AdminTelemetryService;
 @org.junit.jupiter.api.Tag("standard")
 class NotificationRuleRegistryServiceTest {
     @Test
+    void weeklySlotsRespectImportCompletionAndReactivation() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var service = new NotificationRuleRegistryService(repository, null, mock(MongoTemplate.class), null);
+        var rule = new NotificationRuleConfig();
+        rule.setRuleKey("digest");
+        rule.setEnabled(true);
+        rule.setTriggerKind("scheduled_process");
+        var slot = new NotificationRuleConfig.ScheduleSlot();
+        slot.setFrequency("weekly");
+        slot.setDayOfWeek(3);
+        slot.setTime("03:00");
+        rule.setScheduleSlots(java.util.List.of(slot));
+        var state = new NotificationRuleConfig.RunState();
+        rule.setRunState(state);
+        when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(rule));
+        Instant wednesday = Instant.parse("2026-12-30T03:00:00Z");
+        assertThat(service.shouldRunScheduledRule("digest", wednesday)).isTrue();
+        for (String invalid : java.util.List.of("", "invalid")) {
+            state.setScheduleStartsAtIso(invalid);
+            assertThat(service.shouldRunScheduledRule("digest", wednesday)).isFalse();
+        }
+        state.setScheduleStartsAtIso(wednesday.minusSeconds(86400).toString());
+        assertThat(service.shouldRunScheduledRule("digest", wednesday.minusSeconds(1))).isFalse();
+        state.setScheduleStartsAtIso(wednesday.toString());
+        assertThat(service.shouldRunScheduledRule("digest", wednesday)).isTrue();
+        state.setLastRunAtIso(wednesday.plusSeconds(1).toString());
+        assertThat(service.shouldRunScheduledRule("digest", wednesday.plusSeconds(3600))).isFalse();
+        assertThat(service.shouldRunScheduledRule("digest", wednesday.plusSeconds(7 * 86400))).isTrue();
+        state.setScheduleStartsAtIso(wednesday.plusSeconds(8 * 86400).toString());
+        assertThat(service.shouldRunScheduledRule("digest", wednesday.plusSeconds(9 * 86400))).isFalse();
+    }
+
+    @Test
+    void onlyReactivationOfAnImportedScheduleRestartsItsClock() throws Exception {
+        for (String scenario : java.util.List.of("activate", "disable", "missing", "legacy", "active", "unknown")) {
+            var repository = mock(NotificationRuleConfigsRepository.class);
+            var mongo = mock(MongoTemplate.class);
+            var service = new NotificationRuleRegistryService(repository, null, mongo, null);
+            var current = new NotificationRuleConfig();
+            current.setEnabled(scenario.equals("active"));
+            if (scenario.equals("unknown")) current.setEnabled(null);
+            current.setRuleKey("digest");
+            var state = new NotificationRuleConfig.RunState();
+            if (!scenario.equals("legacy")) state.setScheduleStartsAtIso("2026-01-01T10:00:00Z");
+            current.setRunState(scenario.equals("missing") ? null : state);
+            assertThat(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(state))
+                    .doesNotContain("scheduleStartsAtIso");
+            when(repository.findByBaseGroupId(null)).thenReturn(java.util.List.of(current));
+            var edit = new NotificationRuleConfig();
+            edit.setRuleKey("digest");
+            edit.setEnabled(!scenario.equals("disable"));
+            service.saveRules(java.util.List.of(edit), "operator");
+            var changes = ArgumentCaptor.forClass(Update.class);
+            verify(mongo).findAndModify(any(Query.class), changes.capture(), any(FindAndModifyOptions.class), eq(NotificationRuleConfig.class));
+            var fields = changes.getValue().getUpdateObject().get("$set", Document.class);
+            if (scenario.equals("activate")) {
+                assertThat(fields).containsEntry("runState.scheduleStartsAtIso", fields.getString("updatedDate"));
+            } else {
+                assertThat(fields).doesNotContainKey("runState.scheduleStartsAtIso");
+            }
+        }
+    }
+
+    @Test
     void telemetryWorkerKeepsHistoryAndFailuresWithoutFeedingItselfOnSuccess() {
         var repository = mock(NotificationRuleConfigsRepository.class);
         var mongo = mock(MongoTemplate.class);

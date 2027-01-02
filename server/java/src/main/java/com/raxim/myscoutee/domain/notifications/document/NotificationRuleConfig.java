@@ -154,6 +154,8 @@ public class NotificationRuleConfig implements com.raxim.myscoutee.domain.notifi
         private String finishedAtIso;
         private Long durationMillis;
         private String lastRunAtIso;
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        private String scheduleStartsAtIso;
         private String lastRunStatus;
         private String lastRunDetail;
         private Integer lastRunCount;

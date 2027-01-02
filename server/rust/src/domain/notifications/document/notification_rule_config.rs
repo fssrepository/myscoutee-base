@@ -154,6 +154,8 @@ pub struct RunHistoryEntry {
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunState {
+    #[serde(skip_serializing)]
+    pub schedule_starts_at_iso: Option<String>,
     #[serde(deserialize_with = "crate::common::null_default")]
     pub current_status: String,
     #[serde(skip_serializing_if = "Option::is_none")]

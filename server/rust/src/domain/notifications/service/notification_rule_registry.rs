@@ -129,6 +129,7 @@ impl NotificationRuleRegistry {
             "timing",
             "scheduleSlots",
             "runState.lastRunAtIso",
+            "runState.scheduleStartsAtIso",
         ];
         sub.before_wakeup = Some(invalidate.clone());
         sub.disconnect = Some(invalidate);
@@ -184,8 +185,13 @@ impl NotificationRuleRegistry {
             let Some(stored) = current.get(&key) else {
                 return Ok(false);
             };
+            let reactivated = stored.enabled == Some(false) && src.enabled == Some(true)
+                && stored.run_state.as_ref().is_some_and(|s| s.schedule_starts_at_iso.is_some());
             let mut fields =
                 super::notification_rule_edit::editable_fields(stored, src, manageable(&key))?;
+            if reactivated {
+                fields.insert("runState.scheduleStartsAtIso", &now);
+            }
             fields.insert("updatedDate", &now);
             fields.insert("updatedUser", user);
             let result = self
@@ -224,7 +230,7 @@ impl NotificationRuleRegistry {
             {
                 return Ok(items.clone());
             }
-            let items=Arc::new(self.collection().find(doc!{}).projection(doc!{"ruleKey":1,"baseGroupId":1,"triggerKind":1,"enabled":1,"timing":1,"scheduleSlots":1,"runState.lastRunAtIso":1}).await?.try_collect::<Vec<_>>().await?);
+            let items=Arc::new(self.collection().find(doc!{}).projection(doc!{"ruleKey":1,"baseGroupId":1,"triggerKind":1,"enabled":1,"timing":1,"scheduleSlots":1,"runState.lastRunAtIso":1,"runState.scheduleStartsAtIso":1}).await?.try_collect::<Vec<_>>().await?);
             if revision != self.generation.load(Ordering::Acquire) {
                 continue;
             }
@@ -477,5 +483,38 @@ impl JobRun {
         )
         .await;
         Ok(Some(saved))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mongo_test::{Mongo, cursor};
+
+    #[tokio::test]
+    async fn only_reactivation_resets_imported_schedules() {
+        for (before, after, imported, restart) in [
+            (false, true, true, true), (false, true, false, false),
+            (true, true, true, false), (false, false, true, false),
+        ] {
+            let mut current = doc!{"ruleKey":"weekly","enabled":before};
+            if imported {
+                current.insert("runState", doc!{"scheduleStartsAtIso":""});
+            }
+            let mongo = Mongo::new(vec![
+                cursor(Rule::COLLECTION, vec![current]),
+                doc!{"ok":1,"value":{"ruleKey":"weekly","enabled":after}},
+                cursor(Rule::COLLECTION, vec![]),
+            ]).await;
+            let registry = NotificationRuleRegistry::watch(mongo.db.clone(), &Changes::default(),
+                Client::new("127.0.0.1:0").unwrap(), false, false);
+            let change = Rule { rule_key:" weekly ".into(), enabled:Some(after), ..Default::default() };
+            assert!(registry.save_rules(None, vec![change], "actor", |_| true).await.unwrap());
+            let commands = mongo.commands();
+            let set = commands[1].get_document("update").unwrap().get_document("$set").unwrap();
+            assert_eq!(set.get_bool("enabled"), Ok(after));
+            assert_eq!(set.get("runState.scheduleStartsAtIso"), if restart {set.get("updatedDate")} else {None});
+            assert_eq!(commands[2].get_document("projection").unwrap().get_i32("runState.scheduleStartsAtIso"), Ok(1));
+        }
     }
 }
