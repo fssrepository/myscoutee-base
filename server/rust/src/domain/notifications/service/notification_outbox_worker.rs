@@ -464,12 +464,10 @@ impl Policy {
         if self.inside(local.hour()) {
             return None;
         }
-        let midnight = local.date_naive().and_hms_opt(0, 0, 0)?;
-        let mut at = resolve_local_time(midnight, self.zone, None)?
-            + chrono::Duration::hours(i64::from(self.start));
+        let wall = local.date_naive().and_hms_opt(self.start, 0, 0)?;
+        let mut at = resolve_local_time(wall, self.zone, None)?;
         if at <= local {
-            let next = at.with_timezone(&self.zone).naive_local() + chrono::Duration::days(1);
-            at = resolve_local_time(next, self.zone, None)?;
+            at = resolve_local_time(wall + chrono::Duration::days(1), self.zone, None)?;
         }
         OffsetDateTime::from_unix_timestamp(at.timestamp()).ok()
     }
@@ -1212,6 +1210,30 @@ mod tests {
         assert!(policy.inside(20) && policy.inside(6) && !policy.inside(7));
         policy.end = 19;
         assert!((0..24).all(|hour| policy.inside(hour)));
+    }
+
+    #[tokio::test]
+    async fn opening_uses_local_hour_across_clock_changes() {
+        let (_mongo, w) = worker(vec![]).await;
+        let mut p = w.policy().await.unwrap();
+        p.zone = chrono_tz::Europe::Bratislava;
+        p.start = 8;
+        p.end = 18;
+        let instant = |s: &str| OffsetDateTime::from_unix_timestamp(
+            DateTime::parse_from_rfc3339(s).unwrap().timestamp(),
+        ).unwrap();
+        for (now, expected) in [
+            ("2026-03-29T01:15:00+01:00", "2026-03-29T08:00:00+02:00"),
+            ("2026-03-29T22:15:00+02:00", "2026-03-30T08:00:00+02:00"),
+            ("2026-10-25T01:15:00+02:00", "2026-10-25T08:00:00+01:00"),
+            ("2026-10-25T22:15:00+01:00", "2026-10-26T08:00:00+01:00"),
+            ("2026-04-30T18:15:00+02:00", "2026-05-01T08:00:00+02:00"),
+        ] {
+            let at = instant(expected);
+            assert_eq!(p.opening(instant(now)), Some(at));
+            assert_eq!(p.opening(at - Duration::seconds(1)), Some(at));
+            assert_eq!(p.opening(at), None);
+        }
     }
 
     #[test]

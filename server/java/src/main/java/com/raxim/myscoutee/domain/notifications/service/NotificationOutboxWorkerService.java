@@ -3,7 +3,7 @@ package com.raxim.myscoutee.domain.notifications.service;
 import java.time.Duration;
 import com.raxim.myscoutee.domain.platform.api.JobGroupContext;
 import java.time.Instant;
-import java.time.LocalTime;
+import java.time.ZonedDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -122,7 +122,7 @@ public class NotificationOutboxWorkerService {
         this.maxRetries = Math.max(1, maxRetries);
         this.leaseDuration = Duration.ofMillis(Math.max(1000L, leaseMs));
         this.retryBaseDelay = Duration.ofMillis(Math.max(1000L, retryBaseMs));
-        this.deliveryWindowStartHour = clampHour(deliveryWindowStartHour, 0);
+        this.deliveryWindowStartHour = Math.min(23, clampHour(deliveryWindowStartHour, 0));
         this.deliveryWindowEndHour = clampHour(deliveryWindowEndHour, 24);
     }
 
@@ -160,7 +160,8 @@ public class NotificationOutboxWorkerService {
                     .and("status").is(NotificationOutboxItem.STATUS_PENDING));
             if (!mongoTemplate.exists(pending, NotificationOutboxItem.class)) return;
             Instant minimum = Instant.now().plusSeconds(5);
-            boolean insideWindow = isInsideDeliveryWindow();
+            Instant opening = nextOpening(ZonedDateTime.now(ZoneId.systemDefault()),
+                    effectiveDeliveryWindowStartHour(), effectiveDeliveryWindowEndHour());
             for (boolean push : new boolean[] {false, true}) {
                 var match = new org.bson.Document("baseGroupId", JobGroupContext.groupId())
                         .append("status", NotificationOutboxItem.STATUS_PENDING)
@@ -179,13 +180,7 @@ public class NotificationOutboxWorkerService {
                 if (next == null) continue;
                 Instant at = next.getDate("due").toInstant();
                 if (at.isBefore(minimum)) at = minimum;
-                if (push && !insideWindow) {
-                    var now = java.time.ZonedDateTime.now(ZoneId.systemDefault());
-                    int start = effectiveDeliveryWindowStartHour();
-                    var opening = now.toLocalDate().atStartOfDay(now.getZone()).plusHours(start);
-                    if (!opening.isAfter(now)) opening = opening.plusDays(1);
-                    if (at.isBefore(opening.toInstant())) at = opening.toInstant();
-                }
+                if (push && opening != null && at.isBefore(opening)) at = opening;
                 if (earliest[0] == null || at.isBefore(earliest[0])) earliest[0] = at;
             }
         });
@@ -753,16 +748,16 @@ public class NotificationOutboxWorkerService {
     }
 
     private boolean isInsideDeliveryWindow() {
-        int startHour = effectiveDeliveryWindowStartHour();
-        int endHour = effectiveDeliveryWindowEndHour();
-        if (startHour == endHour) {
-            return true;
-        }
-        int currentHour = LocalTime.now(ZoneId.systemDefault()).getHour();
-        if (startHour < endHour) {
-            return currentHour >= startHour && currentHour < endHour;
-        }
-        return currentHour >= startHour || currentHour < endHour;
+        return nextOpening(ZonedDateTime.now(ZoneId.systemDefault()),
+                effectiveDeliveryWindowStartHour(), effectiveDeliveryWindowEndHour()) == null;
+    }
+
+    static Instant nextOpening(ZonedDateTime now, int start, int end) {
+        int hour = now.getHour();
+        if (start < end ? hour >= start && hour < end : hour >= start || hour < end) return null;
+        var date = now.toLocalDate();
+        if (hour >= start) date = date.plusDays(1);
+        return date.atStartOfDay().plusHours(start).atZone(now.getZone()).toInstant();
     }
 
     private int effectiveBatchSize() {

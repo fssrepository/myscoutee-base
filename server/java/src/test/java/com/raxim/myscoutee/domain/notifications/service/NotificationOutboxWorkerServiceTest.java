@@ -12,6 +12,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,6 +38,27 @@ import com.raxim.myscoutee.domain.chat.service.ChatWebSocketSessionRegistry;
 
 @org.junit.jupiter.api.Tag("standard")
 class NotificationOutboxWorkerServiceTest {
+    @Test
+    void openingUsesLocalTimeAcrossClockAndMonthChanges() {
+        var zone = ZoneId.of("Europe/Bratislava");
+        for (String date : List.of("2026-03-29", "2026-10-25", "2026-04-30")) {
+            var day = java.time.LocalDate.parse(date);
+            for (int hour : List.of(1, 18, 22)) {
+                var now = day.atTime(hour, 15).atZone(zone);
+                var expected = day.plusDays(hour == 1 ? 0 : 1).atTime(8, 0).atZone(zone);
+                assertThat(NotificationOutboxWorkerService.nextOpening(now, 8, 18)).isEqualTo(expected.toInstant());
+                assertThat(NotificationOutboxWorkerService.nextOpening(expected.minusSeconds(1), 8, 18))
+                        .isEqualTo(expected.toInstant());
+                assertThat(NotificationOutboxWorkerService.nextOpening(expected, 8, 18)).isNull();
+            }
+        }
+        var noon = ZonedDateTime.of(2026, 1, 1, 12, 0, 0, 0, zone);
+        assertThat(NotificationOutboxWorkerService.nextOpening(noon, 12, 12)).isNull();
+        assertThat(NotificationOutboxWorkerService.nextOpening(noon, 22, 7)).isEqualTo(noon.withHour(22).toInstant());
+        assertThat(NotificationOutboxWorkerService.nextOpening(noon.withHour(22), 22, 7)).isNull();
+        assertThat(NotificationOutboxWorkerService.nextOpening(noon.withHour(6), 22, 7)).isNull();
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void wakeupSkipsRemotePolicyForEmptyGroupsAndPreservesPendingDueTime(boolean pending) {
