@@ -27,6 +27,7 @@ import com.raxim.myscoutee.domain.platform.api.JobGroupContext;
 import com.raxim.myscoutee.domain.platform.api.NotificationPolicy;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.bson.Document;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.StreamOperations;
 import org.springframework.data.redis.connection.stream.MapRecord;
@@ -115,7 +116,7 @@ class NotificationOutboxWorkerServiceTest {
             when(mongo.getCollectionName(NotificationOutboxItem.class)).thenReturn("notificationOutbox");
             when(mongo.getCollection("notificationOutbox")).thenReturn(collection);
             when(collection.aggregate(any(List.class))).thenReturn(aggregate);
-            when(aggregate.first()).thenReturn(new org.bson.Document("due", java.util.Date.from(due)), null);
+            when(aggregate.first()).thenReturn(new Document("due", java.util.Date.from(due))).thenReturn(null);
         }
         Instant next = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "nextOutboxWakeup");
         var query = ArgumentCaptor.forClass(Query.class);
@@ -601,6 +602,121 @@ class NotificationOutboxWorkerServiceTest {
         q.worker.processDueNotifications();
         verify(q.mongo, never()).find(any(Query.class), eq(NotificationOutboxItem.class));
         verifyNoInteractions(q.policy);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void nextWakeupComparesBothQueuesAndDefersOnlyPushToOpening() {
+        var q = new Queue();
+        com.mongodb.client.MongoCollection<Document> collection = mock(com.mongodb.client.MongoCollection.class);
+        com.mongodb.client.AggregateIterable<Document> results = mock(com.mongodb.client.AggregateIterable.class);
+        when(q.mongo.getCollectionName(NotificationOutboxItem.class)).thenReturn("notificationOutbox");
+        when(q.mongo.getCollection("notificationOutbox")).thenReturn(collection);
+        when(collection.aggregate(any(List.class))).thenReturn(results);
+        var now = Instant.now();
+        var later = new Document("due", java.util.Date.from(now.plusSeconds(172800)));
+        var earlier = new Document("due", java.util.Date.from(now.plusSeconds(3600)));
+        var ready = new Document("due", new java.util.Date(0));
+        when(results.first()).thenReturn(later, earlier, ready, later, later, ready, earlier, later);
+        q.config.setFirebaseEnabled(true);
+        var next = (Instant) ReflectionTestUtils.invokeMethod(q.worker, "nextOutboxWakeup");
+        assertThat(next).isEqualTo(earlier.getDate("due").toInstant());
+
+        int start = (ZonedDateTime.now().getHour() + 8) % 24;
+        when(q.policy.notificationWindowStartHour(0)).thenReturn(start);
+        when(q.policy.notificationWindowEndHour(24)).thenReturn((start + 1) % 24);
+        q.config.setFirebaseEnabled(false);
+        next = ReflectionTestUtils.invokeMethod(q.worker, "nextOutboxWakeup");
+        assertThat(next).isBetween(now.plusSeconds(5), Instant.now().plusSeconds(5));
+        next = ReflectionTestUtils.invokeMethod(q.worker, "nextOutboxWakeup");
+        assertThat(next).isEqualTo(NotificationOutboxWorkerService.nextOpening(
+                ZonedDateTime.now(), start, (start + 1) % 24));
+        next = ReflectionTestUtils.invokeMethod(q.worker, "nextOutboxWakeup");
+        assertThat(next).isEqualTo(earlier.getDate("due").toInstant());
+
+        q.due(q.row("push", true), q.row("", false), q.row("inbox", false));
+        q.worker.processDueNotifications();
+        var query = ArgumentCaptor.forClass(Query.class);
+        verify(q.mongo).find(query.capture(), eq(NotificationOutboxItem.class));
+        assertThat(query.getValue().getQueryObject()).containsEntry("firebaseDeliveryRequested", false);
+        assertThat(q.completion()).containsEntry("status", "sent");
+        verifyNoInteractions(q.gateway);
+    }
+
+    @Test
+    void optionalRegistryCanDisappearBetweenGroupEnumerationAndPolling() {
+        var q = new Queue();
+        when(q.provider.getIfAvailable()).thenReturn(q.registry).thenReturn(null);
+        when(q.policy.notificationOutboxPollDelayMs(60000L)).thenReturn(60000L);
+        q.worker.processDueNotifications();
+        verify(q.registry, never()).refreshOutboxPendingCount();
+        verify(q.registry, never()).findRule(any());
+        verify(q.policy).notificationOutboxPollDelayMs(60000L);
+        verify(q.mongo).find(any(Query.class), eq(NotificationOutboxItem.class));
+        verifyNoInteractions(q.gateway);
+    }
+
+    @Test
+    void fallbackPollHonorsConfiguredDelayWithoutRecordingAnUnconfiguredRun() {
+        var q = new Queue();
+        when(q.registry.findRule(RULE)).thenReturn(Optional.empty());
+        when(q.policy.notificationOutboxPollDelayMs(60000L)).thenReturn(60000L);
+        q.due(q.row("error", false));
+        assertThatThrownBy(q.worker::processDueNotifications).hasMessage("private storage details");
+        q.worker.processDueNotifications();
+        verify(q.mongo).find(any(Query.class), eq(NotificationOutboxItem.class));
+        verify(q.registry, never()).recordRun(any(), anyInt(), any(), any(), any(), any());
+        ReflectionTestUtils.setField(q.worker, "lastScheduledPollAt", Instant.now().minusSeconds(61));
+        assertThatThrownBy(q.worker::processDueNotifications).hasMessage("private storage details");
+    }
+
+    @Test
+    void legacyAndMalformedDeliveryDataCannotSelectAnEmptyAddress() {
+        var q = new Queue();
+        var row = q.row("legacy", true);
+        row.setDeliveryStrategy("direct");
+        row.setFirebaseDeliveryRequested(null);
+        row.setNotificationType("chat-message");
+        row.setRecipientUserIds(List.of());
+        ReflectionTestUtils.setField(row, "payload", null);
+        assertThat(service(null).deliveryRecipientUserIds(row)).isEmpty();
+        assertThat(q.worker.deliveryRecipientUserIds(row)).isEmpty();
+        assertThat(q.worker.payloadFor(row)).containsEntry("type", "chat-message");
+        row.setRecipientUserIds(List.of("owner"));
+        q.config.setFirebaseEnabled(true);
+        q.due(row);
+        when(q.accounts.recipients(List.of("owner"))).thenReturn(List.of(
+                new Recipient(" ", null, null, true, List.of(new Device("d", "unknown", true))),
+                new Recipient("owner", null, null, true, List.of(new Device("d", " ", true)))));
+        q.worker.processDueNotifications();
+        when(q.accounts.recipients(List.of("owner"))).thenReturn(null);
+        q.worker.processDueNotifications();
+        verifyNoInteractions(q.gateway);
+        assertThat(q.completion()).containsEntry("status", "sent").containsEntry("tokenSuccessCount", 0);
+        var plan = new java.util.HashMap<String, Map<String, String>>();
+        plan.put("owner", null);
+        row.setFirebaseDeliveryRequested(true);
+        row.setFirebaseDevices(plan);
+        assertThat(q.worker.deliveryRecipientUserIds(row)).isEmpty();
+    }
+
+    @Test
+    void expiredOrUntrackedCompletionsLeaveTheQueueMetricAlone() {
+        for (boolean push : List.of(false, true)) {
+            for (boolean tracked : List.of(false, true)) {
+                var q = new Queue();
+                var row = q.row("work", push);
+                row.setRetryCount(1);
+                row.setPendingCounterTracked(tracked);
+                q.due(row);
+                if (push) org.mockito.Mockito.doThrow(new IllegalStateException()).when(q.gateway).send(any());
+                if (tracked) org.mockito.Mockito.doReturn(UpdateResult.acknowledged(0, 0L, null)).when(q.mongo)
+                        .updateFirst(any(Query.class), any(Update.class), eq(NotificationOutboxItem.class));
+                q.worker.processDueNotifications();
+                assertThat(q.completion()).containsEntry("status", push ? "failed" : "sent");
+                verify(q.registry).refreshOutboxPendingCount();
+            }
+        }
     }
 
     @Test
