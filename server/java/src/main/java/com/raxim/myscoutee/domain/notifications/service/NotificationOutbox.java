@@ -3,7 +3,6 @@ package com.raxim.myscoutee.domain.notifications.service;
 import com.raxim.myscoutee.domain.platform.api.JobGroupContext;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Comparator;
@@ -31,7 +30,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.data.redis.connection.stream.StreamRecords;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.util.StringUtils;
 
@@ -47,7 +45,6 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
     public static String wakeupStreamKey() {
         return WAKEUP_STREAM_KEY + ":" + com.raxim.myscoutee.common.config.mongo.MongoSessionModeContext.currentMode().name() + ":" + JobGroupContext.key();
     }
-    private static final Duration WAKEUP_STREAM_RETENTION = Duration.ofDays(30);
     private static final Logger LOGGER = LoggerFactory.getLogger(NotificationOutbox.class);
     private static final String DEFAULT_CLICK_URL = "/game";
     private static final String DELIVERY_STRATEGY_DIRECT = "direct";
@@ -65,9 +62,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
         this.integrationWebhooks = integrationWebhooks;
     }
     private final NotificationOutboxRepository notificationOutboxRepository;
-    private final StringRedisTemplate stringRedisTemplate;
     private final NotificationPolicy platformParametersService;
-    private final RedisStreamRetentionService redisStreamRetentionService;
     private final ObjectProvider<? extends UserNotificationInbox> userNotificationServiceProvider;
     private ObjectProvider<NotificationRuleRegistry> notificationRuleRegistryServiceProvider;
     private DeploymentBranding deploymentBrandingResolver;
@@ -98,9 +93,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
             RedisStreamRetentionService redisStreamRetentionService,
             ObjectProvider<? extends UserNotificationInbox> userNotificationServiceProvider) {
         this.notificationOutboxRepository = notificationOutboxRepository;
-        this.stringRedisTemplate = stringRedisTemplateProvider == null ? null : stringRedisTemplateProvider.getIfAvailable();
         this.platformParametersService = platformParametersService;
-        this.redisStreamRetentionService = redisStreamRetentionService;
         this.userNotificationServiceProvider = userNotificationServiceProvider;
     }
 
@@ -151,7 +144,8 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
             return Optional.empty();
         }
 
-        String nowIso = Instant.now().toString();
+        Instant now = Instant.now();
+        String nowIso = now.toString();
         String payloadHash = sha256(canonicalPayload(payload));
         String entityType = safeText(intent.entityType());
         String entityId = safeText(intent.entityId());
@@ -168,7 +162,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
                 .findFirstByCollapseKeyAndStatusInAndCreatedDateGreaterThanEqualOrderByCreatedDateAsc(
                         collapseKey,
                         List.of(NotificationOutboxItem.STATUS_PENDING),
-                        collapseWindowStartIso(nowIso))
+                        collapseWindowStartIso(now))
                 .orElse(null);
         NotificationOutboxItem saved = existing != null && mongoTemplate != null
                 ? mergeExistingItemAtomic(existing, recipientUserIds, payload, nowIso, intent.createdUser(), resolution.profiles())
@@ -271,7 +265,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
     }
 
     private void materializeInbox(NotificationOutboxItem item) {
-        if (userNotificationServiceProvider == null || item == null) {
+        if (userNotificationServiceProvider == null) {
             return;
         }
         UserNotificationInbox userNotificationService = userNotificationServiceProvider.getIfAvailable();
@@ -425,18 +419,11 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
         return Math.max(1, readInt(payload.get("multicastThreshold"), multicastThreshold()));
     }
 
-    private String collapseWindowStartIso(String nowIso) {
+    private String collapseWindowStartIso(Instant now) {
         int windowSeconds = platformParametersService == null
                 ? DEFAULT_COLLAPSE_WINDOW_SECONDS
                 : platformParametersService.notificationCollapseWindowSeconds(DEFAULT_COLLAPSE_WINDOW_SECONDS);
-        if (windowSeconds <= 0) {
-            return nowIso;
-        }
-        try {
-            return Instant.parse(nowIso).minusSeconds(windowSeconds).toString();
-        } catch (Exception ignored) {
-            return Instant.now().minusSeconds(windowSeconds).toString();
-        }
+        return now.minusSeconds(Math.max(0, windowSeconds)).toString();
     }
 
     private int topicThreshold() {
@@ -452,10 +439,10 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
     }
 
     private Map<String, String> firstNonEmptyMap(Map<String, String> first, Map<String, String> second) {
-        if (first != null && !first.isEmpty()) {
+        if (!first.isEmpty()) {
             return first;
         }
-        return second == null ? Map.of() : second;
+        return second;
     }
 
 
@@ -498,7 +485,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
             payload.put("workspaceGroupId", groupId);
             addWorkspaceName(payload, groupId);
             String url = payload.get("url");
-            if (StringUtils.hasText(url)) payload.put("url", org.springframework.web.util.UriComponentsBuilder.fromUriString(url)
+            payload.put("url", org.springframework.web.util.UriComponentsBuilder.fromUriString(url)
                     .replaceQueryParam("workspaceGroupId", java.net.URLEncoder.encode(groupId, StandardCharsets.UTF_8))
                     .build().toUriString());
         }
@@ -560,7 +547,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
     private ResolvedDeploymentBranding deploymentBranding(
             NotificationIntent intent) {
         Map<String, String> payload =
-                intent == null || intent.payload() == null
+                intent.payload() == null
                         ? Map.of()
                         : intent.payload();
         String productName = firstNonBlank(
@@ -596,7 +583,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
 
     private void putIfText(Map<String, String> payload, String key, String value) {
         String normalized = safeText(value);
-        if (StringUtils.hasText(key) && StringUtils.hasText(normalized)) {
+        if (StringUtils.hasText(normalized)) {
             payload.put(key, normalized);
         }
     }
@@ -613,27 +600,19 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
     }
 
     private String canonicalPayload(Map<String, String> payload) {
-        if (payload == null || payload.isEmpty()) {
-            return "";
-        }
         return payload.entrySet().stream()
                 .sorted(Comparator.comparing(Map.Entry::getKey))
                 .map(entry -> safeText(entry.getKey()) + "=" + safeText(entry.getValue()))
-                .reduce((left, right) -> left + "\n" + right)
-                .orElse("");
+                .collect(java.util.stream.Collectors.joining("\n"));
     }
 
     static String sha256(String value) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hashed = digest.digest(safeText(value).getBytes(StandardCharsets.UTF_8));
-            StringBuilder builder = new StringBuilder();
-            for (byte item : hashed) {
-                builder.append(String.format("%02x", item));
-            }
-            return builder.toString();
-        } catch (Exception ignored) {
-            return Integer.toHexString(safeText(value).hashCode());
+            return java.util.HexFormat.of().formatHex(hashed);
+        } catch (java.security.NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
         }
     }
 
@@ -646,7 +625,7 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
     }
 
     private static String firstNonBlank(String... values) {
-        for (String value : values == null ? new String[0] : values) {
+        for (String value : values) {
             String normalized = safeText(value);
             if (StringUtils.hasText(normalized)) {
                 return normalized;

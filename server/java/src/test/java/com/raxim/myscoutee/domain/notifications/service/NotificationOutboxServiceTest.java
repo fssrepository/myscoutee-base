@@ -586,6 +586,114 @@ class NotificationOutboxServiceTest {
         verify(repo).save(any(NotificationOutboxItem.class));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void retriedInsertReusesReceiptAndKeepsInboxEvenWhenPendingMetricFails() {
+        var repo = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        ObjectProvider<UserNotificationService> inbox = org.mockito.Mockito.mock(ObjectProvider.class);
+        ObjectProvider<NotificationRuleRegistry> metrics = org.mockito.Mockito.mock(ObjectProvider.class);
+        ObjectProvider<com.raxim.myscoutee.domain.integrations.api.RoleAttentionEvents> events =
+                org.mockito.Mockito.mock(ObjectProvider.class);
+        var registry = org.mockito.Mockito.mock(NotificationRuleRegistry.class);
+        var notices = org.mockito.Mockito.mock(UserNotificationService.class);
+        var hooks = org.mockito.Mockito.mock(com.raxim.myscoutee.domain.integrations.api.RoleAttentionEvents.class);
+        when(events.getObject()).thenReturn(hooks);
+        when(metrics.getIfAvailable()).thenReturn(null, registry);
+        when(inbox.getIfAvailable()).thenReturn(null, notices);
+        org.mockito.Mockito.doThrow(new IllegalStateException("offline")).doNothing()
+                .when(registry).refreshOutboxPendingCount();
+        var service = new NotificationOutboxService(repo, null, null, null, inbox);
+        service.setIntegrationWebhooks(events);
+        service.setNotificationRuleRegistryServiceProvider(metrics);
+        var receipt = new NotificationOutboxItem();
+        receipt.setId("existing");
+        receipt.setRecipientUserIds(List.of("first"));
+        when(repo.findById(anyString())).thenReturn(Optional.empty(), Optional.of(receipt));
+        when(repo.insert(any(NotificationOutboxItem.class))).thenThrow(new org.springframework.dao.DuplicateKeyException("race"));
+        var request = intent(List.of("first"), Map.of());
+        assertThat(service.enqueueOnce("op", request)).containsSame(receipt);
+        for (String kind : List.of("operator", "app-admin", "contact")) {
+            receipt.setEntityType(kind);
+            assertThat(service.enqueueOnce("op", request)).containsSame(receipt);
+        }
+        verify(repo).insert(any(NotificationOutboxItem.class));
+        verify(notices, org.mockito.Mockito.times(3)).materialize(receipt);
+        verify(hooks, org.mockito.Mockito.times(2)).enqueueRoleAttention(any());
+        assertThat(JobGroupContext.call("g", NotificationOutbox::wakeupStreamKey)).endsWith(":g");
+    }
+
+    @Test
+    void repositoryMergeKeepsSnapshotsAndDoesNotConvertTopicsToMulticast() {
+        var repo = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        var config = org.mockito.Mockito.mock(AuthenticationMode.class);
+        var huawei = org.mockito.Mockito.mock(HuaweiPushDelivery.class);
+        var accounts = org.mockito.Mockito.mock(AccountNotifications.class);
+        var service = new NotificationOutboxService(repo);
+        var old = new NotificationOutboxItem();
+        old.setId("pending");
+        old.setRecipientUserIds(List.of("one"));
+        old.setPayload(Map.of("multicastThreshold", "2"));
+        old.setFirebaseDeliveryRequested(true);
+        old.setNotificationType("chat-message");
+        when(repo.findFirstByCollapseKeyAndStatusInAndCreatedDateGreaterThanEqualOrderByCreatedDateAsc(
+                anyString(), anyCollection(), anyString())).thenReturn(Optional.of(old));
+        when(repo.save(any(NotificationOutboxItem.class))).thenAnswer(call -> call.getArgument(0));
+        service.enqueue(intent(List.of("one"), Map.of()));
+        assertThat(old.getFirebaseDevices()).isEmpty();
+        when(config.isFirebaseEnabled()).thenReturn(true, false);
+        when(huawei.available()).thenReturn(false, true);
+        when(accounts.recipients(any())).thenReturn(List.of(
+                new Recipient("two", "", "", true, List.of(new Device("web", "token", true)))));
+        service.configureDelivery(config, accounts, null);
+        service.setHuaweiPushDelivery(huawei);
+        service.enqueue(intent(List.of("one", "two"), Map.of()));
+        assertThat(old.getFirebaseDevices()).containsOnlyKeys("two");
+        assertThat(old.getFirebaseDevices().get("two")).containsEntry("web", NotificationOutbox.sha256("token"));
+        assertThat(old.getDeliveryStrategy()).isEqualTo("multicast");
+        old.setDeliveryStrategy("topic");
+        service.enqueue(intent(List.of("two", "three"), Map.of()));
+        assertThat(old.getDeliveryStrategy()).isEqualTo("topic");
+        assertThat(old.getFirebaseDevices().get("two")).containsKey("web");
+    }
+
+    @Test
+    void missingOrInvalidBrandingUsesDeploymentButLegacySnapshotsKeepTheirOwnLogo() {
+        var repo = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        when(repo.save(any(NotificationOutboxItem.class))).thenAnswer(call -> call.getArgument(0));
+        var settings = org.mockito.Mockito.mock(PlatformParametersService.class);
+        var service = new NotificationOutboxService(repo, null, settings);
+        var brand = org.mockito.Mockito.mock(DeploymentBrandingResolver.class);
+        when(brand.resolve()).thenReturn(new ResolvedDeploymentBranding("Current", "/current", 2L));
+        service.setDeploymentBrandingResolver(brand);
+        assertThat(service.enqueue(null)).isEmpty();
+        assertThat(service.enqueueInGroup(null)).isEmpty();
+        for (var payload : List.of(Map.of("productName", "Old", "productBrandingRevision", "1"),
+                Map.of("productLogoUrl", "/old", "productBrandingRevision", "1"),
+                Map.of("productName", "Old", "productLogoUrl", "/old", "productBrandingRevision", "-1"))) {
+            assertThat(service.enqueue(intent(List.of("first"), payload)).orElseThrow().getIconUrl()).isEqualTo("/asset.webp");
+        }
+        service.configureDelivery(null, org.mockito.Mockito.mock(AccountNotifications.class), null);
+        var legacy = topicIntent("news", "topic:news", null, Map.of(
+                "product_name", "Earlier", "product_logo_url", "/old", "product_branding_revision", "0"));
+        assertThat(service.enqueue(legacy).orElseThrow().getIconUrl()).isEqualTo("/old");
+        verify(brand, org.mockito.Mockito.times(3)).resolve();
+        verify(settings).notificationTopicThreshold(1000);
+        service.setMongoTemplate(org.mockito.Mockito.mock(MongoTemplate.class));
+        when(repo.findFirstByCollapseKeyAndStatusInAndCreatedDateGreaterThanEqualOrderByCreatedDateAsc(
+                anyString(), anyCollection(), anyString())).thenReturn(Optional.of(new NotificationOutboxItem()));
+        assertThat(service.enqueue(intent(List.of("only"), null)).orElseThrow().getId()).isNotBlank();
+    }
+
+    @Test
+    void unavailableDigestProviderCannotProduceAnIncompatibleReceipt() {
+        try (var provider = org.mockito.Mockito.mockStatic(java.security.MessageDigest.class)) {
+            provider.when(() -> java.security.MessageDigest.getInstance("SHA-256"))
+                    .thenThrow(new java.security.NoSuchAlgorithmException("unavailable"));
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> NotificationOutbox.sha256("operation"))
+                    .isInstanceOf(IllegalStateException.class).hasCauseInstanceOf(java.security.NoSuchAlgorithmException.class);
+        }
+    }
+
     private NotificationIntent intent(List<String> recipientUserIds, Map<String, String> payload) {
         return new NotificationIntent(
                 "asset-review",
