@@ -155,7 +155,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
             return "";
         }
         Instant resolvedNow = now == null ? Instant.now() : now;
-        String mode = safeText(timing.getMode()).toLowerCase();
+        String mode = safeText(timing.getMode()).toLowerCase(java.util.Locale.ROOT);
         if ("interval".equals(mode)) {
             Instant lastRunAt = parseInstant(rule.getRunState() == null ? null : rule.getRunState().getLastRunAtIso());
             Instant occurrence = intervalOccurrence(timing, lastRunAt, resolvedNow, false);
@@ -198,7 +198,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
             return false;
         }
 
-        String mode = safeText(timing.getMode()).toLowerCase();
+        String mode = safeText(timing.getMode()).toLowerCase(java.util.Locale.ROOT);
         if ("interval".equals(mode)) {
             Instant lastRunAt = parseInstant(rule.getRunState() == null ? null : rule.getRunState().getLastRunAtIso());
             Instant occurrence = intervalOccurrence(timing, lastRunAt, resolvedNow, true);
@@ -584,51 +584,47 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
                 continue;
             }
             NotificationRuleConfig current = existingByKey.get(ruleKey);
-            if (current == null) {
-                throw new org.springframework.web.server.ResponseStatusException(
-                        org.springframework.http.HttpStatus.BAD_REQUEST, "Job is not seeded for this group.");
+            if (current == null) throw unknownRule();
+            Update update = editableFields(current, incoming)
+                    .set("updatedDate", nowIso)
+                    .set("updatedUser", firstNonBlank(actorUserId, SYSTEM_USER));
+            if (Boolean.FALSE.equals(current.getEnabled()) && Boolean.TRUE.equals(incoming.getEnabled())
+                    && current.getRunState() != null && current.getRunState().getScheduleStartsAtIso() != null) {
+                update.set("runState.scheduleStartsAtIso", nowIso);
             }
-            boolean reactivated = Boolean.FALSE.equals(current.getEnabled()) && Boolean.TRUE.equals(incoming.getEnabled())
-                    && current.getRunState() != null && current.getRunState().getScheduleStartsAtIso() != null;
-            NotificationRuleConfig merged = current;
-            mergeEditableFields(merged, incoming);
-            if (!StringUtils.hasText(merged.getCreatedDate())) {
-                merged.setCreatedDate(nowIso);
-            }
-            if (!StringUtils.hasText(merged.getCreatedUser())) {
-                merged.setCreatedUser(firstNonBlank(actorUserId, SYSTEM_USER));
-            }
-            merged.setUpdatedDate(nowIso);
-            merged.setUpdatedUser(firstNonBlank(actorUserId, SYSTEM_USER));
-            saveEditableFields(merged, reactivated);
+            var saved = mongoTemplate.findAndModify(Query.query(ruleCriteria(ruleKey)), update,
+                    FindAndModifyOptions.options().returnNew(true), NotificationRuleConfig.class);
+            if (saved == null) throw unknownRule();
+            existingByKey.put(ruleKey, saved);
         }
         return rules();
     }
 
-    private NotificationRuleConfig saveEditableFields(NotificationRuleConfig rule, boolean reactivated) {
-        Update update = new Update()
-                .set("label", rule.getLabel())
-                .set("category", rule.getCategory())
-                .set("description", rule.getDescription())
-                .set("actionKey", rule.getActionKey())
-                .set("triggerKind", rule.getTriggerKind())
-                .set("enabled", rule.getEnabled())
-                .set("manualRunEnabled", rule.getManualRunEnabled())
-                .set("adminManageable", rule.getAdminManageable())
-                .set("priority", rule.getPriority())
-                .set("channels", rule.getChannels())
-                .set("timing", rule.getTiming())
-                .set("scheduleSlots", rule.getScheduleSlots())
-                .set("parameters", rule.getParameters())
-                .set("message", rule.getMessage())
-                .set("updatedDate", rule.getUpdatedDate())
-                .set("updatedUser", rule.getUpdatedUser());
-        if (reactivated) update.set("runState.scheduleStartsAtIso", rule.getUpdatedDate());
-        return mongoTemplate.findAndModify(
-                Query.query(ruleCriteria(safeText(rule.getRuleKey()))),
-                update,
-                FindAndModifyOptions.options().returnNew(true),
-                NotificationRuleConfig.class);
+    private org.springframework.web.server.ResponseStatusException unknownRule() {
+        return new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "Job is not seeded for this group.");
+    }
+
+    private Update editableFields(NotificationRuleConfig current, NotificationRuleConfig source) {
+        var timing = normalizeTiming(source.getTiming(), source.getTriggerKind());
+        var update = new Update()
+                .set("label", firstNonBlank(source.getLabel(), current.getLabel()))
+                .set("category", firstNonBlank(source.getCategory(), current.getCategory()))
+                .set("description", safeText(source.getDescription()))
+                .set("actionKey", firstNonBlank(source.getActionKey(), current.getActionKey()))
+                .set("triggerKind", firstNonBlank(source.getTriggerKind(), current.getTriggerKind()))
+                .set("enabled", Boolean.TRUE.equals(source.getEnabled()))
+                .set("manualRunEnabled", Boolean.TRUE.equals(source.getManualRunEnabled()))
+                .set("adminManageable", resolveAdminManageable(source, current))
+                .set("priority", valueOrDefault(source.getPriority(), valueOrDefault(current.getPriority(), 1000)))
+                .set("channels", normalizeChannels(source.getChannels()))
+                .set("timing", timing)
+                .set("scheduleSlots", normalizeScheduleSlots(source.getScheduleSlots(), timing))
+                .set("message", normalizeMessage(source.getMessage()));
+        if (source.getParameters() != null && !source.getParameters().isEmpty()) {
+            update.set("parameters", normalizeParameters(source.getParameters()));
+        }
+        return update;
     }
 
     private String i18nSegment(String value) {
@@ -636,33 +632,13 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
                 .replaceAll("([a-z0-9])([A-Z])", "$1.$2")
                 .replaceAll("[^a-zA-Z0-9]+", ".")
                 .transform(edgeText -> org.springframework.util.StringUtils.trimLeadingCharacter(org.springframework.util.StringUtils.trimTrailingCharacter(edgeText, '.'), '.'))
-                .toLowerCase();
+                .toLowerCase(java.util.Locale.ROOT);
     }
 
-
-    private void mergeEditableFields(NotificationRuleConfig target, NotificationRuleConfig source) {
-        target.setRuleKey(firstNonBlank(source.getRuleKey(), target.getRuleKey()));
-        target.setLabel(firstNonBlank(source.getLabel(), target.getLabel()));
-        target.setCategory(firstNonBlank(source.getCategory(), target.getCategory()));
-        target.setDescription(safeText(source.getDescription()));
-        target.setActionKey(firstNonBlank(source.getActionKey(), target.getActionKey()));
-        target.setTriggerKind(firstNonBlank(source.getTriggerKind(), target.getTriggerKind()));
-        target.setEnabled(Boolean.TRUE.equals(source.getEnabled()));
-        target.setManualRunEnabled(Boolean.TRUE.equals(source.getManualRunEnabled()));
-        target.setAdminManageable(resolveAdminManageable(source, target));
-        target.setPriority(valueOrDefault(source.getPriority(), valueOrDefault(target.getPriority(), 1000)));
-        target.setChannels(normalizeChannels(source.getChannels()));
-        target.setTiming(normalizeTiming(source.getTiming(), source.getTriggerKind()));
-        target.setScheduleSlots(normalizeScheduleSlots(source.getScheduleSlots(), target.getTiming()));
-        if (source.getParameters() != null && !source.getParameters().isEmpty()) {
-            target.setParameters(normalizeParameters(source.getParameters()));
-        }
-        target.setMessage(normalizeMessage(source.getMessage()));
-    }
 
     private List<NotificationRuleConfig.ParameterField> normalizeParameters(List<NotificationRuleConfig.ParameterField> source) {
         List<NotificationRuleConfig.ParameterField> fields = new ArrayList<>();
-        for (NotificationRuleConfig.ParameterField field : source == null ? List.<NotificationRuleConfig.ParameterField>of() : source) {
+        for (NotificationRuleConfig.ParameterField field : source) {
             if (field == null) {
                 continue;
             }
@@ -691,11 +667,12 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private NotificationRuleConfig.DeliveryChannels normalizeChannels(NotificationRuleConfig.DeliveryChannels source) {
+        if (source == null) source = new NotificationRuleConfig.DeliveryChannels();
         NotificationRuleConfig.DeliveryChannels channels = new NotificationRuleConfig.DeliveryChannels();
-        channels.setPushEnabled(Boolean.TRUE.equals(source == null ? null : source.getPushEnabled()));
-        channels.setEmailEnabled(Boolean.TRUE.equals(source == null ? null : source.getEmailEnabled()));
-        channels.setInAppEnabled(Boolean.TRUE.equals(source == null ? null : source.getInAppEnabled()));
-        channels.setSupportChatEnabled(Boolean.TRUE.equals(source == null ? null : source.getSupportChatEnabled()));
+        channels.setPushEnabled(Boolean.TRUE.equals(source.getPushEnabled()));
+        channels.setEmailEnabled(Boolean.TRUE.equals(source.getEmailEnabled()));
+        channels.setInAppEnabled(Boolean.TRUE.equals(source.getInAppEnabled()));
+        channels.setSupportChatEnabled(Boolean.TRUE.equals(source.getSupportChatEnabled()));
         return channels;
     }
 
@@ -710,40 +687,38 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private NotificationRuleConfig.Timing normalizeTiming(NotificationRuleConfig.Timing source, String triggerKind) {
+        if (source == null) source = new NotificationRuleConfig.Timing();
         NotificationRuleConfig.Timing timing = new NotificationRuleConfig.Timing();
-        String mode = safeText(source == null ? null : source.getMode()).toLowerCase();
+        String mode = safeText(source.getMode()).toLowerCase(java.util.Locale.ROOT);
         if (!Set.of("immediate", "delay", "interval", "yearly", "manual").contains(mode)) {
             mode = "scheduled_process".equals(safeText(triggerKind)) ? "interval" : "immediate";
         }
         timing.setMode(mode);
-        timing.setDelayMinutes(Math.max(0, valueOrDefault(source == null ? null : source.getDelayMinutes(), 0)));
-        IntervalSpec interval = intervalSpec(
-                source == null ? null : source.getIntervalAmount(),
-                source == null ? null : source.getIntervalUnit(),
-                source == null ? null : source.getIntervalSeconds(),
-                source == null ? null : source.getIntervalMinutes());
+        timing.setDelayMinutes(Math.max(0, valueOrDefault(source.getDelayMinutes(), 0)));
+        IntervalSpec interval = intervalSpec(source);
         timing.setIntervalMinutes(interval.minutes());
         timing.setIntervalSeconds(interval.seconds());
         timing.setIntervalAmount(interval.amount());
         timing.setIntervalUnit(interval.unit());
-        timing.setMonth(clamp(valueOrDefault(source == null ? null : source.getMonth(), 1), 1, 12));
-        timing.setDayOfMonth(clamp(valueOrDefault(source == null ? null : source.getDayOfMonth(), 1), 1, 31));
-        timing.setTime(normalizeTime(source == null ? null : source.getTime()));
-        timing.setTimezone(firstNonBlank(source == null ? null : source.getTimezone(), "UTC"));
+        timing.setMonth(clamp(valueOrDefault(source.getMonth(), 1), 1, 12));
+        timing.setDayOfMonth(clamp(valueOrDefault(source.getDayOfMonth(), 1), 1, 31));
+        timing.setTime(normalizeTime(source.getTime()));
+        timing.setTimezone(firstNonBlank(source.getTimezone(), "UTC"));
         timing.setCronExpression(firstNonBlank(
-                source == null ? null : source.getCronExpression(),
+                source.getCronExpression(),
                 toIntervalExpression(interval, timing.getTime())));
         return timing;
     }
 
     private NotificationRuleConfig.MessageTemplate normalizeMessage(NotificationRuleConfig.MessageTemplate source) {
+        if (source == null) source = new NotificationRuleConfig.MessageTemplate();
         NotificationRuleConfig.MessageTemplate message = new NotificationRuleConfig.MessageTemplate();
-        message.setPushTitle(safeText(source == null ? null : source.getPushTitle()));
-        message.setPushBody(safeText(source == null ? null : source.getPushBody()));
-        message.setEmailTemplateKey(safeText(source == null ? null : source.getEmailTemplateKey()));
-        message.setEmailSubject(safeText(source == null ? null : source.getEmailSubject()));
-        message.setEmailBody(safeText(source == null ? null : source.getEmailBody()));
-        message.setCtaPath(firstNonBlank(source == null ? null : source.getCtaPath(), "/game"));
+        message.setPushTitle(safeText(source.getPushTitle()));
+        message.setPushBody(safeText(source.getPushBody()));
+        message.setEmailTemplateKey(safeText(source.getEmailTemplateKey()));
+        message.setEmailSubject(safeText(source.getEmailSubject()));
+        message.setEmailBody(safeText(source.getEmailBody()));
+        message.setCtaPath(firstNonBlank(source.getCtaPath(), "/game"));
         return message;
     }
 
@@ -788,10 +763,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private boolean usesFallbackRunWindow(NotificationRuleConfig.Timing timing) {
-        if (timing == null) {
-            return false;
-        }
-        String mode = safeText(timing.getMode()).toLowerCase();
+        String mode = safeText(timing.getMode()).toLowerCase(java.util.Locale.ROOT);
         return !"interval".equals(mode) && !"yearly".equals(mode) && !"manual".equals(mode);
     }
 
@@ -937,7 +909,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private String normalizeTerminalStatus(String status) {
-        return switch (safeText(status).toLowerCase()) {
+        return switch (safeText(status).toLowerCase(java.util.Locale.ROOT)) {
             case "failed" -> "failed";
             case "skipped" -> "skipped";
             default -> "completed";
@@ -1016,7 +988,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private String normalizeFrequency(String value) {
-        String normalized = safeText(value).toLowerCase();
+        String normalized = safeText(value).toLowerCase(java.util.Locale.ROOT);
         return Set.of("one-time", "daily", "weekly", "bi-weekly", "monthly", "yearly").contains(normalized) ? normalized : "daily";
     }
 

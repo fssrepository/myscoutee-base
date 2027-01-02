@@ -245,6 +245,172 @@ class NotificationRuleRegistryServiceTest {
     }
 
     @Test
+    void editsAreOrderedAndPartialSavesRefreshTheSnapshotWithoutReplacingWorkerFields() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var mongo = mock(MongoTemplate.class);
+        var service = new NotificationRuleRegistryService(repository, null, mongo, null);
+        var z = scheduled("z");
+        var b = scheduled("b");
+        var local = scheduled("local");
+        local.setPriority(1);
+        b.setPriority(1);
+        local.setLabel("existing");
+        local.setEnabled(false);
+        org.springframework.test.util.ReflectionTestUtils.setField(local, "runState", null);
+        var blank = scheduled(" ");
+        when(repository.findByBaseGroupId(null)).thenReturn(java.util.Arrays.asList(z, null, local, b, blank));
+        assertThat(service.saveRules(null, "")).containsExactly(b, local, z);
+        assertThat(service.saveRules(java.util.List.of(), "")).containsExactly(b, local, z);
+        service.watchScheduling(mock(com.raxim.myscoutee.common.config.mongo.MongoChangeStreamService.class),
+                new com.raxim.myscoutee.common.config.mongo.ScheduledMongoSessionRunner("same", "same"));
+        var edit = scheduled(" local ");
+        edit.setAdminManageable(true);
+        var submittedHistory = new NotificationRuleConfig.RunHistoryEntry();
+        submittedHistory.setStatus("completed");
+        edit.setRunHistory(java.util.List.of(submittedHistory));
+        var saved = scheduled("local");
+        saved.setLabel("new label");
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class))).thenReturn(saved);
+        when(repository.findAll()).thenReturn(java.util.List.of(saved));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                service.saveRules(java.util.Arrays.asList(null, blank, edit, edit, scheduled("missing")), " "))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("400");
+        assertThat(local.getEnabled()).isFalse();
+        assertThat(service.hasEnabledScheduledRule(java.util.Set.of("local"))).isTrue();
+        verify(repository).findAll();
+        var changes = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).findAndModify(any(Query.class), changes.capture(), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class));
+        assertThat(changes.getAllValues().getFirst().getUpdateObject().get("$set", Document.class))
+                .containsEntry("label", "existing").containsEntry("updatedUser", "notification-registry")
+                .containsEntry("adminManageable", true).doesNotContainKeys("runState", "runHistory", "parameters");
+        assertThat(local.getRunHistory()).isEmpty();
+        assertThat(changes.getValue().getUpdateObject().get("$set", Document.class)).containsEntry("label", "new label");
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class))).thenReturn(null);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.saveRules(java.util.List.of(edit), "operator"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class).hasMessageContaining("400");
+    }
+
+    @Test
+    void explicitParametersKeepOptionsAndNormalizeNumbersTextAndTranslationKeys() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var mongo = mock(MongoTemplate.class);
+        var service = new NotificationRuleRegistryService(repository, null, mongo, null);
+        var current = scheduled("digest");
+        current.setAdminManageable(true);
+        when(repository.findByBaseGroupId(null)).thenReturn(java.util.List.of(current));
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class))).thenReturn(current);
+        var edit = scheduled("digest");
+        var text = new NotificationRuleConfig.ParameterField();
+        text.setKey(" field ");
+        text.setValueType(" text ");
+        text.setGroup(" #HTTP  Status2Code-- ");
+        text.setTextValue(" value ");
+        var option = new NotificationRuleConfig.ParameterOption();
+        option.setLabelKey("option.v");
+        text.setOptions(java.util.List.of(option));
+        var empty = new NotificationRuleConfig.ParameterField();
+        var count = new NotificationRuleConfig.ParameterField();
+        count.setKey("n");
+        count.setReadOnly(true);
+        count.setNumberValue(1.5);
+        var missing = new NotificationRuleConfig.ParameterField();
+        missing.setKey("default");
+        missing.setOptions(null);
+        var invalid = new NotificationRuleConfig.ParameterField();
+        invalid.setKey("invalid");
+        invalid.setNumberValue(Double.NaN);
+        org.springframework.test.util.ReflectionTestUtils.setField(invalid, "options", null);
+        edit.setParameters(java.util.Arrays.asList(null, empty, text, count, missing, invalid));
+        service.saveRules(java.util.List.of(edit), "admin");
+        var changes = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).findAndModify(any(Query.class), changes.capture(), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class));
+        var fields = changes.getValue().getUpdateObject().get("$set", Document.class);
+        assertThat(fields).containsEntry("adminManageable", true);
+        var params = fields.getList("parameters", NotificationRuleConfig.ParameterField.class);
+        assertThat(params).extracting(NotificationRuleConfig.ParameterField::getKey)
+                .containsExactly("field", "n", "default", "invalid");
+        assertThat(params.get(0).getGroupKey()).isEqualTo("admin.params.group.http.status2.code");
+        assertThat(params.get(0).getLabelKey()).isEqualTo("admin.params.field.field");
+        assertThat(params.get(0).getTextValue()).isEqualTo("value");
+        assertThat(params.get(0).getOptions()).containsExactly(option);
+        assertThat(params.get(1).getNumberValue()).isEqualTo(1.5);
+        assertThat(params.get(1).getReadOnly()).isTrue();
+        assertThat(params.get(2).getNumberValue()).isZero();
+        assertThat(params.get(3).getNumberValue()).isZero();
+        assertThat(params.get(3).getOptions()).isEmpty();
+    }
+
+    @Test
+    void legacyEditsAndEmptyCalendarsUseDefaultsWithoutWritingMissingParameters() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var mongo = mock(MongoTemplate.class);
+        var service = new NotificationRuleRegistryService(repository, null, mongo, null);
+        var current = scheduled("digest");
+        when(repository.findByBaseGroupId(null)).thenReturn(java.util.List.of(current));
+        when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(current));
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class))).thenReturn(current);
+        assertThat(service.resolveAdminManageable(null, null)).isFalse();
+        var edit = scheduled("digest");
+        for (String property : java.util.List.of("timing", "message", "channels", "scheduleSlots", "parameters"))
+            org.springframework.test.util.ReflectionTestUtils.setField(edit, property, null);
+        service.saveRules(java.util.List.of(edit), "operator");
+        var changes = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).findAndModify(any(Query.class), changes.capture(), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class));
+        var fields = changes.getValue().getUpdateObject().get("$set", Document.class);
+        assertThat(fields).doesNotContainKey("parameters");
+        assertThat(fields.get("message", NotificationRuleConfig.MessageTemplate.class).getCtaPath()).isEqualTo("/game");
+        assertThat(fields.get("channels", NotificationRuleConfig.DeliveryChannels.class).getPushEnabled()).isFalse();
+        assertThat(fields.get("timing", NotificationRuleConfig.Timing.class).getMode()).isEqualTo("immediate");
+        var slot = new NotificationRuleConfig.ScheduleSlot();
+        current.setScheduleSlots(java.util.List.of(slot));
+        for (String frequency : java.util.List.of("monthly", "yearly", "bi-weekly")) {
+            slot.setFrequency(frequency);
+            assertThat(service.shouldRunScheduledRule("digest", Instant.parse("2026-03-01T10:00:00Z"))).isTrue();
+        }
+        edit.setTiming(null);
+        edit.setScheduleSlots(null);
+        edit.setChannels(null);
+        edit.setMessage(null);
+        edit.setParameters(null);
+        edit.setRunHistory(null);
+        assertThat(edit.getTiming()).isNotNull();
+        assertThat(edit.getScheduleSlots()).isEmpty();
+        assertThat(edit.getChannels()).isNotNull();
+        assertThat(edit.getMessage()).isNotNull();
+        assertThat(edit.getParameters()).isEmpty();
+        assertThat(edit.getRunHistory()).isEmpty();
+    }
+
+    @Test
+    void skippedLegacyRunHasZeroDurationForMalformedStartAndRetainsPendingClaims() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var mongo = mock(MongoTemplate.class);
+        var telemetry = mock(AdminTelemetryService.class);
+        var service = new NotificationRuleRegistryService(repository, mock(AdminNotificationSocketSessionRegistry.class),
+                mongo, telemetry);
+        var rule = scheduled("digest");
+        rule.getRunState().setStartedAtIso("invalid");
+        when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(rule));
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class))).thenReturn(rule);
+        assertThat(service.recordRun("digest", 3, "skipped", "later", "worker")).isSameAs(rule);
+        var changes = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).findAndModify(any(Query.class), changes.capture(), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class));
+        var fields = changes.getValue().getUpdateObject().get("$set", Document.class);
+        assertThat(fields).containsEntry("runState.durationMillis", 0L).doesNotContainKey("runState.pendingClaimedCount");
+        verify(telemetry).record(eq("jobs.run.skipped"), eq("jobs"), eq("digest"), eq("worker"), eq(1L), any());
+    }
+
+    @Test
     void savingLargeIntervalsPreservesBothLegacyDurationsIndependently() {
         var repository = mock(NotificationRuleConfigsRepository.class);
         var mongo = mock(MongoTemplate.class);
@@ -273,8 +439,16 @@ class NotificationRuleRegistryServiceTest {
             edit.setRuleKey("digest");
             edit.setTriggerKind("scheduled_process");
             edit.setTiming(timing);
+            when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                    eq(NotificationRuleConfig.class))).thenReturn(current);
             service.saveRules(java.util.List.of(edit), "operator");
-            var normalized = current.getTiming();
+            var changes = ArgumentCaptor.forClass(Update.class);
+            verify(mongo).findAndModify(any(Query.class), changes.capture(), any(FindAndModifyOptions.class),
+                    eq(NotificationRuleConfig.class));
+            org.mockito.Mockito.clearInvocations(mongo);
+            var fields = changes.getValue().getUpdateObject().get("$set", Document.class);
+            assertThat(fields).doesNotContainKeys("parameters", "baseGroupId", "runState", "runHistory", "createdUser");
+            var normalized = fields.get("timing", NotificationRuleConfig.Timing.class);
             assertThat(normalized.getIntervalUnit()).isEqualTo(test.expectedUnit());
             assertThat(normalized.getIntervalSeconds()).isEqualTo(test.expectedSeconds());
             assertThat(normalized.getIntervalMinutes()).isEqualTo(test.expectedMinutes());
@@ -442,6 +616,8 @@ class NotificationRuleRegistryServiceTest {
             var edit = new NotificationRuleConfig();
             edit.setRuleKey("digest");
             edit.setEnabled(!scenario.equals("disable"));
+            when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                    eq(NotificationRuleConfig.class))).thenReturn(current);
             service.saveRules(java.util.List.of(edit), "operator");
             var changes = ArgumentCaptor.forClass(Update.class);
             verify(mongo).findAndModify(any(Query.class), changes.capture(), any(FindAndModifyOptions.class), eq(NotificationRuleConfig.class));
