@@ -98,6 +98,36 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
         rows.update_one = AsyncMock()
         self.db.users.find.return_value.__aiter__.return_value = []
 
+    @patch.dict(os.environ, NOTIFICATIONS_OUTBOX_BATCH_SIZE="1.5",
+                MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_START_HOUR="-2",
+                MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_END_HOUR="25")
+    async def test_local_window_boundaries_and_bounded_firebase_overrides(self):
+        self.queue()
+        for start, end, hour, inside in [
+            (8, 18, 7, False),
+            (8, 18, 8, True),
+            (8, 18, 18, False),
+            (22, 6, 23, True),
+            (22, 6, 5, True),
+            (22, 6, 6, False),
+            (22, 6, 12, False),
+            (8, 8, 3, True),
+            (0, 24, 23, True),
+            (-1, 25, 12, True),
+            (24, 24, 8, False),
+            (24, 24, 23, True),
+        ]:
+            os.environ["NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_START_HOUR"] = str(start)
+            os.environ["NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_END_HOUR"] = str(end)
+            await deliver(self.db, False, datetime(2026, 1, 5, hour).astimezone())
+            self.assertIs(self.rows.find.call_args.args[0].get("firebaseDeliveryRequested"), None if inside else False)
+            self.rows.find.return_value.sort.return_value.limit.assert_called_with(50)
+        os.environ.update(MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_START_HOUR="8",
+                          MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_END_HOUR="15")
+        for hour, inside in [(8, True), (15, False)]:
+            await deliver(self.db, False, datetime(2026, 1, 5, hour).astimezone())
+            self.assertIs(self.rows.find.call_args.args[0].get("firebaseDeliveryRequested"), None if inside else False)
+
     def queue(self, **items):
         cursor = self.rows.find.return_value.sort.return_value.limit.return_value
         cursor.__aiter__.return_value = [{}, {"_id": None}, {"_id": ""}, *[{"_id": key} for key in items]]
@@ -218,13 +248,19 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0]["userId"]["$in"] for call in self.db.users.find.call_args_list],
                          [["offline"], ["online", "offline"], ["online"]])
 
+    @patch.dict(os.environ, MYSCOUTEE_NOTIFICATIONS_INITIAL_BACKOFF_SECONDS="3")
     async def test_missing_checkpoints_retry_and_storage_errors_propagate(self):
         partial = dict(tokenSuccessCount=1, recipientUserIds=["u"], pendingCounterTracked=True)
         self.queue(first=partial, last=dict(partial, retryCount=4))
         self.assertEqual(await deliver(self.db, False, self.at), 2)
         first, last = [c.args[1]["$set"] for c in self.rows.update_one.await_args_list]
         self.assertEqual((first["status"], first["retryCount"], first["pendingCounterTracked"]), ("pending", 1, True))
-        self.assertTrue(first["nextRetryAt"])
+        delay = datetime.fromisoformat(first["nextRetryAt"]) - datetime.fromisoformat(first["updatedDate"])
+        self.assertAlmostEqual(delay.total_seconds(), 3, delta=1)
+        os.environ["MYSCOUTEE_NOTIFICATIONS_MAX_RETRIES"] = "0"
+        await deliver(self.db, False, self.at)
+        stopped = self.rows.update_one.await_args_list[-2].args[1]["$set"]
+        self.assertEqual((stopped["status"], stopped["nextRetryAt"]), ("failed", None))
         self.assertEqual((last["status"], last["nextRetryAt"]), ("failed", None))
         await deliver(self.db, True, self.at)
         self.assertEqual(self.rows.update_one.await_args.args[1]["$set"]["status"], "sent")

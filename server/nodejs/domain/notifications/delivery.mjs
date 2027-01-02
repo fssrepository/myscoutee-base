@@ -5,7 +5,14 @@ import { unseal } from '../platform/credentials.mjs';
 import { prod, text } from '../../common/bootstrap.mjs';
 import { removeRejectedDevice } from '../accounts/devices.mjs';
 import { devices, deliveryUsers, huaweiCredentials, roomPresence } from './chat.mjs';
-const option = (key, n) => Number(process.env['NOTIFICATIONS_OUTBOX_' + key] ?? n);
+function option(key, fallback, low = -2147483648, high = 2147483647, prefix = 'NOTIFICATIONS_OUTBOX_') {
+  const raw = process.env[prefix + key];
+  if (!/^[+-]?\d+$/.test(raw)) return fallback;
+  const n = Number(raw);
+  return n >= low && n <= high ? n : fallback;
+}
+const parameter = (key, fallback, low, high) =>
+  option(key, Math.min(high, Math.max(low, fallback)), low, high, 'MYSCOUTEE_NOTIFICATIONS_');
 const stamp = (ms) => new Date(ms).toISOString();
 async function messaging(db) {
   const cfg = await db
@@ -186,8 +193,8 @@ export async function deliver(db, demo, at, redis) {
     $and: ['nextRetryAt', 'lockedUntil'].map((k) => ({ $or: [{ [k]: null }, { [k]: { $lte: ts } }] })),
   };
   const hour = at.getHours(),
-    start = option('DELIVERY_WINDOW_START_HOUR', 0),
-    end = option('DELIVERY_WINDOW_END_HOUR', 24);
+    start = parameter('FIREBASE_WINDOW_START_HOUR', option('DELIVERY_WINDOW_START_HOUR', 0, 0, 24), 0, 23),
+    end = parameter('FIREBASE_WINDOW_END_HOUR', option('DELIVERY_WINDOW_END_HOUR', 24, 0, 24), 0, 24);
   if (!(start < end ? hour >= start && hour < end : hour >= start || hour < end)) due.firebaseDeliveryRequested = false;
   let count = 0;
   for await (const row of rows
@@ -218,9 +225,10 @@ export async function deliver(db, demo, at, redis) {
     } catch {
       const n = (item.retryCount || 0) + 1;
       Object.assign(fields, { status: 'failed', retryCount: n, nextRetryAt: null, lastError: 'Push delivery failed.' });
-      if (n < option('MAX_RETRIES', 5)) {
+      if (n < parameter('MAX_RETRIES', Math.max(1, option('MAX_RETRIES', 5)), 0, 20)) {
+        const seconds = parameter('INITIAL_BACKOFF_SECONDS', Math.trunc(option('RETRY_BASE_MS', 60000) / 1000), 1, 86400);
         const nextRetryAt = stamp(
-          Date.now() + Math.max(1000, option('RETRY_BASE_MS', 60000)) * 2 ** Math.min(n - 1, 8),
+          Date.now() + seconds * 1000 * 2 ** Math.min(n - 1, 8),
         );
         Object.assign(fields, { status: 'pending', nextRetryAt, pendingCounterTracked: !!item.pendingCounterTracked });
       }

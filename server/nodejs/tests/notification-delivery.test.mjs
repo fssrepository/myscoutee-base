@@ -92,11 +92,49 @@ test('Huawei verifies grants and only removes a device named in a consistent rep
   assert.deepEqual(replies, []);
 });
 
+test('push hours use local time, bounded settings and the optional Firebase override', async t => {
+  const prior = process.env;
+  process.env = { ...prior, NOTIFICATIONS_OUTBOX_BATCH_SIZE: '1.5',
+    MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_START_HOUR: '-2', MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_END_HOUR: '25' };
+  t.after(() => { process.env = prior; });
+  const { db, rows } = queue({});
+  const find = t.mock.method(rows, 'find');
+  for (const [start, end, hour, inside] of [
+    [8, 18, 7, false],
+    [8, 18, 8, true],
+    [8, 18, 18, false],
+    [22, 6, 23, true],
+    [22, 6, 5, true],
+    [22, 6, 6, false],
+    [22, 6, 12, false],
+    [8, 8, 3, true],
+    [0, 24, 23, true],
+    [-1, 25, 12, true],
+    [24, 24, 8, false],
+    [24, 24, 23, true],
+  ]) {
+    process.env.NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_START_HOUR = String(start);
+    process.env.NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_END_HOUR = String(end);
+    rows.now = new Date(2026, 0, 5, hour);
+    await deliver(db, false, rows.now);
+    assert.equal(find.mock.calls.at(-1).arguments[0].firebaseDeliveryRequested, inside ? undefined : false);
+  }
+  process.env.MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_START_HOUR = '8';
+  process.env.MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_END_HOUR = '15';
+  rows.now = new Date(2026, 0, 5, 15);
+  await deliver(db, false, rows.now);
+  assert.equal(find.mock.calls.at(-1).arguments[0].firebaseDeliveryRequested, false);
+  rows.now = new Date(2026, 0, 5, 8);
+  await deliver(db, false, rows.now);
+  assert.equal(find.mock.calls.at(-1).arguments[0].firebaseDeliveryRequested, undefined);
+});
+
 function queue(items) {
   const claims = [], updates = [], reads = [];
   const rows = {
+    now: at,
     updateMany: async (filter, update) => {
-      assert.deepEqual(filter, { baseGroupId: null, status: 'running', lockedUntil: { $lte: at.toISOString() } });
+      assert.deepEqual(filter, { baseGroupId: null, status: 'running', lockedUntil: { $lte: rows.now.toISOString() } });
       assert.equal(update.$set.status, 'pending');
     },
     find: filter => ({
@@ -245,19 +283,28 @@ test('only legacy chat delivery rechecks current presence using the fallback roo
   assert.deepEqual(reads, [['offline'], ['online', 'offline'], ['online']]);
 });
 
-test('missing checkpoints retry up to the configured limit, demo avoids dispatch and storage errors propagate', async () => {
+test('missing checkpoints retry up to the configured limit, demo avoids dispatch and storage errors propagate', async t => {
+  const prior = process.env;
+  process.env = { ...prior, MYSCOUTEE_NOTIFICATIONS_INITIAL_BACKOFF_SECONDS: '3' };
+  t.after(() => { process.env = prior; });
   const partial = { tokenSuccessCount: 1, recipientUserIds: ['u'], pendingCounterTracked: true };
   const { db, updates, rows } = queue({ first: partial, last: { ...partial, retryCount: 4 } });
   assert.equal(await deliver(db, false, at), 2);
   assert.equal(updates[0].$set.status, 'pending');
   assert.equal(updates[0].$set.retryCount, 1);
   assert.equal(updates[0].$set.pendingCounterTracked, true);
-  assert.ok(updates[0].$set.nextRetryAt);
+  const first = updates[0].$set;
+  assert.ok(Math.abs(Date.parse(first.nextRetryAt) - Date.parse(first.updatedDate) - 3000) < 1000);
   assert.equal(updates[1].$set.status, 'failed');
   assert.equal(updates[1].$set.nextRetryAt, null);
   assert.deepEqual(updates[1].$unset, { lockedUntil: '' });
   await deliver(db, true, at);
   assert.equal(updates[2].$set.status, 'sent');
+  process.env.MYSCOUTEE_NOTIFICATIONS_MAX_RETRIES = '0';
+  await deliver(db, false, at);
+  assert.equal(updates.at(-2).query._id, 'first');
+  assert.equal(updates.at(-2).$set.status, 'failed');
+  assert.equal(updates.at(-2).$set.nextRetryAt, null);
   rows.updateOne = async () => { throw Error('finish'); };
   await assert.rejects(deliver(db, true, at), /finish/);
   rows.findOneAndUpdate = async () => { throw Error('claim'); };

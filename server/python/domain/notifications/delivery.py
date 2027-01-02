@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 import unicodedata
 from datetime import UTC, datetime, timedelta
@@ -16,11 +17,16 @@ from .chat import devices, digest, delivery_users, huawei_credentials, offline_m
 from .jobs import stamp
 
 
-def option(key, value):
-    try:
-        return int(os.getenv("NOTIFICATIONS_OUTBOX_" + key, value))
-    except ValueError:
-        return value
+def option(key, fallback, low=-2147483648, high=2147483647, prefix="NOTIFICATIONS_OUTBOX_"):
+    raw = os.getenv(prefix + key, "")
+    if not re.fullmatch(r"[+-]?[0-9]{1,10}", raw):
+        return fallback
+    n = int(raw)
+    return n if low <= n <= high else fallback
+
+
+def parameter(key, fallback, low, high):
+    return option(key, min(high, max(low, fallback)), low, high, "MYSCOUTEE_NOTIFICATIONS_")
 
 
 async def messaging(db):
@@ -240,8 +246,8 @@ async def deliver(db, demo, at, redis=None):
         "$and": [{"$or": [{k: None}, {k: {"$lte": ts}}]} for k in ("nextRetryAt", "lockedUntil")],
     }
     hour = at.astimezone().hour
-    start = option("DELIVERY_WINDOW_START_HOUR", 0)
-    end = option("DELIVERY_WINDOW_END_HOUR", 24)
+    start = parameter("FIREBASE_WINDOW_START_HOUR", option("DELIVERY_WINDOW_START_HOUR", 0, 0, 24), 0, 23)
+    end = parameter("FIREBASE_WINDOW_END_HOUR", option("DELIVERY_WINDOW_END_HOUR", 24, 0, 24), 0, 24)
     if not (start <= hour < end if start < end else hour >= start or hour < end):
         due["firebaseDeliveryRequested"] = False
     count = 0
@@ -275,10 +281,9 @@ async def deliver(db, demo, at, redis=None):
         except Exception:
             n = (item.get("retryCount") or 0) + 1
             fields.update(status="failed", retryCount=n, nextRetryAt=None, lastError="Push delivery failed.")
-            if n < option("MAX_RETRIES", 5):
-                deadline = datetime.now(UTC) + timedelta(
-                    milliseconds=max(1000, option("RETRY_BASE_MS", 60000)) << min(n - 1, 8)
-                )
+            if n < parameter("MAX_RETRIES", max(1, option("MAX_RETRIES", 5)), 0, 20):
+                seconds = parameter("INITIAL_BACKOFF_SECONDS", option("RETRY_BASE_MS", 60000) // 1000, 1, 86400)
+                deadline = datetime.now(UTC) + timedelta(seconds=seconds << min(n - 1, 8))
                 fields.update(
                     status="pending",
                     nextRetryAt=stamp(deadline),

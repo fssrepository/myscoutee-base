@@ -6,7 +6,12 @@ namespace MyScoutee;
 
 public static class Delivery
 {
-    static int Option(string key, int value) => int.TryParse(Env("NOTIFICATIONS_OUTBOX_" + key), out var n) ? n : value;
+    static int Option(string key, int fallback, int low = int.MinValue, int high = int.MaxValue,
+        string prefix = "NOTIFICATIONS_OUTBOX_") =>
+        int.TryParse(Env(prefix + key), System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out var n) && n >= low && n <= high ? n : fallback;
+    static int Parameter(string key, int fallback, int low, int high) =>
+        Option(key, Math.Clamp(fallback, low, high), low, high, "MYSCOUTEE_NOTIFICATIONS_");
     static readonly HuaweiClient Huawei = new(new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 1048576 });
     static async Task<Firebase> Messaging(IMongoDatabase db)
@@ -239,7 +244,9 @@ public static class Delivery
         var rows = db.Table("notificationOutbox"); var ts = Stamp(at);
         await rows.UpdateManyAsync(new Doc { { "baseGroupId", BsonNull.Value }, { "status", "running" }, { "lockedUntil", new Doc("$lte", ts) } }, new Doc { { "$set", new Doc("status", "pending") }, { "$unset", new Doc("lockedUntil", "") } });
         var due = new Doc { { "baseGroupId", BsonNull.Value }, { "status", "pending" }, { "$and", new BsonArray(new[] { "nextRetryAt", "lockedUntil" }.Select(k => new Doc("$or", new BsonArray { new Doc(k, BsonNull.Value), new Doc(k, new Doc("$lte", ts)) }))) } };
-        var hour = at.ToLocalTime().Hour; var start = Option("DELIVERY_WINDOW_START_HOUR", 0); var end = Option("DELIVERY_WINDOW_END_HOUR", 24);
+        var hour = at.ToLocalTime().Hour;
+        var start = Parameter("FIREBASE_WINDOW_START_HOUR", Option("DELIVERY_WINDOW_START_HOUR", 0, 0, 24), 0, 23);
+        var end = Parameter("FIREBASE_WINDOW_END_HOUR", Option("DELIVERY_WINDOW_END_HOUR", 24, 0, 24), 0, 24);
         if (!(start < end ? hour >= start && hour < end : hour >= start || hour < end)) due["firebaseDeliveryRequested"] = false;
         var count = 0;
         foreach (var row in await rows.Find(due).Sort(new Doc("createdDate", 1)).Project<Doc>(new Doc("_id", 1)).Limit(Math.Clamp(Option("BATCH_SIZE", 50), 1, 500)).ToListAsync())
@@ -261,10 +268,11 @@ public static class Delivery
             {
                 var n = item.CountOf("retryCount") + 1;
                 fields["status"] = "failed"; fields["retryCount"] = n; fields["nextRetryAt"] = BsonNull.Value; fields["lastError"] = "Push delivery failed.";
-                if (n < Option("MAX_RETRIES", 5))
+                if (n < Parameter("MAX_RETRIES", Math.Max(1, Option("MAX_RETRIES", 5)), 0, 20))
                 {
+                    int seconds = Parameter("INITIAL_BACKOFF_SECONDS", Option("RETRY_BASE_MS", 60000) / 1000, 1, 86400);
                     fields["status"] = "pending";
-                    fields["nextRetryAt"] = Stamp(DateTime.UtcNow.AddMilliseconds((long)Math.Max(1000, Option("RETRY_BASE_MS", 60000)) << Math.Min(n - 1, 8)));
+                    fields["nextRetryAt"] = Stamp(DateTime.UtcNow.AddSeconds(seconds << Math.Min(n - 1, 8)));
                     fields["pendingCounterTracked"] = item.Flag("pendingCounterTracked");
                 }
             }

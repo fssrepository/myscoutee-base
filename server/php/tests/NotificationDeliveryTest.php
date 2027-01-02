@@ -189,6 +189,8 @@ $db->users = new class {
     }
 };
 $queue = $db->notificationOutbox = new class {
+    public array $due = [];
+    public int $limit;
     public array $claims = [], $updates = [], $items = [];
     public string $fail = "";
     public function updateMany(array $query, array $update): void
@@ -199,6 +201,8 @@ $queue = $db->notificationOutbox = new class {
     }
     public function find(array $query, array $options): array
     {
+        $this->due = $query;
+        $this->limit = $options["limit"];
         if (count($query['$and']) !== 2 || $options["sort"] !== ["createdDate" => 1]) throw new \RuntimeException("Incorrect due order");
         return [[], ["_id" => null], ["_id" => ""], ...array_map(fn($id) => ["_id" => $id], array_keys($this->items))];
     }
@@ -215,6 +219,41 @@ $queue = $db->notificationOutbox = new class {
         $this->updates[$query["_id"]] = $update;
     }
 };
+$window = static function(int $hour, bool $inside) use ($db, $queue): void {
+    deliverNotifications($db, false, (float) mktime($hour, 0, 0, 1, 5, 2026));
+    if (($queue->due["firebaseDeliveryRequested"] ?? null) !== ($inside ? null : false) || $queue->limit !== 50)
+        throw new \RuntimeException("Unexpected delivery filter at hour $hour");
+};
+putenv("NOTIFICATIONS_OUTBOX_BATCH_SIZE=1.5");
+putenv("MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_START_HOUR=-2");
+putenv("MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_END_HOUR=25");
+foreach ([
+    [8, 18, 7, false],
+    [8, 18, 8, true],
+    [8, 18, 18, false],
+    [22, 6, 23, true],
+    [22, 6, 5, true],
+    [22, 6, 6, false],
+    [22, 6, 12, false],
+    [8, 8, 3, true],
+    [0, 24, 23, true],
+    [-1, 25, 12, true],
+    [24, 24, 8, false],
+    [24, 24, 23, true],
+] as [$start, $end, $hour, $inside]) {
+    putenv("NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_START_HOUR=$start");
+    putenv("NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_END_HOUR=$end");
+    $window($hour, $inside);
+}
+putenv("MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_START_HOUR=8");
+putenv("MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_END_HOUR=15");
+$window(8, true);
+$window(15, false);
+putenv("NOTIFICATIONS_OUTBOX_BATCH_SIZE");
+foreach (["START", "END"] as $bound) {
+    putenv("NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_{$bound}_HOUR");
+    putenv("MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_{$bound}_HOUR");
+}
 $saved = ["firebaseDeliveryRequested" => true, "recipientUserIds" => ["later"]];
 $queue->items = [
     "lost" => null, "missing" => $saved, "empty" => $saved + ["firebaseDevices" => ["later" => []]],
@@ -246,6 +285,7 @@ if (deliverNotifications($db, false, $at, $redis) !== 4
     || $db->users->reads !== [["offline"], ["online", "offline"], ["online"]]) {
     throw new \RuntimeException("Legacy presence filtering failed");
 }
+putenv("MYSCOUTEE_NOTIFICATIONS_INITIAL_BACKOFF_SECONDS=3");
 $partial = ["tokenSuccessCount" => 1, "recipientUserIds" => ["u"], "pendingCounterTracked" => true];
 $queue->items = ["first" => $partial, "last" => $partial + ["retryCount" => 4]];
 deliverNotifications($db, false, $at);
@@ -255,6 +295,15 @@ if ($first["status"] !== "pending" || !$first["pendingCounterTracked"] || $first
     || !$first["nextRetryAt"] || $last["status"] !== "failed" || $last["nextRetryAt"] !== null) {
     throw new \RuntimeException("Missing checkpoints must retry up to the limit");
 }
+if (abs(strtotime($first["nextRetryAt"]) - strtotime($first["updatedDate"]) - 3) > 1)
+    throw new \RuntimeException("Initial backoff ignored");
+putenv("MYSCOUTEE_NOTIFICATIONS_MAX_RETRIES=0");
+deliverNotifications($db, false, $at);
+$stopped = $queue->updates["first"]['$set'];
+if ($stopped["status"] !== "failed" || $stopped["nextRetryAt"] !== null)
+    throw new \RuntimeException("Retry after retries disabled");
+putenv("MYSCOUTEE_NOTIFICATIONS_INITIAL_BACKOFF_SECONDS");
+putenv("MYSCOUTEE_NOTIFICATIONS_MAX_RETRIES");
 deliverNotifications($db, true, $at);
 if ($queue->updates["first"]['$set']["status"] !== "sent") throw new \RuntimeException("Unexpected demo dispatch");
 foreach (["claim", "finish"] as $stage) {

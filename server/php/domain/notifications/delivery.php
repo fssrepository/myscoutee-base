@@ -5,10 +5,17 @@ use MongoDB\Database;
 use MongoDB\Operation\FindOneAndUpdate;
 use GuzzleHttp\Client;
 
-function pushOption(string $key, int $default): int
+function pushOption(string $key, int $default, int $low = -2147483648, int $high = 2147483647,
+    string $prefix = "NOTIFICATIONS_OUTBOX_"): int
 {
-    $value = getenv("NOTIFICATIONS_OUTBOX_" . $key);
-    return is_numeric($value) ? (int) $value : $default;
+    $value = getenv($prefix . $key);
+    if (!preg_match('/^[+-]?[0-9]+$/D', (string) $value)) return $default;
+    $n = (int) $value;
+    return $n >= $low && $n <= $high ? $n : $default;
+}
+function pushParameter(string $key, int $fallback, int $low, int $high): int
+{
+    return pushOption($key, min($high, max($low, $fallback)), $low, $high, "MYSCOUTEE_NOTIFICATIONS_");
 }
 function messaging(Database $db): Firebase
 {
@@ -241,8 +248,8 @@ function deliverNotifications(Database $db, bool $demo, float $at, ?\Redis $redi
         ]),
     ];
     $hour = (int) date("G", (int) $at);
-    $start = pushOption("DELIVERY_WINDOW_START_HOUR", 0);
-    $end = pushOption("DELIVERY_WINDOW_END_HOUR", 24);
+    $start = pushParameter("FIREBASE_WINDOW_START_HOUR", pushOption("DELIVERY_WINDOW_START_HOUR", 0, 0, 24), 0, 23);
+    $end = pushParameter("FIREBASE_WINDOW_END_HOUR", pushOption("DELIVERY_WINDOW_END_HOUR", 24, 0, 24), 0, 24);
     if (!($start < $end ? $hour >= $start && $hour < $end : $hour >= $start || $hour < $end)) {
         $due["firebaseDeliveryRequested"] = false;
     }
@@ -293,10 +300,11 @@ function deliverNotifications(Database $db, bool $demo, float $at, ?\Redis $redi
                 "nextRetryAt" => null,
                 "lastError" => "Push delivery failed.",
             ];
-            if ($n < pushOption("MAX_RETRIES", 5)) {
+            if ($n < pushParameter("MAX_RETRIES", max(1, pushOption("MAX_RETRIES", 5)), 0, 20)) {
+                $seconds = pushParameter("INITIAL_BACKOFF_SECONDS", intdiv(pushOption("RETRY_BASE_MS", 60000), 1000), 1, 86400);
                 $fields["status"] = "pending";
                 $fields["nextRetryAt"] = jobStamp(
-                    microtime(true) + (max(1000, pushOption("RETRY_BASE_MS", 60000)) << min($n - 1, 8)) / 1000,
+                    microtime(true) + ($seconds << min($n - 1, 8)),
                 );
                 $fields["pendingCounterTracked"] = !empty($item["pendingCounterTracked"]);
             }

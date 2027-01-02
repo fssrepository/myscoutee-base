@@ -17,7 +17,7 @@ using Doc = MongoDB.Bson.BsonDocument;
 
 namespace MyScoutee.Tests;
 
-[TestClass]
+[TestClass, DoNotParallelize]
 public sealed class NotificationDeliveryTest
 {
     sealed class Provider : HttpMessageHandler
@@ -149,6 +149,53 @@ public sealed class NotificationDeliveryTest
     }
 
     static readonly DateTime At = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    [TestMethod]
+    public async Task LocalWindowHonorsBoundsAndFirebaseOverrides()
+    {
+        const string start = "NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_START_HOUR", end = "NOTIFICATIONS_OUTBOX_DELIVERY_WINDOW_END_HOUR";
+        const string from = "MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_START_HOUR", to = "MYSCOUTEE_NOTIFICATIONS_FIREBASE_WINDOW_END_HOUR";
+        const string batch = "NOTIFICATIONS_OUTBOX_BATCH_SIZE";
+        var prior = new[] { start, end, from, to, batch }.ToDictionary(key => key, Environment.GetEnvironmentVariable);
+        var queue = new Queue([]);
+        async Task Check(int hour, bool inside)
+        {
+            await Delivery.Run(queue.Rows.Database(), false, new DateTime(2026, 1, 5, hour, 0, 0, DateTimeKind.Local));
+            Assert.AreEqual(inside, !queue.Rows.Filter.Contains("firebaseDeliveryRequested"));
+            if (!inside) Assert.IsFalse(queue.Rows.Filter["firebaseDeliveryRequested"].AsBoolean);
+            Assert.AreEqual(50, queue.Rows.Options.Limit);
+        }
+        try
+        {
+            Environment.SetEnvironmentVariable(batch, "1.5");
+            Environment.SetEnvironmentVariable(from, "-2");
+            Environment.SetEnvironmentVariable(to, "25");
+            foreach (var (a, b, hour, inside) in new[] {
+                (8, 18, 7, false),
+                (8, 18, 8, true),
+                (8, 18, 18, false),
+                (22, 6, 23, true),
+                (22, 6, 5, true),
+                (22, 6, 6, false),
+                (22, 6, 12, false),
+                (8, 8, 3, true),
+                (0, 24, 23, true),
+                (-1, 25, 12, true),
+                (24, 24, 8, false),
+                (24, 24, 23, true),
+            })
+            {
+                Environment.SetEnvironmentVariable(start, a.ToString());
+                Environment.SetEnvironmentVariable(end, b.ToString());
+                await Check(hour, inside);
+            }
+            Environment.SetEnvironmentVariable(from, "8");
+            Environment.SetEnvironmentVariable(to, "15");
+            await Check(8, true);
+            await Check(15, false);
+        }
+        finally { foreach (var (key, value) in prior) Environment.SetEnvironmentVariable(key, value); }
+    }
 
     sealed class Queue
     {
@@ -340,12 +387,30 @@ public sealed class NotificationDeliveryTest
         Doc Partial() => new Doc("tokenSuccessCount", 1).Add("recipientUserIds", new BsonArray { "u" }).Add("pendingCounterTracked", true);
         var queue = new Queue(new() { ["first"] = Partial(), ["last"] = Partial().Add("retryCount", 4) });
         var db = queue.Rows.Database();
-        Assert.AreEqual(2, await Delivery.Run(db, false, At));
+        const string delay = "MYSCOUTEE_NOTIFICATIONS_INITIAL_BACKOFF_SECONDS", retries = "MYSCOUTEE_NOTIFICATIONS_MAX_RETRIES";
+        var oldDelay = Environment.GetEnvironmentVariable(delay);
+        var oldRetries = Environment.GetEnvironmentVariable(retries);
+        try
+        {
+            Environment.SetEnvironmentVariable(retries, "0");
+            await Delivery.Run(db, false, At);
+            Assert.AreEqual("failed", queue.Updates["first"]["$set"]["status"].AsString);
+            Assert.IsTrue(queue.Updates["first"]["$set"]["nextRetryAt"].IsBsonNull);
+            Environment.SetEnvironmentVariable(retries, null);
+            Environment.SetEnvironmentVariable(delay, "3");
+            Assert.AreEqual(2, await Delivery.Run(db, false, At));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(delay, oldDelay);
+            Environment.SetEnvironmentVariable(retries, oldRetries);
+        }
         var first = queue.Updates["first"]["$set"];
         Assert.AreEqual("pending", first["status"].AsString);
         Assert.IsTrue(first["pendingCounterTracked"].AsBoolean);
         Assert.AreEqual(1, first["retryCount"].AsInt32);
-        Assert.IsTrue(first["nextRetryAt"].IsString);
+        var seconds = (DateTimeOffset.Parse(first["nextRetryAt"].AsString) - DateTimeOffset.Parse(first["updatedDate"].AsString)).TotalSeconds;
+        Assert.AreEqual(3d, seconds, 1d);
         var last = queue.Updates["last"]["$set"];
         Assert.AreEqual("failed", last["status"].AsString);
         Assert.IsTrue(last["nextRetryAt"].IsBsonNull);
