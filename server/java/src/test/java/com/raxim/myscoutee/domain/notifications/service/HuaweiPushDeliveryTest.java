@@ -25,6 +25,8 @@ class HuaweiPushDeliveryTest {
     private final HttpClient client = mock(HttpClient.class);
     private final List<HttpRequest> requests = new ArrayList<>();
     private final Queue<String> replies = new ArrayDeque<>();
+    private int status = 200;
+    private Runnable beforeResponse = () -> {};
     private final HuaweiPushDelivery huawei = new HuaweiPushDelivery("12345", "private&secret", new ObjectMapper(), client);
 
     @org.junit.jupiter.api.BeforeEach
@@ -34,7 +36,8 @@ class HuaweiPushDeliveryTest {
         when(client.send(any(), any())).thenAnswer(call -> {
             requests.add(call.getArgument(0));
             HttpResponse<byte[]> response = mock(HttpResponse.class);
-            when(response.statusCode()).thenReturn(200);
+            beforeResponse.run();
+            when(response.statusCode()).thenReturn(status);
             when(response.body()).thenReturn(replies.remove().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return response;
         });
@@ -102,6 +105,85 @@ class HuaweiPushDeliveryTest {
             verifyNoInteractions(client);
         } finally {
             MongoSessionModeContext.clear();
+        }
+    }
+
+    @Test
+    void malformedReportsCannotRemoveDevices() {
+        for (String partial : List.of("{}", "{\"illegal_tokens\":[]}", "{\"illegal_tokens\":[1]}",
+                "{\"illegal_tokens\":[\"bad\"],\"failure\":\"1\",\"success\":0}",
+                "{\"illegal_tokens\":[\"bad\"],\"failure\":2147483648}",
+                "{\"illegal_tokens\":[\"bad\"],\"failure\":2}",
+                "{\"illegal_tokens\":[\"bad\"],\"failure\":1,\"success\":1}",
+                "{\"illegal_tokens\":[\"other\"],\"failure\":1,\"success\":0}")) {
+            replies.add(new ObjectMapper().writeValueAsString(java.util.Map.of("code", "80100000", "msg", partial)));
+            assertThatThrownBy(() -> huawei.send(List.of("bad"), "", ""))
+                    .hasMessage("Invalid partial Huawei Push Kit response");
+        }
+        for (String reply : List.of("{\"code\":80300007}", "{\"code\":\"private\"}")) {
+            replies.add(reply);
+            assertThatThrownBy(() -> huawei.send(List.of("bad"), "", "")).hasMessageEndingWith("unknown");
+        }
+    }
+
+    @Test
+    void invalidGrantsNeverReachThePushEndpoint() {
+        replies.clear();
+        for (String reply : List.of("not JSON", "{\"access_token\":\"private\",\"expires_in\":2147483648}",
+                "{\"access_token\":\"private\"}", "{\"access_token\":\"private\",\"expires_in\":0}",
+                "{\"access_token\":\"private\\n\",\"expires_in\":300}", "{\"expires_in\":300}")) {
+            replies.add(reply);
+            assertThatThrownBy(() -> huawei.send(List.of("bad"), "", "")).hasMessageNotContaining("private");
+        }
+        assertThat(requests).hasSize(6).allMatch(r -> r.uri().getPath().endsWith("/token"));
+        assertThatThrownBy(() -> huawei.send(List.of(), "", "")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> huawei.send(java.util.Collections.nCopies(501, "bad"), "", ""))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(new HuaweiPushDelivery("123", " ", new ObjectMapper()).available()).isFalse();
+    }
+
+    @Test
+    void shortLivedGrantIsRefreshedBeforeAnotherBatch() {
+        replies.clear();
+        for (String token : List.of("one", "two")) {
+            replies.add("{\"access_token\":\"" + token + "\",\"expires_in\":60}");
+            replies.add("{\"code\":\"80000000\"}");
+            assertThat(huawei.send(List.of("device"), "", "")).isEmpty();
+            assertThat(requests.getLast().headers().firstValue("Authorization")).contains("Bearer " + token);
+        }
+    }
+
+    @Test
+    void lateUnauthorizedResponseDoesNotForgetTheRenewedBearer() {
+        replies.add("{\"code\":\"80000000\"}");
+        huawei.send(List.of("one"), "", "");
+        beforeResponse = () -> {
+            beforeResponse = () -> {};
+            replies.add("{\"code\":\"80200001\"}");
+            assertThatThrownBy(() -> huawei.send(List.of("two"), "", "")).hasMessageContaining("80200001");
+            replies.add("{\"access_token\":\"new\",\"expires_in\":\"3600\"}");
+            replies.add("{\"code\":\"80000000\"}");
+            huawei.send(List.of("two"), "", "");
+            status = 401;
+            replies.add("{}");
+        };
+        assertThatThrownBy(() -> huawei.send(List.of("one"), "", "")).hasMessageEndingWith("request failed");
+        status = 200;
+        replies.add("{\"code\":\"80000000\"}");
+        huawei.send(List.of("three"), "", "");
+        assertThat(requests.getLast().headers().firstValue("Authorization")).contains("Bearer new");
+    }
+
+    @Test
+    void oauthUnauthorizedAndInterruptedRequestsNeverInvalidateDevices() throws Exception {
+        status = 401;
+        assertThatThrownBy(() -> huawei.send(List.of("one"), "", "")).hasMessageEndingWith("request failed");
+        org.mockito.Mockito.doThrow(new InterruptedException()).when(client).send(any(), any());
+        try {
+            assertThatThrownBy(() -> huawei.send(List.of("one"), "", "")).hasMessageEndingWith("interrupted");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
         }
     }
 

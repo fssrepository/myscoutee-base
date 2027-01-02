@@ -67,8 +67,8 @@ public final class HuaweiPushDelivery {
         JsonNode response = post(HttpRequest.newBuilder(PUSH.resolve(clientId + "/messages:send"))
                 .header("Content-Type", "application/json; charset=UTF-8")
                 .header("Authorization", "Bearer " + access)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(payload)));
-        String code = response.path("code").asString("");
+                .POST(HttpRequest.BodyPublishers.ofByteArray(payload)), access);
+        String code = response.path("code").isString() ? response.path("code").asString() : "";
         return switch (code) {
             case "80000000" -> Set.of();
             case "80300007" -> Set.copyOf(tokens);
@@ -85,14 +85,23 @@ public final class HuaweiPushDelivery {
         try {
             var result = json.readTree(message);
             var invalid = new HashSet<String>();
-            for (var entry : result.path("illegal_tokens")) invalid.add(entry.asString(""));
-            if (!invalid.isEmpty() && invalid.size() == result.path("failure").asInt(-1)
-                    && result.path("success").asInt(-1) == tokens.size() - invalid.size()
+            var entries = result.path("illegal_tokens");
+            if (!entries.isArray()) throw new IllegalArgumentException();
+            for (var entry : entries) {
+                if (!entry.isString()) throw new IllegalArgumentException();
+                invalid.add(entry.asString());
+            }
+            if (!invalid.isEmpty() && matchesCount(result.path("failure"), invalid.size())
+                    && matchesCount(result.path("success"), tokens.size() - invalid.size())
                     && new HashSet<>(tokens).containsAll(invalid)) return Set.copyOf(invalid);
         } catch (RuntimeException malformed) {
             // Provider response bodies can contain registration tokens.
         }
         throw new IllegalStateException("Invalid partial Huawei Push Kit response");
+    }
+
+    private static boolean matchesCount(JsonNode value, int expected) {
+        return value.isIntegralNumber() && value.canConvertToInt() && value.asInt() == expected;
     }
 
     private synchronized String accessToken() {
@@ -102,9 +111,15 @@ public final class HuaweiPushDelivery {
                 + "&client_secret=" + URLEncoder.encode(secret, StandardCharsets.UTF_8);
         var response = post(HttpRequest.newBuilder(TOKEN)
                 .header("Content-Type", "application/x-www-form-urlencoded")
-                .POST(HttpRequest.BodyPublishers.ofString(form)));
-        String token = response.path("access_token").asString("");
-        int expiresIn = response.path("expires_in").asInt(0);
+                .POST(HttpRequest.BodyPublishers.ofString(form)), null);
+        var access = response.path("access_token");
+        String token = access.isString() ? access.asString() : "";
+        int expiresIn;
+        try {
+            expiresIn = Integer.parseInt(response.path("expires_in").asString(""));
+        } catch (NumberFormatException invalid) {
+            throw new IllegalStateException("Invalid Huawei OAuth response");
+        }
         if (token.isBlank() || token.chars().anyMatch(Character::isISOControl) || expiresIn <= 0) {
             throw new IllegalStateException("Invalid Huawei OAuth response");
         }
@@ -117,13 +132,11 @@ public final class HuaweiPushDelivery {
         if (token.equals(bearer)) bearer = null;
     }
 
-    private JsonNode post(HttpRequest.Builder request) {
+    private JsonNode post(HttpRequest.Builder request, String access) {
         try {
             var response = http.send(request.timeout(Duration.ofSeconds(10)).build(),
                     HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), 1024 * 1024));
-            if (response.statusCode() == 401) {
-                synchronized (this) { bearer = null; }
-            }
+            if (response.statusCode() == 401 && access != null) invalidate(access);
             if (response.statusCode() != 200) {
                 throw new IOException();
             }
