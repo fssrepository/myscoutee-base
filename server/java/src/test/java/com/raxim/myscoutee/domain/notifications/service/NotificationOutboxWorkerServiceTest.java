@@ -268,7 +268,9 @@ class NotificationOutboxWorkerServiceTest {
                 any(Query.class),
                 any(Update.class),
                 eq(NotificationOutboxItem.class))).thenReturn(UpdateResult.acknowledged(1L, 1L, null));
-        when(outboxRepository.findById("outbox-1")).thenReturn(Optional.of(item));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class), eq(NotificationOutboxItem.class)))
+                .thenReturn(item);
         when(usersRepository.findByUserIdIn(List.of("offline-viewer"))).thenReturn(List.of());
         NotificationOutboxWorkerService service = new NotificationOutboxWorkerService(
                 configProperties,

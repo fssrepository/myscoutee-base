@@ -248,7 +248,8 @@ class NotificationDeliveryDecisionTest {
         worker.processDueNotifications();
 
         verify(gateway, times(2)).sendAll(anyList(), eq(List.of("test-token")));
-        verify(outbox, times(2)).findById("queued-item");
+        verify(mongo, times(2)).findAndModify(any(Query.class), any(Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class), eq(NotificationOutboxItem.class));
         assertThat(item.getFirebaseDeliveryRequested()).isTrue();
         assertThat(item.getFirebaseDevices()).isEqualTo(plan);
         assertThat(completionUpdates()).allSatisfy(update ->
@@ -459,12 +460,75 @@ class NotificationDeliveryDecisionTest {
         });
     }
 
+    @Test
+    @org.junit.jupiter.api.Tag("standard")
+    void workerUsesCurrentLeaseForRetryProgressAndCompletion() {
+        var row = queued(true, Map.of("viewer", Map.of(
+                "first", NotificationOutboxService.sha256("a"),
+                "second", NotificationOutboxService.sha256("b"))));
+        when(users.findByUserIdIn(List.of("viewer"))).thenReturn(List.of(user("viewer",
+                device("first", "a", true), device("second", "b", true))));
+        var worker = worker(row);
+        var ok = FirebasePushDelivery.FirebaseTokenSendResult.success();
+        var unknown = new FirebasePushDelivery.FirebaseTokenSendResult(false, "");
+        when(gateway.sendAll(anyList(), eq(List.of("a", "b"))))
+                .thenReturn(new FirebaseBatchSendResult(1, 0, List.of(unknown, ok)));
+        when(gateway.sendAll(anyList(), eq(List.of("a")))).thenReturn(FirebaseBatchSendResult.allSuccessful(1));
+        worker.processDueNotifications();
+        String firstLease = row.getLockedUntil();
+        assertThat(firstLease).isNotBlank();
+        row.setTokenSuccessCount(1);
+        when(mongo.getCollectionName(NotificationOutboxItem.class)).thenReturn("notificationOutbox");
+        when(mongo.findOne(any(Query.class), eq(Document.class), eq("notificationOutbox")))
+                .thenReturn(new Document("completedPushHashes", List.of(NotificationOutboxService.sha256("b"))));
+        ReflectionTestUtils.setField(worker, "lastScheduledPollAt", Instant.EPOCH);
+        worker.processDueNotifications();
+        var reads = ArgumentCaptor.forClass(Query.class);
+        verify(mongo).findOne(reads.capture(), eq(Document.class), eq("notificationOutbox"));
+        assertThat(reads.getValue().getQueryObject()).containsEntry("lockedUntil", row.getLockedUntil());
+        var writes = ArgumentCaptor.forClass(Query.class);
+        verify(mongo, times(3)).updateFirst(writes.capture(), any(Update.class), eq(NotificationOutboxItem.class));
+        assertThat(writes.getAllValues()).extracting(q -> q.getQueryObject().getString("lockedUntil"))
+                .containsExactly(firstLease, firstLease, row.getLockedUntil());
+        assertThat(writes.getAllValues()).allSatisfy(q -> assertThat(q.getQueryObject())
+                .containsEntry("_id", row.getId()).containsEntry("status", "running"));
+        verify(gateway).sendAll(anyList(), eq(List.of("a")));
+        assertThat(completionUpdates()).anySatisfy(u -> assertThat(u).containsEntry("status", "pending"))
+                .anySatisfy(u -> assertThat(u).containsEntry("status", "sent").containsEntry("tokenSuccessCount", 2));
+    }
+
+    @Test
+    @org.junit.jupiter.api.Tag("standard")
+    void workerSkipsMissingAndLostClaims() {
+        var row = queued(true, Map.of("viewer", Map.of("d", "hash")));
+        var worker = worker(row);
+        when(mongo.find(any(Query.class), eq(NotificationOutboxItem.class)))
+                .thenReturn(List.of(new NotificationOutboxItem(), row));
+        org.mockito.Mockito.doReturn(null).when(mongo).findAndModify(any(Query.class), any(Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class), eq(NotificationOutboxItem.class));
+        worker.processDueNotifications();
+        verify(mongo).findAndModify(any(Query.class), any(Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class), eq(NotificationOutboxItem.class));
+        org.mockito.Mockito.verifyNoInteractions(users, gateway);
+        verify(mongo, org.mockito.Mockito.never()).updateFirst(any(Query.class), any(Update.class), eq(NotificationOutboxItem.class));
+    }
+
     private NotificationOutboxWorkerService worker(NotificationOutboxItem item) {
         when(mongo.exists(any(Query.class), eq(NotificationOutboxItem.class))).thenReturn(true);
         when(mongo.find(any(Query.class), eq(NotificationOutboxItem.class))).thenReturn(List.of(item));
         when(mongo.updateFirst(any(Query.class), any(Update.class), eq(NotificationOutboxItem.class)))
                 .thenReturn(UpdateResult.acknowledged(1, 1L, null));
-        when(outbox.findById(item.getId())).thenReturn(Optional.of(item));
+        when(mongo.findAndModify(any(Query.class), any(Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class), eq(NotificationOutboxItem.class)))
+                .thenAnswer(call -> {
+                    var claim = call.getArgument(0, Query.class).getQueryObject();
+                    assertThat(claim).containsEntry("_id", item.getId())
+                            .containsEntry("firebaseDeliveryRequested", item.getFirebaseDeliveryRequested());
+                    assertThat(claim.toJson()).contains("lockedUntil", "nextRetryAt", "baseGroupId", "pending");
+                    assertThat(call.getArgument(2, org.springframework.data.mongodb.core.FindAndModifyOptions.class).isReturnNew()).isTrue();
+                    item.setLockedUntil(call.getArgument(1, Update.class).getUpdateObject().get("$set", Document.class).getString("lockedUntil"));
+                    return item;
+                });
         NotificationOutboxWorkerService worker = new NotificationOutboxWorkerService(config, outbox, new AccountNotificationService<>(users, mongo), sessions, mongo, null, null,
                 mock(AdminTelemetryService.class), gateway, 50, 500, 5, 300000L, 60000L, 0, 24, null);
         var registry = mock(NotificationRuleRegistryService.class);

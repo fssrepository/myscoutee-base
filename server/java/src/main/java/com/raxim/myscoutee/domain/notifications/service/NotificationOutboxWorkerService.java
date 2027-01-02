@@ -63,7 +63,6 @@ public class NotificationOutboxWorkerService {
     private static final String DELIVERY_STRATEGY_TOPIC = "topic";
 
     private final AuthenticationMode configProperties;
-    private final NotificationOutboxRepository notificationOutboxRepository;
     private final AccountNotifications accounts;
     private final ChatPresence chatWebSocketSessionRegistry;
     private final MongoTemplate mongoTemplate;
@@ -110,7 +109,6 @@ public class NotificationOutboxWorkerService {
             @Value("${notifications.outbox.delivery-window-end-hour:24}") int deliveryWindowEndHour,
             RedisStreamRetentionService redisStreamRetentionService) {
         this.configProperties = configProperties;
-        this.notificationOutboxRepository = notificationOutboxRepository;
         this.accounts = accounts;
         this.chatWebSocketSessionRegistry = chatWebSocketSessionRegistry;
         this.mongoTemplate = mongoTemplate;
@@ -263,7 +261,7 @@ public class NotificationOutboxWorkerService {
             if (!insideDeliveryWindow && !Boolean.FALSE.equals(item.getFirebaseDeliveryRequested())) continue;
             // Only pre-snapshot records retain the former live-config gate.
             if (item.getFirebaseDeliveryRequested() == null && !configProperties.isFirebaseEnabled()) continue;
-            NotificationOutboxItem leased = lease(item, nowIso).orElse(null);
+            NotificationOutboxItem leased = lease(item, nowIso);
             if (leased == null) {
                 continue;
             }
@@ -420,7 +418,10 @@ public class NotificationOutboxWorkerService {
                 Criteria.where("nextRetryAt").exists(false),
                 Criteria.where("nextRetryAt").is(null),
                 Criteria.where("nextRetryAt").lte(nowIso));
-        return Query.query(new Criteria().andOperator(statusCriteria, retryCriteria, Criteria.where("baseGroupId").is(JobGroupContext.groupId())));
+        Criteria lock = new Criteria().orOperator(Criteria.where("lockedUntil").is(null),
+                Criteria.where("lockedUntil").lte(nowIso));
+        return Query.query(new Criteria().andOperator(statusCriteria, retryCriteria, lock,
+                Criteria.where("baseGroupId").is(JobGroupContext.groupId())));
     }
 
     private List<NotificationOutboxItem> dueItems(String nowIso, int limit) {
@@ -433,29 +434,24 @@ public class NotificationOutboxWorkerService {
         return mongoTemplate.find(query, NotificationOutboxItem.class);
     }
 
-    private java.util.Optional<NotificationOutboxItem> lease(NotificationOutboxItem item, String nowIso) {
-        if (item == null || !StringUtils.hasText(safeText(item.getId()))) {
-            return java.util.Optional.empty();
-        }
+    private NotificationOutboxItem lease(NotificationOutboxItem item, String nowIso) {
+        if (!StringUtils.hasText(item.getId())) return null;
         String lockedUntil = Instant.now().plus(leaseDuration).toString();
-        Criteria leaseCriteria = new Criteria().orOperator(
-                Criteria.where("lockedUntil").exists(false),
-                Criteria.where("lockedUntil").is(null),
-                Criteria.where("lockedUntil").lte(nowIso));
-        Criteria criteria = new Criteria().andOperator(
-                Criteria.where("_id").is(item.getId()),
-                Criteria.where("status").is(NotificationOutboxItem.STATUS_PENDING),
-                leaseCriteria);
+        Query claim = dueQuery(nowIso).addCriteria(Criteria.where("_id").is(item.getId())
+                .and("firebaseDeliveryRequested").is(item.getFirebaseDeliveryRequested()));
         Update update = new Update()
                 .set("status", NotificationOutboxItem.STATUS_RUNNING)
                 .set("startedDate", nowIso)
                 .set("lockedUntil", lockedUntil)
                 .set("updatedDate", nowIso);
-        UpdateResult result = mongoTemplate.updateFirst(Query.query(criteria), update, NotificationOutboxItem.class);
-        if (result.getMatchedCount() <= 0) {
-            return java.util.Optional.empty();
-        }
-        return notificationOutboxRepository.findById(item.getId());
+        return mongoTemplate.findAndModify(claim, update,
+                org.springframework.data.mongodb.core.FindAndModifyOptions.options().returnNew(true),
+                NotificationOutboxItem.class);
+    }
+
+    private static Query currentLease(NotificationOutboxItem item) {
+        return Query.query(Criteria.where("_id").is(item.getId())
+                .and("status").is(NotificationOutboxItem.STATUS_RUNNING).and("lockedUntil").is(item.getLockedUntil()));
     }
 
     private DeliveryResult deliver(NotificationOutboxItem item) {
@@ -528,8 +524,7 @@ public class NotificationOutboxWorkerService {
     // Keep the original device plan immutable. Only mixed or multi-batch deliveries
     // need a receipt before starting the next independently retryable request.
     private void checkpoint(NotificationOutboxItem item, List<TokenRegistration> completed, int success, int failure) {
-        Query lease = Query.query(Criteria.where("_id").is(item.getId())
-                .and("status").is(NotificationOutboxItem.STATUS_RUNNING).and("lockedUntil").is(item.getLockedUntil()));
+        Query lease = currentLease(item);
         Update progress = new Update().set("tokenSuccessCount", success).set("tokenFailureCount", failure);
         progress.addToSet("completedPushHashes").each(completed.stream()
                 .map(device -> NotificationOutbox.sha256(device.token())).toArray());
@@ -539,11 +534,11 @@ public class NotificationOutboxWorkerService {
     }
 
     private Set<String> completedDestinations(NotificationOutboxItem item) {
-        Query query = Query.query(Criteria.where("_id").is(item.getId()));
+        Query query = currentLease(item);
         query.fields().include("completedPushHashes");
         var progress = mongoTemplate.findOne(query, org.bson.Document.class,
                 mongoTemplate.getCollectionName(NotificationOutboxItem.class));
-        if (progress == null || !progress.containsKey("completedPushHashes")) {
+        if (progress == null || progress.get("completedPushHashes") == null) {
             throw new IllegalStateException("Push delivery checkpoint unavailable");
         }
         return Set.copyOf(progress.getList("completedPushHashes", String.class));
@@ -702,9 +697,7 @@ public class NotificationOutboxWorkerService {
                 .unset("lockedUntil")
                 .unset("lastError");
         UpdateResult updateResult = mongoTemplate.updateFirst(
-                Query.query(new Criteria().andOperator(
-                        Criteria.where("_id").is(item.getId()),
-                        Criteria.where("status").is(NotificationOutboxItem.STATUS_RUNNING))),
+                currentLease(item),
                 update,
                 NotificationOutboxItem.class);
         if (updateResult.getModifiedCount() > 0 && Boolean.TRUE.equals(item.getPendingCounterTracked())) {
@@ -730,9 +723,7 @@ public class NotificationOutboxWorkerService {
                 .set("updatedDate", nowIso)
                 .unset("lockedUntil");
         UpdateResult updateResult = mongoTemplate.updateFirst(
-                Query.query(new Criteria().andOperator(
-                        Criteria.where("_id").is(item.getId()),
-                        Criteria.where("status").is(NotificationOutboxItem.STATUS_RUNNING))),
+                currentLease(item),
                 update,
                 NotificationOutboxItem.class);
         if (exhausted && updateResult.getModifiedCount() > 0 && Boolean.TRUE.equals(item.getPendingCounterTracked())) {
