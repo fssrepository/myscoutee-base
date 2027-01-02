@@ -215,6 +215,12 @@ if ($dispatch($onlyHuawei) !== [0, 1] || end($users->removed)["huaweiToken"] !==
 putenv("HUAWEI_PUSH_CLIENT_ID");
 putenv("HUAWEI_PUSH_CLIENT_SECRET");
 
+$users->user["devices"][0]["firebaseToken"] = $users->user["devices"][1]["firebaseToken"];
+$mock->append($reply(["name" => "projects/mock/messages/m"]));
+if ($dispatch(["recipientUserIds" => ["owner"]]) !== [1, 0] ||
+    json_decode((string)end($requests)["request"]->getBody(), true)["message"]["token"] !== "later")
+    throw new \RuntimeException("Legacy delivery must send only distinct browser tokens");
+
 $mock->append($reply(["name" => "projects/mock/messages/m"]));
 if ($dispatch(["deliveryStrategy" => "topic", "topicName" => " /topics/news "]) !== [1, 0] ||
     json_decode((string)end($requests)["request"]->getBody(), true)["message"]["topic"] !== "news")

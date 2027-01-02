@@ -24,7 +24,7 @@ public sealed class NotificationDeliveryTest
     sealed class Provider : HttpMessageHandler
     {
         public readonly Queue<object> Replies = new();
-        public readonly List<(string Body, string? Authorization)> Requests = new();
+        public readonly List<(string Body, string Authorization)> Requests = new();
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
         {
             Requests.Add((await request.Content!.ReadAsStringAsync(cancel), request.Headers.Authorization?.ToString()));
@@ -319,9 +319,9 @@ public sealed class NotificationDeliveryTest
             return new UpdateResult.Acknowledged(held ? 1 : 0, held ? 1 : 0, null);
         };
         var hms = Activator.CreateInstance(typeof(Delivery).GetNestedType("HuaweiClient", BindingFlags.NonPublic)!, transport);
-        Task<(int, int)> Dispatch(Doc row) => (Task<(int, int)>)typeof(Delivery)
+        Task<(int, int)> Dispatch(Doc row, bool configured = true) => (Task<(int, int)>)typeof(Delivery)
             .GetMethod("Dispatch", BindingFlags.Static | BindingFlags.NonPublic)!
-            .Invoke(null, [rows.Database(), row, new Doc("lockedUntil", "lease"), null, hms, fcm])!;
+            .Invoke(null, [rows.Database(), row, new Doc("lockedUntil", "lease"), null, hms, configured ? fcm : null])!;
         static HttpResponseMessage Failure(string errorCode) => new(HttpStatusCode.BadRequest)
         {
             Content = JsonContent.Create(new { error = new { details = new[] { new { errorCode } } } })
@@ -388,6 +388,17 @@ public sealed class NotificationDeliveryTest
             Environment.SetEnvironmentVariable("HUAWEI_PUSH_CLIENT_ID", previousId);
         }
 
+        user["devices"][0]["firebaseToken"] = user["devices"][1]["firebaseToken"];
+        provider.Requests.Clear();
+        provider.Replies.Enqueue(ok);
+        var legacy = new Doc("recipientUserIds", new BsonArray { "owner" });
+        Assert.AreEqual((1, 0), await Dispatch(legacy));
+        Assert.AreEqual("later", Doc.Parse(provider.Requests.Single().Body)["message"]["token"].AsString);
+        rows.Related.Related = new MongoRead.Script("deploymentConfigurations") { Failure = "find" };
+        await Assert.ThrowsAsync<MongoException>(() => Dispatch(legacy, false));
+        var topic = new Doc("deliveryStrategy", "topic").Add("topicName", "news");
+        await Assert.ThrowsAsync<MongoException>(() => Dispatch(topic, false));
+
         provider.Replies.Enqueue(ok);
         Assert.AreEqual((1, 0), await Dispatch(new Doc("deliveryStrategy", "topic").Add("topicName", " /topics/news ")));
         Assert.AreEqual("news", Doc.Parse(provider.Requests[^1].Body)["message"]["topic"].AsString);
@@ -398,16 +409,16 @@ public sealed class NotificationDeliveryTest
     {
         Doc Saved() => new Doc("firebaseDeliveryRequested", true).Add("recipientUserIds", new BsonArray { "later" });
         var items = new Dictionary<string, Doc> {
-            ["lost"] = null, ["missing"] = Saved(), ["empty"] = Saved().Add("firebaseDevices", new Doc("later", new Doc())),
-            ["disabled"] = new Doc("firebaseDeliveryRequested", false),
+            ["lost"] = null, ["missing"] = Saved(), ["empty"] = Saved().Add("firebaseDevices", new Doc("later", new Doc()).Add("absent", BsonNull.Value)),
+            ["disabled"] = new Doc("firebaseDeliveryRequested", false), ["noRecipients"] = new Doc(),
             ["selected"] = Saved().Add("firebaseDevices", new Doc("empty", new Doc()).Add("owner", new Doc("phone", "saved"))),
             ["old"] = new Doc("recipientUserIds", new BsonArray { "legacy" }).Add("deliveryStrategy", "topic").Add("topicName", " ")
         };
         var queue = new Queue(items);
-        Assert.AreEqual(5, await Delivery.Run(queue.Rows.Database(), false, At));
+        Assert.AreEqual(6, await Delivery.Run(queue.Rows.Database(), false, At));
         CollectionAssert.AreEqual(items.Keys.ToArray(), queue.Claims);
         CollectionAssert.AreEqual(new[] { "owner", "legacy" }, queue.Reads);
-        Assert.AreEqual(5, queue.Updates.Count);
+        Assert.AreEqual(6, queue.Updates.Count);
         foreach (var update in queue.Updates.Values)
         {
             Assert.AreEqual("sent", update["$set"]["status"].AsString);

@@ -244,6 +244,13 @@ test('Firebase retries skip confirmed tokens and remove only verified failures w
   await deliver(db, false, at);
   assert.equal(records.at(-1).$set.tokenFailureCount, 1);
   assert.equal(removed.at(-1).huaweiToken, 'offline');
+  user.devices[0].firebaseToken = user.devices[1].firebaseToken;
+  items.direct = { recipientUserIds: ['owner'] };
+  sent.length = 0;
+  await deliver(db, false, at);
+  assert.deepEqual(sent.map(entry => entry.token), ['later']);
+  assert.equal(records.at(-1).$set.tokenSuccessCount, 1);
+  assert.equal(records.at(-1).$set.tokenFailureCount, 0);
   items.direct = { deliveryStrategy: 'topic', topicName: ' /topics/news ' };
   await deliver(db, false, at);
   assert.equal(sent.at(-1).topic, 'news');
@@ -266,15 +273,15 @@ test('Firebase retries skip confirmed tokens and remove only verified failures w
 test('expired leases are reclaimed, lost claims are skipped and saved device choices are binding', async () => {
   const saved = { firebaseDeliveryRequested: true, recipientUserIds: ['later'] };
   const { db, claims, updates, reads } = queue({
-    lost: null, missing: saved, empty: { ...saved, firebaseDevices: { later: {} } },
-    disabled: { firebaseDeliveryRequested: false },
+    lost: null, missing: saved, empty: { ...saved, firebaseDevices: { later: {}, absent: null } },
+    disabled: { firebaseDeliveryRequested: false }, noRecipients: {},
     selected: { ...saved, firebaseDevices: { other: {}, owner: { phone: 'hash' } } },
     old: { recipientUserIds: ['legacy'], deliveryStrategy: 'topic', topicName: ' ' },
   });
-  assert.equal(await deliver(db, false, at), 5);
-  assert.deepEqual(claims, ['lost', 'missing', 'empty', 'disabled', 'selected', 'old']);
+  assert.equal(await deliver(db, false, at), 6);
+  assert.deepEqual(claims, ['lost', 'missing', 'empty', 'disabled', 'noRecipients', 'selected', 'old']);
   assert.deepEqual(reads, [['owner'], ['legacy']]);
-  assert.equal(updates.length, 5);
+  assert.equal(updates.length, 6);
   for (const { query, $set, $unset } of updates) {
     assert.equal(query.status, 'running');
     assert.ok(query.lockedUntil);

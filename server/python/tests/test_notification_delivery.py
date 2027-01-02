@@ -228,6 +228,13 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
             await deliver(self.db, False, self.at)
             self.assertEqual(self.rows.update_one.await_args.args[1]["$set"]["tokenFailureCount"], 1)
             self.assertEqual(self.db.users.update_one.await_args.args[1]["$pull"]["devices"]["huaweiToken"], "offline")
+            user["devices"][0]["firebaseToken"] = user["devices"][1]["firebaseToken"]
+            sent.clear()
+            self.queue(legacy=dict(recipientUserIds=["owner"]))
+            await deliver(self.db, False, self.at)
+            self.assertEqual([msg["token"] for msg in sent], ["later"])
+            counts = self.rows.update_one.await_args.args[1]["$set"]
+            self.assertEqual((counts["tokenSuccessCount"], counts["tokenFailureCount"]), (1, 0))
             self.queue(topic=dict(deliveryStrategy="topic", topicName=" /topics/news "))
             await deliver(self.db, False, self.at)
             self.assertEqual(sent[-1]["topic"], "news")

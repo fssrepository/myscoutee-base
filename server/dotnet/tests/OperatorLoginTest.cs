@@ -19,7 +19,7 @@ public sealed class OperatorLoginTest
     public async Task FirebaseUsesProfileDefaultsAndRequiresAProjectBeforeLogin()
     {
         const string enabled = "FIREBASE_ENABLED", path = "FIREBASE_SERVICE_ACCOUNT_PATH", profile = "SPRING_PROFILES_ACTIVE";
-        var prior = new Dictionary<string, string?>();
+        var prior = new Dictionary<string, string>();
         var file = Path.GetTempFileName();
         try
         {
