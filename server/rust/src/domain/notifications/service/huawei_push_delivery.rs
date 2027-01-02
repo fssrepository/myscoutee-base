@@ -169,7 +169,7 @@ impl HuaweiPushDelivery {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use axum::{Router, body::Bytes, http::{HeaderMap, StatusCode}, routing::post};
     use std::{collections::VecDeque, sync::{Arc, Mutex as QueueLock}};
@@ -198,8 +198,8 @@ mod tests {
         }
     }
 
-    type Requests = Arc<QueueLock<Vec<(HeaderMap, Bytes)>>>;
-    async fn fixture(replies: Vec<(u16, String)>) -> (HuaweiPushDelivery, Requests, tokio::task::JoinHandle<()>) {
+    pub(in super::super) type Requests = Arc<QueueLock<Vec<(HeaderMap, Bytes)>>>;
+    pub(in super::super) async fn fixture(replies: Vec<(u16, String)>) -> (HuaweiPushDelivery, Requests, tokio::task::JoinHandle<()>) {
         let requests = Requests::default();
         let log = requests.clone();
         let replies = Arc::new(QueueLock::new(VecDeque::from(replies)));

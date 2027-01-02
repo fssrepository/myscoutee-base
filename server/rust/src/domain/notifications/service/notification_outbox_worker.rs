@@ -10,7 +10,8 @@ use crate::{
         administration::{AdminTelemetryEvent, service::admin_telemetry},
         notifications::NotificationOutboxItem as Item,
         platform::{
-            PushMessage, PushMulticast, Runtime, WebPush, service::DeploymentFirebaseRuntime,
+            FirebaseBatchSendResult, PushMessage, PushMulticast, Runtime, WebPush,
+            service::DeploymentFirebaseRuntime,
         },
     },
 };
@@ -107,6 +108,28 @@ fn payload(item: &Item) -> (BTreeMap<String, String>, WebPush) {
             timestamp_millis: (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64,
         },
     )
+}
+
+type FirebaseResult = Result<(FirebaseBatchSendResult, Option<Error>), Error>;
+
+trait Messaging {
+    async fn topic(&self, message: PushMessage) -> Result<(), Error>;
+    async fn direct(&self, messages: Vec<PushMessage>) -> FirebaseResult;
+    async fn multicast(&self, message: PushMulticast) -> FirebaseResult;
+}
+
+impl Messaging for Worker {
+    async fn topic(&self, message: PushMessage) -> Result<(), Error> {
+        self.firebase.messaging(self.registry.demo).await?.send(&message).await
+    }
+
+    async fn direct(&self, messages: Vec<PushMessage>) -> FirebaseResult {
+        self.firebase.messaging(self.registry.demo).await?.send_all(&messages).await
+    }
+
+    async fn multicast(&self, message: PushMulticast) -> FirebaseResult {
+        self.firebase.messaging(self.registry.demo).await?.send_multicast(&message).await
+    }
 }
 
 struct Batch {
@@ -231,7 +254,9 @@ impl Worker {
         }
         groups
     }
-    async fn batch(&self, item: &Item, provider: usize, tokens: &[String]) -> Result<Batch, Error> {
+    async fn batch(
+        &self, item: &Item, provider: usize, tokens: &[String], firebase: &impl Messaging,
+    ) -> Result<Batch, Error> {
         let (data, web) = payload(item);
         if provider == 1 {
             let raw: Vec<_> = tokens
@@ -251,7 +276,6 @@ impl Worker {
                 invalid: invalid.into_iter().map(|t| format!("hms:{t}")).collect(),
             });
         }
-        let firebase = self.firebase.messaging(self.registry.demo).await?;
         let (result, interrupted) = if provider != 2 && item.delivery_strategy == "direct" {
             let messages = tokens
                 .iter()
@@ -262,10 +286,10 @@ impl Worker {
                     web_push: Some(web.clone()),
                 })
                 .collect::<Vec<_>>();
-            firebase.send_all(&messages).await?
+            firebase.direct(messages).await?
         } else {
             firebase
-                .send_multicast(&PushMulticast {
+                .multicast(PushMulticast {
                     tokens: tokens.to_owned(),
                     data,
                     web_push: Some(web),
@@ -304,15 +328,17 @@ impl Worker {
         Ok(())
     }
     async fn deliver(&self, item: &Item) -> Result<(i32, i32), Error> {
+        self.deliver_with(item, self).await
+    }
+
+    async fn deliver_with(&self, item: &Item, firebase: &impl Messaging) -> Result<(i32, i32), Error> {
         if item.firebase_delivery_requested == Some(false) {
             return Ok((0, 0));
         }
         if item.delivery_strategy == "topic" && !item.topic_name.trim().is_empty() {
             let (data, web) = payload(item);
-            self.firebase
-                .messaging(self.registry.demo)
-                .await?
-                .send(&PushMessage {
+            firebase
+                .topic(PushMessage {
                     token: String::new(),
                     topic: item.topic_name.trim().into(),
                     data,
@@ -333,7 +359,7 @@ impl Worker {
         let mut failed = None;
         for (provider, devices) in groups.iter().enumerate() {
             for chunk in devices.chunks(self.chunk) {
-                let result = match self.batch(item, provider, chunk).await {
+                let result = match self.batch(item, provider, chunk, firebase).await {
                     Ok(v) => v,
                     Err(e) => {
                         failed = Some(e);
@@ -785,6 +811,10 @@ mod tests {
     use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
 
     async fn worker(replies: Vec<Document>) -> (Mongo, Worker) {
+        with_redis(replies, Client::new("127.0.0.1:0").unwrap()).await
+    }
+
+    async fn with_redis(replies: Vec<Document>, redis: Client) -> (Mongo, Worker) {
         let mut responses = vec![cursor("deploymentConfigurations", vec![])];
         responses.extend(replies);
         let mongo = Mongo::new(responses).await;
@@ -792,7 +822,7 @@ mod tests {
         let config = Arc::new(Runtime::load());
         let firebase = DeploymentFirebaseRuntime::start(&mongo.db, &changes, config.clone()).await.unwrap();
         let registry = NotificationRuleRegistry::watch(mongo.db.clone(), &changes,
-            Client::new("127.0.0.1:0").unwrap(), false, false);
+            redis, false, false);
         let worker = Worker {
             accounts: false.into(), registry, group: None, firebase, config,
             connected: Arc::new(|demo, room, id| !demo && room == "room" && id == "online"),
@@ -957,6 +987,231 @@ mod tests {
             "$set":{"tokenSuccessCount":1,"tokenFailureCount":1},
             "$addToSet":{"completedPushHashes":{"$each":[hash("web"),hash("ios:phone")]}}
         });
+    }
+
+    #[derive(Default)]
+    struct Provider {
+        requests: std::sync::Mutex<Vec<Vec<String>>>,
+        replies: std::sync::Mutex<std::collections::VecDeque<FirebaseResult>>,
+    }
+
+    impl Provider {
+        fn reply(&self, codes: &[&str], interrupted: bool) {
+            let mut batch = FirebaseBatchSendResult::default();
+            for code in codes {
+                let successful = code.is_empty();
+                batch.success_count += i32::from(successful);
+                batch.failure_count += i32::from(!successful);
+                batch.responses.push(crate::domain::platform::FirebaseTokenSendResult {
+                    successful, error_code: code.to_string(),
+                });
+            }
+            self.replies.lock().unwrap().push_back(Ok((batch, interrupted.then(|| "offline".into()))));
+        }
+
+        fn record(&self, tokens: Vec<String>) -> FirebaseResult {
+            self.requests.lock().unwrap().push(tokens);
+            self.replies.lock().unwrap().pop_front().unwrap()
+        }
+    }
+
+    impl Messaging for Provider {
+        async fn topic(&self, message: PushMessage) -> Result<(), Error> {
+            assert_eq!(message.topic, "news");
+            assert!(message.token.is_empty());
+            assert_eq!(message.web_push.unwrap().title, "Title");
+            Ok(())
+        }
+
+        async fn direct(&self, messages: Vec<PushMessage>) -> FirebaseResult {
+            assert!(messages.iter().all(|m| m.web_push.is_some() && m.topic.is_empty()));
+            self.record(messages.into_iter().map(|m| m.token).collect())
+        }
+
+        async fn multicast(&self, message: PushMulticast) -> FirebaseResult {
+            assert!(message.web_push.is_some());
+            self.record(message.tokens)
+        }
+    }
+
+    fn update(command: &Document) -> &Document {
+        command.get_array("updates").unwrap()[0].as_document().unwrap().get_document("u").unwrap()
+    }
+
+    fn planned(addresses: &[&str]) -> (Item, Document) {
+        let mut item = alert();
+        item.delivery_strategy = "direct".into();
+        let mut devices = Vec::new();
+        for (index, address) in addresses.iter().enumerate() {
+            let id = index.to_string();
+            item.firebase_devices.entry("owner".into()).or_default().insert(id.clone(), hash(address));
+            let mut d = doc!{"deviceId":id, "notificationsEnabled":true};
+            if let Some(raw) = address.strip_prefix("hms:") {
+                d.insert("huaweiToken", raw);
+            } else if let Some(raw) = address.strip_prefix("ios:") {
+                d.insert("platform", "ios-native");
+                d.insert("firebaseToken", raw);
+            } else {
+                d.insert("firebaseToken", *address);
+            }
+            devices.push(d);
+        }
+        let profile = doc!{"_id":"owner","userId":"owner","devices":devices,
+            "locationCoordinates":{"latitude":1.0,"longitude":2.0}};
+        (item, profile)
+    }
+
+    #[tokio::test]
+    async fn interrupted_batch_retries_only_the_unconfirmed_addresses() {
+        let (mut item, profile) = planned(&["sent", "retry", "sent", "ios:phone"]);
+        let users = cursor("users", vec![profile]);
+        let progress = doc!{"completedPushHashes":[hash("sent"), hash("ios:phone")]};
+        let (mongo, w) = worker(vec![users.clone(), written(1), written(1), users,
+            cursor("notificationOutbox", vec![progress])]).await;
+        let f = Provider::default();
+        f.reply(&[""], true);
+        f.reply(&[""], false);
+        f.reply(&[""], false);
+        assert!(w.deliver_with(&item, &f).await.is_err());
+        item.token_success_count = Some(2);
+        assert_eq!(w.deliver_with(&item, &f).await.unwrap(), (3, 0));
+        assert_eq!(*f.requests.lock().unwrap(), [vec!["sent", "retry"], vec!["ios:phone"], vec!["retry"]]);
+        let commands = mongo.commands();
+        assert_eq!(commands[5].get_document("filter").unwrap(), &lease(&item));
+        assert_eq!(update(&commands[2]).get_document("$addToSet").unwrap(),
+            &doc!{"completedPushHashes":{"$each":[hash("sent")]}});
+    }
+
+    #[tokio::test]
+    async fn invalid_device_cleanup_preserves_other_provider_failures() {
+        let (item, profile) = planned(&["ios:ok", "ios:gone", "ios:invalid", "ios:other"]);
+        let users = cursor("users", vec![profile]);
+        let (redis, recorder) = crate::redis_test::recording(vec!["+1-0\r\n", ":0\r\n"]).await;
+        let (mongo, w) = with_redis(vec![users.clone(), users, written(1)], redis).await;
+        let f = Provider::default();
+        f.reply(&["", "UNREGISTERED", "INVALID_ARGUMENT", "OTHER"], false);
+        assert_eq!(w.deliver_with(&item, &f).await.unwrap(), (1, 3));
+        let commands = mongo.commands();
+        if crate::domain::administration::Stats::telemetry_settings().enabled {
+            let stream = recorder.await.unwrap();
+            assert!(stream[0].iter().any(|arg| arg.contains("notification.tokens.removed")));
+        } else {
+            recorder.abort();
+        }
+        let kept = update(&commands[3]).get_document("$set").unwrap().get_array("devices").unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].as_document().unwrap().get_str("firebaseToken").ok(), Some("ok"));
+        assert_eq!(kept[1].as_document().unwrap().get_str("firebaseToken").ok(), Some("other"));
+    }
+
+    #[tokio::test]
+    async fn unavailable_provider_and_missing_responses_leave_the_batch_pending() {
+        let (mut item, profile) = planned(&["token"]);
+        let users = cursor("users", vec![profile]);
+        let empty = cursor("deploymentConfigurations", vec![]);
+        let (mongo, w) = worker(vec![users.clone(), users.clone(), users.clone(), empty.clone(),
+            users.clone(), empty.clone(), empty, users]).await;
+        let f = Provider::default();
+        f.reply(&[], true);
+        f.reply(&[], false);
+        assert!(w.deliver_with(&item, &f).await.is_err());
+        assert!(w.deliver_with(&item, &f).await.is_err());
+        assert!(w.deliver(&item).await.is_err());
+        item.delivery_strategy = "multicast".into();
+        assert!(w.deliver(&item).await.is_err());
+        item.delivery_strategy = "topic".into();
+        item.topic_name = " news ".into();
+        item.title = "Title".into();
+        assert!(w.deliver(&item).await.is_err());
+        assert_eq!(w.deliver_with(&item, &f).await.unwrap(), (1, 0));
+        item.topic_name.clear();
+        item.firebase_delivery_requested = None;
+        item.recipient_user_ids = vec!["owner".into()];
+        f.reply(&[""], false);
+        assert_eq!(w.deliver_with(&item, &f).await.unwrap(), (1, 0));
+        assert_eq!(mongo.commands().len(), 9);
+    }
+
+    #[tokio::test]
+    async fn huawei_failure_does_not_skip_other_providers_or_replay_confirmed_tokens() {
+        let (mut item, profile) = planned(&["hms:target", "ios:phone"]);
+        let users = cursor("users", vec![profile]);
+        let progress = doc!{"completedPushHashes":[hash("ios:phone")]};
+        let (mongo, mut w) = worker(vec![users.clone(), written(1), users.clone(),
+            cursor("notificationOutbox", vec![progress]), users]).await;
+        let f = Provider::default();
+        f.reply(&[""], false);
+        assert!(w.deliver_with(&item, &f).await.is_err());
+        let (huawei, requests, server) = super::super::huawei_push_delivery::tests::fixture(vec![
+            (200, r#"{"access_token":"mock","expires_in":300}"#.into()),
+            (200, r#"{"code":"80000000"}"#.into()),
+        ]).await;
+        item.token_success_count = Some(1);
+        w.huawei = Some(Arc::new(huawei));
+        assert_eq!(w.deliver_with(&item, &f).await.unwrap(), (2, 0));
+        server.abort();
+        let body = serde_json::from_slice::<serde_json::Value>(&requests.lock().unwrap()[1].1).unwrap();
+        assert_eq!(body["message"]["token"], serde_json::json!(["target"]));
+        assert_eq!(*f.requests.lock().unwrap(), [vec!["ios:phone"]]);
+        item.firebase_delivery_requested = None;
+        item.token_success_count = None;
+        item.recipient_user_ids = vec!["owner".into(), "missing".into()];
+        assert_eq!(w.deliver_with(&item, &f).await.unwrap(), (0, 0));
+        assert_eq!(update(&mongo.commands()[2]).get_document("$set").unwrap().get_i32("tokenSuccessCount").unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn malformed_progress_or_expired_lease_stops_delivery() {
+        let (mut item, profile) = planned(&["one", "two"]);
+        let users = cursor("users", vec![profile]);
+        let f = Provider::default();
+        item.token_success_count = Some(1);
+        for rows in [vec![], vec![doc!{}], vec![doc!{"completedPushHashes":[null]}]] {
+            let (_mongo, w) = worker(vec![users.clone(), cursor("notificationOutbox", rows)]).await;
+            assert!(w.deliver_with(&item, &f).await.is_err());
+        }
+        assert!(f.requests.lock().unwrap().is_empty());
+        item.token_success_count = None;
+        let (_mongo, mut w) = worker(vec![users, written(0)]).await;
+        w.chunk = 1;
+        f.reply(&[""], false);
+        assert!(w.deliver_with(&item, &f).await.is_err());
+        assert_eq!(*f.requests.lock().unwrap(), [vec!["one"]]);
+    }
+
+    #[tokio::test]
+    async fn delivery_window_and_next_retry_use_the_same_group_and_local_clock() {
+        let due = |s: i64| cursor("notificationOutbox", vec![doc!{"due":mongodb::bson::DateTime::from_millis(s * 1000_i64)}]);
+        let empty = cursor("notificationOutbox", vec![]);
+        let (mongo, mut w) = worker(vec![empty.clone(), empty.clone(), empty.clone(),
+            due(1), due(2), empty.clone(), due(0), due(60000), due(100)]).await;
+        w.group = Some("group".into());
+        w.parameters = Some(|_, group| Box::pin(async move {
+            assert_eq!(group, Some("group"));
+            Ok(doc!{"maxWorkers":3_i32,"maxRetries":8_i64,"initialBackoffSeconds":2.0,
+                "firebaseWindowStartHour":9,"firebaseWindowEndHour":19})
+        }));
+        let mut policy = w.policy().await.unwrap();
+        policy.zone = chrono_tz::UTC;
+        assert_eq!((policy.workers, policy.retries, policy.backoff), (3, 8, Duration::seconds(2)));
+        let day = OffsetDateTime::UNIX_EPOCH;
+        assert_eq!(policy.opening(day), Some(day + Duration::hours(9)));
+        assert_eq!(policy.opening(day + Duration::hours(19)), Some(day + Duration::hours(33)));
+        assert!(policy.opening(day + Duration::hours(9)).is_none());
+        assert_eq!(w.send_due(w.pending(), policy, day).await.unwrap(), 0);
+        assert!(w.next(policy, day).await.unwrap().is_none());
+        let after = |at: Instant| at.saturating_duration_since(Instant::now()).as_secs();
+        assert!(after(w.next(policy, day).await.unwrap().unwrap()) <= 5);
+        assert!((32398..=32400).contains(&after(w.next(policy, day).await.unwrap().unwrap())));
+        assert!(after(w.next(policy, day + Duration::hours(10)).await.unwrap().unwrap()) <= 5);
+        let filter = mongo.commands()[1].get_document("filter").unwrap().clone();
+        assert_eq!(filter.get_bool("firebaseDeliveryRequested").unwrap(), false);
+        assert_eq!(filter.get_str("baseGroupId").unwrap(), "group");
+        policy.start = 19;
+        policy.end = 7;
+        assert!(policy.inside(20) && policy.inside(6) && !policy.inside(7));
+        policy.end = 19;
+        assert!((0..24).all(|hour| policy.inside(hour)));
     }
 
     #[test]
