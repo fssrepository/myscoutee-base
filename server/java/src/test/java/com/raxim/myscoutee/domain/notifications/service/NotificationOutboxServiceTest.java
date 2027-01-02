@@ -19,6 +19,12 @@ import com.raxim.myscoutee.domain.platform.api.JobGroupContext;
 import com.raxim.myscoutee.domain.chat.api.ChatPresence;
 import com.raxim.myscoutee.domain.accounts.api.AccountNotifications.Recipient;
 
+import org.bson.Document;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.AggregationUpdate;
+import org.springframework.data.mongodb.core.query.Query;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
@@ -515,6 +521,69 @@ class NotificationOutboxServiceTest {
         verify(branding, never()).resolve();
         assertThat(saved.getPayload()).containsEntry("productLogoUrl", "")
                 .doesNotContainKeys("icon", "badge");
+    }
+
+    @Test
+    void pendingMergeUpdatesStrategyAfterRecipientUnionAndPreservesSavedDecisions() {
+        var repo = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        var mongo = org.mockito.Mockito.mock(MongoTemplate.class);
+        var service = new NotificationOutboxService(repo);
+        service.setMongoTemplate(mongo);
+        var old = new NotificationOutboxItem();
+        old.setId("old");
+        old.setDeliveryStrategy("direct");
+        old.setRecipientUserIds(List.of("first"));
+        old.setNextRetryAt("2026-03-04T10:00:00Z");
+        old.setFirebaseDeliveryRequested(true);
+        var saved = new NotificationOutboxItem();
+        saved.setId("old");
+        when(repo.findFirstByCollapseKeyAndStatusInAndCreatedDateGreaterThanEqualOrderByCreatedDateAsc(
+                anyString(), anyCollection(), anyString())).thenReturn(Optional.of(old));
+        when(mongo.findAndModify(any(Query.class), any(AggregationUpdate.class), any(FindAndModifyOptions.class),
+                org.mockito.ArgumentMatchers.eq(NotificationOutboxItem.class))).thenAnswer(call -> {
+            assertThat(call.getArgument(0, Query.class).getQueryObject().toJson()).contains("old", "pending");
+            assertThat(call.getArgument(2, FindAndModifyOptions.class).isReturnNew()).isTrue();
+            var stages = call.getArgument(1, AggregationUpdate.class).toPipeline(Aggregation.DEFAULT_CONTEXT);
+            var fields = new Document();
+            for (var stage : stages) fields.putAll(stage.get("$set", Document.class));
+            assertThat(fields.getString("nextRetryAt")).isEqualTo(old.getNextRetryAt());
+            assertThat(fields.get("recipientUserIds").toString()).contains("$setUnion", "first", "second");
+            if ("topic".equals(old.getDeliveryStrategy())) {
+                assertThat(fields).doesNotContainKeys("firebaseDevices", "deliveryStrategy");
+            } else {
+                assertThat(fields.get("firebaseDevices").toString()).contains("$mergeObjects", "second").doesNotContain("first");
+                assertThat(stages.getLast().get("$set", Document.class)).containsOnlyKeys("deliveryStrategy");
+                assertThat(fields.get("deliveryStrategy").toString()).contains("$cond", "$size", "$recipientUserIds", "4", "multicast", "direct");
+            }
+            return saved;
+        });
+        var request = intent(List.of("first", "second"), Map.of("multicastThreshold", "4"));
+        assertThat(JobGroupContext.call("g", () -> service.enqueue(request))).containsSame(saved);
+        old.setDeliveryStrategy("topic");
+        old.setFirebaseDeliveryRequested(null);
+        assertThat(service.enqueue(request)).containsSame(saved);
+        verify(repo, never()).save(any(NotificationOutboxItem.class));
+        verify(repo, never()).findById(anyString());
+    }
+
+    @Test
+    void lostClaimInsertsFreshDeliveryAndWriteFailureDoesNotDuplicateIt() {
+        var repo = org.mockito.Mockito.mock(NotificationOutboxRepository.class);
+        var mongo = org.mockito.Mockito.mock(MongoTemplate.class);
+        var service = new NotificationOutboxService(repo);
+        service.setMongoTemplate(mongo);
+        var row = new NotificationOutboxItem();
+        row.setId("old");
+        when(repo.findFirstByCollapseKeyAndStatusInAndCreatedDateGreaterThanEqualOrderByCreatedDateAsc(
+                anyString(), anyCollection(), anyString())).thenReturn(Optional.of(row));
+        when(mongo.findAndModify(any(Query.class), any(AggregationUpdate.class), any(FindAndModifyOptions.class),
+                org.mockito.ArgumentMatchers.eq(NotificationOutboxItem.class)))
+                .thenReturn(null).thenThrow(new IllegalStateException("offline"));
+        when(repo.save(any(NotificationOutboxItem.class))).thenAnswer(call -> call.getArgument(0));
+        var request = intent(List.of("second"), Map.of());
+        assertThat(service.enqueue(request).orElseThrow().getRecipientUserIds()).containsExactly("second");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.enqueue(request)).hasMessage("offline");
+        verify(repo).save(any(NotificationOutboxItem.class));
     }
 
     private NotificationIntent intent(List<String> recipientUserIds, Map<String, String> payload) {

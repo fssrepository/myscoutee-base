@@ -31,7 +31,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.data.redis.connection.stream.StreamRecords;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.util.StringUtils;
@@ -171,19 +170,13 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
                         List.of(NotificationOutboxItem.STATUS_PENDING),
                         collapseWindowStartIso(nowIso))
                 .orElse(null);
-        TrackedOutboxSave trackedSave = existing != null && mongoTemplate != null
+        NotificationOutboxItem saved = existing != null && mongoTemplate != null
                 ? mergeExistingItemAtomic(existing, recipientUserIds, payload, nowIso, intent.createdUser(), resolution.profiles())
                 : null;
-        NotificationOutboxItem saved;
-        boolean newlyTracked;
-        if (trackedSave != null) {
-            saved = trackedSave.item();
-            newlyTracked = trackedSave.newlyTracked();
-        } else {
+        if (saved == null) {
             NotificationOutboxItem item = existing == null || mongoTemplate != null
                     ? newItem(intent, recipientUserIds, payload, payloadHash, collapseKey, deliveryStrategy, topicName, nowIso, resolution.profiles())
                     : mergeRecipients(existing, recipientUserIds, payload, nowIso, intent.createdUser(), resolution.profiles());
-            newlyTracked = !Boolean.TRUE.equals(item.getPendingCounterTracked());
             item.setPendingCounterTracked(true);
             saved = notificationOutboxRepository.save(item);
         }
@@ -225,13 +218,13 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
         return Optional.of(saved);
     }
 
-    private TrackedOutboxSave mergeExistingItemAtomic(
+    private NotificationOutboxItem mergeExistingItemAtomic(
             NotificationOutboxItem existing,
             List<String> recipientUserIds,
             Map<String, String> payload,
             String nowIso,
             String actorUserId, Map<String, Recipient> recipientProfiles) {
-        if (existing == null || mongoTemplate == null || !StringUtils.hasText(safeText(existing.getId()))) {
+        if (!StringUtils.hasText(existing.getId())) {
             return null;
         }
         AggregationUpdate update = AggregationUpdate.update()
@@ -251,35 +244,21 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
                     "$mergeObjects", List.of(new Document("$literal", additional),
                             new Document("$ifNull", List.of("$firebaseDevices", new Document())))));
         }
-        NotificationOutboxItem previous = mongoTemplate.findAndModify(
+        if (!DELIVERY_STRATEGY_TOPIC.equals(existing.getDeliveryStrategy())) {
+            int threshold = multicastThreshold(firstNonEmptyMap(existing.getPayload(), payload));
+            // The recipient union must be visible to the strategy stage before a worker can claim the row.
+            update.set("deliveryStrategy").toValue((AggregationExpression) context -> new Document("$cond", List.of(
+                    new Document("$gte", List.of(new Document("$size", "$recipientUserIds"), threshold)),
+                    DELIVERY_STRATEGY_MULTICAST, DELIVERY_STRATEGY_DIRECT)));
+        }
+        return mongoTemplate.findAndModify(
                 Query.query(new Criteria().andOperator(
                         Criteria.where("_id").is(existing.getId()),
                         Criteria.where("status").is(NotificationOutboxItem.STATUS_PENDING))),
                 update,
-                org.springframework.data.mongodb.core.FindAndModifyOptions.options().returnNew(false),
+                org.springframework.data.mongodb.core.FindAndModifyOptions.options().returnNew(true),
                 NotificationOutboxItem.class);
-        if (previous == null) {
-            return null;
-        }
-        NotificationOutboxItem saved = notificationOutboxRepository.findById(existing.getId())
-                .orElseGet(() -> mergeRecipients(existing, recipientUserIds, payload, nowIso, actorUserId, recipientProfiles));
-        if (!DELIVERY_STRATEGY_TOPIC.equals(safeText(saved.getDeliveryStrategy()))) {
-            String strategy = knownUserDeliveryStrategy(
-                    firstNonEmptyMap(saved.getPayload(), payload),
-                    compactIds(saved.getRecipientUserIds()).size());
-            mongoTemplate.updateFirst(
-                    Query.query(new Criteria().andOperator(
-                            Criteria.where("_id").is(saved.getId()),
-                            Criteria.where("status").is(NotificationOutboxItem.STATUS_PENDING))),
-                    new Update().set("deliveryStrategy", strategy),
-                    NotificationOutboxItem.class);
-            saved.setDeliveryStrategy(strategy);
-        }
-        saved.setPendingCounterTracked(true);
-        return new TrackedOutboxSave(saved, !Boolean.TRUE.equals(previous.getPendingCounterTracked()));
     }
-
-    private record TrackedOutboxSave(NotificationOutboxItem item, boolean newlyTracked) {}
 
     private void refreshPendingCount() {
         var registry = notificationRuleRegistryServiceProvider == null ? null : notificationRuleRegistryServiceProvider.getIfAvailable();
@@ -439,8 +418,11 @@ public abstract class NotificationOutbox implements com.raxim.myscoutee.domain.n
     }
 
     private String knownUserDeliveryStrategy(Map<String, String> payload, int recipientCount) {
-        int threshold = readInt(payload == null ? null : payload.get("multicastThreshold"), multicastThreshold());
-        return recipientCount >= Math.max(1, threshold) ? DELIVERY_STRATEGY_MULTICAST : DELIVERY_STRATEGY_DIRECT;
+        return recipientCount >= multicastThreshold(payload) ? DELIVERY_STRATEGY_MULTICAST : DELIVERY_STRATEGY_DIRECT;
+    }
+
+    private int multicastThreshold(Map<String, String> payload) {
+        return Math.max(1, readInt(payload.get("multicastThreshold"), multicastThreshold()));
     }
 
     private String collapseWindowStartIso(String nowIso) {
