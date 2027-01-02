@@ -337,7 +337,8 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
         if (rule == null) {
             return null;
         }
-        String finishedAtIso = Instant.now().toString();
+        Instant finishedAt = Instant.now();
+        String finishedAtIso = finishedAt.toString();
         NotificationRuleConfig.RunState runState = rule.getRunState() == null
                 ? new NotificationRuleConfig.RunState()
                 : rule.getRunState();
@@ -345,8 +346,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
                 ? firstNonBlank(runState.getStartedAtIso(), finishedAtIso)
                 : startedAtOverride.toString();
         Instant startedAt = parseInstant(startedAtIso);
-        Instant finishedAt = parseInstant(finishedAtIso);
-        long durationMillis = startedAt == null || finishedAt == null
+        long durationMillis = startedAt == null
                 ? 0L
                 : Math.max(0L, finishedAt.toEpochMilli() - startedAt.toEpochMilli());
         Update update = new Update()
@@ -375,13 +375,8 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
                         status,
                         detail,
                         actorUserId));
-        Criteria criteria = ruleCriteria(safeText(ruleKey));
-        if (startedAtOverride != null) {
-            criteria = new Criteria().andOperator(
-                    criteria,
-                    Criteria.where("runState.startedAtIso").is(startedAtOverride.toString()),
-                    Criteria.where("runState.currentStatus").is("running"));
-        }
+        Criteria criteria = startedAtOverride == null
+                ? ruleCriteria(safeText(ruleKey)) : runningRule(ruleKey, startedAtIso);
         NotificationRuleConfig saved = mongoTemplate.findAndModify(
                 Query.query(criteria),
                 update,
@@ -415,24 +410,24 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     public synchronized NotificationRuleConfig updateRunProgress(String ruleKey, int progressPercent, String detail, String actorUserId) {
-        NotificationRuleConfig rule = findRule(ruleKey).orElse(null);
-        if (rule == null) {
-            return null;
-        }
-        String nowIso = Instant.now().toString();
-        String startedAtIso = rule.getRunState() == null
-                ? nowIso
-                : firstNonBlank(rule.getRunState().getStartedAtIso(), nowIso);
+        return updateRunProgress(ruleKey, progressPercent, detail, actorUserId, currentRunStart(ruleKey));
+    }
+
+    private Criteria runningRule(String ruleKey, String startedAtIso) {
+        return new Criteria().andOperator(ruleCriteria(safeText(ruleKey)),
+                Criteria.where("runState.startedAtIso").is(startedAtIso),
+                Criteria.where("runState.currentStatus").is("running"));
+    }
+
+    public synchronized NotificationRuleConfig updateRunProgress(String ruleKey, int progressPercent,
+            String detail, String actorUserId, Instant startedAt) {
+        if (startedAt == null) return null;
         NotificationRuleConfig saved = mongoTemplate.findAndModify(
-                Query.query(ruleCriteria(safeText(ruleKey))),
+                Query.query(runningRule(ruleKey, startedAt.toString())),
                 new Update()
-                        .set("runState.currentStatus", "running")
                         .set("runState.progressPercent", clamp(progressPercent, 0, 99))
                         .set("runState.progressDetail", firstNonBlank(detail, "Scheduled process is running."))
-                        .set("runState.startedAtIso", startedAtIso)
-                        .set("runState.finishedAtIso", "")
-                        .set("runState.durationMillis", 0L)
-                        .set("updatedDate", nowIso)
+                        .set("updatedDate", Instant.now().toString())
                         .set("updatedUser", firstNonBlank(actorUserId, SYSTEM_USER)),
                 FindAndModifyOptions.options().returnNew(true),
                 NotificationRuleConfig.class);
@@ -515,8 +510,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
                         new Document("$cond", List.of(sameClaim, pending, 0)))
                 .set("runState.pendingClaimStartedAtIso").toValue(stamp)
                 .set("runState.pendingCountUpdatedAtIso").toValue(Instant.now().toString());
-        var saved = mongoTemplate.findAndModify(Query.query(new Criteria().andOperator(ruleCriteria(safeText(ruleKey)),
-                        Criteria.where("runState.startedAtIso").is(stamp), Criteria.where("runState.currentStatus").is("running"))),
+        var saved = mongoTemplate.findAndModify(Query.query(runningRule(ruleKey, stamp)),
                 update, FindAndModifyOptions.options().returnNew(true), NotificationRuleConfig.class);
         if (saved == null || saved.getRunState() == null) return 0;
         socketSessionRegistry.broadcastRuleRuntime(saved);
@@ -933,7 +927,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private String runTrigger(NotificationRuleConfig rule, String actorUserId) {
-        return runTrigger(rule != null && Boolean.TRUE.equals(rule.getManualRunEnabled()), actorUserId);
+        return runTrigger(Boolean.TRUE.equals(rule.getManualRunEnabled()), actorUserId);
     }
 
     private String runTrigger(boolean manualRunEnabled, String actorUserId) {

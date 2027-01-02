@@ -17,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.AggregationUpdate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
@@ -26,6 +28,222 @@ import com.raxim.myscoutee.domain.administration.service.AdminTelemetryService;
 
 @org.junit.jupiter.api.Tag("standard")
 class NotificationRuleRegistryServiceTest {
+    private static NotificationRuleConfig scheduled(String key) {
+        var rule = new NotificationRuleConfig();
+        rule.setRuleKey(key);
+        rule.setEnabled(true);
+        rule.setTriggerKind("timed");
+        rule.getTiming().setMode("interval");
+        rule.getTiming().setTime("00:00");
+        rule.getTiming().setIntervalSeconds(60);
+        return rule;
+    }
+
+    @Test
+    void snapshotInvalidatedDuringLoadIsDiscardedAndScopedToTheCurrentDatabase() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var service = new NotificationRuleRegistryService(repository, null, mock(MongoTemplate.class), null);
+        var digest = scheduled("digest");
+        var other = scheduled("other");
+        var foreign = scheduled("digest");
+        foreign.setBaseGroupId("group");
+        var keys = java.util.Set.of("digest");
+        when(repository.findByRuleKeyIn(keys)).thenReturn(java.util.List.of(digest, digest, foreign));
+        assertThat(service.configuredGroupIds(keys)).containsExactly(null, "group");
+        other.setEnabled(false);
+        when(repository.findByBaseGroupId(null)).thenReturn(java.util.Arrays.asList(null, other, digest));
+        assertThat(service.hasEnabledScheduledRule(keys)).isTrue();
+        assertThat(service.hasEnabledScheduledRule(java.util.Set.of("missing"))).isFalse();
+        var changes = mock(com.raxim.myscoutee.common.config.mongo.MongoChangeStreamService.class);
+        service.watchScheduling(changes, new com.raxim.myscoutee.common.config.mongo.ScheduledMongoSessionRunner("real", "demo"));
+        var disconnect = ArgumentCaptor.forClass(Runnable.class);
+        var wake = ArgumentCaptor.forClass(Runnable.class);
+        verify(changes).watch(eq("job-schedules"), any(), org.mockito.ArgumentMatchers.argThat(
+                fields -> fields.contains("runState.scheduleStartsAtIso")), any(), disconnect.capture(), wake.capture());
+
+        when(repository.findAll()).thenAnswer(call -> {
+            wake.getValue().run();
+            return java.util.List.of(other);
+        }).thenReturn(java.util.List.of(foreign, other, digest)).thenReturn(java.util.List.of(foreign));
+        when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(digest));
+        assertThat(service.configuredGroupIds(keys)).containsExactly("group", null);
+        assertThat(service.hasEnabledScheduledRule(keys)).isTrue();
+        assertThat(service.shouldRunScheduledRule(" digest ", Instant.now())).isTrue();
+        disconnect.getValue().run();
+        assertThat(service.hasEnabledScheduledRule(keys)).isFalse();
+        assertThat(service.shouldRunScheduledRule("digest", Instant.now())).isFalse();
+        verify(repository, times(3)).findAll();
+        verify(repository).findByBaseGroupIdAndRuleKey(null, "digest");
+    }
+
+    @Test
+    void scheduledAdmissionGuardsLegacyDocumentsAndUnconfiguredRules() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var mongo = mock(MongoTemplate.class);
+        var service = new NotificationRuleRegistryService(repository, null, mongo, null);
+        var rule = scheduled("digest");
+        var now = Instant.parse("2026-03-01T10:00:00Z");
+        assertThat(service.nextScheduledRunAtIso(null, now)).isEmpty();
+        assertThat(service.shouldRunScheduledRule("digest", null)).isFalse();
+        assertThat(service.beginQueuedRun("digest", "", "", null)).isNull();
+        when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(rule));
+        rule.setTriggerKind("immediate");
+        assertThat(service.shouldRunScheduledRule("digest", now)).isFalse();
+        rule.setTriggerKind("timed");
+        // Field-based Mongo materialization can bypass the null-normalizing DTO setters.
+        org.springframework.test.util.ReflectionTestUtils.setField(rule, "runState", null);
+        assertThat(service.nextScheduledRunAtIso(rule, null)).isNotEmpty();
+        assertThat(service.shouldRunScheduledRule("digest", null)).isTrue();
+        assertThat(service.beginScheduledRun("digest", "", "", null)).isNull();
+        assertThat(service.beginQueuedRun("digest", "", "", null)).isNull();
+        var query = ArgumentCaptor.forClass(Query.class);
+        verify(mongo, times(2)).findAndModify(query.capture(), any(Update.class), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class));
+        for (var claim : query.getAllValues()) {
+            assertThat(claim.getQueryObject().toJson()).contains("enabled", "runState.lastRunAtIso", "$exists");
+        }
+
+        rule.getTiming().setMode("yearly");
+        rule.getTiming().setMonth(4);
+        assertThat(service.shouldRunScheduledRule("digest", now)).isFalse();
+        rule.getTiming().setMonth(2);
+        assertThat(service.shouldRunScheduledRule("digest", now)).isTrue();
+        rule.setRunState(new NotificationRuleConfig.RunState());
+        rule.getRunState().setLastRunAtIso("2026-01-31T23:59:59Z");
+        assertThat(service.shouldRunScheduledRule("digest", now)).isTrue();
+        rule.getRunState().setLastRunAtIso("2026-02-01T00:00:00Z");
+        assertThat(service.shouldRunScheduledRule("digest", now)).isFalse();
+        org.springframework.test.util.ReflectionTestUtils.setField(rule, "timing", null);
+        org.springframework.test.util.ReflectionTestUtils.setField(rule, "runState", null);
+        assertThat(service.nextScheduledRunAtIso(rule, now)).isEmpty();
+        assertThat(service.shouldRunScheduledRule("digest", now)).isTrue();
+    }
+
+    @Test
+    void progressOnlyChangesTheRunningLeaseAndNeverReopensAFinishedJob() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var mongo = mock(MongoTemplate.class);
+        var socket = mock(AdminNotificationSocketSessionRegistry.class);
+        var service = new NotificationRuleRegistryService(repository, socket, mongo, null);
+        var started = Instant.parse("2026-03-01T10:00:00Z");
+        assertThat(service.updateRunProgress("digest", 1, "", "")).isNull();
+        verifyNoInteractions(mongo, socket);
+        var rule = scheduled("digest");
+        rule.getRunState().setStartedAtIso(started.toString());
+        when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(rule));
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class))).thenReturn(rule).thenReturn(null);
+        assertThat(service.updateRunProgress("digest", -1, "", "")).isSameAs(rule);
+        assertThat(service.updateRunProgress("digest", 150, "almost", "operator", started.minusSeconds(1))).isNull();
+        var guards = ArgumentCaptor.forClass(Query.class);
+        var writes = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).findAndModify(guards.capture(), writes.capture(), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class));
+        for (int i = 0; i < 2; i++) {
+            assertThat(guards.getAllValues().get(i).getQueryObject().toJson()).contains(
+                    "digest", "baseGroupId", "running", started.minusSeconds(i).toString());
+            var fields = writes.getAllValues().get(i).getUpdateObject().get("$set", Document.class);
+            assertThat(fields).containsEntry("runState.progressPercent", i == 0 ? 0 : 99)
+                    .doesNotContainKeys("runState.startedAtIso", "runState.finishedAtIso", "runState.currentStatus");
+        }
+        verify(socket).broadcastRuleRuntime(rule);
+        service.broadcastRunProgress("digest", rule.getRunState(), rule.getRunHistory(), " ");
+        verify(socket).broadcastRuleRuntime(eq("digest"), eq(rule.getRunState()), eq(rule.getRunHistory()),
+                any(), eq("notification-registry"));
+    }
+
+    @Test
+    void completionRetriesRecognizeOnlyTheSameLeaseAndOutcome() {
+        var start = Instant.parse("2026-03-01T10:00:00Z");
+        for (String scenario : java.util.List.of("retry", "replaced", "failed", "missing", "legacy")) {
+            var repository = mock(NotificationRuleConfigsRepository.class);
+            var mongo = mock(MongoTemplate.class);
+            var socket = mock(AdminNotificationSocketSessionRegistry.class);
+            var telemetry = mock(AdminTelemetryService.class);
+            var service = new NotificationRuleRegistryService(repository, socket, mongo, telemetry);
+            assertThat(service.recordRun("digest", 0, "", "", "", start)).isNull();
+            var rule = scheduled("digest");
+            var current = scheduled("digest");
+            current.getRunState().setStartedAtIso(scenario.equals("replaced") ? "later" : start.toString());
+            current.getRunState().setCurrentStatus(scenario.equals("failed") ? "failed" : "completed");
+            if (scenario.equals("legacy")) {
+                org.springframework.test.util.ReflectionTestUtils.setField(current, "runState", null);
+                org.springframework.test.util.ReflectionTestUtils.setField(rule, "runState", null);
+            }
+            when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(rule))
+                    .thenReturn(scenario.equals("missing") ? Optional.empty() : Optional.of(current));
+            var saved = service.recordRun("digest", -1, "", "", "operator", start);
+            assertThat(saved).isSameAs(scenario.equals("retry") ? current : null);
+            verifyNoInteractions(socket, telemetry);
+            var guard = ArgumentCaptor.forClass(Query.class);
+            verify(mongo).findAndModify(guard.capture(), any(Update.class), any(FindAndModifyOptions.class),
+                    eq(NotificationRuleConfig.class));
+            assertThat(guard.getValue().getQueryObject().toJson()).contains(start.toString(), "running", "digest");
+        }
+    }
+
+    @Test
+    void pendingClaimAndRestoreUseTheStoredReceiptEvenAfterALostReply() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var mongo = mock(MongoTemplate.class);
+        var socket = mock(AdminNotificationSocketSessionRegistry.class);
+        var service = new NotificationRuleRegistryService(repository, socket, mongo, null);
+        var start = Instant.parse("2026-03-01T10:00:00Z");
+        var rule = scheduled("digest");
+        rule.getRunState().setStartedAtIso(start.toString());
+        rule.getRunState().setPendingClaimedCount(7);
+        var legacy = scheduled("digest");
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "runState", null);
+        when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(legacy))
+                .thenReturn(Optional.of(rule));
+        assertThat(service.claimPendingCount("digest")).isZero();
+        service.restoreClaimedPendingCount("digest", 0, "", null);
+        assertThat(service.adjustPendingCount("", 1, "")).isNull();
+        assertThat(service.adjustPendingCount("digest", 0, "")).isSameAs(rule);
+        verifyNoInteractions(mongo);
+        when(mongo.findAndModify(any(Query.class), any(AggregationUpdate.class), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class))).thenReturn(rule).thenReturn(rule).thenReturn(null)
+                .thenReturn(legacy).thenReturn(scheduled("digest"));
+        assertThat(service.adjustPendingCount(" digest ", -2, "")).isSameAs(rule);
+        assertThat(service.claimPendingCount("digest")).isEqualTo(7);
+        for (int i = 0; i < 3; i++) assertThat(service.claimPendingCount("digest", start)).isZero();
+        service.restoreClaimedPendingCount("digest", 0, "");
+        var queries = ArgumentCaptor.forClass(Query.class);
+        var writes = ArgumentCaptor.forClass(AggregationUpdate.class);
+        verify(mongo, times(5)).findAndModify(queries.capture(), writes.capture(), any(FindAndModifyOptions.class),
+                eq(NotificationRuleConfig.class));
+        assertThat(writes.getAllValues().get(0).toPipeline(Aggregation.DEFAULT_CONTEXT).toString())
+                .contains("$max", "$ifNull", "-2", "records");
+        assertThat(queries.getAllValues().get(1).getQueryObject().toJson()).contains(start.toString(), "running");
+        assertThat(writes.getAllValues().get(1).toPipeline(Aggregation.DEFAULT_CONTEXT).toString())
+                .contains("$cond", "runState.pendingClaimStartedAtIso", "$add", start.toString());
+        var restore = ArgumentCaptor.forClass(AggregationUpdate.class);
+        var guard = ArgumentCaptor.forClass(Query.class);
+        verify(mongo).updateFirst(guard.capture(), restore.capture(), eq(NotificationRuleConfig.class));
+        assertThat(guard.getValue().getQueryObject().toJson()).contains("runState.pendingClaimStartedAtIso",
+                "runState.startedAtIso", start.toString(), "running");
+        assertThat(restore.getValue().toPipeline(Aggregation.DEFAULT_CONTEXT).toString())
+                .contains("$add", "$runState.pendingClaimedCount", "records");
+        verify(socket).broadcastRuleRuntime(rule);
+    }
+
+    @Test
+    void outboxCountIsScopedAndOnlyUpdatesChangedProjections() {
+        var mongo = mock(MongoTemplate.class);
+        var service = new NotificationRuleRegistryService(null, null, mongo, null);
+        var items = com.raxim.myscoutee.domain.notifications.document.NotificationOutboxItem.class;
+        when(mongo.count(any(Query.class), eq(items))).thenReturn(Long.MAX_VALUE);
+        service.refreshOutboxPendingCount();
+        var query = ArgumentCaptor.forClass(Query.class);
+        verify(mongo).count(query.capture(), eq(items));
+        assertThat(query.getValue().getQueryObject().toJson()).contains("baseGroupId", "pending", "running");
+        var update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).updateFirst(query.capture(), update.capture(), eq(NotificationRuleConfig.class));
+        assertThat(query.getValue().getQueryObject().toJson()).contains("notification-outbox", "$ne", "runState.pendingCountUnit");
+        assertThat(update.getValue().getUpdateObject().get("$set", Document.class))
+                .containsEntry("runState.pendingCount", Integer.MAX_VALUE);
+    }
+
     @Test
     void savingLargeIntervalsPreservesBothLegacyDurationsIndependently() {
         var repository = mock(NotificationRuleConfigsRepository.class);
