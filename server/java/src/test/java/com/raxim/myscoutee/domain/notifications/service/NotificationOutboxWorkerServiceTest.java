@@ -215,6 +215,24 @@ class NotificationOutboxWorkerServiceTest {
     }
 
     @Test
+    void savedDeliveryNeverFallsBackToRegistrationsAddedAfterEnqueue() {
+        var sockets = org.mockito.Mockito.mock(ChatWebSocketSessionRegistry.class);
+        var worker = service(sockets);
+        var item = item("chat-message", List.of("later"));
+        item.setFirebaseDeliveryRequested(true);
+        assertThat(worker.deliveryRecipientUserIds(item)).isEmpty();
+        item.setFirebaseDevices(Map.of("empty", Map.of(), "owner", Map.of("phone", "saved")));
+        assertThat(worker.deliveryRecipientUserIds(item)).containsExactly("owner");
+        item.setFirebaseDeliveryRequested(null);
+        assertThat(worker.deliveryRecipientUserIds(item)).containsExactly("later");
+        item.setPayload(Map.of("chatId", "room"));
+        when(sockets.isUserConnected("room", "later")).thenReturn(true);
+        assertThat(worker.deliveryRecipientUserIds(item)).isEmpty();
+        verify(sockets).isUserConnected("room", "later");
+        assertThat(worker.deliveryRecipientUserIds(null)).isEmpty();
+    }
+
+    @Test
     void nonChatDeliveryKeepsItsAudienceUnchanged() {
         ChatWebSocketSessionRegistry sessionRegistry = org.mockito.Mockito.mock(ChatWebSocketSessionRegistry.class);
         NotificationOutboxWorkerService service = service(sessionRegistry);

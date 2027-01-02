@@ -86,10 +86,14 @@ async def dispatch(db, item, claim):
             await (await messaging(db)).send(client, {"topic": topic, "data": data})
         return 1, 0
     snapshot = item.get("firebaseDevices")
-    ids = list(snapshot) if snapshot is not None else item.get("recipientUserIds", [])
+    if snapshot is None and item.get("firebaseDeliveryRequested") is not None:
+        snapshot = {}
+    ids = [uid for uid, registrations in snapshot.items() if registrations] if snapshot is not None else item.get("recipientUserIds", [])
     done = set(item.get("completedPushHashes") or [])
     success = item.get("tokenSuccessCount") or 0
     failure = item.get("tokenFailureCount") or 0
+    if not ids:
+        return success, failure
     if (success or failure) and not done:
         raise RuntimeError("missing delivery checkpoint")
     fcm = None
@@ -161,6 +165,8 @@ async def deliver(db, demo, at):
     async for row in (
         rows.find(due, {"_id": 1}).sort("createdDate", 1).limit(max(1, min(500, option("BATCH_SIZE", 50))))
     ):
+        if row.get("_id") in (None, ""):
+            continue
         lock = {
             "status": "running",
             "startedDate": ts,

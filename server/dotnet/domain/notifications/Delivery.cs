@@ -38,13 +38,17 @@ public static class Delivery
             await (await Messaging(db)).Send(new { topic = item.Text("topicName"), data }, CancellationToken.None); return (1, 0);
         }
         var snapshot = item.GetValue("firebaseDevices", BsonNull.Value) as Doc;
-        var ids = snapshot == null ? item.List("recipientUserIds") : new BsonArray(snapshot.Names);
+        if (!item.GetValue("firebaseDeliveryRequested", BsonNull.Value).IsBsonNull) snapshot ??= new Doc();
+        var ids = snapshot == null
+            ? item.List("recipientUserIds").OfType<BsonString>().Select(v => v.Value).ToArray()
+            : snapshot.Where(entry => entry.Value is Doc devices && devices.ElementCount > 0).Select(entry => entry.Name).ToArray();
         var done = item.List("completedPushHashes").Select(v => v.AsString).ToHashSet();
         var success = item.CountOf("tokenSuccessCount"); var failure = item.CountOf("tokenFailureCount");
+        if (ids.Length == 0) return (success, failure);
         if (success + failure > 0 && done.Count == 0) throw Reject(503);
         Firebase? fcm = null;
         var sender = data.GetValueOrDefault("senderUserId") ?? data.GetValueOrDefault("actorUserId") ?? item.Text("createdUser");
-        var profiles = await ChatAlerts.DeliveryUsers(db, ids.OfType<BsonString>().Select(v => v.Value).ToArray(), sender);
+        var profiles = await ChatAlerts.DeliveryUsers(db, ids, sender);
         foreach (var u in profiles.Values)
         {
             foreach (var (device, addr) in ChatAlerts.Devices(u))
@@ -84,11 +88,12 @@ public static class Delivery
         var count = 0;
         foreach (var row in await rows.Find(due).Sort(new Doc("createdDate", 1)).Project<Doc>(new Doc("_id", 1)).Limit(Math.Clamp(Option("BATCH_SIZE", 50), 1, 500)).ToListAsync())
         {
+            if (!row.TryGetValue("_id", out var id) || id.IsBsonNull || id == "") continue;
             var lease = new Doc { { "status", "running" }, { "startedDate", ts }, { "updatedDate", ts }, { "lockedUntil", Stamp(DateTime.UtcNow.AddMilliseconds(Math.Max(1000, Option("LEASE_MS", 300000)))) } };
-            due["_id"] = row["_id"];
+            due["_id"] = id;
             var item = await rows.FindOneAndUpdateAsync(due, new Doc("$set", lease), new FindOneAndUpdateOptions<Doc> { ReturnDocument = ReturnDocument.After });
             if (item == null) continue;
-            var claim = new Doc { { "_id", row["_id"] }, { "status", "running" }, { "lockedUntil", lease["lockedUntil"] } };
+            var claim = new Doc { { "_id", id }, { "status", "running" }, { "lockedUntil", lease["lockedUntil"] } };
             var fields = new Doc("pendingCounterTracked", false); var unset = new Doc("lockedUntil", "");
             try
             {

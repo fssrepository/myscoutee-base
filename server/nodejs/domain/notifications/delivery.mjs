@@ -66,16 +66,20 @@ async function dispatch(db, item, claim) {
       .filter(([, v]) => v)
       .map(([k, v]) => [k, String(v)]),
   );
-  if (item.deliveryStrategy === 'topic' && item.topicName) {
-    await (await messaging(db)).send({ topic: item.topicName, data });
+  const topic = item.topicName?.trim();
+  if (item.deliveryStrategy === 'topic' && topic) {
+    await (await messaging(db)).send({ topic, data });
     return [1, 0];
   }
-  const snapshot = item.firebaseDevices,
-    ids = snapshot ? Object.keys(snapshot) : item.recipientUserIds || [],
+  const snapshot = item.firebaseDevices ?? (item.firebaseDeliveryRequested == null ? null : {}),
+    ids = snapshot
+      ? Object.keys(snapshot).filter(id => Object.keys(snapshot[id] ?? {}).length)
+      : item.recipientUserIds || [],
     done = new Set(item.completedPushHashes || []);
   let success = item.tokenSuccessCount || 0,
     failure = item.tokenFailureCount || 0,
     fcm;
+  if (!ids.length) return [success, failure];
   if ((success || failure) && !done.size) throw Error('Missing delivery checkpoint');
   const users = db.collection('users');
   const sender = data.senderUserId || data.actorUserId || item.createdUser;
@@ -133,6 +137,7 @@ export async function deliver(db, demo, at) {
     .find(due, { projection: { _id: 1 } })
     .sort({ createdDate: 1 })
     .limit(Math.min(500, Math.max(1, option('BATCH_SIZE', 50))))) {
+    if (row._id == null || row._id === '') continue;
     const lock = {
       status: 'running',
       startedDate: ts,

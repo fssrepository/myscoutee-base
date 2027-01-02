@@ -399,7 +399,7 @@ use crate::common::resolve_local_time;
 use crate::{common::changes::Subscription, domain::accounts::AccountLogin};
 use chrono::{DateTime, Timelike};
 use chrono_tz::Tz;
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::TryStreamExt;
 use mongodb::options::ReturnDocument;
 use time::Duration;
 use tokio::time::Instant;
@@ -551,19 +551,50 @@ impl Worker {
             .await?
             .try_collect()
             .await?;
-        let results=stream::iter(candidates).map(|row|{
- let mut claim=filter.clone();
- let stamp=&stamp;
- async move{
- let Some(id)=row.get("_id") else{return Ok::<i32,Error>(0)};
- claim.insert("_id",id.clone());
- let update=doc!{"$set":{"status":"running","startedDate":stamp,"updatedDate":stamp,"lockedUntil":iso(OffsetDateTime::now_utc()+p.lease)}};
- let Some(item)=self.registry.db.collection::<Item>(Item::COLLECTION).find_one_and_update(claim,update).return_document(ReturnDocument::After).await? else{return Ok(0)};
- self.process(item,p).await?;
- Ok(1)
- }
- }).buffer_unordered(p.workers).collect::<Vec<_>>().await;
-        results.into_iter().sum()
+        let outbox = self.registry.db.collection::<Item>(Item::COLLECTION);
+        let mut deliveries = tokio::task::JoinSet::new();
+        let mut results = Vec::new();
+        let mut claim_error = None;
+        for row in candidates {
+            let Some(id) = row.get("_id") else { continue };
+            if id == &mongodb::bson::Bson::Null || id.as_str() == Some("") {
+                continue;
+            }
+            if deliveries.len() >= p.workers {
+                results.push(deliveries.join_next().await.unwrap());
+            }
+            filter.insert("_id", id.clone());
+            let update = doc!{"$set":{
+                "status":"running", "startedDate":&stamp, "updatedDate":&stamp,
+                "lockedUntil":iso(OffsetDateTime::now_utc()+p.lease)
+            }};
+            match outbox.find_one_and_update(filter.clone(), update)
+                .return_document(ReturnDocument::After)
+                .await
+            {
+                Ok(Some(item)) => {
+                    let worker = self.clone();
+                    deliveries.spawn(async move { worker.process(item, p).await });
+                }
+                Ok(None) => continue,
+                Err(error) => {
+                    claim_error = Some(error);
+                    break;
+                }
+            }
+        }
+        // Never cancel a provider request after its notification has been claimed.
+        while let Some(result) = deliveries.join_next().await {
+            results.push(result);
+        }
+        if let Some(error) = claim_error {
+            return Err(error.into());
+        }
+        let count = results.len() as i32;
+        for result in results {
+            result??;
+        }
+        Ok(count)
     }
     async fn exists(&self, filter: Document) -> Result<bool, Error> {
         Ok(self
@@ -751,6 +782,145 @@ pub fn start_with_accounts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{common::redis::Client, mongo_test::{Mongo, cursor}};
+
+    async fn worker(replies: Vec<Document>) -> (Mongo, Worker) {
+        let mut responses = vec![cursor("deploymentConfigurations", vec![])];
+        responses.extend(replies);
+        let mongo = Mongo::new(responses).await;
+        let changes = Default::default();
+        let config = Arc::new(Runtime::load());
+        let firebase = DeploymentFirebaseRuntime::start(&mongo.db, &changes, config.clone()).await.unwrap();
+        let registry = NotificationRuleRegistry::watch(mongo.db.clone(), &changes,
+            Client::new("127.0.0.1:0").unwrap(), false, false);
+        let worker = Worker {
+            accounts: false.into(), registry, group: None, firebase, config,
+            connected: Arc::new(|demo, room, id| !demo && room == "room" && id == "online"),
+            huawei: None, chunk: 10, parameters: None,
+        };
+        (mongo, worker)
+    }
+
+    fn written(n: i32) -> Document {
+        doc!{"ok":1, "n":n, "nModified":n}
+    }
+
+    fn alert() -> Item {
+        Item { id: "alert".into(), locked_until: "lease".into(), pending_counter_tracked: Some(true),
+            recipient_user_ids: vec!["later".into()], firebase_delivery_requested: Some(true), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn saved_devices_take_precedence_and_legacy_chat_suppresses_online_members() {
+        let (mongo, worker) = worker(vec![]).await;
+        let mut item = alert();
+        assert_eq!(worker.deliver(&item).await.unwrap(), (0, 0));
+        item.firebase_devices.insert("empty".into(), Default::default());
+        assert!(worker.recipients(&item).is_empty());
+        item.firebase_devices.insert("owner".into(), [("phone".into(), hash("saved"))].into());
+        assert_eq!(worker.recipients(&item), ["owner"]);
+        item.firebase_delivery_requested = Some(false);
+        assert_eq!(worker.deliver(&item).await.unwrap(), (0, 0));
+        item.firebase_delivery_requested = None;
+        item.recipient_user_ids = vec!["online".into(), "later".into(), " later ".into()];
+        assert_eq!(worker.recipients(&item), ["online", "later"]);
+        item.notification_type = "chat-message".into();
+        assert_eq!(worker.recipients(&item), ["online", "later"]);
+        item.payload.insert("chatId".into(), "room".into());
+        assert_eq!(worker.recipients(&item), ["later"]);
+        item.entity_id = "other".into();
+        assert_eq!(worker.recipients(&item), ["online", "later"]);
+        assert_eq!(mongo.commands().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn claim_skips_missing_and_lost_ids_and_finishes_only_its_lease() {
+        let candidates = cursor("notificationOutbox", vec![doc!{}, doc!{"_id":null}, doc!{"_id":""}, doc!{"_id":"lost"}, doc!{"_id":"alert"}]);
+        let won = doc!{"ok":1,"value":{"_id":"alert","lockedUntil":"lease","firebaseDeliveryRequested":false}};
+        let failed = doc!{"ok":0,"code":13,"errmsg":"denied"};
+        for (replies, error) in [
+            (vec![failed.clone()], true),
+            (vec![candidates.clone(), failed.clone()], true),
+            (vec![candidates.clone(), doc!{"ok":1,"value":null}, won.clone(), failed], true),
+            (vec![candidates, doc!{"ok":1,"value":null}, won, written(1)], false),
+        ] {
+            let count = replies.len();
+            let (mongo, worker) = worker(replies).await;
+            let policy = worker.policy().await.unwrap();
+            let result = worker.send_due(worker.pending(), policy, OffsetDateTime::UNIX_EPOCH).await;
+            assert_eq!(result.is_err(), error);
+            if let Ok(n) = result { assert_eq!(n, 1); }
+            let commands = mongo.commands();
+            assert_eq!(commands.len(), count + 1);
+            if count == 4 {
+                let claim = commands[3].get_document("query").unwrap();
+                assert_eq!(claim.get_str("_id").unwrap(), "alert");
+                assert_eq!(claim.get_str("status").unwrap(), "pending");
+                assert_eq!(claim.get_document("firebaseDeliveryRequested").unwrap(), &doc!{"$ne":null});
+                let change = commands[4].get_array("updates").unwrap()[0].as_document().unwrap();
+                assert_eq!(change.get_document("q").unwrap(), &lease(&alert()));
+                let update = change.get_document("u").unwrap();
+                assert_eq!(update.get_document("$set").unwrap().get_str("status").unwrap(), "sent");
+                assert!(update.get_document("$unset").unwrap().contains_key("completedPushHashes"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_claim_does_not_cancel_an_already_claimed_delivery() {
+        let (mongo, worker) = worker(vec![
+            cursor("notificationOutbox", vec![doc!{"_id":"alert"}, doc!{"_id":"next"}, doc!{"_id":"skip"}]),
+            doc!{"ok":1,"value":{"_id":"alert","lockedUntil":"lease","firebaseDeliveryRequested":false}},
+            // Both in-flight writes fail, regardless of which reaches the database first.
+            doc!{"ok":0,"code":13,"errmsg":"denied"}, doc!{"ok":0,"code":13,"errmsg":"denied"}
+        ]).await;
+        let mut policy = worker.policy().await.unwrap();
+        policy.workers = 2;
+        assert!(worker.send_due(worker.pending(), policy, OffsetDateTime::UNIX_EPOCH).await.is_err());
+        let commands = mongo.commands();
+        assert_eq!(commands.len(), 5);
+        assert!(commands[3..].iter().any(|cmd| cmd.contains_key("updates")));
+        assert!(commands[3..].iter().any(|cmd| cmd.get_document("query").is_ok_and(|q| q.get_str("_id") == Ok("next"))));
+    }
+
+    #[tokio::test]
+    async fn missing_progress_retries_without_redelivery_and_exhaustion_clears_the_counter() {
+        for (prior, status) in [(0, "pending"), (4, "failed")] {
+            let (mongo, worker) = worker(vec![cursor("users", vec![]), cursor("notificationOutbox", vec![]), written(1)]).await;
+            let mut item = alert();
+            item.retry_count = Some(prior);
+            item.token_success_count = Some(1);
+            item.firebase_devices.insert("owner".into(), [("phone".into(), hash("saved"))].into());
+            let policy = worker.policy().await.unwrap();
+            worker.process(item, policy).await.unwrap();
+            let commands = mongo.commands();
+            assert_eq!(commands[2].get_document("filter").unwrap(), &lease(&alert()));
+            let change = commands[3].get_array("updates").unwrap()[0].as_document().unwrap();
+            let update = change.get_document("u").unwrap();
+            let set = update.get_document("$set").unwrap();
+            assert_eq!(set.get_str("status").unwrap(), status);
+            assert_eq!(set.get_i32("retryCount").unwrap(), prior + 1);
+            assert_eq!(set.get_bool("pendingCounterTracked").unwrap(), prior == 0);
+            assert_eq!(set.is_null("nextRetryAt"), prior == 4);
+            assert_eq!(update.get_document("$unset").unwrap(), &doc!{"lockedUntil":""});
+        }
+    }
+
+    #[tokio::test]
+    async fn checkpoints_store_hashes_only_and_reject_a_changed_lease() {
+        let (mongo, worker) = worker(vec![written(1), written(0)]).await;
+        let tokens = ["web".into(), "ios:phone".into()];
+        worker.checkpoint(&alert(), &tokens, 1, 1).await.unwrap();
+        assert!(worker.checkpoint(&alert(), &tokens, 2, 1).await.is_err());
+        let commands = mongo.commands();
+        let change = commands[1].get_array("updates").unwrap()[0].as_document().unwrap();
+        assert_eq!(change.get_document("q").unwrap(), &lease(&alert()));
+        assert_eq!(change.get_document("u").unwrap(), &doc!{
+            "$set":{"tokenSuccessCount":1,"tokenFailureCount":1},
+            "$addToSet":{"completedPushHashes":{"$each":[hash("web"),hash("ios:phone")]}}
+        });
+    }
+
     #[test]
     fn device_snapshot_rechecks_address_and_progress() {
         let phone = hash("ios:original");

@@ -87,15 +87,17 @@ function dispatchPush(Database $db, array $item, array $claim): array
                 ($item["payload"] ?? []),
         ),
     );
-    if (($item["deliveryStrategy"] ?? "") === "topic" && !empty($item["topicName"])) {
-        messaging($db)->send(["topic" => $item["topicName"], "data" => $data]);
+    $topic = text($item, "topicName");
+    if (($item["deliveryStrategy"] ?? "") === "topic" && $topic !== "") {
+        messaging($db)->send(["topic" => $topic, "data" => $data]);
         return [1, 0];
     }
-    $snapshot = $item["firebaseDevices"] ?? null;
-    $ids = $snapshot === null ? $item["recipientUserIds"] ?? [] : array_map("strval", array_keys($snapshot));
+    $snapshot = $item["firebaseDevices"] ?? (isset($item["firebaseDeliveryRequested"]) ? [] : null);
+    $ids = $snapshot === null ? $item["recipientUserIds"] ?? [] : array_map("strval", array_keys(array_filter($snapshot)));
     $done = array_fill_keys($item["completedPushHashes"] ?? [], true);
     $success = $item["tokenSuccessCount"] ?? 0;
     $failure = $item["tokenFailureCount"] ?? 0;
+    if (!$ids) return [$success, $failure];
     if (($success || $failure) && !$done) {
         throw new \RuntimeException("Missing delivery checkpoint");
     }
@@ -180,6 +182,7 @@ function deliverNotifications(Database $db, bool $demo, float $at): int
         ])
         as $row
     ) {
+        if (!isset($row["_id"]) || $row["_id"] === "") continue;
         $lock = [
             "status" => "running",
             "startedDate" => $ts,
