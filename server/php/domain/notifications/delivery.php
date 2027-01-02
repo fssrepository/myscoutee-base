@@ -139,13 +139,13 @@ function appleAlert(array $message, string $token): array
         "payload" => ["aps" => ["alert" => ["title" => $alert["title"], "body" => $alert["body"]], "sound" => "default"]],
     ]];
 }
-function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = null): array
+function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = null, ?Firebase $fcm = null): array
 {
     $message = pushPayload($item);
     $data = $message["data"];
     $topic = text($item, "topicName");
     if (($item["deliveryStrategy"] ?? "") === "topic" && $topic !== "") {
-        messaging($db)->send(["topic" => preg_replace("~^/topics/~", "", $topic)] + $message);
+        ($fcm ?? messaging($db))->send(["topic" => preg_replace("~^/topics/~", "", $topic)] + $message);
         return [1, 0];
     }
     $snapshot = $item["firebaseDevices"] ?? (isset($item["firebaseDeliveryRequested"]) ? [] : null);
@@ -166,7 +166,6 @@ function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = 
     if (($success || $failure) && !$done) {
         throw new \RuntimeException("Missing delivery checkpoint");
     }
-    $fcm = null;
     $sender = $data["senderUserId"] ?? ($data["actorUserId"] ?? ($item["createdUser"] ?? ""));
     foreach (deliveryUsers($db, $ids, $sender) as $u) {
         foreach (pushDevices($u) as $device => $addr) {
@@ -180,23 +179,25 @@ function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = 
                 continue;
             }
             $token = preg_replace("/^(hms|ios):/", "", $addr);
-            $valid = true;
+            $accepted = true;
             if (str_starts_with($addr, "hms:")) {
-                $valid = huaweiPush($token, $message["webpush"]["notification"]);
+                $accepted = huaweiPush($token, $message["webpush"]["notification"]);
+                $invalid = !$accepted;
             } else {
                 $fcm ??= messaging($db);
                 $payload = str_starts_with($addr, "ios:") ? appleAlert($message, $token) : ["token" => $token] + $message;
                 try {
                     $fcm->send($payload);
-                } catch (UnregisteredDevice) {
-                    $valid = false;
+                    $invalid = false;
+                } catch (FirebaseDeliveryFailure $failureResponse) {
+                    $accepted = false;
+                    $invalid = $failureResponse->invalidDevice;
                 }
             }
-            if ($valid) {
+            if ($accepted) {
                 $success++;
             } else {
                 $failure++;
-                removeRejectedDevice($db, $u["userId"], (string) $device, $addr);
             }
             $done[$key] = true;
             if (
@@ -209,6 +210,7 @@ function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = 
             ) {
                 throw new \RuntimeException("Delivery lease changed");
             }
+            if ($invalid) removeRejectedDevice($db, $u["userId"], (string) $device, $addr);
         }
     }
     return [$success, $failure];

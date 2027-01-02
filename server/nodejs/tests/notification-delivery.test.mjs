@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { Firebase } from '../domain/platform/firebase.mjs';
+import { deliveryDevices } from '../domain/notifications/chat.mjs';
 import { appleAlert, deliver, huawei, pushPayload } from '../domain/notifications/delivery.mjs';
 
 const at = new Date('2026-01-01T12:00:00Z');
@@ -116,8 +120,71 @@ function queue(items) {
     reads.push(q.userId.$in);
     return { toArray: async () => [] };
   } };
-  return { db: { collection: name => ({ notificationOutbox: rows, users })[name] }, claims, updates, reads, rows };
+  const deploymentConfigurations = { findOne: async () => null };
+  return { db: { collection: name => ({ notificationOutbox: rows, users, deploymentConfigurations })[name] },
+    claims, updates, reads, rows, users };
 }
+
+test('Firebase retries skip confirmed tokens and remove only verified failures while the lease is held', async t => {
+  const prior = { ...process.env };
+  const path = await mkdtemp(tmpdir() + '/outbox-');
+  t.after(async () => { process.env = prior; await rm(path, { recursive: true }); });
+  process.env.FIREBASE_SERVICE_ACCOUNT_PATH = path + '/account.json';
+  await writeFile(process.env.FIREBASE_SERVICE_ACCOUNT_PATH, JSON.stringify({
+    type: 'service_account', project_id: 'mock', client_email: 'mock@example.org',
+  }));
+  process.env.FIREBASE_ENABLED = 'true';
+  t.mock.method(Firebase.prototype, 'access', async () => 'mock');
+  const sent = [], removed = [], records = [];
+  const errors = { gone: 'UNREGISTERED', invalid: 'INVALID_ARGUMENT', other: 'OTHER' };
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    const { message } = JSON.parse(body);
+    sent.push(message);
+    if (message.token === 'retry') return Response.json({}, { status: 503 });
+    const errorCode = errors[message.token];
+    if (errorCode) return Response.json({ error: { details: [{ errorCode }] } }, { status: 400 });
+    return Response.json({ name: 'projects/mock/messages/m' });
+  });
+  const user = { userId: 'owner', locationCoordinates: { latitude: 1, longitude: 2 },
+    devices: ['ok', 'gone', 'invalid', 'other', 'ok', 'retry'].map((firebaseToken, i) => ({
+      deviceId: String(i), firebaseToken, platform: i === 1 ? 'ios-native' : 'web', notificationsEnabled: true,
+    })) };
+  const snapshot = deliveryDevices(user, true, false);
+  const item = { firebaseDeliveryRequested: true, firebaseDevices: { owner: snapshot } };
+  const items = { direct: item };
+  const { db, users, rows } = queue(items);
+  users.find = () => ({ toArray: async () => [user] });
+  users.updateOne = async (_, update) => removed.push(update.$pull.devices);
+  let held = true;
+  rows.updateOne = async (claim, update) => { records.push({ claim, ...update }); return { matchedCount: Number(held) }; };
+  await deliver(db, false, at);
+  assert.deepEqual(sent.map(v => v.token), ['ok', 'gone', 'invalid', 'other', 'retry']);
+  assert.ok(sent[1].apns && !sent[1].webpush);
+  assert.deepEqual(removed.map(v => v.firebaseToken), ['gone', 'invalid']);
+  assert.equal(removed[0].platform, 'ios-native');
+  assert.equal(records.at(-1).$set.status, 'pending');
+  assert.deepEqual(records[3].$set, { tokenSuccessCount: 1, tokenFailureCount: 3 });
+  const hashes = records.slice(0, -1).map(r => r.$addToSet.completedPushHashes);
+  assert.deepEqual(hashes, [snapshot[0], snapshot[1], snapshot[2], snapshot[3]]);
+  Object.assign(item, records[3].$set, { completedPushHashes: hashes });
+  user.devices.at(-1).firebaseToken = 'changed';
+  await deliver(db, false, at);
+  assert.equal(sent.length, 5);
+  assert.equal(records.at(-1).$set.status, 'sent');
+  items.direct = { firebaseDeliveryRequested: true, firebaseDevices: { owner: { 1: snapshot[1] } } };
+  held = false;
+  await deliver(db, false, at);
+  assert.equal(removed.length, 2);
+  assert.equal(records.at(-1).$set.status, 'pending');
+  held = true;
+  items.direct = { deliveryStrategy: 'topic', topicName: ' /topics/news ' };
+  await deliver(db, false, at);
+  assert.equal(sent.at(-1).topic, 'news');
+  assert.equal(records.at(-1).$set.tokenSuccessCount, 1);
+  process.env.FIREBASE_ENABLED = 'false';
+  await deliver(db, false, at);
+  assert.equal(records.at(-1).$set.status, 'pending');
+});
 
 test('expired leases are reclaimed, lost claims are skipped and saved device choices are binding', async () => {
   const saved = { firebaseDeliveryRequested: true, recipientUserIds: ['later'] };

@@ -87,6 +87,75 @@ foreach ([$reply(["code" => "80200001"]), new Response(401)] as $failure) {
 putenv("HUAWEI_PUSH_CLIENT_ID");
 putenv("HUAWEI_PUSH_CLIENT_SECRET");
 
+$mock = new MockHandler();
+$stack = HandlerStack::create($mock);
+$requests = [];
+$stack->push(Middleware::history($requests));
+$fcm = new Firebase("mock", '{"type":"service_account","client_email":"mock@example.org"}');
+foreach (["client" => new Client(["handler" => $stack]), "token" => "mock", "expires" => time() + 600] as $field => $value) {
+    (new \ReflectionProperty($fcm, $field))->setValue($fcm, $value);
+}
+$firebase = new ChatDatabase([]);
+$users = $firebase->users = new class {
+    public array $user = ["userId" => "owner", "locationCoordinates" => ["latitude" => 1, "longitude" => 2]];
+    public array $removed = [];
+    public function find(): array { return [$this->user]; }
+    public function updateOne(array $filter, array $update): void
+    {
+        if ($filter !== ["userId" => "owner"]) throw new \RuntimeException("Cleanup must be scoped to owner");
+        $this->removed[] = $update['$pull']["devices"];
+    }
+};
+$records = $firebase->notificationOutbox = new class {
+    public bool $held = true;
+    public array $updates = [];
+    public function updateOne(array $claim, array $update): self
+    {
+        if ($claim !== ["lockedUntil" => "lease"]) throw new \RuntimeException("Missing lease");
+        $this->updates[] = $update;
+        return $this;
+    }
+    public function getMatchedCount(): int { return (int)$this->held; }
+};
+foreach (["ok", "gone", "invalid", "other", "ok", "retry"] as $i => $value) {
+    $users->user["devices"][] = ["deviceId" => (string)$i, "platform" => $i === 1 ? "ios-native" : "web",
+        "firebaseToken" => $value, "notificationsEnabled" => true];
+}
+$snapshot = (array)deliveryDevices($users->user, true, false);
+$item = ["firebaseDeliveryRequested" => true, "firebaseDevices" => ["owner" => $snapshot]];
+$dispatch = static fn($item) => dispatchPush($firebase, $item, ["lockedUntil" => "lease"], null, $fcm);
+$error = static fn($code) => new Response(400, [], json_encode(["error" => ["details" => [["errorCode" => $code]]]]));
+$mock->append($reply(["name" => "projects/mock/messages/m"]), $error("UNREGISTERED"), $error("INVALID_ARGUMENT"),
+    $error("OTHER"), new Response(503, [], "{}"));
+try {
+    $dispatch($item);
+    throw new \RuntimeException("Temporary failure must retry");
+} catch (Rejected $e) {
+    if ($e->getCode() !== 503) throw $e;
+}
+$messages = array_map(fn($r) => json_decode((string)$r["request"]->getBody(), true)["message"], $requests);
+$hashes = array_map(fn($r) => $r['$addToSet']["completedPushHashes"], $records->updates);
+if (array_column($messages, "token") !== ["ok", "gone", "invalid", "other", "retry"] ||
+    !isset($messages[1]["apns"]) || isset($messages[1]["webpush"]) ||
+    array_column($users->removed, "firebaseToken") !== ["gone", "invalid"] ||
+    $users->removed[0]["platform"] !== "ios-native" || $hashes !== array_slice($snapshot, 0, 4))
+    throw new \RuntimeException("Incorrect confirmed prefix or removed device");
+$users->user["devices"][5]["firebaseToken"] = "changed";
+if ($dispatch($item + $records->updates[3]['$set'] + ["completedPushHashes" => $hashes]) !== [1, 3] ||
+    count($requests) !== 5) throw new \RuntimeException("Retried confirmed or rotated device");
+$records->held = false;
+$mock->append($error("UNREGISTERED"));
+try {
+    $dispatch(["firebaseDevices" => ["owner" => [1 => $snapshot[1]]], "firebaseDeliveryRequested" => true]);
+    throw new \RuntimeException("Missing lease error");
+} catch (\RuntimeException $error) {
+    if ($error->getMessage() !== "Delivery lease changed" || count($users->removed) !== 2) throw $error;
+}
+$mock->append($reply(["name" => "projects/mock/messages/m"]));
+if ($dispatch(["deliveryStrategy" => "topic", "topicName" => " /topics/news "]) !== [1, 0] ||
+    json_decode((string)end($requests)["request"]->getBody(), true)["message"]["topic"] !== "news")
+    throw new \RuntimeException("Invalid topic delivery");
+
 $db = new ChatDatabase([]);
 $db->users = new class {
     public array $reads = [];

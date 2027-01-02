@@ -28,6 +28,7 @@ public sealed class NotificationDeliveryTest
         {
             Requests.Add((await request.Content!.ReadAsStringAsync(cancel), request.Headers.Authorization?.ToString()));
             var reply = Replies.Dequeue();
+            if (reply is HttpResponseMessage response) return response;
             return reply is HttpStatusCode status ? new(status) : new(HttpStatusCode.OK) { Content = JsonContent.Create(reply) };
         }
     }
@@ -190,6 +191,75 @@ public sealed class NotificationDeliveryTest
                 return new UpdateResult.Acknowledged(1, 1, null);
             };
         }
+    }
+
+    [TestMethod]
+    public async Task FirebaseRetrySkipsConfirmedHashesAndDeletesOnlyVerifiedDeviceFailures()
+    {
+        using var provider = new Provider();
+        using var transport = new HttpClient(provider);
+        var type = typeof(Delivery).Assembly.GetType("MyScoutee.Firebase")!;
+        var fcm = Activator.CreateInstance(type, "mock", """{"type":"service_account","client_email":"mock@example.org"}""", transport);
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        type.GetField("token", fields)!.SetValue(fcm, "mock");
+        type.GetField("expires", fields)!.SetValue(fcm, DateTime.UtcNow.AddMinutes(10));
+        var devices = new BsonArray(new[] { "ok", "gone", "invalid", "other", "ok", "retry" }.Select((token, i) =>
+            new Doc("deviceId", i.ToString()).Add("firebaseToken", token).Add("notificationsEnabled", true)
+                .Add("platform", i == 1 ? "ios-native" : "web")));
+        var user = new Doc("userId", "owner").Add("devices", devices)
+            .Add("locationCoordinates", new Doc("latitude", 1.0).Add("longitude", 2.0));
+        var snapshot = (Doc)typeof(ChatAlerts).GetMethod("DeliveryDevices", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [user, true, false])!;
+        var item = new Doc("firebaseDeliveryRequested", true).Add("firebaseDevices", new Doc("owner", snapshot));
+        var queue = new Queue([]);
+        var rows = queue.Rows;
+        var updates = new List<Doc>();
+        var removed = new List<Doc>();
+        bool held = true;
+        rows.Related.SelectRows = _ => [user];
+        rows.Related.Update = (filter, update) =>
+        {
+            Assert.AreEqual("owner", filter["userId"].AsString);
+            removed.Add(update["$pull"]["devices"].AsBsonDocument);
+            return new UpdateResult.Acknowledged(1, 1, null);
+        };
+        rows.Update = (filter, update) =>
+        {
+            Assert.AreEqual("lease", filter["lockedUntil"].AsString);
+            updates.Add(update);
+            return new UpdateResult.Acknowledged(held ? 1 : 0, held ? 1 : 0, null);
+        };
+        Task<(int, int)> Dispatch(Doc row) => (Task<(int, int)>)typeof(Delivery)
+            .GetMethod("Dispatch", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [rows.Database(), row, new Doc("lockedUntil", "lease"), null, fcm])!;
+        static HttpResponseMessage Failure(string errorCode) => new(HttpStatusCode.BadRequest)
+        {
+            Content = JsonContent.Create(new { error = new { details = new[] { new { errorCode } } } })
+        };
+        var ok = new { name = "projects/mock/messages/m" };
+        provider.Replies.Enqueue(ok);
+        foreach (var code in new[] { "UNREGISTERED", "INVALID_ARGUMENT", "OTHER" }) provider.Replies.Enqueue(Failure(code));
+        provider.Replies.Enqueue(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = JsonContent.Create(new { }) });
+        await Assert.ThrowsAsync<HttpRequestException>(() => Dispatch(item));
+        var sent = provider.Requests.Select(r => Doc.Parse(r.Body)["message"].AsBsonDocument).ToArray();
+        CollectionAssert.AreEqual(new[] { "ok", "gone", "invalid", "other", "retry" }, sent.Select(m => m["token"].AsString).ToArray());
+        Assert.IsTrue(sent[1].Contains("apns") && !sent[1].Contains("webpush"));
+        CollectionAssert.AreEqual(new[] { "gone", "invalid" }, removed.Select(d => d["firebaseToken"].AsString).ToArray());
+        Assert.AreEqual("ios-native", removed[0]["platform"].AsString);
+        var hashes = new BsonArray(updates.Select(r => r["$addToSet"]["completedPushHashes"]));
+        Assert.AreEqual(new BsonArray(snapshot.Values.Take(4)), hashes);
+        item.AddRange(updates[3]["$set"].AsBsonDocument).Add("completedPushHashes", hashes);
+        devices[5]["firebaseToken"] = "changed";
+        Assert.AreEqual((1, 3), await Dispatch(item));
+        Assert.HasCount(5, provider.Requests);
+        held = false;
+        provider.Replies.Enqueue(Failure("UNREGISTERED"));
+        var stale = new Doc("firebaseDeliveryRequested", true).Add("firebaseDevices", new Doc("owner", new Doc("1", snapshot["1"])));
+        await Assert.ThrowsAsync<BadHttpRequestException>(() => Dispatch(stale));
+        Assert.HasCount(2, removed);
+        provider.Replies.Enqueue(ok);
+        Assert.AreEqual((1, 0), await Dispatch(new Doc("deliveryStrategy", "topic").Add("topicName", " /topics/news ")));
+        Assert.AreEqual("news", Doc.Parse(provider.Requests[^1].Body)["message"]["topic"].AsString);
     }
 
     [TestMethod]

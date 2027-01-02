@@ -14,7 +14,7 @@ async function exchange(url, options) {
   if (!response.ok) {
     const info = await response.json().catch(() => ({}));
     const e = new Error('Firebase request failed');
-    e.unregistered = info.error?.details?.some((v) => v.errorCode === 'UNREGISTERED') === true;
+    e.deliveryCode = info.error?.details?.map(detail => text(detail, 'errorCode')).find(Boolean);
     throw e;
   }
   return response.json();

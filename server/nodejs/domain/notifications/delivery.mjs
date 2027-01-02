@@ -8,9 +8,10 @@ import { devices, deliveryUsers, huaweiCredentials, roomPresence } from './chat.
 const option = (key, n) => Number(process.env['NOTIFICATIONS_OUTBOX_' + key] ?? n);
 const stamp = (ms) => new Date(ms).toISOString();
 async function messaging(db) {
-  const { firebase: f } = await db
+  const cfg = await db
     .collection('deploymentConfigurations')
     .findOne({ _id: 'deployment-configuration' }, { projection: { firebase: 1 } });
+  const f = cfg?.firebase;
   if (f?.active)
     return new Firebase(f.projectId, await unseal('firebase-messaging-credential', f.messagingCredentialEnvelope));
   if ((process.env.FIREBASE_ENABLED ?? String(prod)) !== 'true') throw Error('Messaging is disabled');
@@ -135,29 +136,30 @@ async function dispatch(db, item, claim, redis) {
       const key = createHash('sha256').update(addr).digest('hex');
       if (done.has(key) || (snapshot ? snapshot[u.userId]?.[device] !== key : /^(hms|ios):/.test(addr))) continue;
       const token = addr.replace(/^(hms|ios):/, '');
-      let valid = true;
-      if (addr.startsWith('hms:')) valid = await huawei(token, webpush.notification);
-      else {
+      let accepted = true, invalid = false;
+      if (addr.startsWith('hms:')) {
+        accepted = await huawei(token, webpush.notification);
+        invalid = !accepted;
+      } else {
         fcm ??= await messaging(db);
         const payload = addr.startsWith('ios:') ? appleAlert(message, token) : { token, ...message };
         try {
           await fcm.send(payload);
         } catch (e) {
-          if (!e.unregistered) throw e;
-          valid = false;
+          if (!e.deliveryCode) throw e;
+          accepted = false;
+          invalid = ['UNREGISTERED', 'INVALID_ARGUMENT'].includes(e.deliveryCode);
         }
       }
-      if (valid) success++;
-      else {
-        failure++;
-        await removeRejectedDevice(users, u.userId, device, addr);
-      }
+      if (accepted) success++;
+      else failure++;
       done.add(key);
       const result = await db.collection('notificationOutbox').updateOne(claim, {
         $addToSet: { completedPushHashes: key },
         $set: { tokenSuccessCount: success, tokenFailureCount: failure },
       });
       if (!result.matchedCount) throw Error('Delivery lease changed');
+      if (invalid) await removeRejectedDevice(users, u.userId, device, addr);
     }
   }
   return [success, failure];

@@ -183,9 +183,10 @@ async def dispatch(db, item, claim, redis=None):
                 ):
                     continue
                 token = addr[4:] if addr.startswith(("ios:", "hms:")) else addr
-                valid = True
+                accepted, invalid = True, False
                 if addr.startswith("hms:"):
-                    valid = await huawei(client, token, message["webpush"]["notification"])
+                    accepted = await huawei(client, token, message["webpush"]["notification"])
+                    invalid = not accepted
                 else:
                     if fcm is None:
                         fcm = await messaging(db)
@@ -193,16 +194,14 @@ async def dispatch(db, item, claim, redis=None):
                     try:
                         await fcm.send(client, payload)
                     except httpx.HTTPStatusError as failure_response:
-                        if not any(
-                            d.get("errorCode") == "UNREGISTERED"
-                            for d in failure_response.response.json().get("error", {}).get("details", [])
-                        ):
+                        details = failure_response.response.json().get("error", {}).get("details", [])
+                        code = next(filter(None, (text(detail, "errorCode") for detail in details)), "")
+                        if not code:
                             raise
-                        valid = False
-                if not valid:
-                    await remove_rejected_device(db.users, u["userId"], device, addr)
-                success += int(valid)
-                failure += int(not valid)
+                        accepted = False
+                        invalid = code in ("UNREGISTERED", "INVALID_ARGUMENT")
+                success += int(accepted)
+                failure += int(not accepted)
                 done.add(key)
                 res = await db.notificationOutbox.update_one(
                     claim,
@@ -213,6 +212,8 @@ async def dispatch(db, item, claim, redis=None):
                 )
                 if not res.matched_count:
                     raise RuntimeError("delivery lease changed")
+                if invalid:
+                    await remove_rejected_device(db.users, u["userId"], device, addr)
     return success, failure
 
 

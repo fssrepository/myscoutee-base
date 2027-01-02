@@ -6,6 +6,8 @@ import httpx
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from base.domain.notifications.chat import delivery_devices
+from base.domain.platform.firebase import Firebase
 from base.domain.notifications.delivery import apple_alert, deliver, huawei, push_payload
 
 
@@ -100,6 +102,65 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
         cursor = self.rows.find.return_value.sort.return_value.limit.return_value
         cursor.__aiter__.return_value = [{}, {"_id": None}, {"_id": ""}, *[{"_id": key} for key in items]]
         self.rows.find_one_and_update = AsyncMock(side_effect=lambda f, *a, **k: items[f["_id"]])
+
+    @patch.dict(os.environ, FIREBASE_ENABLED="true")
+    @patch("base.domain.notifications.delivery.Path.read_text", return_value=json.dumps(
+        dict(type="service_account", project_id="mock", client_email="mock@example.org")))
+    @patch.object(Firebase, "access", new_callable=AsyncMock, return_value="mock")
+    async def test_firebase_retry_preserves_devices_and_skips_confirmed_hashes(self, access, read):
+        sent = []
+        errors = dict(gone="UNREGISTERED", invalid="INVALID_ARGUMENT", other="OTHER")
+
+        def post(request):
+            message = json.loads(request.content)["message"]
+            sent.append(message)
+            token = message.get("token")
+            if token == "retry":
+                return httpx.Response(503, json={})
+            if token in errors:
+                return httpx.Response(400, json={"error": {"details": [{"errorCode": errors[token]}]}})
+            return httpx.Response(200, json={"name": "projects/mock/messages/m"})
+
+        user = dict(userId="owner", locationCoordinates=dict(latitude=1, longitude=2), devices=[
+            dict(deviceId=str(i), firebaseToken=value, platform="ios-native" if i == 1 else "web", notificationsEnabled=True)
+            for i, value in enumerate(["ok", "gone", "invalid", "other", "ok", "retry"])])
+        self.db.deploymentConfigurations.find_one = AsyncMock(return_value=None)
+        self.db.users.find.return_value.__aiter__.return_value = [user]
+        self.db.users.update_one = AsyncMock()
+        self.rows.update_one.return_value.matched_count = 1
+        snapshot = delivery_devices(user, True, False)
+        item = dict(firebaseDeliveryRequested=True, firebaseDevices={"owner": snapshot})
+        self.queue(direct=item)
+        client = httpx.AsyncClient
+        with patch("httpx.AsyncClient", side_effect=lambda **kw: client(transport=httpx.MockTransport(post), **kw)):
+            await deliver(self.db, False, self.at)
+            self.assertEqual([msg["token"] for msg in sent], ["ok", "gone", "invalid", "other", "retry"])
+            self.assertIn("apns", sent[1])
+            removed = [call.args[1]["$pull"]["devices"] for call in self.db.users.update_one.await_args_list]
+            self.assertEqual([d["firebaseToken"] for d in removed], ["gone", "invalid"])
+            self.assertEqual(removed[0]["platform"], "ios-native")
+            records = [call.args[1] for call in self.rows.update_one.await_args_list]
+            self.assertEqual(records[-1]["$set"]["status"], "pending")
+            self.assertEqual(records[3]["$set"], dict(tokenSuccessCount=1, tokenFailureCount=3))
+            hashes = [record["$addToSet"]["completedPushHashes"] for record in records[:-1]]
+            self.assertEqual(hashes, [snapshot[str(n)] for n in range(4)])
+            item.update(records[3]["$set"], completedPushHashes=hashes)
+            user["devices"][-1]["firebaseToken"] = "changed"
+            await deliver(self.db, False, self.at)
+            self.assertEqual(len(sent), 5)
+            self.assertEqual(self.rows.update_one.await_args.args[1]["$set"]["status"], "sent")
+            self.queue(lost=dict(firebaseDeliveryRequested=True, firebaseDevices={"owner": {"1": snapshot["1"]}}))
+            self.rows.update_one.return_value.matched_count = 0
+            await deliver(self.db, False, self.at)
+            self.assertEqual(self.db.users.update_one.await_count, 2)
+            self.assertEqual(self.rows.update_one.await_args.args[1]["$set"]["status"], "pending")
+            self.queue(topic=dict(deliveryStrategy="topic", topicName=" /topics/news "))
+            await deliver(self.db, False, self.at)
+            self.assertEqual(sent[-1]["topic"], "news")
+            self.assertEqual(self.rows.update_one.await_args.args[1]["$set"]["tokenSuccessCount"], 1)
+            os.environ["FIREBASE_ENABLED"] = "false"
+            await deliver(self.db, False, self.at)
+            self.assertEqual(self.rows.update_one.await_args.args[1]["$set"]["status"], "pending")
 
     async def test_saved_devices_and_lost_claims(self):
         saved = dict(firebaseDeliveryRequested=True, recipientUserIds=["later"])

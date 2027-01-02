@@ -4,7 +4,13 @@ namespace MyScoutee;
 use Firebase\JWT\JWT;
 use GuzzleHttp\Client;
 
-final class UnregisteredDevice extends \RuntimeException {}
+final class FirebaseDeliveryFailure extends \RuntimeException
+{
+    public function __construct(public readonly bool $invalidDevice)
+    {
+        parent::__construct("Firebase delivery failed");
+    }
+}
 final class Firebase
 {
     const OAUTH = "https://oauth2.googleapis.com/token";
@@ -69,6 +75,7 @@ final class Firebase
     private function call(string $url, ?array $data = null, ?string $origin = null): array
     {
         $args = [
+            "http_errors" => false,
             "headers" => $origin
                 ? ["Origin" => $origin, "Referer" => $origin . "/"]
                 : ["Authorization" => "Bearer " . $this->access()],
@@ -80,8 +87,9 @@ final class Firebase
         if ($response->getStatusCode() !== 200) {
             $result = json_decode((string) $response->getBody(), true);
             foreach ($result["error"]["details"] ?? [] as $detail) {
-                if (($detail["errorCode"] ?? "") === "UNREGISTERED") {
-                    throw new UnregisteredDevice();
+                $code = text($detail, "errorCode");
+                if ($code !== "") {
+                    throw new FirebaseDeliveryFailure(in_array($code, ["UNREGISTERED", "INVALID_ARGUMENT"], true));
                 }
             }
             reject(503);

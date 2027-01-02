@@ -7,18 +7,23 @@ using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 namespace MyScoutee;
 
-sealed class UnregisteredDevice : Exception { }
+sealed class FirebaseDeliveryFailure(string code) : Exception("Firebase delivery failed")
+{
+    public bool InvalidDevice => code is "UNREGISTERED" or "INVALID_ARGUMENT";
+}
 sealed class Firebase
 {
     const string OAuth = "https://oauth2.googleapis.com/token";
     const string Label = "operator.configuration.firebase.test.";
     static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
+    readonly HttpClient client;
     readonly Doc account;
     readonly string project;
     DateTime expires;
     string token = "";
-    public Firebase(string id, string raw)
+    public Firebase(string id, string raw, HttpClient? transport = null)
     {
+        client = transport ?? Http;
         using var json = JsonDocument.Parse(raw);
         account = ReadValue(json.RootElement) as Doc ?? throw Reject(400);
         project = id == "" ? account.Text("project_id") : id;
@@ -29,7 +34,9 @@ sealed class Firebase
         if (!res.IsSuccessStatusCode)
         {
             using var error = JsonDocument.Parse(await res.Content.ReadAsByteArrayAsync(cancel));
-            if ((ReadValue(error.RootElement) as Doc).Object("error").List("details").OfType<Doc>().Any(d => d.Text("errorCode") == "UNREGISTERED")) throw new UnregisteredDevice();
+            var code = (ReadValue(error.RootElement) as Doc).Object("error").List("details").OfType<Doc>()
+                .Select(detail => detail.Text("errorCode")).FirstOrDefault(value => value != "");
+            if (code != null) throw new FirebaseDeliveryFailure(code);
             res.EnsureSuccessStatusCode();
         }
         using var json = JsonDocument.Parse(await res.Content.ReadAsByteArrayAsync(cancel));
@@ -52,7 +59,7 @@ sealed class Firebase
             SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256)
         });
         using var form = new FormUrlEncodedContent(new Dictionary<string, string> { { "grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer" }, { "assertion", assertion } });
-        using var response = await Http.PostAsync(OAuth, form, cancel);
+        using var response = await client.PostAsync(OAuth, form, cancel);
         var data = await Response(response, cancel);
         token = data.Text("access_token");
         if (token == "") throw Reject(503);
@@ -69,7 +76,7 @@ sealed class Firebase
         }
         else req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", await Access(cancel));
         if (data != null) req.Content = JsonContent.Create(data);
-        using var res = await Http.SendAsync(req, cancel);
+        using var res = await client.SendAsync(req, cancel);
         return await Response(res, cancel);
     }
     public async Task Send(object payload, CancellationToken cancel)

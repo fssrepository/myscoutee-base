@@ -155,13 +155,13 @@ public static class Delivery
         }
     }
 
-    static async Task<(int, int)> Dispatch(IMongoDatabase db, Doc item, Doc claim, IConnectionMultiplexer? redis)
+    static async Task<(int, int)> Dispatch(IMongoDatabase db, Doc item, Doc claim, IConnectionMultiplexer? redis, Firebase? fcm = null)
     {
         var content = new PushContent(item);
         var data = content.Data;
         if (item.Text("deliveryStrategy") == "topic" && item.Text("topicName") != "")
         {
-            await (await Messaging(db)).Send(content.Topic(item.Text("topicName")), CancellationToken.None); return (1, 0);
+            await (fcm ?? await Messaging(db)).Send(content.Topic(item.Text("topicName")), CancellationToken.None); return (1, 0);
         }
         var snapshot = item.GetValue("firebaseDevices", BsonNull.Value) as Doc;
         if (!item.GetValue("firebaseDeliveryRequested", BsonNull.Value).IsBsonNull) snapshot ??= new Doc();
@@ -183,7 +183,6 @@ public static class Delivery
         var success = item.CountOf("tokenSuccessCount"); var failure = item.CountOf("tokenFailureCount");
         if (ids.Length == 0) return (success, failure);
         if (success + failure > 0 && done.Count == 0) throw Reject(503);
-        Firebase? fcm = null;
         var sender = data.GetValueOrDefault("senderUserId") ?? data.GetValueOrDefault("actorUserId") ?? item.Text("createdUser");
         var profiles = await ChatAlerts.DeliveryUsers(db, ids, sender);
         foreach (var u in profiles.Values)
@@ -194,23 +193,29 @@ public static class Delivery
                 var huawei = addr.StartsWith("hms:"); var ios = addr.StartsWith("ios:");
                 if (done.Contains(key) || (snapshot != null ? snapshot.Object(u.Text("userId")).Text(device) != key : huawei || ios)) continue;
                 var token = huawei || ios ? addr[4..] : addr;
-                var valid = true;
-                if (huawei) valid = await Huawei.Send(token, content.Title, content.Body);
+                var accepted = true;
+                var invalid = false;
+                if (huawei)
+                {
+                    accepted = await Huawei.Send(token, content.Title, content.Body);
+                    invalid = !accepted;
+                }
                 else
                 {
                     fcm ??= await Messaging(db);
-                    var payload = content.Device(token, ios);
-                    try { await fcm.Send(payload, CancellationToken.None); } catch (UnregisteredDevice) { valid = false; }
+                    try { await fcm.Send(content.Device(token, ios), CancellationToken.None); }
+                    catch (FirebaseDeliveryFailure error)
+                    {
+                        accepted = false;
+                        invalid = error.InvalidDevice;
+                    }
                 }
-                if (valid) success++;
-                else
-                {
-                    failure++;
-                    await Devices.RemoveRejectedDevice(db, u.Text("userId"), device, addr);
-                }
+                if (accepted) success++;
+                else failure++;
                 done.Add(key);
                 var change = await db.Table("notificationOutbox").UpdateOneAsync(claim, new Doc { { "$addToSet", new Doc("completedPushHashes", key) }, { "$set", new Doc { { "tokenSuccessCount", success }, { "tokenFailureCount", failure } } } });
                 if (change.MatchedCount == 0) throw Reject(503);
+                if (invalid) await Devices.RemoveRejectedDevice(db, u.Text("userId"), device, addr);
             }
         }
         return (success, failure);
