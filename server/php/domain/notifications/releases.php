@@ -40,6 +40,9 @@ function notifyRelease(Server $server, Database $db, string $tag): void
         $body = str_replace("{releaseVersion}", $tag, $labels[$fields["notification_message_key"]]);
         $ts = now();
         $payload = $fields + [
+            "entityType" => "operator",
+            "entityId" => $tag,
+            "recipientScope" => "app-admin:operator",
             "releaseVersion" => $tag,
             "title" => $title,
             "body" => $body,
@@ -47,8 +50,10 @@ function notifyRelease(Server $server, Database $db, string $tag): void
         ];
         $cfg = $db->deploymentConfigurations->findOne(
             ["_id" => "deployment-configuration"],
-            ["projection" => ["firebase.active" => 1]],
+            ["projection" => ["firebase.active" => 1, "branding" => 1]],
         );
+        $payload += notificationBrand($cfg["branding"] ?? []);
+        if ($payload["productLogoUrl"] !== "") $payload["icon"] = $payload["badge"] = $payload["productLogoUrl"];
         $firebase =
             $db === $server->real && (!empty($cfg["firebase"]["active"]) || getenv("FIREBASE_ENABLED") === "true");
         $huawei = $db === $server->real && huaweiCredentials() !== null;

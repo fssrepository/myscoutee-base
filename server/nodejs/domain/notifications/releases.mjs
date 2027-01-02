@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { text } from '../../common/bootstrap.mjs';
-import { deliveryDevices, huaweiCredentials } from './chat.mjs';
+import { deliveryDevices, huaweiCredentials, notificationBrand } from './chat.mjs';
 import { load } from '../localization/bundle.mjs';
 import { enqueue } from '../integrations/events.mjs';
 import { demoRealm } from '../integrations/settings.mjs';
@@ -27,11 +27,15 @@ export async function notify(app, db, tag) {
     labels ??= (await load(db, 'en')).data;
     const title = labels[fields.notification_title_key],
       body = labels[fields.notification_message_key].replaceAll('{releaseVersion}', tag);
-    const ts = new Date().toISOString(),
-      payload = { ...fields, releaseVersion: tag, title, body, tag: 'release-available-' + tag };
+    const ts = new Date().toISOString();
     const cfg = await db
       .collection('deploymentConfigurations')
-      .findOne({ _id: 'deployment-configuration' }, { projection: { 'firebase.active': 1 } });
+      .findOne({ _id: 'deployment-configuration' }, { projection: { 'firebase.active': 1, branding: 1 } });
+    const payload = {
+      ...fields, ...notificationBrand(cfg?.branding || {}), releaseVersion: tag, title, body,
+      tag: 'release-available-' + tag, entityType: 'operator', entityId: tag, recipientScope: 'app-admin:operator',
+    };
+    if (payload.productLogoUrl) payload.icon = payload.badge = payload.productLogoUrl;
     const firebase = db === app.realDB && (cfg?.firebase?.active || process.env.FIREBASE_ENABLED === 'true');
     const huawei = db === app.realDB && !!huaweiCredentials();
     const snapshot = deliveryDevices(user, firebase, huawei);

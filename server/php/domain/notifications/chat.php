@@ -62,6 +62,15 @@ function pushDevices(array $user): \Generator
         }
     }
 }
+function notificationBrand(array $brand): array
+{
+    return [
+        "productName" => text($brand, "productName"),
+        "productLogoUrl" => text($brand, "logoUrl"),
+        "productBrandingRevision" => (string) max(0, (int) ($brand["revision"] ?? 0)),
+    ];
+}
+
 function huaweiCredentials(): ?array
 {
     $id = trim((string) getenv("HUAWEI_PUSH_CLIENT_ID"));
@@ -134,9 +143,7 @@ function notifyChat(Context $ctx, string $cid, array $copies, array $v): void
         "text" => $content,
         "notification_title_key" => "notification.kind.chat-message.title",
         "notification_message_key" => "notification.kind.chat-message.message",
-        "productName" => text($brand, "productName"),
-        "productLogoUrl" => $logo,
-        "productBrandingRevision" => (string) ($brand["revision"] ?? 0),
+        ...notificationBrand($brand),
         "type" => "chat-message",
         "title" => $title,
         "body" => $body,
@@ -228,8 +235,7 @@ function notifyAccess(Context $ctx, array $opts, array $row, string $actor, arra
         "type" => $kind, "entityType" => "contact", "entityId" => $row["_id"], "recipientScope" => "users",
         "notification_title_key" => $key . ".title", "notification_message_key" => $key . ".message",
         "senderUserId" => $actor, "contactUserId" => $actor, "requestVersion" => (string) $row["version"],
-        "productName" => text($brand, "productName"), "productLogoUrl" => $logo,
-        "productBrandingRevision" => (string) ($brand["revision"] ?? 0),
+        ...notificationBrand($brand),
         "title" => text($brand, "productName") ?: "MyScoutee", "body" => $key . ".message",
         "url" => "/game", "icon" => $logo, "badge" => $logo, "tag" => $kind . "-" . $row["_id"],
     ];

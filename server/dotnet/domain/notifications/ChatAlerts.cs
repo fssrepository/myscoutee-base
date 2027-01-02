@@ -67,6 +67,12 @@ public static class ChatAlerts
             if (token != "") yield return (d.Text("deviceId"), token);
         }
     }
+    internal static Doc NotificationBrand(Doc brand) => new()
+    {
+        { "productName", brand.Text("productName") }, { "productLogoUrl", brand.Text("logoUrl") },
+        { "productBrandingRevision", brand.CountOf("revision").ToString() }
+    };
+
     internal static Doc DeliveryDevices(Doc user, bool firebase, bool huawei)
     {
         var devices = new Doc();
@@ -101,7 +107,7 @@ public static class ChatAlerts
             : (name == "" ? "New chat message" : name + " sent a message.");
         var url = "/game?chatId=" + WebUtility.UrlEncode(cid) + "&messageId=" + WebUtility.UrlEncode(mid);
         var logo = brand.Text("logoUrl"); var icon = Field("senderImageUrl") == "" ? logo : Field("senderImageUrl");
-        var payload = new Doc { { "chatId", cid }, { "messageId", mid }, { "senderId", sender }, { "senderName", name }, { "chatTitle", title }, { "text", content }, { "notification_title_key", "notification.kind.chat-message.title" }, { "notification_message_key", "notification.kind.chat-message.message" }, { "productName", brand.Text("productName") }, { "productLogoUrl", logo }, { "productBrandingRevision", brand.CountOf("revision").ToString() }, { "type", "chat-message" }, { "title", title }, { "body", body }, { "url", url }, { "tag", "chat-" + cid }, { "icon", icon }, { "badge", logo } };
+        var payload = new Doc(NotificationBrand(brand)) { { "chatId", cid }, { "messageId", mid }, { "senderId", sender }, { "senderName", name }, { "chatTitle", title }, { "text", content }, { "notification_title_key", "notification.kind.chat-message.title" }, { "notification_message_key", "notification.kind.chat-message.message" }, { "type", "chat-message" }, { "title", title }, { "body", body }, { "url", url }, { "tag", "chat-" + cid }, { "icon", icon }, { "badge", logo } };
         if (settings.space != "") payload["workspaceGroupId"] = settings.space;
         if (Chats.ChatInstant(ts) is string instant)
         {
@@ -164,11 +170,10 @@ public static class ChatAlerts
         var token = "contact-access:" + Digest(pair + "@" + (version == 0 ? "null" : (version - 1).ToString()));
         var space = peer.Text("workspaceGroupId");
         var operation = "operation:" + Digest(space == "" ? token : space + ":" + token);
-        var payload = new Doc {
+        var payload = new Doc(NotificationBrand(brand)) {
             { "type", kind }, { "entityType", "contact" }, { "entityId", pair }, { "recipientScope", "users" },
             { "notification_title_key", key + ".title" }, { "notification_message_key", key + ".message" },
             { "senderUserId", actor }, { "contactUserId", actor }, { "requestVersion", version.ToString() },
-            { "productName", brand.Text("productName") }, { "productLogoUrl", logo }, { "productBrandingRevision", brand.CountOf("revision").ToString() },
             { "title", brand.Text("productName") is { Length: > 0 } title ? title : "MyScoutee" }, { "body", key + ".message" },
             { "url", "/game" }, { "icon", logo }, { "badge", logo }, { "tag", kind + "-" + pair }
         };

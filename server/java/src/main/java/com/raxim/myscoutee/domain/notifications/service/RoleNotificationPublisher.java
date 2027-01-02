@@ -34,7 +34,8 @@ public abstract class RoleNotificationPublisher {
         LinkedHashSet<String> emails = new LinkedHashSet<>();
         if (operators) {
             var operatorSettings = config.operatorNotificationRecipients();
-            operatorSettings.users().forEach(email -> emails.add(email.trim().toLowerCase(Locale.ROOT)));
+            operatorSettings.users().stream().filter(StringUtils::hasText)
+                    .forEach(email -> emails.add(email.trim().toLowerCase(Locale.ROOT)));
             if (StringUtils.hasText(operatorSettings.bootstrapEmail())) {
                 emails.add(operatorSettings.bootstrapEmail().trim().toLowerCase(Locale.ROOT));
             }
@@ -54,8 +55,10 @@ public abstract class RoleNotificationPublisher {
             payload.put("notification_title_key", "notification.kind." + kind + ".title");
             payload.put("notification_message_key", "notification.kind." + kind + ".message");
             payload.put("notification_tone", "info");
-            if (target != null) payload.put("roleTarget", target);
-            if (target != null) path += "?notificationTarget=" + target;
+            if (StringUtils.hasLength(target)) {
+                payload.put("roleTarget", target);
+                path += "?notificationTarget=" + target;
+            }
             outbox.enqueueOnce("role:" + kind + ":" + eventId + ":" + recipient.userId(), new NotificationIntent(
                     kind, operator ? "operator" : "app-admin", eventId,
                     operator ? "app-admin:operator" : "app-admin", List.of(recipient.userId()),

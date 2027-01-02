@@ -582,6 +582,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn role_publication_prefers_operator_scope_and_skips_workspace_profiles() {
+        use super::super::role_notification_publisher::{RoleEvent, RolePublisher};
+        use crate::domain::platform::{Runtime, Settings};
+        let settings = cursor("appSettings", vec![doc!{"adminAccessEnabled":true, "adminEmails":["admin@test","both@test"]}]);
+        let roles = cursor("users", vec![doc!{}, doc!{"userId":"child","workspaceGroupId":"team","operator":true},
+            doc!{"userId":"both","email":"both@test","operator":true}, doc!{"userId":"admin","email":"admin@test"},
+            doc!{"userId":"missing"}, doc!{"userId":"former","email":"former@test"}]);
+        let failure = doc!{"ok":0,"code":13,"errmsg":"denied"};
+        let mut replies = vec![settings, roles.clone()];
+        for user in ["both", "admin"] {
+            replies.push(cursor("users", vec![doc!{"userId":user}]));
+            replies.push(branding());
+            replies.push(queued(user));
+            replies.extend(pending());
+        }
+        replies.extend([failure.clone(), roles.clone(), failure, cursor("users", vec![]), cursor("users", vec![])]);
+        let mongo = Mongo::new(replies).await;
+        let settings = Settings::start(mongo.db.clone(), &Default::default()).await;
+        let mut config = Runtime::load();
+        config.operator_user = " BOTH@test ".into();
+        config.bootstrap_email = "root@test".into();
+        let publisher = RolePublisher {
+            outbox: Outbox { db: &mongo.db, demo: true, firebase: false, group: None, routing: Default::default() },
+            config: &config, settings: &settings,
+        };
+        let release = || RoleEvent {
+            kind: "release-available", id: "v2", operators: true, admins: true, operator_target: "updates",
+            parameters: BTreeMap::from([("version".into(), "2".into())]), ..Default::default()
+        };
+        publisher.publish(RoleEvent { id: " ", ..release() }).await.unwrap();
+        publisher.publish(release()).await.unwrap();
+        assert!(publisher.publish(release()).await.is_err());
+        assert!(publisher.publish(release()).await.is_err());
+        publisher.publish(RoleEvent { admins: false, ..release() }).await.unwrap();
+        publisher.publish(RoleEvent { operators: false, ..release() }).await.unwrap();
+        let commands = mongo.commands();
+        let emails = |i: usize| commands[i].get_document("filter").unwrap().get_document("email").unwrap().get_array("$in").unwrap();
+        assert_eq!(emails(1).len(), 3);
+        assert!(emails(15).contains(&Bson::String("root@test".into())));
+        assert!(!emails(16).contains(&Bson::String("root@test".into())));
+        for (index, user, scope, path) in [(4, "both", "app-admin:operator", "/operator?notificationTarget=updates"),
+            (9, "admin", "app-admin", "/admin")] {
+            let cmd = &commands[index];
+            let key = format!("operation:{}", hash(&format!("role:release-available:v2:{user}")));
+            assert_eq!(cmd.get_document("query").unwrap(), &doc!{"_id":key});
+            let row = inserted(cmd);
+            assert_eq!(row.get_str("recipientScope").unwrap(), scope);
+            assert_eq!(row.get_str("clickUrl").unwrap(), path);
+            let payload = row.get_document("payload").unwrap();
+            assert_eq!(payload.get_str("version").unwrap(), "2");
+            assert_eq!(payload.get_str("notification_tone").unwrap(), "info");
+            assert_eq!(payload.get_str("productLogoUrl").unwrap(), "/logo");
+            assert_eq!(payload.contains_key("roleTarget"), user == "both");
+        }
+    }
+
+    #[tokio::test]
     async fn workspace_is_selected_before_resolving_the_parent_and_device_snapshot() {
         let profiles = cursor("users", vec![doc!{"userId":"child","workspaceGroupId":"team +","accountUserId":"parent"}]);
         let parent = cursor("users", vec![doc!{"userId":"parent","locationCoordinates":{"latitude":1,"longitude":2},

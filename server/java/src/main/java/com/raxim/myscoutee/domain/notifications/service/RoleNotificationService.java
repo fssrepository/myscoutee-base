@@ -19,6 +19,7 @@ public class RoleNotificationService extends RoleNotificationPublisher implement
     }
 
     public void releaseAvailable(String version) {
+        if (version == null) return;
         publish("release-available", version, true, false, "New version",
                 "Version " + version + " is available. Review it before installing.",
                 Map.of("releaseVersion", version), "updates", null);

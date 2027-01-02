@@ -21,8 +21,13 @@ static class ReleaseAlerts
             labels ??= (await catalog.Load(db, "en")).Data!;
             var title = labels[Fields.Text("notification_title_key")]; var body = labels[Fields.Text("notification_message_key")].Replace("{releaseVersion}", tag);
             var ts = Jobs.Stamp(DateTime.UtcNow);
-            var payload = new Doc(Fields) { { "releaseVersion", tag }, { "title", title }, { "body", body }, { "tag", "release-available-" + tag } };
-            var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc("firebase.active", 1)).FirstOrDefaultAsync();
+            var cfg = await db.Table("deploymentConfigurations").Find(new Doc("_id", "deployment-configuration")).Project<Doc>(new Doc("firebase.active", 1).Add("branding", 1)).FirstOrDefaultAsync();
+            var payload = new Doc(Fields) {
+                { "releaseVersion", tag }, { "title", title }, { "body", body }, { "tag", "release-available-" + tag },
+                { "entityType", "operator" }, { "entityId", tag }, { "recipientScope", "app-admin:operator" }
+            };
+            payload.AddRange(ChatAlerts.NotificationBrand(cfg.Object("branding")));
+            if (payload.Text("productLogoUrl") != "") payload["icon"] = payload["badge"] = payload["productLogoUrl"];
             var firebase = db == store.Real && (cfg.Object("firebase").Flag("active") || Env("FIREBASE_ENABLED") == "true");
             var huawei = db == store.Real && Delivery.HuaweiCredentials() != null;
             var snapshot = ChatAlerts.DeliveryDevices(user, firebase, huawei);

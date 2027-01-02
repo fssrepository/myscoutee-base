@@ -72,6 +72,14 @@ def devices(user):
             yield text(d, "deviceId"), token
 
 
+def notification_brand(brand):
+    return {
+        "productName": text(brand, "productName"),
+        "productLogoUrl": text(brand, "logoUrl"),
+        "productBrandingRevision": str(max(0, brand.get("revision") or 0)),
+    }
+
+
 def huawei_credentials():
     app = os.getenv("HUAWEI_PUSH_CLIENT_ID", "").strip()
     secret = os.getenv("HUAWEI_PUSH_CLIENT_SECRET", "").strip()
@@ -123,9 +131,7 @@ async def notify(req, cid, copies, v):
         "text": content,
         "notification_title_key": "notification.kind.chat-message.title",
         "notification_message_key": "notification.kind.chat-message.message",
-        "productName": text(brand, "productName"),
-        "productLogoUrl": logo,
-        "productBrandingRevision": str(brand.get("revision") or 0),
+        **notification_brand(brand),
         "type": "chat-message",
         "title": title,
         "body": body,
@@ -200,8 +206,7 @@ async def notify_access(req, session, row, actor, peer):
         "type": kind, "entityType": "contact", "entityId": row["_id"], "recipientScope": "users",
         "notification_title_key": key + ".title", "notification_message_key": key + ".message",
         "senderUserId": actor, "contactUserId": actor, "requestVersion": str(row["version"]),
-        "productName": text(brand, "productName"), "productLogoUrl": logo,
-        "productBrandingRevision": str(brand.get("revision") or 0),
+        **notification_brand(brand),
         "title": text(brand, "productName") or "MyScoutee", "body": key + ".message",
         "url": "/game", "icon": logo, "badge": logo, "tag": kind + "-" + row["_id"],
     }

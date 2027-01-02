@@ -6,7 +6,7 @@ from pathlib import Path
 from base.common.bootstrap import text
 from base.domain.integrations import events, settings
 
-from .chat import delivery_devices, huawei_credentials
+from .chat import delivery_devices, huawei_credentials, notification_brand
 
 fields = json.loads((Path(__file__).resolve().parents[3] / "resources/platform/release-notification.json").read_text())
 emails = list(
@@ -38,11 +38,15 @@ async def notify(state, db, tag):
         title = labels[fields["notification_title_key"]]
         body = labels[fields["notification_message_key"]].replace("{releaseVersion}", tag)
         ts = settings.iso(settings.utc())
-        payload = dict(fields, releaseVersion=tag, title=title, body=body, tag="release-available-" + tag)
         cfg = (
-            await db.deploymentConfigurations.find_one({"_id": "deployment-configuration"}, {"firebase.active": 1})
+            await db.deploymentConfigurations.find_one({"_id": "deployment-configuration"}, {"firebase.active": 1, "branding": 1})
             or {}
         )
+        payload = dict(fields, **notification_brand(cfg.get("branding") or {}), releaseVersion=tag, title=title,
+                       body=body, tag="release-available-" + tag, entityType="operator", entityId=tag,
+                       recipientScope="app-admin:operator")
+        if payload["productLogoUrl"]:
+            payload["icon"] = payload["badge"] = payload["productLogoUrl"]
         firebase = db is state.real and (
             (cfg.get("firebase") or {}).get("active") or os.getenv("FIREBASE_ENABLED") == "true"
         )

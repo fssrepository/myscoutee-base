@@ -31,6 +31,14 @@ export function* devices(user) {
     if (token) yield [text(d, 'deviceId'), token];
   }
 }
+export function notificationBrand(brand) {
+  return {
+    productName: text(brand, 'productName'),
+    productLogoUrl: text(brand, 'logoUrl'),
+    productBrandingRevision: String(Math.max(0, brand.revision || 0)),
+  };
+}
+
 export function huaweiCredentials() {
   const id = text(process.env, 'HUAWEI_PUSH_CLIENT_ID');
   const secret = text(process.env, 'HUAWEI_PUSH_CLIENT_SECRET');
@@ -75,9 +83,7 @@ export async function notify(req, cid, copies, v) {
     ...(millis > 0 ? { timestampMillis: String(millis) } : {}),
     notification_title_key: 'notification.kind.chat-message.title',
     notification_message_key: 'notification.kind.chat-message.message',
-    productName: brand.productName || '',
-    productLogoUrl: logo,
-    productBrandingRevision: String(brand.revision || 0),
+    ...notificationBrand(brand),
     type: 'chat-message',
     title,
     body,
@@ -149,9 +155,7 @@ export async function notifyAccess(req, session, row, actor, peer) {
     senderUserId: actor,
     contactUserId: actor,
     requestVersion: String(row.version),
-    productName: brand.productName || '',
-    productLogoUrl: logo,
-    productBrandingRevision: String(brand.revision || 0),
+    ...notificationBrand(brand),
     title: brand.productName || 'MyScoutee',
     body: key + '.message',
     url: '/game',
