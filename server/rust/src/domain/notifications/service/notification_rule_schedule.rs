@@ -120,7 +120,8 @@ pub(super) fn interval_spec(t: &Timing) -> (i64, &'static str, i32) {
         .map(i64::from)
         .unwrap_or_else(|| i64::from(t.interval_minutes.unwrap_or(60).max(1)) * 60)
         .max(1);
-    for (name, size) in UNITS {
+    // Seconds are the fallback when no larger unit divides the interval.
+    for (name, size) in UNITS.into_iter().take(UNITS.len() - 1) {
         if seconds % size == 0 {
             return (seconds / size, name, (seconds as i32).max(1));
         }
@@ -266,6 +267,85 @@ mod tests {
         state.last_run_at_iso = wednesday.into();
         assert!(!is_scheduled_rule_due(&rule, at + time::Duration::days(6)));
         assert!(is_scheduled_rule_due(&rule, at + time::Duration::weeks(1)));
+    }
+
+    #[test]
+    fn slots_clamp_month_ends_and_use_the_latest_occurrence() {
+        let now = parse_exact_instant("2026-03-01T02:00:00Z").unwrap();
+        let mut rule = NotificationRuleConfig {
+            enabled: Some(true),
+            trigger_kind: "timed".into(),
+            run_state: Some(RunState {
+                last_run_at_iso: "2026-02-27T23:59:59Z".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for (frequency, date, expected) in [
+            ("one-time", "2026-02-30", false), ("one-time", "2026-02-28", true),
+            ("one-time", "2026-03-02", false), ("bi-weekly", "2026-02-28", true),
+            ("bi-weekly", "2026-02-21", false), ("yearly", "2024-02-29", true),
+            ("yearly", "2025-03-02", false), ("monthly", "2026-01-31", true),
+            ("monthly", "2026-01-01", false), ("daily", "", true),
+        ] {
+            rule.schedule_slots = vec![None, Some(ScheduleSlot {
+                enabled: Some(false), ..Default::default()
+            }), Some(ScheduleSlot {
+                frequency: frequency.into(), date: date.into(), day_of_week: Some(6),
+                time: "03:00".into(), ..Default::default()
+            })];
+            assert_eq!(is_scheduled_rule_due(&rule, now), expected, "{frequency} {date}");
+            assert_eq!(next_scheduled_run_at_iso(&rule, now), "");
+        }
+        rule.schedule_slots.clear();
+        rule.timing = Some(Timing { time: "02:00".into(), ..Default::default() });
+        assert!(is_scheduled_rule_due(&rule, now));
+        rule.timing = Some(Timing {
+            mode: "yearly".into(), month: Some(2), day_of_month: Some(29), ..Default::default()
+        });
+        assert!(is_scheduled_rule_due(&rule, now));
+        assert_eq!(next_scheduled_run_at_iso(&rule, now), "2026-02-28T09:00:00Z");
+        rule.timing = Some(Timing { mode: "manual".into(), ..Default::default() });
+        assert_eq!(next_scheduled_run_at_iso(&rule, now), "");
+        assert!(!is_scheduled_rule_due(&rule, now));
+    }
+
+    #[test]
+    fn intervals_preserve_prior_offset_and_ignore_invalid_rules() {
+        let now = parse_exact_instant("2026-10-25T01:30:00Z").unwrap();
+        let mut rule = NotificationRuleConfig::default();
+        assert!(!is_scheduled_rule_due(&rule, now));
+        assert_eq!(next_scheduled_run_at_iso(&rule, now), "");
+        rule.enabled = Some(true);
+        assert!(!is_scheduled_rule_due(&rule, now));
+        rule.trigger_kind = "timed".into();
+        rule.timing = Some(Timing {
+            mode: "interval".into(), timezone: "Europe/Bratislava".into(),
+            interval_unit: "weeks".into(), interval_amount: Some(52), ..Default::default()
+        });
+        assert!(!is_scheduled_rule_due(&rule, now));
+        rule.timing.as_mut().unwrap().time = "00:00".into();
+        assert!(is_scheduled_rule_due(&rule, now));
+        rule.run_state = Some(RunState {
+            last_run_at_iso: "2025-10-26T01:30:00Z".into(), ..Default::default()
+        });
+        assert!(!is_scheduled_rule_due(&rule, now - time::Duration::hours(1)));
+        assert!(is_scheduled_rule_due(&rule, now));
+        for unit in ["days", "months", "years"] {
+            let timing = rule.timing.as_mut().unwrap();
+            timing.interval_amount = Some(i32::MAX);
+            timing.interval_unit = unit.into();
+            assert_eq!(next_scheduled_run_at_iso(&rule, now), "");
+            assert!(!is_scheduled_rule_due(&rule, now));
+        }
+        rule.timing.as_mut().unwrap().timezone = "Bad/Zone".into();
+        assert_eq!(next_scheduled_run_at_iso(&rule, now), "");
+        assert!(!is_scheduled_rule_due(&rule, now));
+        assert_eq!(interval_spec(&Timing {
+            interval_amount: Some(1), interval_unit: "invalid".into(), interval_seconds: Some(9),
+            ..Default::default()
+        }), (9, "seconds", 9));
+        assert_eq!(interval_spec(&Timing::default()), (1, "hours", 3600));
     }
 
     #[test]

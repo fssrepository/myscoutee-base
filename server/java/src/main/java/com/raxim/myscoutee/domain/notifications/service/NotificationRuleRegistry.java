@@ -149,16 +149,8 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
         String mode = safeText(timing.getMode()).toLowerCase();
         if ("interval".equals(mode)) {
             Instant lastRunAt = parseInstant(rule.getRunState() == null ? null : rule.getRunState().getLastRunAtIso());
-            if (lastRunAt == null) {
-                return resolvedNow.toString();
-            }
-            ZoneId zoneId = ZoneId.of(firstNonBlank(timing.getTimezone(), "UTC"));
-            IntervalSpec interval = intervalSpec(timing);
-            ZonedDateTime base = lastRunAt.atZone(zoneId);
-            if (INTERVAL_UNIT_MINUTES.equals(normalizeIntervalUnit(interval.unit()))) {
-                base = base.truncatedTo(ChronoUnit.MINUTES);
-            }
-            return plusInterval(base, interval).toInstant().toString();
+            Instant occurrence = intervalOccurrence(timing, lastRunAt, resolvedNow, false);
+            return occurrence == null ? "" : occurrence.toString();
         }
         if ("yearly".equals(mode)) {
             Instant occurrence = yearlyOccurrence(timing, resolvedNow);
@@ -200,7 +192,8 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
         String mode = safeText(timing.getMode()).toLowerCase();
         if ("interval".equals(mode)) {
             Instant lastRunAt = parseInstant(rule.getRunState() == null ? null : rule.getRunState().getLastRunAtIso());
-            return isIntervalDue(timing, lastRunAt, resolvedNow);
+            Instant occurrence = intervalOccurrence(timing, lastRunAt, resolvedNow, true);
+            return occurrence != null && !resolvedNow.isBefore(occurrence);
         }
         if ("yearly".equals(mode)) {
             Instant occurrence = yearlyOccurrence(timing, resolvedNow);
@@ -823,7 +816,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private Instant slotOccurrence(NotificationRuleConfig.ScheduleSlot slot, Instant now) {
-        if (slot == null || Boolean.FALSE.equals(slot.getEnabled())) {
+        if (Boolean.FALSE.equals(slot.getEnabled())) {
             return null;
         }
         try {
@@ -835,30 +828,16 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
                 LocalDate date = parseLocalDate(slot.getDate());
                 return date == null ? null : ZonedDateTime.of(date, time, zoneId).toInstant();
             }
-            if ("weekly".equals(frequency)) {
-                int dayOfWeek = clamp(valueOrDefault(slot.getDayOfWeek(), 1), 1, 7);
-                LocalDate date = zonedNow.toLocalDate().with(DayOfWeek.of(dayOfWeek));
-                ZonedDateTime occurrence = ZonedDateTime.of(date, time, zoneId);
-                if (occurrence.isAfter(zonedNow)) {
-                    occurrence = occurrence.minusWeeks(1);
+            if ("weekly".equals(frequency) || "bi-weekly".equals(frequency)) {
+                DayOfWeek weekday = DayOfWeek.of(slot.getDayOfWeek());
+                LocalDate date = zonedNow.toLocalDate().with(weekday);
+                if (ZonedDateTime.of(date, time, zoneId).isAfter(zonedNow)) date = date.minusWeeks(1);
+                if ("bi-weekly".equals(frequency)) {
+                    LocalDate anchor = parseLocalDate(slot.getDate());
+                    if (anchor == null) anchor = LocalDate.of(2026, 1, 5);
+                    if (ChronoUnit.WEEKS.between(anchor.with(weekday), date) % 2 != 0) date = date.minusWeeks(1);
                 }
-                return occurrence.toInstant();
-            }
-            if ("bi-weekly".equals(frequency)) {
-                int dayOfWeek = clamp(valueOrDefault(slot.getDayOfWeek(), 1), 1, 7);
-                LocalDate anchor = parseLocalDate(slot.getDate());
-                if (anchor == null) {
-                    anchor = LocalDate.of(2026, 1, 5);
-                }
-                LocalDate date = zonedNow.toLocalDate().with(DayOfWeek.of(dayOfWeek));
-                ZonedDateTime occurrence = ZonedDateTime.of(date, time, zoneId);
-                if (occurrence.isAfter(zonedNow)) {
-                    occurrence = occurrence.minusWeeks(1);
-                }
-                if (Math.floorMod(ChronoUnit.WEEKS.between(anchor.with(DayOfWeek.of(dayOfWeek)), occurrence.toLocalDate()), 2) != 0) {
-                    occurrence = occurrence.minusWeeks(1);
-                }
-                return occurrence.toInstant();
+                return ZonedDateTime.of(date, time, zoneId).toInstant();
             }
             if ("monthly".equals(frequency)) {
                 LocalDate slotDate = parseLocalDate(slot.getDate());
@@ -884,7 +863,7 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
             }
             ZonedDateTime occurrence = ZonedDateTime.of(zonedNow.toLocalDate(), time, zoneId);
             if (occurrence.isAfter(zonedNow)) {
-                occurrence = occurrence.minusDays(1);
+                occurrence = ZonedDateTime.of(zonedNow.toLocalDate().minusDays(1), time, zoneId);
             }
             return occurrence.toInstant();
         } catch (Exception exception) {
@@ -892,41 +871,22 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
         }
     }
 
-    private boolean isIntervalDue(NotificationRuleConfig.Timing timing, Instant lastRunAt, Instant now) {
-        ZoneId zoneId;
-        ZonedDateTime zonedNow;
+    private Instant intervalOccurrence(NotificationRuleConfig.Timing timing, Instant lastRunAt,
+            Instant now, boolean checkOpeningTime) {
         try {
-            zoneId = ZoneId.of(firstNonBlank(timing == null ? null : timing.getTimezone(), "UTC"));
-            zonedNow = now.atZone(zoneId);
-            LocalTime startTime = LocalTime.parse(normalizeTime(timing == null ? null : timing.getTime()));
-            if (zonedNow.toLocalTime().isBefore(startTime)) {
-                return false;
-            }
+            ZoneId zone = ZoneId.of(firstNonBlank(timing.getTimezone(), "UTC"));
+            LocalTime opening = LocalTime.parse(normalizeTime(timing.getTime()));
+            if (checkOpeningTime && now.atZone(zone).toLocalTime().isBefore(opening)) return null;
+            if (lastRunAt == null) return now;
+            return plusInterval(lastRunAt.atZone(zone), intervalSpec(timing)).toInstant();
         } catch (DateTimeException exception) {
-            return false;
+            return null;
         }
-        if (lastRunAt == null) {
-            return true;
-        }
-        IntervalSpec interval = intervalSpec(timing);
-        ZonedDateTime base = lastRunAt.atZone(zoneId);
-        if (INTERVAL_UNIT_MINUTES.equals(normalizeIntervalUnit(interval.unit()))) {
-            base = base.truncatedTo(ChronoUnit.MINUTES);
-        }
-        ZonedDateTime due = plusInterval(base, interval);
-        return !zonedNow.isBefore(due);
     }
 
     private LocalDate safeDate(int year, int month, int dayOfMonth) {
-        int day = dayOfMonth;
-        while (day >= 1) {
-            try {
-                return LocalDate.of(year, month, day);
-            } catch (DateTimeException exception) {
-                day -= 1;
-            }
-        }
-        return LocalDate.of(year, month, 1);
+        var calendar = java.time.YearMonth.of(year, month);
+        return calendar.atDay(clamp(dayOfMonth, 1, calendar.lengthOfMonth()));
     }
 
     private Instant parseInstant(String value) {
@@ -1060,16 +1020,15 @@ public abstract class NotificationRuleRegistry implements com.raxim.myscoutee.do
     }
 
     private ZonedDateTime plusInterval(ZonedDateTime base, IntervalSpec interval) {
-        int amount = Math.max(1, interval == null ? 1 : interval.amount());
-        return switch (interval == null ? INTERVAL_UNIT_MINUTES : normalizeIntervalUnit(interval.unit())) {
+        int amount = interval.amount();
+        return switch (interval.unit()) {
             case INTERVAL_UNIT_SECONDS -> base.plusSeconds(amount);
-            case INTERVAL_UNIT_MINUTES -> base.plusMinutes(amount);
             case INTERVAL_UNIT_HOURS -> base.plusHours(amount);
             case INTERVAL_UNIT_DAYS -> base.plusDays(amount);
             case INTERVAL_UNIT_WEEKS -> base.plusWeeks(amount);
             case INTERVAL_UNIT_MONTHS -> base.plusMonths(amount);
             case INTERVAL_UNIT_YEARS -> base.plusYears(amount);
-            default -> base.plusMinutes(amount);
+            default -> base.truncatedTo(ChronoUnit.MINUTES).plusMinutes(amount);
         };
     }
 

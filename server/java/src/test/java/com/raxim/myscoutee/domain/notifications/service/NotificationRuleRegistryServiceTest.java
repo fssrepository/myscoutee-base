@@ -27,6 +27,114 @@ import com.raxim.myscoutee.domain.administration.service.AdminTelemetryService;
 @org.junit.jupiter.api.Tag("standard")
 class NotificationRuleRegistryServiceTest {
     @Test
+    void intervalPreviewAndAdmissionUseTheSameCalendarBoundaries() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var service = new NotificationRuleRegistryService(repository, null, mock(MongoTemplate.class), null);
+        var rule = new NotificationRuleConfig();
+        rule.setEnabled(true);
+        rule.setTriggerKind("timed");
+        var state = new NotificationRuleConfig.RunState();
+        rule.setRunState(state);
+        var timing = new NotificationRuleConfig.Timing();
+        timing.setMode("interval");
+        timing.setTime("00:00");
+        rule.setTiming(timing);
+        when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(rule));
+
+        record Boundary(String zone, String unit, String last, String next) {}
+        for (var test : java.util.List.of(
+                new Boundary("UTC", "seconds", "2026-01-01T23:59:59Z", "2026-01-02T00:00:00Z"),
+                new Boundary("UTC", "hours", "2026-01-01T23:05:07Z", "2026-01-02T00:05:07Z"),
+                new Boundary("UTC", "weeks", "2026-01-31T08:05:00Z", "2026-02-07T08:05:00Z"),
+                new Boundary("UTC", "years", "2024-02-29T08:05:00Z", "2025-02-28T08:05:00Z"),
+                new Boundary("UTC", "minutes", "2026-09-02T06:49:51.458Z", "2026-09-02T06:50:00Z"),
+                new Boundary("Europe/Budapest", "days", "2026-03-28T08:00:00Z", "2026-03-29T07:00:00Z"),
+                new Boundary("Europe/Budapest", "days", "2026-03-28T01:30:00Z", "2026-03-29T01:30:00Z"),
+                new Boundary("Europe/Budapest", "days", "2026-10-24T00:30:00Z", "2026-10-25T00:30:00Z"),
+                new Boundary("UTC", "months", "2026-01-31T02:00:00Z", "2026-02-28T02:00:00Z"),
+                new Boundary("Europe/Bratislava", "weeks", "2025-10-26T01:30:00Z", "2026-10-25T01:30:00Z"))) {
+            var next = Instant.parse(test.next());
+            timing.setTimezone(test.zone());
+            timing.setIntervalUnit(test.unit());
+            timing.setIntervalAmount(test.zone().equals("Europe/Bratislava") ? 52 : 1);
+            state.setLastRunAtIso(test.last());
+            assertThat(service.nextScheduledRunAtIso(rule, next)).isEqualTo(test.next());
+            assertThat(service.shouldRunScheduledRule("digest", next.minusNanos(1))).isFalse();
+            assertThat(service.shouldRunScheduledRule("digest", next)).isTrue();
+        }
+
+        var now = Instant.parse("2026-03-01T02:00:00Z");
+        timing.setTimezone("Bad/Zone");
+        assertThat(service.nextScheduledRunAtIso(rule, now)).isEmpty();
+        assertThat(service.shouldRunScheduledRule("digest", now)).isFalse();
+        timing.setTimezone("UTC");
+        state.setLastRunAtIso(null);
+        timing.setTime("25:00");
+        assertThat(service.nextScheduledRunAtIso(rule, now)).isEmpty();
+        assertThat(service.shouldRunScheduledRule("digest", now)).isFalse();
+        timing.setTime(null);
+        assertThat(service.nextScheduledRunAtIso(rule, now)).isEqualTo(now.toString());
+        assertThat(service.shouldRunScheduledRule("digest", now)).isFalse();
+        assertThat(service.shouldRunScheduledRule("digest", now.plusSeconds(7 * 3600))).isTrue();
+    }
+
+    @Test
+    void scheduledSlotsUseTheLatestLocalOccurrenceAndClampMonthEnds() {
+        var repository = mock(NotificationRuleConfigsRepository.class);
+        var service = new NotificationRuleRegistryService(repository, null, mock(MongoTemplate.class), null);
+        var rule = new NotificationRuleConfig();
+        rule.setEnabled(true);
+        rule.setTriggerKind("timed");
+        var state = new NotificationRuleConfig.RunState();
+        state.setLastRunAtIso("2026-02-27T23:59:59Z");
+        rule.setRunState(state);
+        when(repository.findByBaseGroupIdAndRuleKey(null, "digest")).thenReturn(Optional.of(rule));
+        var now = Instant.parse("2026-03-01T02:00:00Z");
+        var skipped = new NotificationRuleConfig.ScheduleSlot();
+        skipped.setEnabled(false);
+        var invalid = new NotificationRuleConfig.ScheduleSlot();
+        invalid.setTimezone("Bad/Zone");
+        var slot = new NotificationRuleConfig.ScheduleSlot();
+        slot.setDayOfWeek(6);
+        slot.setTime("03:00");
+        var timing = new NotificationRuleConfig.Timing();
+        rule.setTiming(timing);
+        rule.setScheduleSlots(java.util.Arrays.asList(null, skipped, invalid, slot));
+        record Window(String frequency, String day, boolean due) {}
+        for (var test : java.util.List.of(
+                new Window("one-time", "2026-02-30", false), new Window("one-time", "2026-02-28", true),
+                new Window("one-time", "2026-03-02", false), new Window("bi-weekly", "2026-02-28", true),
+                new Window("bi-weekly", "2026-02-21", false), new Window("yearly", "2024-02-29", true),
+                new Window("yearly", "2025-03-02", false), new Window("monthly", "2026-01-31", true),
+                new Window("monthly", "2026-01-01", false), new Window("daily", "", true))) {
+            slot.setFrequency(test.frequency());
+            slot.setDate(test.day());
+            assertThat(service.shouldRunScheduledRule("digest", now)).as(test.toString()).isEqualTo(test.due());
+            assertThat(service.nextScheduledRunAtIso(rule, now)).isEmpty();
+        }
+        // On the spring transition day, the previous day's slot still belongs at 02:30.
+        slot.setTimezone("Europe/Bratislava");
+        slot.setTime("02:30");
+        state.setLastRunAtIso("2026-03-28T02:00:00Z");
+        assertThat(service.shouldRunScheduledRule("digest", Instant.parse("2026-03-29T00:00:00Z"))).isFalse();
+        assertThat(service.shouldRunScheduledRule("digest", Instant.parse("2026-03-29T01:30:00Z"))).isTrue();
+
+        rule.setScheduleSlots(null);
+        rule.setRunState(null);
+        timing.setMode("yearly");
+        timing.setMonth(2);
+        timing.setDayOfMonth(29);
+        assertThat(service.shouldRunScheduledRule("digest", now)).isTrue();
+        assertThat(service.nextScheduledRunAtIso(rule, now)).isEqualTo("2026-02-28T09:00:00Z");
+        timing.setTime("99:99");
+        assertThat(service.nextScheduledRunAtIso(rule, now)).isEmpty();
+        assertThat(service.shouldRunScheduledRule("digest", now)).isFalse();
+        timing.setMode("manual");
+        assertThat(service.nextScheduledRunAtIso(rule, now)).isEmpty();
+        assertThat(service.shouldRunScheduledRule("digest", now)).isFalse();
+    }
+
+    @Test
     void weeklySlotsRespectImportCompletionAndReactivation() {
         var repository = mock(NotificationRuleConfigsRepository.class);
         var service = new NotificationRuleRegistryService(repository, null, mock(MongoTemplate.class), null);
