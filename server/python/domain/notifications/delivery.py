@@ -170,6 +170,7 @@ async def dispatch(db, item, claim, redis=None):
         return success, failure
     if (success or failure) and not done:
         raise RuntimeError("missing delivery checkpoint")
+    failed = {}
     fcm = None
     async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
         sender = data.get("senderUserId") or data.get("actorUserId") or item.get("createdUser")
@@ -184,22 +185,29 @@ async def dispatch(db, item, claim, redis=None):
                     continue
                 token = addr[4:] if addr.startswith(("ios:", "hms:")) else addr
                 accepted, invalid = True, False
-                if addr.startswith("hms:"):
-                    accepted = await huawei(client, token, message["webpush"]["notification"])
-                    invalid = not accepted
-                else:
-                    if fcm is None:
-                        fcm = await messaging(db)
-                    payload = apple_alert(message, token) if addr.startswith("ios:") else {"token": token, **message}
-                    try:
-                        await fcm.send(client, payload)
-                    except httpx.HTTPStatusError as failure_response:
-                        details = failure_response.response.json().get("error", {}).get("details", [])
-                        code = next(filter(None, (text(detail, "errorCode") for detail in details)), "")
-                        if not code:
-                            raise
-                        accepted = False
-                        invalid = code in ("UNREGISTERED", "INVALID_ARGUMENT")
+                provider = addr[:4] if addr.startswith(("ios:", "hms:")) else "firebase"
+                if provider in failed:
+                    continue
+                try:
+                    if provider == "hms:":
+                        accepted = await huawei(client, token, message["webpush"]["notification"])
+                        invalid = not accepted
+                    else:
+                        if fcm is None:
+                            fcm = await messaging(db)
+                        payload = apple_alert(message, token) if provider == "ios:" else {"token": token, **message}
+                        try:
+                            await fcm.send(client, payload)
+                        except httpx.HTTPStatusError as failure_response:
+                            details = failure_response.response.json().get("error", {}).get("details", [])
+                            code = next(filter(None, (text(detail, "errorCode") for detail in details)), "")
+                            if not code:
+                                raise
+                            accepted = False
+                            invalid = code in ("UNREGISTERED", "INVALID_ARGUMENT")
+                except Exception as error:
+                    failed[provider] = error
+                    continue
                 success += int(accepted)
                 failure += int(not accepted)
                 done.add(key)
@@ -214,6 +222,8 @@ async def dispatch(db, item, claim, redis=None):
                     raise RuntimeError("delivery lease changed")
                 if invalid:
                     await remove_rejected_device(db.users, u["userId"], device, addr)
+    if failed:
+        raise next(iter(failed.values()))
     return success, failure
 
 

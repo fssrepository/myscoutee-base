@@ -166,6 +166,7 @@ function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = 
     if (($success || $failure) && !$done) {
         throw new \RuntimeException("Missing delivery checkpoint");
     }
+    $failed = [];
     $sender = $data["senderUserId"] ?? ($data["actorUserId"] ?? ($item["createdUser"] ?? ""));
     foreach (deliveryUsers($db, $ids, $sender) as $u) {
         foreach (pushDevices($u) as $device => $addr) {
@@ -180,19 +181,26 @@ function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = 
             }
             $token = preg_replace("/^(hms|ios):/", "", $addr);
             $accepted = true;
-            if (str_starts_with($addr, "hms:")) {
-                $accepted = huaweiPush($token, $message["webpush"]["notification"]);
-                $invalid = !$accepted;
-            } else {
-                $fcm ??= messaging($db);
-                $payload = str_starts_with($addr, "ios:") ? appleAlert($message, $token) : ["token" => $token] + $message;
-                try {
-                    $fcm->send($payload);
-                    $invalid = false;
-                } catch (FirebaseDeliveryFailure $failureResponse) {
-                    $accepted = false;
-                    $invalid = $failureResponse->invalidDevice;
+            $provider = str_starts_with($addr, "hms:") ? "hms" : (str_starts_with($addr, "ios:") ? "ios" : "firebase");
+            if (isset($failed[$provider])) continue;
+            try {
+                if ($provider === "hms") {
+                    $accepted = huaweiPush($token, $message["webpush"]["notification"]);
+                    $invalid = !$accepted;
+                } else {
+                    $fcm ??= messaging($db);
+                    $payload = $provider === "ios" ? appleAlert($message, $token) : ["token" => $token] + $message;
+                    try {
+                        $fcm->send($payload);
+                        $invalid = false;
+                    } catch (FirebaseDeliveryFailure $failureResponse) {
+                        $accepted = false;
+                        $invalid = $failureResponse->invalidDevice;
+                    }
                 }
+            } catch (\Throwable $error) {
+                $failed[$provider] = $error;
+                continue;
             }
             if ($accepted) {
                 $success++;
@@ -213,6 +221,7 @@ function dispatchPush(Database $db, array $item, array $claim, ?\Redis $redis = 
             if ($invalid) removeRejectedDevice($db, $u["userId"], (string) $device, $addr);
         }
     }
+    if ($failed) throw $failed[array_key_first($failed)];
     return [$success, $failure];
 }
 function deliverNotifications(Database $db, bool $demo, float $at, ?\Redis $redis = null): int

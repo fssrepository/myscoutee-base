@@ -129,6 +129,7 @@ async function dispatch(db, item, claim, redis) {
     fcm;
   if (!ids.length) return [success, failure];
   if ((success || failure) && !done.size) throw Error('Missing delivery checkpoint');
+  const failed = new Map();
   const users = db.collection('users');
   const sender = data.senderUserId || data.actorUserId || item.createdUser;
   for (const u of await deliveryUsers(db, ids, sender)) {
@@ -137,19 +138,26 @@ async function dispatch(db, item, claim, redis) {
       if (done.has(key) || (snapshot ? snapshot[u.userId]?.[device] !== key : /^(hms|ios):/.test(addr))) continue;
       const token = addr.replace(/^(hms|ios):/, '');
       let accepted = true, invalid = false;
-      if (addr.startsWith('hms:')) {
-        accepted = await huawei(token, webpush.notification);
-        invalid = !accepted;
-      } else {
-        fcm ??= await messaging(db);
-        const payload = addr.startsWith('ios:') ? appleAlert(message, token) : { token, ...message };
-        try {
-          await fcm.send(payload);
-        } catch (e) {
-          if (!e.deliveryCode) throw e;
-          accepted = false;
-          invalid = ['UNREGISTERED', 'INVALID_ARGUMENT'].includes(e.deliveryCode);
+      const provider = addr.startsWith('hms:') ? 'hms' : addr.startsWith('ios:') ? 'ios' : 'firebase';
+      if (failed.has(provider)) continue;
+      try {
+        if (provider === 'hms') {
+          accepted = await huawei(token, webpush.notification);
+          invalid = !accepted;
+        } else {
+          fcm ??= await messaging(db);
+          const payload = provider === 'ios' ? appleAlert(message, token) : { token, ...message };
+          try {
+            await fcm.send(payload);
+          } catch (e) {
+            if (!e.deliveryCode) throw e;
+            accepted = false;
+            invalid = ['UNREGISTERED', 'INVALID_ARGUMENT'].includes(e.deliveryCode);
+          }
         }
+      } catch (error) {
+        failed.set(provider, error);
+        continue;
       }
       if (accepted) success++;
       else failure++;
@@ -162,6 +170,7 @@ async function dispatch(db, item, claim, redis) {
       if (invalid) await removeRejectedDevice(users, u.userId, device, addr);
     }
   }
+  if (failed.size) throw failed.values().next().value;
   return [success, failure];
 }
 export async function deliver(db, demo, at, redis) {

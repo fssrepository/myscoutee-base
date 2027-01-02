@@ -257,6 +257,36 @@ public sealed class NotificationDeliveryTest
         var stale = new Doc("firebaseDeliveryRequested", true).Add("firebaseDevices", new Doc("owner", new Doc("1", snapshot["1"])));
         await Assert.ThrowsAsync<BadHttpRequestException>(() => Dispatch(stale));
         Assert.HasCount(2, removed);
+        held = true;
+        user["devices"] = new BsonArray {
+            new Doc("deviceId", "web").Add("firebaseToken", "retry").Add("notificationsEnabled", true),
+            new Doc("deviceId", "next").Add("firebaseToken", "later").Add("notificationsEnabled", true),
+            new Doc("deviceId", "hms").Add("huaweiToken", "offline").Add("platform", "huawei-native").Add("notificationsEnabled", true),
+            new Doc("deviceId", "phone").Add("firebaseToken", "apple").Add("platform", "ios-native").Add("notificationsEnabled", true)
+        };
+        var plan = (Doc)typeof(ChatAlerts).GetMethod("DeliveryDevices", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [user, true, true])!;
+        var mixed = new Doc("firebaseDeliveryRequested", true).Add("firebaseDevices", new Doc("owner", plan));
+        provider.Requests.Clear();
+        var previousId = Environment.GetEnvironmentVariable("HUAWEI_PUSH_CLIENT_ID");
+        try
+        {
+            Environment.SetEnvironmentVariable("HUAWEI_PUSH_CLIENT_ID", "-");
+            foreach (var response in new object[] { HttpStatusCode.ServiceUnavailable, ok, HttpStatusCode.ServiceUnavailable })
+                provider.Replies.Enqueue(response is HttpStatusCode status ?
+                    new HttpResponseMessage(status) { Content = JsonContent.Create(new { }) } : response);
+            await Assert.ThrowsAsync<HttpRequestException>(() => Dispatch(mixed));
+            Assert.AreEqual(plan["phone"], updates[^1]["$addToSet"]["completedPushHashes"]);
+            mixed.Add("tokenSuccessCount", 1).Add("completedPushHashes", new BsonArray { plan["phone"] });
+            await Assert.ThrowsAsync<HttpRequestException>(() => Dispatch(mixed));
+            CollectionAssert.AreEqual(new[] { "retry", "apple", "retry" }, provider.Requests
+                .Select(r => Doc.Parse(r.Body)["message"]["token"].AsString).ToArray());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HUAWEI_PUSH_CLIENT_ID", previousId);
+        }
+
         provider.Replies.Enqueue(ok);
         Assert.AreEqual((1, 0), await Dispatch(new Doc("deliveryStrategy", "topic").Add("topicName", " /topics/news ")));
         Assert.AreEqual("news", Doc.Parse(provider.Requests[^1].Body)["message"]["topic"].AsString);

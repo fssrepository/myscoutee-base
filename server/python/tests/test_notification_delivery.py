@@ -154,6 +154,25 @@ class NotificationDeliveryTest(unittest.IsolatedAsyncioTestCase):
             await deliver(self.db, False, self.at)
             self.assertEqual(self.db.users.update_one.await_count, 2)
             self.assertEqual(self.rows.update_one.await_args.args[1]["$set"]["status"], "pending")
+            self.rows.update_one.return_value.matched_count = 1
+            os.environ["HUAWEI_PUSH_CLIENT_ID"] = "-"
+            user["devices"] = [
+                dict(deviceId="web", firebaseToken="retry", notificationsEnabled=True),
+                dict(deviceId="next", firebaseToken="later", notificationsEnabled=True),
+                dict(deviceId="hms", huaweiToken="offline", platform="huawei-native", notificationsEnabled=True),
+                dict(deviceId="phone", firebaseToken="apple", platform="ios-native", notificationsEnabled=True),
+            ]
+            plan = delivery_devices(user, True, True)
+            mixed = dict(firebaseDeliveryRequested=True, firebaseDevices={"owner": plan})
+            self.queue(direct=mixed)
+            sent.clear()
+            await deliver(self.db, False, self.at)
+            self.assertEqual([msg["token"] for msg in sent], ["retry", "apple"])
+            self.assertEqual(self.rows.update_one.await_args_list[-2].args[1]["$addToSet"]["completedPushHashes"], plan["phone"])
+            self.assertEqual(self.rows.update_one.await_args.args[1]["$set"]["status"], "pending")
+            mixed.update(tokenSuccessCount=1, completedPushHashes=[plan["phone"]])
+            await deliver(self.db, False, self.at)
+            self.assertEqual([msg["token"] for msg in sent], ["retry", "apple", "retry"])
             self.queue(topic=dict(deliveryStrategy="topic", topicName=" /topics/news "))
             await deliver(self.db, False, self.at)
             self.assertEqual(sent[-1]["topic"], "news")

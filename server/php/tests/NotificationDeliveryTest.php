@@ -151,6 +151,29 @@ try {
 } catch (\RuntimeException $error) {
     if ($error->getMessage() !== "Delivery lease changed" || count($users->removed) !== 2) throw $error;
 }
+$records->held = true;
+$users->user["devices"] = [
+    ["deviceId" => "web", "firebaseToken" => "retry", "notificationsEnabled" => true],
+    ["deviceId" => "next", "firebaseToken" => "later", "notificationsEnabled" => true],
+    ["deviceId" => "hms", "huaweiToken" => "offline", "platform" => "huawei-native", "notificationsEnabled" => true],
+    ["deviceId" => "phone", "firebaseToken" => "apple", "platform" => "ios-native", "notificationsEnabled" => true],
+];
+$plan = (array) deliveryDevices($users->user, true, true);
+$mixed = ["firebaseDeliveryRequested" => true, "firebaseDevices" => ["owner" => $plan]];
+$requests = [];
+$mock->append(new Response(503, [], "{}"), $reply(["name" => "projects/mock/messages/m"]), new Response(503, [], "{}"));
+foreach ([[], ["tokenSuccessCount" => 1, "completedPushHashes" => [$plan["phone"]]]] as $progress) {
+    try {
+        $dispatch($mixed + $progress);
+        throw new \RuntimeException("Provider outage must retry");
+    } catch (Rejected $e) {
+        if ($e->getCode() !== 503) throw $e;
+    }
+}
+$sent = array_map(fn($r) => json_decode((string)$r["request"]->getBody(), true)["message"]["token"], $requests);
+if ($sent !== ["retry", "apple", "retry"] || end($records->updates)['$addToSet']["completedPushHashes"] !== $plan["phone"])
+    throw new \RuntimeException("A provider failure skipped or replayed another provider");
+
 $mock->append($reply(["name" => "projects/mock/messages/m"]));
 if ($dispatch(["deliveryStrategy" => "topic", "topicName" => " /topics/news "]) !== [1, 0] ||
     json_decode((string)end($requests)["request"]->getBody(), true)["message"]["topic"] !== "news")

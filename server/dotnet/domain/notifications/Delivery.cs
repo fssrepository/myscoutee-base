@@ -184,6 +184,7 @@ public static class Delivery
         if (ids.Length == 0) return (success, failure);
         if (success + failure > 0 && done.Count == 0) throw Reject(503);
         var sender = data.GetValueOrDefault("senderUserId") ?? data.GetValueOrDefault("actorUserId") ?? item.Text("createdUser");
+        var failed = new Dictionary<string, Exception>();
         var profiles = await ChatAlerts.DeliveryUsers(db, ids, sender);
         foreach (var u in profiles.Values)
         {
@@ -195,20 +196,30 @@ public static class Delivery
                 var token = huawei || ios ? addr[4..] : addr;
                 var accepted = true;
                 var invalid = false;
-                if (huawei)
+                var provider = huawei ? "hms" : ios ? "ios" : "firebase";
+                if (failed.ContainsKey(provider)) continue;
+                try
                 {
-                    accepted = await Huawei.Send(token, content.Title, content.Body);
-                    invalid = !accepted;
-                }
-                else
-                {
-                    fcm ??= await Messaging(db);
-                    try { await fcm.Send(content.Device(token, ios), CancellationToken.None); }
-                    catch (FirebaseDeliveryFailure error)
+                    if (huawei)
                     {
-                        accepted = false;
-                        invalid = error.InvalidDevice;
+                        accepted = await Huawei.Send(token, content.Title, content.Body);
+                        invalid = !accepted;
                     }
+                    else
+                    {
+                        fcm ??= await Messaging(db);
+                        try { await fcm.Send(content.Device(token, ios), CancellationToken.None); }
+                        catch (FirebaseDeliveryFailure error)
+                        {
+                            accepted = false;
+                            invalid = error.InvalidDevice;
+                        }
+                    }
+                }
+                catch (Exception error)
+                {
+                    failed[provider] = error;
+                    continue;
                 }
                 if (accepted) success++;
                 else failure++;
@@ -218,6 +229,7 @@ public static class Delivery
                 if (invalid) await Devices.RemoveRejectedDevice(db, u.Text("userId"), device, addr);
             }
         }
+        if (failed.Count > 0) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failed.Values.First());
         return (success, failure);
     }
     public static Task<int> Run(IMongoDatabase db, bool demo, DateTime at) => Run(db, demo, at, null);

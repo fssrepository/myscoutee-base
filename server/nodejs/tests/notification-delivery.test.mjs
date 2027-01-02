@@ -177,6 +177,23 @@ test('Firebase retries skip confirmed tokens and remove only verified failures w
   assert.equal(removed.length, 2);
   assert.equal(records.at(-1).$set.status, 'pending');
   held = true;
+  process.env.HUAWEI_PUSH_CLIENT_ID = '-';
+  user.devices = [
+    { deviceId: 'web', firebaseToken: 'retry' },
+    { deviceId: 'next', firebaseToken: 'later' },
+    { deviceId: 'hms', huaweiToken: 'offline', platform: 'huawei-native' },
+    { deviceId: 'phone', firebaseToken: 'apple', platform: 'ios-native' },
+  ].map(device => ({ ...device, notificationsEnabled: true }));
+  const plan = deliveryDevices(user, true, true);
+  items.direct = { firebaseDeliveryRequested: true, firebaseDevices: { owner: plan } };
+  sent.length = 0;
+  await deliver(db, false, at);
+  assert.deepEqual(sent.map(v => v.token), ['retry', 'apple']);
+  assert.equal(records.at(-2).$addToSet.completedPushHashes, plan.phone);
+  assert.equal(records.at(-1).$set.status, 'pending');
+  Object.assign(items.direct, { tokenSuccessCount: 1, completedPushHashes: [plan.phone] });
+  await deliver(db, false, at);
+  assert.deepEqual(sent.map(v => v.token), ['retry', 'apple', 'retry']);
   items.direct = { deliveryStrategy: 'topic', topicName: ' /topics/news ' };
   await deliver(db, false, at);
   assert.equal(sent.at(-1).topic, 'news');
